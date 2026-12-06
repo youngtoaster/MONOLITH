@@ -1,0 +1,1431 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Activity,
+  Copy,
+  Layers,
+  Magnet,
+  Minus,
+  Music,
+  Plus,
+  Scissors,
+  Trash2,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { engineBridge } from '../engine/tauriBridge';
+import { useDawStore } from '../store/useDawStore';
+import type { SnapResolution, TimelineRegion, Track } from '../types/daw';
+import { clamp, formatDb, snapBeat } from '../utils/dawMath';
+import { LedMeterCanvas } from './HardwareControls';
+
+const SNAP_OPTIONS: SnapResolution[] = ['Bar', '1/2', '1/4', '1/8', '1/16', 'Off'];
+const TRACK_HEADER_WIDTH = 244;
+const RULER_HEIGHT = 34;
+const TEMPO_ROW_HEIGHT = 30;
+const AUTO_LANE_HEIGHT = 36;
+
+interface RegionCanvasProps {
+  region: TimelineRegion;
+  widthPx: number;
+  heightPx: number;
+  selected: boolean;
+}
+
+const RegionWaveformCanvas: React.FC<RegionCanvasProps> = ({
+  region,
+  widthPx,
+  heightPx,
+  selected,
+}) => {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = Math.max(10, Math.round(widthPx));
+    const h = Math.max(18, Math.round(heightPx));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    ctx.clearRect(0, 0, w, h);
+
+    if (region.kind === 'audio' && region.peaks && region.peaks.length > 0) {
+      const midY = h / 2;
+      const gainLin = clamp(Math.pow(10, region.clipGainDb / 20), 0.15, 2.2);
+      const count = region.peaks.length;
+      const step = w / count;
+
+      // Subtle zero-crossing axis
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, midY);
+      ctx.lineTo(w, midY);
+      ctx.stroke();
+
+      // Satin gradient waveform fill
+      const waveGrad = ctx.createLinearGradient(0, 0, 0, h);
+      if (selected) {
+        waveGrad.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
+        waveGrad.addColorStop(0.5, 'rgba(241, 243, 247, 0.88)');
+        waveGrad.addColorStop(1, 'rgba(255, 255, 255, 0.96)');
+      } else {
+        waveGrad.addColorStop(0, 'rgba(232, 236, 242, 0.8)');
+        waveGrad.addColorStop(0.5, 'rgba(210, 215, 224, 0.68)');
+        waveGrad.addColorStop(1, 'rgba(232, 236, 242, 0.8)');
+      }
+      ctx.fillStyle = waveGrad;
+
+      for (let i = 0; i < count; i++) {
+        const beatPos = (i / count) * region.durationBeats;
+        let fadeMult = 1;
+        if (region.fadeInBeats > 0 && beatPos < region.fadeInBeats) {
+          fadeMult *= beatPos / region.fadeInBeats;
+        }
+        if (region.fadeOutBeats > 0 && beatPos > region.durationBeats - region.fadeOutBeats) {
+          fadeMult *= (region.durationBeats - beatPos) / region.fadeOutBeats;
+        }
+        const amp = clamp(region.peaks[i] * gainLin * fadeMult, 0.015, 1) * (h * 0.43);
+        const x = i * step;
+        ctx.fillRect(x, midY - amp, Math.max(1, step - 0.4), Math.max(1.5, amp * 2));
+      }
+
+      // Take folder segment separators if comped
+      if (region.takeFolder) {
+        ctx.strokeStyle = 'rgba(229, 154, 60, 0.6)';
+        ctx.setLineDash([2, 2]);
+        for (const seg of region.takeFolder.segments) {
+          if (seg.startBeat > 0) {
+            const sx = (seg.startBeat / region.durationBeats) * w;
+            ctx.beginPath();
+            ctx.moveTo(sx, 0);
+            ctx.lineTo(sx, h);
+            ctx.stroke();
+          }
+        }
+        ctx.setLineDash([]);
+      }
+
+      // Fade-in translucent curve overlay
+      if (region.fadeInBeats > 0) {
+        const fw = Math.min(w * 0.45, (region.fadeInBeats / region.durationBeats) * w);
+        ctx.fillStyle = 'rgba(7, 8, 10, 0.46)';
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(fw, 0);
+        ctx.quadraticCurveTo(fw * 0.35, h * 0.15, 0, h);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#E59A3C';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(0, h);
+        ctx.quadraticCurveTo(fw * 0.35, h * 0.15, fw, 0);
+        ctx.stroke();
+      }
+
+      // Fade-out translucent curve overlay
+      if (region.fadeOutBeats > 0) {
+        const fw = Math.min(w * 0.45, (region.fadeOutBeats / region.durationBeats) * w);
+        ctx.fillStyle = 'rgba(7, 8, 10, 0.46)';
+        ctx.beginPath();
+        ctx.moveTo(w, 0);
+        ctx.lineTo(w - fw, 0);
+        ctx.quadraticCurveTo(w - fw * 0.35, h * 0.15, w, h);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#E59A3C';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(w - fw, 0);
+        ctx.quadraticCurveTo(w - fw * 0.35, h * 0.15, w, h);
+        ctx.stroke();
+      }
+
+      // Equal-power crossfade X junction marker
+      if (region.crossfadeOutBeats > 0) {
+        const cw = Math.min(24, (region.crossfadeOutBeats / region.durationBeats) * w);
+        ctx.strokeStyle = '#38B2C4';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(w - cw, 2);
+        ctx.lineTo(w, h - 2);
+        ctx.moveTo(w - cw, h - 2);
+        ctx.lineTo(w, 2);
+        ctx.stroke();
+      }
+    } else if (region.kind === 'midi' && region.midiNotes && region.midiNotes.length > 0) {
+      const pitches = region.midiNotes.map((n) => n.pitch);
+      const minP = Math.min(...pitches) - 2;
+      const maxP = Math.max(...pitches) + 2;
+      const span = Math.max(8, maxP - minP);
+      for (const note of region.midiNotes) {
+        const nx = (note.startBeat / region.durationBeats) * w;
+        const nw = Math.max(2.5, (note.durationBeats / region.durationBeats) * w - 1);
+        const ny = h - ((note.pitch - minP) / span) * (h - 6) - 4;
+        const nh = Math.max(2.5, (h - 8) / span);
+        ctx.fillStyle = selected ? 'rgba(255, 255, 255, 0.94)' : 'rgba(241, 243, 247, 0.82)';
+        ctx.fillRect(nx, ny, nw, nh);
+      }
+    }
+  }, [region, widthPx, heightPx, selected]);
+
+  return (
+    <canvas
+      ref={ref}
+      className="block w-full h-full pointer-events-none"
+      style={{ width: widthPx, height: heightPx }}
+      aria-hidden="true"
+    />
+  );
+};
+
+export const ArrangeTimeline: React.FC = () => {
+  const tracks = useDawStore((s) => s.tracks);
+  const regions = useDawStore((s) => s.regions);
+  const selectedTrackId = useDawStore((s) => s.selectedTrackId);
+  const selectedRegionId = useDawStore((s) => s.selectedRegionId);
+  const snap = useDawStore((s) => s.snap);
+  const zoomPxPerBeat = useDawStore((s) => s.zoomPxPerBeat);
+  const totalBars = useDawStore((s) => s.totalBars);
+  const timeSigNum = useDawStore((s) => s.timeSigNum);
+  const timeSigDen = useDawStore((s) => s.timeSigDen);
+  const bpm = useDawStore((s) => s.bpm);
+  const keyRoot = useDawStore((s) => s.keyRoot);
+  const keyScale = useDawStore((s) => s.keyScale);
+  const loopEnabled = useDawStore((s) => s.loopEnabled);
+  const loopStartBeat = useDawStore((s) => s.loopStartBeat);
+  const loopEndBeat = useDawStore((s) => s.loopEndBeat);
+  const showTempoTrack = useDawStore((s) => s.showTempoTrack);
+
+  const selectTrack = useDawStore((s) => s.selectTrack);
+  const selectRegion = useDawStore((s) => s.selectRegion);
+  const setSnap = useDawStore((s) => s.setSnap);
+  const setZoom = useDawStore((s) => s.setZoom);
+  const setBpm = useDawStore((s) => s.setBpm);
+  const setTimeSignature = useDawStore((s) => s.setTimeSignature);
+  const toggleTempoTrack = useDawStore((s) => s.toggleTempoTrack);
+  const addTrack = useDawStore((s) => s.addTrack);
+  const deleteTrack = useDawStore((s) => s.deleteTrack);
+  const updateTrack = useDawStore((s) => s.updateTrack);
+  const setTrackFaderLinked = useDawStore((s) => s.setTrackFaderLinked);
+  const toggleTrackMuteLinked = useDawStore((s) => s.toggleTrackMuteLinked);
+  const toggleTrackSolo = useDawStore((s) => s.toggleTrackSolo);
+  const toggleTrackAutomationVisible = useDawStore((s) => s.toggleTrackAutomationVisible);
+  const upsertAutomationPoint = useDawStore((s) => s.upsertAutomationPoint);
+  const removeAutomationPoint = useDawStore((s) => s.removeAutomationPoint);
+  const seekToBeat = useDawStore((s) => s.seekToBeat);
+  const setLoopRange = useDawStore((s) => s.setLoopRange);
+  const createRegionOnTrack = useDawStore((s) => s.createRegionOnTrack);
+  const moveRegion = useDawStore((s) => s.moveRegion);
+  const trimRegionEdge = useDawStore((s) => s.trimRegionEdge);
+  const updateRegion = useDawStore((s) => s.updateRegion);
+  const splitRegionAtBeat = useDawStore((s) => s.splitRegionAtBeat);
+  const duplicateRegion = useDawStore((s) => s.duplicateRegion);
+  const deleteRegion = useDawStore((s) => s.deleteRegion);
+  const openFindBpmForRegion = useDawStore((s) => s.openFindBpmForRegion);
+  const setActiveEditorTab = useDawStore((s) => s.setActiveEditorTab);
+
+  const [addTrackOpen, setAddTrackOpen] = useState(false);
+  const [editingTrackId, setEditingTrackId] = useState<string | null>(null);
+  const [editingTrackName, setEditingTrackName] = useState('');
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; regionId: string } | null>(null);
+
+  const addMenuRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<{
+    mode: 'move' | 'trim-right' | 'trim-left' | 'fade-in' | 'fade-out';
+    regionId: string;
+    startX: number;
+    origStart: number;
+    origDur: number;
+    origFade: number;
+  } | null>(null);
+  const faderScrubRef = useRef<{ trackId: string; startY: number; origDb: number } | null>(null);
+  const autoDragRef = useRef<{ trackId: string; rect: DOMRect } | null>(null);
+  const loopDragRef = useRef<{ edge: 'start' | 'end'; startX: number; origStart: number; origEnd: number } | null>(
+    null,
+  );
+
+  const playheadLineRef = useRef<HTMLDivElement | null>(null);
+  const rulerPlayheadCapRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const arrangeTracks = tracks.filter((t) => t.kind === 'audio' || t.kind === 'midi');
+  const anyTrackSolo = tracks.some((t) => t.solo);
+  const totalBeats = totalBars * timeSigNum;
+  const timelineWidth = Math.max(920, totalBeats * zoomPxPerBeat);
+  const selectedRegion = regions.find((r) => r.id === selectedRegionId) ?? null;
+
+  // Keep playhead line & ruler cap synced at 60fps and immediately upon zoom change
+  useEffect(() => {
+    const applyPos = (beats: number) => {
+      const x = beats * zoomPxPerBeat;
+      const tx = `translate3d(${x.toFixed(1)}px, 0, 0)`;
+      if (playheadLineRef.current) playheadLineRef.current.style.transform = tx;
+      if (rulerPlayheadCapRef.current) rulerPlayheadCapRef.current.style.transform = tx;
+    };
+    applyPos(engineBridge.getLatestFrame().playheadBeats);
+    const unsub = engineBridge.subscribe((frame) => {
+      applyPos(frame.playheadBeats);
+    });
+    return unsub;
+  }, [zoomPxPerBeat]);
+
+  // Close Add Track menu on click-outside or Escape
+  useEffect(() => {
+    if (!addTrackOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (addMenuRef.current && !addMenuRef.current.contains(e.target as Node)) {
+        setAddTrackOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAddTrackOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [addTrackOpen]);
+
+  // Close region context menu on click-outside or Escape
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [contextMenu]);
+
+  const resolveOutputBusLabel = (outputBusId: string): string => {
+    if (outputBusId === 'master') return 'St Out';
+    const bus = tracks.find((t) => t.id === outputBusId);
+    return bus ? bus.name : 'St Out';
+  };
+
+  const handleAddTrackChoice = (kind: 'audio' | 'midi' | 'aux' | 'vca') => {
+    addTrack(kind);
+    setAddTrackOpen(false);
+    if (kind === 'audio' || kind === 'midi') {
+      requestAnimationFrame(() => {
+        if (scrollContainerRef.current) {
+          scrollContainerRef.current.scrollTo({
+            top: scrollContainerRef.current.scrollHeight,
+            behavior: 'smooth',
+          });
+        }
+      });
+    }
+  };
+
+  const commitTrackRename = (trackId: string) => {
+    const trimmed = editingTrackName.trim();
+    if (trimmed) {
+      updateTrack(trackId, { name: trimmed });
+    }
+    setEditingTrackId(null);
+  };
+
+  const handleRegionPointerDown = (
+    e: React.PointerEvent,
+    region: TimelineRegion,
+    mode: 'move' | 'trim-right' | 'trim-left' | 'fade-in' | 'fade-out',
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    selectRegion(region.id);
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    dragStateRef.current = {
+      mode,
+      regionId: region.id,
+      startX: e.clientX,
+      origStart: region.startBeat,
+      origDur: region.durationBeats,
+      origFade: mode === 'fade-in' ? region.fadeInBeats : region.fadeOutBeats,
+    };
+  };
+
+  const handleRegionPointerMove = (e: React.PointerEvent) => {
+    const d = dragStateRef.current;
+    if (!d) return;
+    const deltaBeats = (e.clientX - d.startX) / zoomPxPerBeat;
+    if (d.mode === 'move') {
+      const next = snapBeat(Math.max(0, d.origStart + deltaBeats), snap, timeSigNum);
+      moveRegion(d.regionId, next);
+    } else if (d.mode === 'trim-right') {
+      const nextEnd = snapBeat(Math.max(d.origStart + 0.5, d.origStart + d.origDur + deltaBeats), snap, timeSigNum);
+      trimRegionEdge(d.regionId, 'right', nextEnd);
+    } else if (d.mode === 'trim-left') {
+      const nextStart = snapBeat(
+        clamp(d.origStart + deltaBeats, 0, d.origStart + d.origDur - 0.5),
+        snap,
+        timeSigNum,
+      );
+      trimRegionEdge(d.regionId, 'left', nextStart);
+    } else if (d.mode === 'fade-in') {
+      const nextFade = Math.round(clamp(d.origFade + deltaBeats, 0, d.origDur * 0.45) * 100) / 100;
+      updateRegion(d.regionId, { fadeInBeats: nextFade });
+    } else if (d.mode === 'fade-out') {
+      const nextFade = Math.round(clamp(d.origFade - deltaBeats, 0, d.origDur * 0.45) * 100) / 100;
+      updateRegion(d.regionId, { fadeOutBeats: nextFade });
+    }
+  };
+
+  const handleRegionPointerUp = () => {
+    dragStateRef.current = null;
+  };
+
+  const handleRulerSeek = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = clamp(e.clientX - rect.left, 0, timelineWidth);
+    const beat = snapBeat(x / zoomPxPerBeat, snap, timeSigNum);
+    seekToBeat(beat);
+  };
+
+  const handleLoopEdgeDown = (e: React.PointerEvent, edge: 'start' | 'end') => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    loopDragRef.current = { edge, startX: e.clientX, origStart: loopStartBeat, origEnd: loopEndBeat };
+  };
+
+  const handleLoopEdgeMove = (e: React.PointerEvent) => {
+    const d = loopDragRef.current;
+    if (!d) return;
+    e.stopPropagation();
+    const deltaBeats = (e.clientX - d.startX) / zoomPxPerBeat;
+    const snappedDelta = snapBeat(deltaBeats, snap === 'Off' ? '1/4' : snap, timeSigNum);
+    if (d.edge === 'start') {
+      const nextStart = clamp(d.origStart + snappedDelta, 0, d.origEnd - 2);
+      setLoopRange(nextStart, d.origEnd);
+    } else {
+      const nextEnd = clamp(d.origEnd + snappedDelta, d.origStart + 2, totalBeats);
+      setLoopRange(d.origStart, nextEnd);
+    }
+  };
+
+  const handleLoopEdgeUp = (e: React.PointerEvent) => {
+    if (!loopDragRef.current) return;
+    e.stopPropagation();
+    loopDragRef.current = null;
+  };
+
+  const handleFaderScrubDown = (e: React.PointerEvent, track: Track) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    faderScrubRef.current = { trackId: track.id, startY: e.clientY, origDb: track.faderDb };
+  };
+
+  const handleFaderScrubMove = (e: React.PointerEvent) => {
+    const d = faderScrubRef.current;
+    if (!d) return;
+    const deltaDb = (d.startY - e.clientY) * 0.25;
+    setTrackFaderLinked(d.trackId, d.origDb + deltaDb);
+  };
+
+  const handleFaderScrubUp = () => {
+    faderScrubRef.current = null;
+  };
+
+  const handleAutoPointerDown = (e: React.PointerEvent<HTMLDivElement>, trackId: string) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    autoDragRef.current = { trackId, rect };
+    const beat = clamp((e.clientX - rect.left) / zoomPxPerBeat, 0, totalBeats);
+    const val = 1 - clamp((e.clientY - rect.top) / rect.height, 0, 1);
+    upsertAutomationPoint(trackId, beat, val);
+  };
+
+  const handleAutoPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = autoDragRef.current;
+    if (!d) return;
+    const beat = clamp((e.clientX - d.rect.left) / zoomPxPerBeat, 0, totalBeats);
+    const val = 1 - clamp((e.clientY - d.rect.top) / d.rect.height, 0, 1);
+    upsertAutomationPoint(d.trackId, beat, val);
+  };
+
+  const handleAutoPointerUp = () => {
+    autoDragRef.current = null;
+  };
+
+  return (
+    <section
+      aria-label="Arrange Timeline"
+      className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#0C0C0E] overflow-hidden"
+    >
+      {/* Arrange Sub-Toolbar (overflow-visible & z-40 strictly above isolated scroll container) */}
+      <div className="h-[38px] bg-[#131417] border-b border-white/[0.07] px-3 flex items-center justify-between gap-2 shrink-0 relative z-40">
+        <div className="flex items-center gap-2 min-w-0">
+          {/* Add Track Dropdown */}
+          <div ref={addMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              aria-label="Add New Track"
+              aria-expanded={addTrackOpen}
+              aria-haspopup="menu"
+              onClick={() => setAddTrackOpen((v) => !v)}
+              className="hw-keycap h-6 px-2.5 flex items-center gap-1 text-[10.5px] font-medium border border-white/[0.07] rounded-[5px] text-[#ECEEF2] active:scale-[0.97] transition-all whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3 h-3 text-[#E59A3C]" />
+              <span>Track</span>
+            </button>
+            {addTrackOpen && (
+              <div
+                role="menu"
+                aria-label="Add track type"
+                className="absolute left-0 top-full mt-1.5 w-48 bg-[#181A1F]/95 backdrop-blur-md border border-white/[0.1] rounded-[6px] py-1 shadow-[0_18px_48px_rgba(0,0,0,0.75)] z-50"
+              >
+                {(
+                  [
+                    ['audio', 'Audio Track'],
+                    ['midi', 'MIDI / Instrument'],
+                    ['aux', 'Aux / Bus Return'],
+                    ['vca', 'VCA Master'],
+                  ] as const
+                ).map(([kind, label]) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleAddTrackChoice(kind)}
+                    className="w-full px-3 py-1.5 text-left text-[11px] text-[#ECEEF2] hover:bg-white/[0.07] flex items-center justify-between transition-colors"
+                  >
+                    <span>{label}</span>
+                    <span className="font-mono text-[9px] text-[#6E7380] uppercase">{kind}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            aria-pressed={showTempoTrack}
+            onClick={toggleTempoTrack}
+            className={`h-6 px-2.5 text-[10.5px] font-medium rounded-[5px] transition-all whitespace-nowrap shrink-0 ${
+              showTempoTrack
+                ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.38)]'
+                : 'hw-well text-[#8E93A0] hover:text-[#ECEEF2]'
+            }`}
+          >
+            Global Tempo
+          </button>
+
+          <div className="w-px h-4 bg-white/[0.07] shrink-0" />
+
+          {/* Selected Region Actions grouped in sculpted recessed trough */}
+          {selectedRegion ? (
+            <div className="flex items-center gap-1.5 min-w-0">
+              <div className="hw-well flex items-center rounded-[5px] p-[2px] gap-[2px] shrink-0">
+                <button
+                  type="button"
+                  aria-label="Split selected region"
+                  title="Split selected region at playhead or midpoint (Cmd/Ctrl+T)"
+                  onClick={() =>
+                    splitRegionAtBeat(selectedRegion.id, engineBridge.getLatestFrame().playheadBeats)
+                  }
+                  className="h-5 px-2 flex items-center gap-1 text-[10px] rounded-[3px] text-[#C8CCD6] hover:bg-white/[0.07] hover:text-white active:scale-[0.96] transition-all whitespace-nowrap shrink-0"
+                >
+                  <Scissors className="w-3 h-3" />
+                  <span>Split</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Duplicate selected region"
+                  title="Duplicate selected region to next free slot"
+                  onClick={() => duplicateRegion(selectedRegion.id)}
+                  className="h-5 px-2 flex items-center gap-1 text-[10px] rounded-[3px] text-[#C8CCD6] hover:bg-white/[0.07] hover:text-white active:scale-[0.96] transition-all whitespace-nowrap shrink-0"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>Dup</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Delete selected region"
+                  title="Delete selected region"
+                  onClick={() => deleteRegion(selectedRegion.id)}
+                  className="h-5 w-6 flex items-center justify-center rounded-[3px] text-[#858A96] hover:bg-[#D64550]/20 hover:text-[#F06C76] active:scale-[0.96] transition-all shrink-0"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+
+              {selectedRegion.kind === 'audio' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void openFindBpmForRegion(selectedRegion.id)}
+                    className="h-6 px-2.5 flex items-center gap-1 text-[10px] font-medium bg-[#E59A3C]/16 hover:bg-[#E59A3C]/24 rounded-[5px] text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.35)] transition-all whitespace-nowrap shrink-0"
+                  >
+                    <Activity className="w-3 h-3" />
+                    <span>Find BPM</span>
+                  </button>
+                  <label className="hidden xl:flex items-center gap-1.5 text-[9.5px] text-[#8E93A0] ml-1 whitespace-nowrap shrink-0">
+                    <span>Gain</span>
+                    <input
+                      type="range"
+                      aria-label="Selected region clip gain"
+                      min={-18}
+                      max={12}
+                      step={0.5}
+                      value={selectedRegion.clipGainDb}
+                      onChange={(e) =>
+                        updateRegion(selectedRegion.id, { clipGainDb: parseFloat(e.target.value) })
+                      }
+                      className="mono-slider w-14"
+                    />
+                    <span className="font-mono tabular-nums text-[#E8EAEF] w-7 text-right">
+                      {formatDb(selectedRegion.clipGainDb)}
+                    </span>
+                  </label>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  aria-label="Edit MIDI in KeyMatrix"
+                  onClick={() => setActiveEditorTab('keymatrix')}
+                  className="h-6 px-2.5 flex items-center gap-1 text-[10px] font-medium bg-[#38B2C4]/16 hover:bg-[#38B2C4]/24 rounded-[5px] text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)] transition-all whitespace-nowrap shrink-0"
+                >
+                  <Music className="w-3 h-3" />
+                  <span>KeyMatrix</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <span className="text-[10.5px] text-[#6E7380] truncate">
+              Select a region or double-click any lane to create a clip
+            </span>
+          )}
+        </div>
+
+        {/* Snap + Zoom */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Magnet className={`w-3 h-3 ${snap === 'Off' ? 'text-[#555A66]' : 'text-[#E59A3C]'}`} />
+            <label htmlFor="snap-select" className="text-[10px] text-[#858A96]">
+              Snap
+            </label>
+            <select
+              id="snap-select"
+              aria-label="Magnetic Snap Resolution"
+              value={snap}
+              onChange={(e) => setSnap(e.target.value as SnapResolution)}
+              className="hw-well h-6 rounded-[4px] border border-white/[0.06] font-mono text-[10px] text-[#E8EAEF] px-1.5"
+            >
+              {SNAP_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1 pl-2.5 border-l border-white/[0.07] shrink-0">
+            <button
+              type="button"
+              aria-label="Zoom out timeline"
+              onClick={() => setZoom(zoomPxPerBeat - 6)}
+              className="w-5 h-5 flex items-center justify-center text-[#858A96] hover:text-white rounded-[4px] hover:bg-white/[0.06] transition-colors"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <input
+              type="range"
+              aria-label="Timeline horizontal zoom"
+              min={16}
+              max={88}
+              value={zoomPxPerBeat}
+              onChange={(e) => setZoom(parseInt(e.target.value, 10))}
+              className="mono-slider w-16"
+            />
+            <button
+              type="button"
+              aria-label="Zoom in timeline"
+              onClick={() => setZoom(zoomPxPerBeat + 6)}
+              className="w-5 h-5 flex items-center justify-center text-[#858A96] hover:text-white rounded-[4px] hover:bg-white/[0.06] transition-colors"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Unified Row-Aligned Scrollable Track Headers + Timeline Lanes (isolated z-0 stacking context) */}
+      <div
+        ref={scrollContainerRef}
+        data-testid="tracks-scroll-container"
+        className="flex-1 min-h-0 overflow-auto relative z-0 isolate bg-[#0C0C0E]"
+      >
+        <div
+          className="relative flex flex-col"
+          style={{ width: TRACK_HEADER_WIDTH + timelineWidth }}
+        >
+          {/* ROW 0: Sticky Ruler Row (z-30; corner z-40 strictly above everything inside scroll) */}
+          <div
+            className="sticky top-0 z-30 flex shrink-0"
+            style={{ height: RULER_HEIGHT }}
+          >
+            {/* Top-Left Corner Header */}
+            <div
+              data-testid="tracks-corner-header"
+              style={{ width: TRACK_HEADER_WIDTH }}
+              className="sticky left-0 z-40 shrink-0 bg-[#121316] border-b border-r border-white/[0.07] px-3 flex items-center justify-between"
+            >
+              <span className="text-[10.5px] font-semibold text-[#C8CCD6]">
+                Tracks ({arrangeTracks.length})
+              </span>
+              <span className="font-mono text-[9.5px] text-[#7A7F8C] tabular-nums">
+                {keyRoot} {keyScale}
+              </span>
+            </div>
+
+            {/* Right Ruler + Loop Cycle Strip */}
+            <div
+              data-testid="timeline-ruler"
+              onClick={handleRulerSeek}
+              style={{ width: timelineWidth }}
+              className="relative z-20 shrink-0 bg-[#0F1013] border-b border-white/[0.07] cursor-pointer select-none overflow-hidden"
+            >
+              {/* Cycle Loop Region Bar with Resizable Start/End Handles */}
+              <div
+                data-testid="loop-cycle-bar"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLoopRange(loopStartBeat, loopEndBeat === 32 ? 16 : 32);
+                }}
+                title="Loop Cycle Region (click to toggle 4/8 bars, drag edges to resize)"
+                className={`absolute top-0 h-[11px] border-b transition-colors ${
+                  loopEnabled
+                    ? 'bg-[#E59A3C]/32 border-[#E59A3C]'
+                    : 'bg-white/[0.06] border-white/[0.12]'
+                }`}
+                style={{
+                  left: loopStartBeat * zoomPxPerBeat,
+                  width: Math.max(12, (loopEndBeat - loopStartBeat) * zoomPxPerBeat),
+                }}
+              >
+                <div
+                  onPointerDown={(e) => handleLoopEdgeDown(e, 'start')}
+                  onPointerMove={handleLoopEdgeMove}
+                  onPointerUp={handleLoopEdgeUp}
+                  title="Drag loop start"
+                  className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-[#F5C075]/60"
+                />
+                <div
+                  onPointerDown={(e) => handleLoopEdgeDown(e, 'end')}
+                  onPointerMove={handleLoopEdgeMove}
+                  onPointerUp={handleLoopEdgeUp}
+                  title="Drag loop end"
+                  className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-[#F5C075]/60"
+                />
+              </div>
+
+              {/* Bar Numbers & Beat Ticks */}
+              {Array.from({ length: totalBars }, (_, barIdx) => {
+                const x = barIdx * timeSigNum * zoomPxPerBeat;
+                return (
+                  <div
+                    key={barIdx}
+                    className="absolute top-[11px] bottom-0 border-l border-white/[0.09] pointer-events-none"
+                    style={{ left: x, width: timeSigNum * zoomPxPerBeat }}
+                  >
+                    <span className="font-mono tabular-nums text-[9.5px] text-[#8C919E] pl-1.5 leading-[23px]">
+                      {barIdx + 1}
+                    </span>
+                    {Array.from({ length: timeSigNum - 1 }, (_, sub) => (
+                      <span
+                        key={sub}
+                        className="absolute bottom-0 h-1.5 w-px bg-white/[0.07]"
+                        style={{ left: (sub + 1) * zoomPxPerBeat }}
+                      />
+                    ))}
+                  </div>
+                );
+              })}
+
+              {/* Playhead Cap inside Ruler */}
+              <div
+                ref={rulerPlayheadCapRef}
+                aria-hidden="true"
+                className="absolute top-0 bottom-0 left-0 pointer-events-none z-30 will-change-transform"
+                style={{ transform: 'translate3d(0px, 0, 0)' }}
+              >
+                <div className="w-2.5 h-2.5 -ml-[4.5px] bg-[#E59A3C] [clip-path:polygon(0_0,100%_0,50%_100%)]" />
+                <div className="w-px h-full bg-[#F4F5F7]/85" />
+              </div>
+            </div>
+          </div>
+
+          {/* ROW 1 (Optional): Sticky Interactive Global Tempo / Time Signature Track */}
+          {showTempoTrack && (
+            <div
+              data-testid="global-tempo-row"
+              className="sticky z-30 flex shrink-0"
+              style={{ top: RULER_HEIGHT, height: TEMPO_ROW_HEIGHT }}
+            >
+              <div
+                style={{ width: TRACK_HEADER_WIDTH }}
+                className="sticky left-0 z-40 shrink-0 bg-[#111215] border-b border-r border-white/[0.07] px-3 flex items-center justify-between text-[9.5px]"
+              >
+                <span className="text-[#E59A3C] font-medium">Tempo / Sig</span>
+                <span className="font-mono tabular-nums text-[#C8CCD6]">
+                  {bpm.toFixed(1)} · {timeSigNum}/{timeSigDen}
+                </span>
+              </div>
+              <div
+                style={{ width: timelineWidth }}
+                className="relative z-20 shrink-0 bg-[#0A0B0D] border-b border-white/[0.07] flex items-center gap-2.5 px-3"
+              >
+                <div className="absolute left-0 right-0 top-1/2 h-px bg-[#E59A3C]/28 pointer-events-none" />
+                <div className="relative z-10 flex items-center gap-1 bg-[#16181D] border border-[#E59A3C]/35 rounded-[4px] px-1.5 h-5">
+                  <span className="font-mono text-[9px] text-[#858A96]">Bar 1:</span>
+                  <button
+                    type="button"
+                    aria-label="Decrease project BPM by 1"
+                    onClick={() => setBpm(bpm - 1)}
+                    className="w-4 h-4 flex items-center justify-center rounded-[3px] hover:bg-white/[0.08] text-[#C8CCD6] transition-colors"
+                  >
+                    <Minus className="w-2.5 h-2.5" />
+                  </button>
+                  <span className="font-mono tabular-nums text-[9.5px] font-semibold text-[#F2B15B] px-1">
+                    {bpm.toFixed(1)} BPM
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Increase project BPM by 1"
+                    onClick={() => setBpm(bpm + 1)}
+                    className="w-4 h-4 flex items-center justify-center rounded-[3px] hover:bg-white/[0.08] text-[#C8CCD6] transition-colors"
+                  >
+                    <Plus className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+                <div className="hw-well relative z-10 flex items-center gap-[2px] rounded-[4px] p-[2px]">
+                  {(
+                    [
+                      [4, 4],
+                      [3, 4],
+                      [6, 8],
+                    ] as const
+                  ).map(([num, den]) => {
+                    const active = timeSigNum === num && timeSigDen === den;
+                    return (
+                      <button
+                        key={`${num}/${den}`}
+                        type="button"
+                        aria-label={`Set time signature ${num}/${den}`}
+                        aria-pressed={active}
+                        onClick={() => setTimeSignature(num, den)}
+                        className={`h-4 px-1.5 font-mono text-[9px] rounded-[2px] transition-colors ${
+                          active
+                            ? 'bg-[#38B2C4]/22 text-[#69CDDC]'
+                            : 'text-[#7A7F8C] hover:text-[#ECEEF2]'
+                        }`}
+                      >
+                        {num}/{den}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TRACK ROWS WRAPPER (contains playhead clipped strictly to lanes area) */}
+          <div className="relative flex flex-col" data-testid="timeline-lanes">
+            <div
+              className="absolute top-0 bottom-0 right-0 pointer-events-none overflow-hidden z-10"
+              style={{ left: TRACK_HEADER_WIDTH }}
+            >
+              <div
+                ref={playheadLineRef}
+                data-testid="timeline-playhead"
+                className="absolute top-0 bottom-0 left-0 w-px bg-[#F4F5F7]/90 shadow-[0_0_6px_rgba(244,245,247,0.35)] will-change-transform"
+                style={{ transform: 'translate3d(0px, 0, 0)' }}
+              />
+            </div>
+
+            {arrangeTracks.map((track) => {
+              const trackRegions = regions.filter((r) => r.trackId === track.id);
+              const isSelected = track.id === selectedTrackId;
+              const lane = track.automationLanes[0];
+              const isDimmedByMuteOrSolo =
+                track.mute || (anyTrackSolo && !track.solo && !track.soloSafe);
+              const busLabel = resolveOutputBusLabel(track.outputBusId);
+              const isEditingName = editingTrackId === track.id;
+
+              return (
+                <div
+                  key={track.id}
+                  data-testid={`track-row-${track.id}`}
+                  className="flex shrink-0"
+                >
+                  {/* STICKY LEFT TRACK HEADER (z-20, exact 2-part height matching right lane) */}
+                  <div
+                    data-testid={`track-header-${track.id}`}
+                    onClick={() => selectTrack(track.id)}
+                    style={{ width: TRACK_HEADER_WIDTH }}
+                    className={`sticky left-0 z-20 shrink-0 border-b border-r border-white/[0.07] flex flex-col cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'bg-[#1B1D23] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]'
+                        : 'bg-[#131418] hover:bg-[#17191E]'
+                    }`}
+                  >
+                    {/* Primary Header Section — EXACTLY track.heightPx */}
+                    <div
+                      style={{ height: track.heightPx }}
+                      className="px-2.5 py-1.5 flex flex-col justify-between shrink-0 box-border"
+                    >
+                      {/* Row 1: Color Swatch + Name + Group + Delete */}
+                      <div className="flex items-center gap-1.5 min-w-0 h-[18px]">
+                        <span
+                          className="w-1.5 h-3.5 rounded-full shrink-0"
+                          style={{ backgroundColor: track.color }}
+                          aria-hidden="true"
+                        />
+                        {isEditingName ? (
+                          <input
+                            type="text"
+                            aria-label={`Edit name for ${track.name}`}
+                            autoFocus
+                            value={editingTrackName}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => setEditingTrackName(e.target.value)}
+                            onBlur={() => commitTrackRename(track.id)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') commitTrackRename(track.id);
+                              if (e.key === 'Escape') setEditingTrackId(null);
+                            }}
+                            className="flex-1 min-w-0 h-[18px] bg-[#090A0C] border border-[#E59A3C]/60 rounded-[3px] px-1.5 text-[11px] text-[#F1F2F4] outline-none"
+                          />
+                        ) : (
+                          <span
+                            title="Double-click to rename track"
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              setEditingTrackId(track.id);
+                              setEditingTrackName(track.name);
+                            }}
+                            className={`text-[11px] font-medium truncate flex-1 min-w-0 ${
+                              isSelected ? 'text-[#FFFFFF]' : 'text-[#E1E4EB]'
+                            }`}
+                          >
+                            {track.name}
+                          </span>
+                        )}
+                        {track.groupId && (
+                          <span
+                            className="font-mono text-[9px] text-[#E59A3C] shrink-0 px-1"
+                            title={`Linked Group ${track.groupId}`}
+                          >
+                            G{track.groupId}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          aria-label={`Delete track ${track.name}`}
+                          title={
+                            arrangeTracks.length <= 1
+                              ? 'At least one track must remain'
+                              : `Delete track ${track.name}`
+                          }
+                          disabled={arrangeTracks.length <= 1}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            deleteTrack(track.id);
+                          }}
+                          className="w-4 h-4 flex items-center justify-center rounded-[3px] text-[#555A66] hover:text-[#F06C76] hover:bg-[#D64550]/15 disabled:opacity-25 disabled:pointer-events-none shrink-0 transition-colors"
+                        >
+                          <Trash2 className="w-2.5 h-2.5" />
+                        </button>
+                      </div>
+
+                      {/* Row 2: Sculpted Recessed M/S/R/I/A Bank + Interactive dB Fader Scrub */}
+                      <div className="flex items-center justify-between gap-1.5 h-[22px]">
+                        <div className="hw-well flex items-center p-[2px] gap-[1px] rounded-[4px] shrink-0">
+                          <button
+                            type="button"
+                            aria-label={`Mute track ${track.name}`}
+                            aria-pressed={track.mute}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleTrackMuteLinked(track.id);
+                            }}
+                            className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-all ${
+                              track.mute
+                                ? 'bg-[#38B2C4]/25 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.45)]'
+                                : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
+                            }`}
+                          >
+                            M
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Solo track ${track.name}`}
+                            aria-pressed={track.solo}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleTrackSolo(track.id);
+                            }}
+                            className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-all ${
+                              track.solo
+                                ? 'bg-[#E59A3C]/28 text-[#F5C075] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.48)]'
+                                : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
+                            }`}
+                          >
+                            S
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Arm record on ${track.name}`}
+                            aria-pressed={track.recordArm}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              updateTrack(track.id, { recordArm: !track.recordArm });
+                            }}
+                            className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-all ${
+                              track.recordArm
+                                ? 'bg-[#D64550]/28 text-[#F47F88] shadow-[inset_0_0_0_1px_rgba(214,69,80,0.5)]'
+                                : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
+                            }`}
+                          >
+                            R
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Input monitoring on ${track.name}`}
+                            aria-pressed={track.inputMonitor}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              updateTrack(track.id, { inputMonitor: !track.inputMonitor });
+                            }}
+                            className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-all ${
+                              track.inputMonitor
+                                ? 'bg-[#E59A3C]/20 text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.4)]'
+                                : 'text-[#6C707C] hover:text-white hover:bg-white/[0.06]'
+                            }`}
+                          >
+                            I
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Toggle automation lane on ${track.name}`}
+                            aria-pressed={track.showAutomation}
+                            title="Toggle Volume Automation Lane"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleTrackAutomationVisible(track.id);
+                            }}
+                            className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-all ${
+                              track.showAutomation
+                                ? 'bg-[#38B2C4]/22 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.4)]'
+                                : 'text-[#6C707C] hover:text-white hover:bg-white/[0.06]'
+                            }`}
+                          >
+                            A
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          aria-label={`Track volume ${track.name}: ${formatDb(track.faderDb)} dB (drag vertically or double-click for 0.0 dB)`}
+                          title="Drag up/down to adjust fader · Double-click for 0.0 dB"
+                          onPointerDown={(e) => handleFaderScrubDown(e, track)}
+                          onPointerMove={handleFaderScrubMove}
+                          onPointerUp={handleFaderScrubUp}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            setTrackFaderLinked(track.id, 0);
+                          }}
+                          className="hw-well font-mono tabular-nums text-[9.5px] text-[#C8CCD6] hover:text-[#F2B15B] px-1.5 py-0.5 rounded-[4px] cursor-ns-resize whitespace-nowrap shrink-0 transition-colors"
+                        >
+                          {formatDb(track.faderDb)} dB
+                        </button>
+                      </div>
+
+                      {/* Row 3: Live LED Meter + Dynamic Output Bus Label */}
+                      <div className="flex items-center justify-between gap-2 h-[14px]">
+                        <LedMeterCanvas
+                          trackIndex={track.index}
+                          width={136}
+                          height={7}
+                          orientation="horizontal"
+                        />
+                        <span
+                          title={`Output: ${busLabel}`}
+                          className="text-[8.5px] font-mono text-[#767B88] truncate max-w-[78px] text-right"
+                        >
+                          {busLabel}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Automation Header Section — EXACTLY AUTO_LANE_HEIGHT (36px), aligned 1:1 with right automation lane */}
+                    {track.showAutomation && (
+                      <div
+                        data-testid={`track-auto-header-${track.id}`}
+                        style={{ height: AUTO_LANE_HEIGHT }}
+                        className="px-2.5 border-t border-white/[0.05] bg-[#101114] flex items-center justify-between gap-2 shrink-0 box-border"
+                      >
+                        <span className="text-[9.5px] font-medium text-[#5CC5D6] whitespace-nowrap">
+                          Vol Auto
+                        </span>
+                        <select
+                          aria-label={`Automation mode for ${track.name}`}
+                          value={track.automationMode}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) =>
+                            updateTrack(track.id, {
+                              automationMode: e.target.value as Track['automationMode'],
+                            })
+                          }
+                          className="hw-well border border-white/[0.07] rounded-[4px] text-[9px] text-[#F2B15B] px-1.5 h-5"
+                        >
+                          <option value="Off">Off</option>
+                          <option value="Read">Read</option>
+                          <option value="Touch">Touch</option>
+                          <option value="Latch">Latch</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* RIGHT TIMELINE LANE (z-0, exact 2-part height matching left header) */}
+                  <div
+                    data-testid={`track-lane-${track.id}`}
+                    onClick={() => selectTrack(track.id)}
+                    style={{ width: timelineWidth }}
+                    className={`relative z-0 shrink-0 border-b border-white/[0.05] flex flex-col transition-colors ${
+                      isSelected ? 'bg-[#111317]' : 'bg-[#0C0C0E]'
+                    }`}
+                  >
+                    {/* Subtle Vertical Bar Grid Lines */}
+                    <div className="absolute inset-0 pointer-events-none" aria-hidden="true">
+                      {Array.from({ length: totalBars }, (_, barIdx) => (
+                        <div
+                          key={barIdx}
+                          className={`absolute top-0 bottom-0 border-l ${
+                            barIdx % 4 === 0 ? 'border-white/[0.07]' : 'border-white/[0.03]'
+                          }`}
+                          style={{ left: barIdx * timeSigNum * zoomPxPerBeat }}
+                        />
+                      ))}
+                    </div>
+
+                    {/* Primary Regions Lane — EXACTLY track.heightPx */}
+                    <div
+                      onDoubleClick={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const beat = snapBeat(
+                          clamp((e.clientX - rect.left) / zoomPxPerBeat, 0, totalBeats),
+                          snap,
+                          timeSigNum,
+                        );
+                        createRegionOnTrack(track.id, beat);
+                      }}
+                      style={{ height: track.heightPx }}
+                      className={`relative w-full shrink-0 transition-opacity ${
+                        isDimmedByMuteOrSolo ? 'opacity-40' : 'opacity-100'
+                      }`}
+                    >
+                      {trackRegions.length === 0 && (
+                        <button
+                          type="button"
+                          aria-label={`Add clip on ${track.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            createRegionOnTrack(track.id, 0);
+                          }}
+                          className="absolute left-3 top-1/2 -translate-y-1/2 h-6 px-2.5 flex items-center gap-1 rounded-[5px] border border-dashed border-white/[0.12] bg-[#141519]/80 hover:border-[#E59A3C]/50 hover:text-[#F2B15B] text-[10px] text-[#7A7F8C] transition-colors"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>Add {track.kind === 'midi' ? 'MIDI Pattern' : 'Audio Clip'}</span>
+                        </button>
+                      )}
+
+                      {trackRegions.map((region) => {
+                        const left = region.startBeat * zoomPxPerBeat;
+                        const width = Math.max(22, region.durationBeats * zoomPxPerBeat);
+                        const rSelected = region.id === selectedRegionId;
+                        return (
+                          <div
+                            key={region.id}
+                            data-testid={`region-${region.id}`}
+                            data-start-beat={region.startBeat}
+                            data-duration-beats={region.durationBeats}
+                            role="button"
+                            tabIndex={0}
+                            aria-label={`${region.kind === 'audio' ? 'Audio' : 'MIDI'} region ${region.name}`}
+                            onPointerDown={(e) => handleRegionPointerDown(e, region, 'move')}
+                            onPointerMove={handleRegionPointerMove}
+                            onPointerUp={handleRegionPointerUp}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                selectRegion(region.id);
+                                setActiveEditorTab(region.kind === 'midi' ? 'keymatrix' : 'waveform');
+                              } else if (e.key === 'Delete' || e.key === 'Backspace') {
+                                e.preventDefault();
+                                deleteRegion(region.id);
+                              }
+                            }}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              selectRegion(region.id);
+                              setActiveEditorTab(region.kind === 'midi' ? 'keymatrix' : 'waveform');
+                            }}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              selectRegion(region.id);
+                              setContextMenu({ x: e.clientX, y: e.clientY, regionId: region.id });
+                            }}
+                            style={{
+                              left,
+                              width,
+                              top: 4,
+                              height: track.heightPx - 8,
+                              backgroundColor: `${region.color}20`,
+                              borderColor: rSelected ? 'rgba(244, 245, 247, 0.92)' : `${region.color}78`,
+                              boxShadow: rSelected
+                                ? '0 4px 16px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.22)'
+                                : '0 2px 6px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.14)',
+                            }}
+                            className={`absolute rounded-[5px] border overflow-hidden flex flex-col cursor-grab active:cursor-grabbing transition-[border-color,box-shadow] duration-150 ${
+                              region.muted ? 'opacity-40' : 'opacity-100'
+                            }`}
+                          >
+                            {/* Satin tinted region title bar */}
+                            <div
+                              className="h-[19px] px-2 flex items-center justify-between gap-1 shrink-0"
+                              style={{
+                                background: `linear-gradient(180deg, ${region.color}D8 0%, ${region.color}A8 100%)`,
+                              }}
+                            >
+                              <span className="text-[9.5px] font-semibold text-white truncate drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]">
+                                {region.name}
+                              </span>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {region.takeFolder && (
+                                  <Layers
+                                    className="w-2.5 h-2.5 text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]"
+                                    aria-label="Take Folder"
+                                  />
+                                )}
+                                {region.detectedBpm && (
+                                  <span className="font-mono tabular-nums text-[8.5px] font-semibold text-white/95 drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]">
+                                    {region.detectedBpm}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Waveform / MIDI Preview Canvas */}
+                            <div className="flex-1 min-h-0 relative bg-[#0B0C0F]/45">
+                              <RegionWaveformCanvas
+                                region={region}
+                                widthPx={width - 2}
+                                heightPx={track.heightPx - 29}
+                                selected={rSelected}
+                              />
+                            </div>
+
+                            {/* Audio fade-in & fade-out corner handles */}
+                            {region.kind === 'audio' && width >= 44 && (
+                              <>
+                                <div
+                                  onPointerDown={(e) => handleRegionPointerDown(e, region, 'fade-in')}
+                                  onPointerMove={handleRegionPointerMove}
+                                  onPointerUp={handleRegionPointerUp}
+                                  title="Drag horizontally to adjust fade-in"
+                                  className="absolute left-0 top-[19px] w-2.5 h-2.5 cursor-ew-resize hover:bg-[#E59A3C]/70 transition-colors"
+                                />
+                                <div
+                                  onPointerDown={(e) => handleRegionPointerDown(e, region, 'fade-out')}
+                                  onPointerMove={handleRegionPointerMove}
+                                  onPointerUp={handleRegionPointerUp}
+                                  title="Drag horizontally to adjust fade-out"
+                                  className="absolute right-0 top-[19px] w-2.5 h-2.5 cursor-ew-resize hover:bg-[#E59A3C]/70 transition-colors"
+                                />
+                              </>
+                            )}
+
+                            {/* Non-destructive left & right trim handles */}
+                            <div
+                              onPointerDown={(e) => handleRegionPointerDown(e, region, 'trim-left')}
+                              onPointerMove={handleRegionPointerMove}
+                              onPointerUp={handleRegionPointerUp}
+                              title="Drag to trim region start"
+                              className="absolute left-0 bottom-0 top-[30px] w-1.5 cursor-ew-resize hover:bg-white/35 transition-colors"
+                            />
+                            <div
+                              onPointerDown={(e) => handleRegionPointerDown(e, region, 'trim-right')}
+                              onPointerMove={handleRegionPointerMove}
+                              onPointerUp={handleRegionPointerUp}
+                              title="Drag to trim region end"
+                              className="absolute right-0 bottom-0 top-[30px] w-1.5 cursor-ew-resize hover:bg-white/35 transition-colors"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Interactive Volume Automation Lane — EXACTLY AUTO_LANE_HEIGHT (36px) */}
+                    {track.showAutomation && lane && (
+                      <div
+                        data-testid={`track-auto-lane-${track.id}`}
+                        onPointerDown={(e) => handleAutoPointerDown(e, track.id)}
+                        onPointerMove={handleAutoPointerMove}
+                        onPointerUp={handleAutoPointerUp}
+                        title="Click or drag to edit volume automation · Right-click a node to remove"
+                        style={{ height: AUTO_LANE_HEIGHT }}
+                        className={`w-full shrink-0 bg-[#090A0C] border-t border-white/[0.05] relative cursor-crosshair box-border transition-opacity ${
+                          track.automationMode === 'Off' ? 'opacity-40' : 'opacity-100'
+                        }`}
+                      >
+                        <svg width={timelineWidth} height={AUTO_LANE_HEIGHT} className="block overflow-visible">
+                          <polyline
+                            fill="none"
+                            stroke="#38B2C4"
+                            strokeWidth={1.5}
+                            points={lane.points
+                              .map(
+                                (p) =>
+                                  `${(p.beat * zoomPxPerBeat).toFixed(1)},${((1 - p.value) * (AUTO_LANE_HEIGHT - 8) + 4).toFixed(1)}`,
+                              )
+                              .join(' ')}
+                          />
+                          {lane.points.map((p) => (
+                            <circle
+                              key={p.id}
+                              cx={p.beat * zoomPxPerBeat}
+                              cy={(1 - p.value) * (AUTO_LANE_HEIGHT - 8) + 4}
+                              r={3.5}
+                              fill="#E59A3C"
+                              stroke="#090A0C"
+                              strokeWidth={1.25}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                removeAutomationPoint(track.id, p.id);
+                              }}
+                            />
+                          ))}
+                        </svg>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Right-Click Audio / MIDI Region Context Menu */}
+      {contextMenu &&
+        (() => {
+          const reg = regions.find((r) => r.id === contextMenu.regionId);
+          if (!reg) return null;
+          return (
+            <div
+              role="menu"
+              style={{
+                left: Math.min(contextMenu.x, window.innerWidth - 210),
+                top: Math.min(contextMenu.y, window.innerHeight - 220),
+              }}
+              onMouseDown={(e) => e.stopPropagation()}
+              className="fixed w-52 bg-[#181A1F]/95 backdrop-blur-md border border-white/[0.1] rounded-[6px] py-1 shadow-[0_18px_48px_rgba(0,0,0,0.75)] z-50 text-[11px]"
+            >
+              <div className="px-3 py-1.5 text-[9.5px] font-mono text-[#7E8391] border-b border-white/[0.07] truncate">
+                {reg.name}
+              </div>
+              {reg.kind === 'audio' && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setContextMenu(null);
+                    void openFindBpmForRegion(reg.id);
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-[#F2B15B] hover:bg-white/[0.07] font-medium transition-colors"
+                >
+                  Find BPM (Rust FFT)...
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  setActiveEditorTab(reg.kind === 'midi' ? 'keymatrix' : 'waveform');
+                }}
+                className="w-full px-3 py-1.5 text-left text-[#ECEEF2] hover:bg-white/[0.07] transition-colors"
+              >
+                Open in {reg.kind === 'midi' ? 'KeyMatrix' : 'Waveform'}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  splitRegionAtBeat(reg.id, reg.startBeat + reg.durationBeats / 2);
+                }}
+                className="w-full px-3 py-1.5 text-left text-[#ECEEF2] hover:bg-white/[0.07] transition-colors"
+              >
+                Split Region at Midpoint
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  duplicateRegion(reg.id);
+                }}
+                className="w-full px-3 py-1.5 text-left text-[#ECEEF2] hover:bg-white/[0.07] transition-colors"
+              >
+                Duplicate Region
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  updateRegion(reg.id, { muted: !reg.muted });
+                }}
+                className="w-full px-3 py-1.5 text-left text-[#ECEEF2] hover:bg-white/[0.07] transition-colors"
+              >
+                {reg.muted ? 'Unmute Region' : 'Mute Region'}
+              </button>
+              <div className="my-1 border-t border-white/[0.07]" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  deleteRegion(reg.id);
+                }}
+                className="w-full px-3 py-1.5 text-left text-[#F06C76] hover:bg-[#D64550]/15 transition-colors"
+              >
+                Delete Region
+              </button>
+            </div>
+          );
+        })()}
+    </section>
+  );
+};

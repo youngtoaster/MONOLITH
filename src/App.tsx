@@ -1,0 +1,124 @@
+import React, { useEffect } from 'react';
+import { ArrangeTimeline } from './components/ArrangeTimeline';
+import { BottomDrawer } from './components/BottomDrawer';
+import {
+  AudioSettingsModal,
+  ExportBounceModal,
+  MonoBundleModal,
+  PluginManagerModal,
+} from './components/ExportAndSettingsModals';
+import { InspectorPanel } from './components/InspectorPanel';
+import { PluginWindowLayer } from './components/PluginWindowLayer';
+import { TopControlBar } from './components/TopControlBar';
+import { FindBpmModal, YouTubeImportModal } from './components/YouTubeImportModal';
+import { engineBridge } from './engine/tauriBridge';
+import { useDawStore } from './store/useDawStore';
+
+export function App() {
+  const inspectorOpen = useDawStore((s) => s.inspectorOpen);
+  const isPlaying = useDawStore((s) => s.isPlaying);
+  const isRecording = useDawStore((s) => s.isRecording);
+  const toastMessage = useDawStore((s) => s.toastMessage);
+  const clearToast = useDawStore((s) => s.clearToast);
+
+  useEffect(() => {
+    void engineBridge.start();
+    return () => engineBridge.stop();
+  }, []);
+
+  // Studio keyboard shortcuts (Space: Play/Pause, Enter: Rewind, C: Loop, K: Metronome, R: Record, Esc: Close overlays)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isFormEl =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (e.key === 'Escape') {
+        const st = useDawStore.getState();
+        if (st.youtubeModalOpen) st.setYoutubeModalOpen(false);
+        else if (st.exportModalOpen) st.setExportModalOpen(false);
+        else if (st.audioSettingsModalOpen) st.setAudioSettingsModalOpen(false);
+        else if (st.pluginManagerModalOpen) st.setPluginManagerModalOpen(false);
+        else if (st.bundleModalOpen) st.setBundleModalOpen(false);
+        else if (st.bpmModal.open) st.closeBpmModal();
+        else if (st.openPluginWindows.length > 0) {
+          st.closePluginWindow(st.openPluginWindows[st.openPluginWindows.length - 1].pluginId);
+        }
+        return;
+      }
+
+      if (isFormEl) return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        useDawStore.getState().togglePlay();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        useDawStore.getState().rewind();
+      } else if (e.key === 'c' || e.key === 'C') {
+        useDawStore.getState().toggleLoop();
+      } else if (e.key === 'k' || e.key === 'K') {
+        useDawStore.getState().toggleMetronome();
+      } else if ((e.key === 'r' || e.key === 'R') && !e.metaKey && !e.ctrlKey) {
+        useDawStore.getState().toggleRecord();
+      } else if ((e.key === 't' || e.key === 'T') && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        const st = useDawStore.getState();
+        if (st.selectedRegionId) {
+          st.splitRegionAtBeat(st.selectedRegionId, engineBridge.getLatestFrame().playheadBeats);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  return (
+    <div
+      data-transport-state={isRecording ? 'recording' : isPlaying ? 'playing' : 'stopped'}
+      className="h-screen w-screen overflow-hidden flex flex-col bg-[#0C0C0E] text-[#F1F2F4]"
+    >
+      {/* 1. Top Control Bar & Hardware LCD Display */}
+      <TopControlBar />
+
+      {/* 2 & 3. Main Horizontal Workspace: Left Contextual Inspector + Central Arrange Timeline */}
+      <main className="flex-1 min-h-0 flex overflow-hidden">
+        {inspectorOpen && <InspectorPanel />}
+        <ArrangeTimeline />
+      </main>
+
+      {/* 4. Bottom Dockable Multi-Editor Drawer (The Desk / Waveform / KeyMatrix / Master Rack) */}
+      <BottomDrawer />
+
+      {/* Floating Native DSP Plugin Suite & 3rd-Party VST3/CLAP Windows */}
+      <PluginWindowLayer />
+
+      {/* Modals */}
+      <YouTubeImportModal />
+      <FindBpmModal />
+      <ExportBounceModal />
+      <AudioSettingsModal />
+      <PluginManagerModal />
+      <MonoBundleModal />
+
+      {/* Transient Studio Feedback Banner */}
+      {toastMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          onClick={clearToast}
+          className="fixed bottom-10 right-4 bg-[#191B20]/95 backdrop-blur-md border border-white/[0.12] text-[#F1F2F4] text-[11px] font-medium px-3.5 py-2 rounded-[6px] shadow-[0_14px_36px_rgba(0,0,0,0.72)] z-50 cursor-pointer flex items-center gap-2"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-[#E59A3C] shrink-0" aria-hidden="true" />
+          <span>{toastMessage}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

@@ -1,0 +1,200 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --color-chassis: #0C0C0E;
+  --color-panel: #131417;
+  --color-module: #1A1B1F;
+  --color-elevated: #23252A;
+  --color-bezel: rgba(255, 255, 255, 0.07);
+  --color-bezel-strong: rgba(255, 255, 255, 0.13);
+  --color-lcd: #07080A;
+  --color-amber-led: #E59A3C;
+  --color-cyan-led: #38B2C4;
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    border-color: rgba(255, 255, 255, 0.07);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #0C0C0E;
+    color: #F1F2F4;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: "cv02", "cv03", "cv04", "ss01";
+  }
+
+  button,
+  select,
+  input {
+    font-family: inherit;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  button:focus-visible,
+  select:focus-visible,
+  input:focus-visible,
+  a:focus-visible {
+    outline: 1.5px solid #E59A3C;
+    outline-offset: 1px;
+  }
+}
+
+/* Precision anodized hairline scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0A0B0D;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.11);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+::-webkit-scrollbar-corner {
+  background: #0A0B0D;
+}
+
+/* Machined hairline range sliders */
+input[type="range"].mono-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].mono-slider::-webkit-slider-runnable-track {
+  height: 3px;
+  background: rgba(255, 255, 255, 0.11);
+  border-radius: 2px;
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.7);
+}
+
+input[type="range"].mono-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 11px;
+  width: 8px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #E7E9EE 0%, #B2B6C0 100%);
+  border: 1px solid #090A0C;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
+  margin-top: -4px;
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), background 120ms ease;
+}
+
+input[type="range"].mono-slider:hover::-webkit-slider-thumb {
+  background: linear-gradient(180deg, #F5B869 0%, #E59A3C 100%);
+  transform: scale(1.06);
+}
+
+/* Tactile hardware surface language */
+.hw-well {
+  background: #090A0C;
+  box-shadow:
+    inset 0 1px 3px rgba(0, 0, 0, 0.78),
+    0 1px 0 rgba(255, 255, 255, 0.035);
+}
+
+.hw-keycap {
+  background: linear-gradient(180deg, #25272D 0%, #1C1E23 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.065),
+    0 1px 2px rgba(0, 0, 0, 0.5);
+}
+
+.hw-keycap:hover {
+  background: linear-gradient(180deg, #2B2E35 0%, #212329 100%);
+}
+
+.hw-keycap-pressed {
+  background: #131418;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+.hardware-lcd {
+  background: linear-gradient(180deg, #060709 0%, #0A0C0F 65%, #08090B 100%);
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.92),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.03),
+    0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.hardware-surface {
+  background: linear-gradient(180deg, #1A1B20 0%, #131417 100%);
+}
+
+/* Sculpted machined studio fader caps */
+.hardware-fader-cap {
+  background: linear-gradient(
+    180deg,
+    #525660 0%,
+    #353841 14%,
+    #22242A 44%,
+    #E59A3C 47%,
+    #F3B25C 50%,
+    #E59A3C 53%,
+    #22242A 56%,
+    #2E3139 84%,
+    #16181D 100%
+  );
+  box-shadow:
+    0 3px 8px rgba(0, 0, 0, 0.78),
+    0 1px 2px rgba(0, 0, 0, 0.85),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.5);
+}
+
+.hardware-fader-cap-cyan {
+  background: linear-gradient(
+    180deg,
+    #525660 0%,
+    #353841 14%,
+    #22242A 44%,
+    #38B2C4 47%,
+    #6AD2E1 50%,
+    #38B2C4 53%,
+    #22242A 56%,
+    #2E3139 84%,
+    #16181D 100%
+  );
+  box-shadow:
+    0 3px 8px rgba(0, 0, 0, 0.78),
+    0 1px 2px rgba(0, 0, 0, 0.85),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.5);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

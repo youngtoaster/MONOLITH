@@ -1,0 +1,459 @@
+import React, { useState } from 'react';
+import { GripVertical, Plus, Power, Shield, Trash2 } from 'lucide-react';
+import { STOCK_PLUGIN_CATALOG } from '../data/defaultSession';
+import { useDawStore } from '../store/useDawStore';
+import type { Track } from '../types/daw';
+import { formatDb, formatPan } from '../utils/dawMath';
+import { ChannelFader, LedMeterCanvas, RotaryKnob } from './HardwareControls';
+
+type DeskFilter = 'all' | 'tracks' | 'aux' | 'vca';
+
+export const DeskMixer: React.FC = () => {
+  const tracks = useDawStore((s) => s.tracks);
+  const selectedTrackId = useDawStore((s) => s.selectedTrackId);
+  const selectTrack = useDawStore((s) => s.selectTrack);
+  const updateTrack = useDawStore((s) => s.updateTrack);
+  const setTrackFaderLinked = useDawStore((s) => s.setTrackFaderLinked);
+  const toggleTrackMuteLinked = useDawStore((s) => s.toggleTrackMuteLinked);
+  const toggleTrackSolo = useDawStore((s) => s.toggleTrackSolo);
+  const addStockPlugin = useDawStore((s) => s.addStockPlugin);
+  const togglePluginBypass = useDawStore((s) => s.togglePluginBypass);
+  const removePlugin = useDawStore((s) => s.removePlugin);
+  const reorderPlugins = useDawStore((s) => s.reorderPlugins);
+  const openPluginWindow = useDawStore((s) => s.openPluginWindow);
+  const updateSend = useDawStore((s) => s.updateSend);
+  const addTrack = useDawStore((s) => s.addTrack);
+
+  const [filter, setFilter] = useState<DeskFilter>('all');
+  const [addMenuTrackId, setAddMenuTrackId] = useState<string | null>(null);
+  const [dragState, setDragState] = useState<{ trackId: string; index: number } | null>(null);
+
+  const masterTrack = tracks.find((t) => t.kind === 'master');
+  const auxTracks = tracks.filter((t) => t.kind === 'aux');
+  const visibleStrips = tracks.filter((t) => {
+    if (t.kind === 'master') return false;
+    if (filter === 'tracks') return t.kind === 'audio' || t.kind === 'midi';
+    if (filter === 'aux') return t.kind === 'aux';
+    if (filter === 'vca') return t.kind === 'vca';
+    return true;
+  });
+
+  const renderStrip = (track: Track, pinnedMaster = false) => {
+    const isSelected = track.id === selectedTrackId;
+    const isVca = track.kind === 'vca';
+
+    return (
+      <div
+        key={track.id}
+        onClick={() => selectTrack(track.id)}
+        className={`h-full flex flex-col shrink-0 border-r border-white/[0.06] select-none transition-colors overflow-hidden ${
+          pinnedMaster
+            ? 'w-[132px] bg-[#111216] border-l border-white/[0.11] border-r-0 shadow-[-8px_0_20px_rgba(0,0,0,0.35)]'
+            : 'w-[118px]'
+        } ${
+          isSelected && !pinnedMaster
+            ? 'bg-[#1A1C22]'
+            : pinnedMaster
+              ? ''
+              : 'bg-[#131418] hover:bg-[#16181D]'
+        }`}
+      >
+        {/* Top strip identifier + color bar */}
+        <div className="px-2 py-1 border-b border-white/[0.05] bg-[#17191E] shrink-0">
+          <div className="h-[2px] w-full rounded-full mb-1 opacity-90" style={{ backgroundColor: track.color }} />
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[8.5px] font-mono text-[#787D8A]">
+              {track.kind === 'audio'
+                ? 'AUD'
+                : track.kind === 'midi'
+                  ? 'MIDI'
+                  : track.kind === 'aux'
+                    ? 'BUS'
+                    : track.kind === 'vca'
+                      ? 'VCA'
+                      : 'MST'}
+            </span>
+            {!pinnedMaster && !isVca && (
+              <select
+                aria-label={`Track group for ${track.name}`}
+                value={track.groupId ?? ''}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => updateTrack(track.id, { groupId: e.target.value || null })}
+                title="Link faders and mutes via Track Group"
+                className="hw-well rounded-[3px] font-mono text-[8px] text-[#E59A3C] px-1 h-3.5 border border-white/[0.05]"
+              >
+                <option value="">—</option>
+                <option value="A">Grp A</option>
+                <option value="B">Grp B</option>
+              </select>
+            )}
+            {isVca && (
+              <span className="font-mono text-[8px] text-[#E59A3C]">
+                Grp {track.vcaTargetGroup}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Input Trim + Phase Invert */}
+        {!isVca ? (
+          <div className="px-2 py-1 border-b border-white/[0.05] flex items-center justify-between gap-1 shrink-0">
+            <div className="flex items-center gap-1">
+              <span className="text-[8px] text-[#787D8A]">Trim</span>
+              <button
+                type="button"
+                aria-label={`Reset trim on ${track.name}`}
+                onDoubleClick={() => updateTrack(track.id, { trimDb: 0 })}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateTrack(track.id, { trimDb: track.trimDb >= 6 ? -6 : track.trimDb + 1.5 });
+                }}
+                className="hw-well font-mono tabular-nums text-[8.5px] text-[#C8CCD6] hover:text-[#F2B15B] px-1.5 rounded-[3px] transition-colors"
+                title="Click to step trim, double-click to reset"
+              >
+                {formatDb(track.trimDb)}
+              </button>
+            </div>
+            <button
+              type="button"
+              aria-label={`Phase invert ${track.name}`}
+              aria-pressed={track.phaseInvert}
+              onClick={(e) => {
+                e.stopPropagation();
+                updateTrack(track.id, { phaseInvert: !track.phaseInvert });
+              }}
+              className={`w-4 h-4 text-[9px] font-mono rounded-[3px] flex items-center justify-center transition-colors ${
+                track.phaseInvert
+                  ? 'bg-[#E59A3C]/24 text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.45)]'
+                  : 'hw-well text-[#787D8A] hover:text-white'
+              }`}
+              title="Polarity Invert (Ø)"
+            >
+              Ø
+            </button>
+          </div>
+        ) : (
+          <div className="px-2 py-1 border-b border-white/[0.05] text-[8.5px] text-[#E59A3C]/85 text-center shrink-0">
+            Linked Master
+          </div>
+        )}
+
+        {/* Drag-and-Drop Plugin Inserts Rack */}
+        <div className="px-1.5 py-1 border-b border-white/[0.05] flex flex-col gap-0.5 h-[64px] shrink-0 overflow-y-auto relative">
+          <div className="flex items-center justify-between px-0.5 mb-0.5">
+            <span className="text-[8px] text-[#6C707C]">FX ({track.inserts.length})</span>
+            {!isVca && (
+              <button
+                type="button"
+                aria-label={`Insert plugin into ${track.name}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setAddMenuTrackId(addMenuTrackId === track.id ? null : track.id);
+                }}
+                className="w-3.5 h-3.5 flex items-center justify-center bg-white/[0.06] hover:bg-white/[0.13] rounded-[3px] text-[#C8CCD6] transition-colors"
+              >
+                <Plus className="w-2.5 h-2.5" />
+              </button>
+            )}
+          </div>
+          {track.inserts.map((plg, idx) => (
+            <div
+              key={plg.id}
+              draggable
+              onDragStart={() => setDragState({ trackId: track.id, index: idx })}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.stopPropagation();
+                if (dragState && dragState.trackId === track.id && dragState.index !== idx) {
+                  reorderPlugins(track.id, dragState.index, idx);
+                }
+                setDragState(null);
+              }}
+              className={`group flex items-center h-[17px] rounded-[3px] text-[8.5px] shrink-0 transition-colors ${
+                plg.bypass
+                  ? 'bg-[#0C0D10] text-[#555A66]'
+                  : plg.kind === 'external'
+                    ? 'bg-[#221F2D] text-[#ECEEF2] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                    : 'bg-[#1E2026] hover:bg-[#252830] text-[#ECEEF2] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
+              }`}
+            >
+              <GripVertical className="w-2.5 h-2.5 text-[#505562] cursor-grab shrink-0" />
+              <button
+                type="button"
+                aria-label={`Toggle bypass ${plg.name}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  togglePluginBypass(track.id, plg.id);
+                }}
+                className={`px-0.5 shrink-0 ${plg.bypass ? 'text-[#4B505C]' : 'text-[#38B2C4]'}`}
+              >
+                <Power className="w-2 h-2" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openPluginWindow(track.id, plg.id);
+                }}
+                className="flex-1 min-w-0 text-left truncate hover:text-[#F2B15B] transition-colors"
+              >
+                {plg.name}
+              </button>
+              <button
+                type="button"
+                aria-label={`Remove ${plg.name} from ${track.name}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  removePlugin(track.id, plg.id);
+                }}
+                className="hidden group-hover:flex px-0.5 text-[#6C707C] hover:text-[#F06C76] shrink-0"
+              >
+                <Trash2 className="w-2 h-2" />
+              </button>
+            </div>
+          ))}
+          {addMenuTrackId === track.id && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="absolute inset-x-1 top-5 bg-[#181A1F]/95 backdrop-blur-md border border-white/[0.12] rounded-[5px] py-1 z-30 shadow-[0_12px_28px_rgba(0,0,0,0.75)] max-h-[124px] overflow-y-auto"
+            >
+              {STOCK_PLUGIN_CATALOG.map((item) => (
+                <button
+                  key={item.kind}
+                  type="button"
+                  onClick={() => {
+                    addStockPlugin(track.id, item.kind);
+                    setAddMenuTrackId(null);
+                  }}
+                  className="w-full px-2 py-1 text-left text-[8.5px] text-[#ECEEF2] hover:bg-white/[0.08] truncate transition-colors"
+                >
+                  {item.name}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Sends mini slot */}
+        <div className="px-2 py-0.5 border-b border-white/[0.05] h-[21px] shrink-0 flex items-center justify-between text-[8px]">
+          {track.sends[0] ? (
+            <>
+              <span className="text-[#8E93A0] truncate">
+                {auxTracks.find((a) => a.id === track.sends[0].targetBusId)?.name.slice(0, 7) ?? 'Bus'}
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateSend(track.id, track.sends[0].id, {
+                    preFader: !track.sends[0].preFader,
+                  });
+                }}
+                className={`font-mono px-1 rounded-[2px] transition-colors ${
+                  track.sends[0].preFader ? 'text-[#69CDDC] bg-[#38B2C4]/18' : 'text-[#787D8A] hover:text-[#D5D8E0]'
+                }`}
+              >
+                {track.sends[0].preFader ? 'PRE' : 'PST'}
+              </button>
+              <span className="font-mono tabular-nums text-[#C8CCD6]">
+                {track.sends[0].levelDb.toFixed(0)}
+              </span>
+            </>
+          ) : (
+            <span className="text-[#505562] mx-auto">
+              {pinnedMaster ? '64-bit Sum' : isVca ? 'DCA Ctrl' : 'No Sends'}
+            </span>
+          )}
+        </div>
+
+        {/* Pan + Fader + 60fps Stereo LED Meter */}
+        <div className="flex-1 min-h-0 flex flex-col items-center justify-between py-1.5 px-1.5">
+          <div className="w-full h-[34px] flex items-center justify-between px-0.5 shrink-0">
+            {!isVca ? (
+              <RotaryKnob
+                label={`Pan ${track.name}`}
+                value={track.pan}
+                min={-1}
+                max={1}
+                defaultValue={0}
+                step={0.02}
+                size={20}
+                bipolar
+                compact
+                accent="cyan"
+                displayValue={formatPan(track.pan)}
+                onChange={(v) => updateTrack(track.id, { pan: v })}
+              />
+            ) : (
+              <span className="text-[8.5px] font-mono text-[#E59A3C]">VCA</span>
+            )}
+            <span className="hardware-lcd font-mono tabular-nums text-[9px] text-[#ECEEF2] border border-white/[0.06] px-1.5 py-0.5 rounded-[3px]">
+              {formatDb(track.faderDb)}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <ChannelFader
+              label={`Desk fader ${track.name}`}
+              valueDb={track.faderDb}
+              height={76}
+              accent={pinnedMaster || isVca ? 'amber' : 'cyan'}
+              onChange={(db) => setTrackFaderLinked(track.id, db)}
+              showTicks
+            />
+            {!isVca && (
+              <LedMeterCanvas
+                trackIndex={pinnedMaster ? undefined : track.index}
+                width={pinnedMaster ? 18 : 13}
+                height={76}
+                showGainReduction
+                testId={pinnedMaster ? 'master-desk-meter' : undefined}
+              />
+            )}
+          </div>
+
+          {/* Sculpted Recessed M / S / Solo-Safe / R Trough */}
+          <div className="hw-well flex items-center p-[2px] gap-[1px] rounded-[4px] shrink-0">
+            <button
+              type="button"
+              aria-label={`Desk mute ${track.name}`}
+              aria-pressed={track.mute}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleTrackMuteLinked(track.id);
+              }}
+              className={`w-[19px] h-[17px] text-[8.5px] font-semibold rounded-[2.5px] transition-all ${
+                track.mute
+                  ? 'bg-[#38B2C4]/25 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.45)]'
+                  : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
+              }`}
+            >
+              M
+            </button>
+            {!pinnedMaster && (
+              <button
+                type="button"
+                aria-label={`Desk solo ${track.name}`}
+                aria-pressed={track.solo}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleTrackSolo(track.id);
+                }}
+                className={`w-[19px] h-[17px] text-[8.5px] font-semibold rounded-[2.5px] transition-all ${
+                  track.solo
+                    ? 'bg-[#E59A3C]/28 text-[#F5C075] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.48)]'
+                    : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
+                }`}
+              >
+                S
+              </button>
+            )}
+            {track.kind === 'aux' && (
+              <button
+                type="button"
+                aria-label={`Solo safe ${track.name}`}
+                aria-pressed={track.soloSafe}
+                title="Solo-Safe (keeps Aux active when soloing source tracks)"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateTrack(track.id, { soloSafe: !track.soloSafe });
+                }}
+                className={`w-[19px] h-[17px] flex items-center justify-center rounded-[2.5px] transition-all ${
+                  track.soloSafe
+                    ? 'bg-[#34B37E]/22 text-[#52D19A] shadow-[inset_0_0_0_1px_rgba(52,179,126,0.4)]'
+                    : 'text-[#6C707C] hover:text-white hover:bg-white/[0.06]'
+                }`}
+              >
+                <Shield className="w-2.5 h-2.5" />
+              </button>
+            )}
+            {(track.kind === 'audio' || track.kind === 'midi') && (
+              <button
+                type="button"
+                aria-label={`Desk arm ${track.name}`}
+                aria-pressed={track.recordArm}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateTrack(track.id, { recordArm: !track.recordArm });
+                }}
+                className={`w-[19px] h-[17px] text-[8.5px] font-semibold rounded-[2.5px] transition-all ${
+                  track.recordArm
+                    ? 'bg-[#D64550]/28 text-[#F47F88] shadow-[inset_0_0_0_1px_rgba(214,69,80,0.5)]'
+                    : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
+                }`}
+              >
+                R
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Bottom Track Name Plate */}
+        <div
+          className={`px-2 h-[24px] leading-[23px] shrink-0 border-t border-white/[0.06] text-center text-[9.5px] font-medium truncate ${
+            pinnedMaster ? 'bg-[#1A1C22] text-[#F2B15B]' : 'bg-[#0F1014] text-[#DFE2EA]'
+          }`}
+          title={track.name}
+        >
+          {track.name}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="h-full flex flex-col bg-[#0C0C0E] overflow-hidden" data-testid="desk-mixer">
+      {/* Mixer Filter Bar */}
+      <div className="h-[30px] bg-[#111216] border-b border-white/[0.06] px-3 flex items-center justify-between shrink-0">
+        <div className="hw-well flex items-center p-[2px] gap-[2px] rounded-[5px]">
+          {(
+            [
+              ['all', 'All Channels'],
+              ['tracks', 'Audio & MIDI'],
+              ['aux', 'Aux / Bus'],
+              ['vca', 'VCA Masters'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setFilter(id)}
+              className={`px-2 py-0.5 text-[10px] rounded-[3px] transition-all whitespace-nowrap shrink-0 ${
+                filter === id
+                  ? 'bg-[#23262D] text-[#F1F2F4] font-medium shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                  : 'text-[#7E8391] hover:text-[#D5D8E0]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2 text-[10px] text-[#787D8A]">
+          <span className="hidden md:inline">Drag inserts to reorder · Double-click faders for 0.0 dB</span>
+          <button
+            type="button"
+            onClick={() => addTrack('aux')}
+            className="hw-keycap h-5 px-2 border border-white/[0.07] rounded-[4px] text-[#D8DCE3] hover:text-white transition-all whitespace-nowrap shrink-0"
+          >
+            + Aux Bus
+          </button>
+          <button
+            type="button"
+            onClick={() => addTrack('vca')}
+            className="hw-keycap h-5 px-2 border border-white/[0.07] rounded-[4px] text-[#D8DCE3] hover:text-white transition-all whitespace-nowrap shrink-0"
+          >
+            + VCA
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable channel strips + pinned Stereo Master Out */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        <div className="flex-1 min-w-0 flex overflow-x-auto overflow-y-hidden">
+          {visibleStrips.map((t) => renderStrip(t, false))}
+        </div>
+        {masterTrack && renderStrip(masterTrack, true)}
+      </div>
+    </div>
+  );
+};

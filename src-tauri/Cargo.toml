@@ -1,0 +1,66 @@
+[package]
+name = "monolith-daw"
+version = "1.0.0"
+description = "Monolith — Production-grade desktop DAW for Windows 11 with zero-latency Rust audio & DSP engine"
+edition = "2021"
+rust-version = "1.79"
+
+[lib]
+name = "monolith_daw_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.0", features = [] }
+
+[dependencies]
+tauri = { version = "2.0", features = [] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.41", features = ["rt-multi-thread", "macros", "process", "time", "sync", "fs"] }
+thiserror = "2.0"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+
+# Audio & MIDI I/O (Windows ASIO + WASAPI low-latency tracking)
+cpal = { version = "0.15", features = ["asio"] }
+midir = "0.10"
+
+# Lock-free audio graph & sample rate conversion
+ringbuf = "0.4"
+crossbeam-channel = "0.5"
+rubato = "0.16"
+
+# Codecs & Disk Streaming
+symphonia = { version = "0.5", features = ["mp3", "flac", "ogg", "aac", "wav", "pcm"] }
+hound = "3.5"
+
+# DSP, Loudness & Spectral Analysis
+fundsp = "0.19"
+biquad = "0.4"
+rustfft = "6.2"
+ebur128 = "0.1"
+
+# Audio file metadata (RIFF INFO, BWF bext, ID3v2, TBPM)
+lofty = "0.21"
+
+# 3rd-party plugin hosting (VST3 & CLAP out-of-process sandbox)
+clack-host = { version = "0.2", optional = true }
+vst3-sys = { version = "0.1", optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[features]
+default = []
+native-plugins = ["dep:clack-host", "dep:vst3-sys"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

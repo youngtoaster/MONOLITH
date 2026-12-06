@@ -1,0 +1,6 @@
+{
+  "name": "Monolith DAW",
+  "description": "Production-grade desktop Digital Audio Workstation for Windows 11 built on Tauri v2, real-time Rust audio/DSP engine, and React TypeScript.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

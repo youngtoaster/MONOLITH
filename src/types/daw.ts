@@ -1,0 +1,334 @@
+export type TrackKind = 'audio' | 'midi' | 'aux' | 'vca' | 'master';
+
+export type ProcessingMode = 'Stereo' | 'DualMono' | 'MidSide';
+
+export type AutomationMode = 'Off' | 'Read' | 'Touch' | 'Latch';
+
+export type AutomationParam = 'volume' | 'pan' | 'mute' | 'send1';
+
+export type SnapResolution = 'Bar' | '1/2' | '1/4' | '1/8' | '1/16' | 'Off';
+
+export type EditorTab = 'desk' | 'waveform' | 'keymatrix' | 'master';
+
+export type StockPluginKind =
+  | 'sculpt-eq'
+  | 'linear-eq'
+  | 'glue-comp'
+  | 'multiband-comp'
+  | 'warmth'
+  | 'de-esser'
+  | 'horizon-reverb'
+  | 'echocraft-delay'
+  | 'stereofield'
+  | 'clamp-limiter'
+  | 'vocal-tune';
+
+export type ExternalPluginFormat = 'VST3' | 'CLAP';
+
+export interface EqBand {
+  id: number;
+  enabled: boolean;
+  type: 'hp' | 'ls' | 'bell' | 'hs' | 'lp';
+  freq: number; // Hz 20..20000
+  gain: number; // dB -18..+18
+  q: number; // 0.3..12
+  slope?: 6 | 12 | 18 | 24 | 48;
+  routing: 'Stereo' | 'Mid' | 'Side';
+  dynamicEnabled: boolean;
+  dynamicRange: number; // dB -12..+12
+}
+
+export interface PluginInstance {
+  id: string;
+  kind: StockPluginKind | 'external';
+  name: string;
+  vendor: string;
+  externalFormat?: ExternalPluginFormat;
+  externalPath?: string;
+  sandboxed?: boolean;
+  stateChunkB64?: string;
+  bypass: boolean;
+  mode: ProcessingMode;
+  sidechainSourceId: string | null; // track id or null ("Internal")
+  params: Record<string, number | string | boolean>;
+  eqBands?: EqBand[];
+}
+
+export interface TrackSend {
+  id: string;
+  targetBusId: string;
+  levelDb: number; // -60..+6
+  preFader: boolean;
+  enabled: boolean;
+}
+
+export interface AutomationPoint {
+  id: string;
+  beat: number;
+  value: number; // normalized 0..1
+}
+
+export interface AutomationLane {
+  param: AutomationParam;
+  visible: boolean;
+  points: AutomationPoint[];
+}
+
+export interface MidiNote {
+  id: string;
+  pitch: number; // MIDI 0..127 (60 = C4)
+  startBeat: number; // relative to region start
+  durationBeats: number;
+  velocity: number; // 1..127
+}
+
+export interface VocalTake {
+  id: string;
+  name: string;
+  recordedAt: string;
+  color: string;
+  peaks: number[]; // normalized 0..1 amplitude envelope for crisp rendering
+  transients: number[]; // relative beats
+}
+
+export interface CompSegment {
+  id: string;
+  startBeat: number; // relative to region start
+  endBeat: number;
+  takeId: string;
+}
+
+export interface TakeFolder {
+  expanded: boolean;
+  activeCompName: string;
+  takes: VocalTake[];
+  segments: CompSegment[];
+}
+
+export interface TimelineRegion {
+  id: string;
+  trackId: string;
+  name: string;
+  kind: 'audio' | 'midi';
+  startBeat: number;
+  durationBeats: number;
+  offsetBeats: number; // non-destructive slip trim offset
+  clipGainDb: number; // -24..+12
+  fadeInBeats: number;
+  fadeOutBeats: number;
+  fadeInCurve: number; // -1..1
+  fadeOutCurve: number; // -1..1
+  crossfadeOutBeats: number;
+  color: string;
+  muted: boolean;
+  wavPath?: string;
+  peakCachePath?: string;
+  bwfOriginSample?: number;
+  detectedBpm?: number;
+  sourceBeatId?: string;
+  peaks?: number[]; // normalized envelope values
+  transients?: number[]; // relative beats inside region
+  takeFolder?: TakeFolder;
+  midiNotes?: MidiNote[];
+  stripSilenceThresholdDb?: number;
+}
+
+export interface Track {
+  id: string;
+  index: number;
+  name: string;
+  kind: TrackKind;
+  color: string;
+  inputSource: string;
+  outputBusId: string; // track id of aux or 'master'
+  trimDb: number; // -24..+24
+  faderDb: number; // -72..+6
+  pan: number; // -1..+1
+  mute: boolean;
+  solo: boolean;
+  soloSafe: boolean;
+  recordArm: boolean;
+  inputMonitor: boolean;
+  phaseInvert: boolean;
+  groupId: string | null; // e.g., 'A' | 'B' | null
+  vcaTargetGroup?: string; // for VCA master tracks
+  automationMode: AutomationMode;
+  automationLanes: AutomationLane[];
+  showAutomation: boolean;
+  inserts: PluginInstance[];
+  sends: TrackSend[];
+  heightPx: number;
+}
+
+export interface SourceBeatMetadata {
+  id: string;
+  youtubeUrl: string;
+  videoTitle: string;
+  channelName: string;
+  detectedBpm: number;
+  halfTimeBpm: number;
+  doubleTimeBpm: number;
+  confidence: number;
+  durationSeconds: number;
+  wavRelativePath: string;
+  sampleRate: number;
+  bitDepth: number;
+  importedAt: string;
+  tagsEmbedded: boolean;
+  wavTags: {
+    title: string;
+    artist: string;
+    comment: string;
+    tbpm: string;
+  };
+}
+
+export interface ReferenceTrackState {
+  loaded: boolean;
+  name: string;
+  filePath: string;
+  integratedLufs: number;
+  mixIntegratedLufs: number;
+  autoLoudnessMatch: boolean;
+  activeB: boolean; // false = Active Mix (A), true = Reference (B)
+  gainOffsetDb: number;
+}
+
+export interface AudioDeviceSettings {
+  driver: 'ASIO' | 'WASAPI';
+  outputDevice: string;
+  inputDevice: string;
+  sampleRate: 44100 | 48000 | 96000;
+  bitDepth: 16 | 24 | 32;
+  bufferSize: 64 | 128 | 256 | 512 | 1024 | 2048;
+  directMonitoring: boolean;
+  punchInEnabled: boolean;
+  midiInputs: Array<{ id: string; name: string; enabled: boolean }>;
+}
+
+export interface MidiMonitorEvent {
+  timestampMs: number;
+  portName: string;
+  targetTrackId: string;
+  kind: 'note_on' | 'note_off' | 'control_change' | 'pitch_bend';
+  channel: number;
+  note?: number;
+  velocity?: number;
+  controller?: number;
+  value?: number;
+}
+
+export interface MidiRoutingState {
+  activeTrackId: string;
+  channelFilter: number; // 0 = Omni, 1..16 = specific MIDI channel
+  transposeSemitones: number; // -24..+24
+  velocityBias: number; // -40..+40
+  midiThru: boolean;
+  sustainDown: boolean;
+  activeNotes: number[];
+  lastEvent: MidiMonitorEvent | null;
+}
+
+export interface DiscoveredExternalPlugin {
+  id: string;
+  name: string;
+  vendor: string;
+  format: ExternalPluginFormat;
+  category: 'EQ' | 'Dynamics' | 'Saturation' | 'Reverb/Delay' | 'Synth' | 'Mastering';
+  path: string;
+  sandboxed: boolean;
+  hasNativeGui: boolean;
+  version: string;
+}
+
+export type ExportScope = 'master' | 'track-stems' | 'bus-stems';
+export type ExportFormat = 'wav-16' | 'wav-24' | 'wav-32f' | 'mp3-320' | 'flac';
+export type DitherMode = 'none' | 'tpdf' | 'noise-shaped';
+
+export interface TempoEvent {
+  beat: number;
+  bpm: number;
+  timeSigNum: number;
+  timeSigDen: number;
+}
+
+export interface MonoProjectBundle {
+  format: 'monolith.project.bundle';
+  schemaVersion: 1;
+  bundleName: string;
+  savedAt: string;
+  session: {
+    title: string;
+    sampleRate: number;
+    bitDepth: number;
+    bpm: number;
+    timeSigNum: number;
+    timeSigDen: number;
+    keyRoot: string;
+    keyScale: 'Major' | 'Minor' | 'Dorian' | 'Phrygian' | 'Harmonic Minor';
+    tempoMap: TempoEvent[];
+    loopEnabled: boolean;
+    loopStartBeat: number;
+    loopEndBeat: number;
+  };
+  tracks: Track[];
+  regions: TimelineRegion[];
+  sourceBeats: SourceBeatMetadata[];
+  referenceTrack: ReferenceTrackState;
+  directories: {
+    audio: string[];
+    peaks: string[];
+  };
+}
+
+export interface TrackMeterValues {
+  peakL: number;
+  peakR: number;
+  rmsL: number;
+  rmsR: number;
+  grDb: number;
+}
+
+export interface DecodedTelemetryFrame {
+  playheadBeats: number;
+  playheadSeconds: number;
+  isPlaying: boolean;
+  isRecording: boolean;
+  loopEnabled: boolean;
+  monoCheck: boolean;
+  refActiveB: boolean;
+  lowLatency: boolean;
+  dspCpuPercent: number;
+  masterPeakL: number;
+  masterPeakR: number;
+  masterRmsL: number;
+  masterRmsR: number;
+  masterGrDb: number;
+  phaseCorrelation: number;
+  lufsMomentary: number;
+  lufsShortTerm: number;
+  lufsIntegrated: number;
+  lraLu: number;
+  truePeakDbtp: number;
+  trackCount: number;
+  tracks: TrackMeterValues[];
+  fftBins: Float32Array;
+  goniometer: Float32Array; // 64 floats = 32 (l, r) pairs
+}
+
+export interface BpmAnalysisModalState {
+  open: boolean;
+  regionId: string | null;
+  regionName: string;
+  detectedBpm: number;
+  halfTimeBpm: number;
+  doubleTimeBpm: number;
+  selectedMultiplier: 0.5 | 1 | 2;
+  confidence: number;
+  onsetCount: number;
+}
+
+export interface ActivePluginWindow {
+  trackId: string;
+  pluginId: string;
+}

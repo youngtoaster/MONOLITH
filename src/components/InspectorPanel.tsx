@@ -1,0 +1,487 @@
+import React, { useState } from 'react';
+import { ExternalLink, Plus, Power, Trash2 } from 'lucide-react';
+import { STOCK_PLUGIN_CATALOG } from '../data/defaultSession';
+import { useDawStore } from '../store/useDawStore';
+import type { Track } from '../types/daw';
+import { formatDb, formatPan } from '../utils/dawMath';
+import { ChannelFader, LedMeterCanvas, RotaryKnob } from './HardwareControls';
+
+interface MiniStripProps {
+  track: Track;
+  isDestination?: boolean;
+}
+
+const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false }) => {
+  const tracks = useDawStore((s) => s.tracks);
+  const updateTrack = useDawStore((s) => s.updateTrack);
+  const setTrackFaderLinked = useDawStore((s) => s.setTrackFaderLinked);
+  const toggleTrackMuteLinked = useDawStore((s) => s.toggleTrackMuteLinked);
+  const toggleTrackSolo = useDawStore((s) => s.toggleTrackSolo);
+  const addStockPlugin = useDawStore((s) => s.addStockPlugin);
+  const togglePluginBypass = useDawStore((s) => s.togglePluginBypass);
+  const removePlugin = useDawStore((s) => s.removePlugin);
+  const openPluginWindow = useDawStore((s) => s.openPluginWindow);
+  const addSend = useDawStore((s) => s.addSend);
+  const updateSend = useDawStore((s) => s.updateSend);
+  const removeSend = useDawStore((s) => s.removeSend);
+  const setPluginSidechain = useDawStore((s) => s.setPluginSidechain);
+  const reorderPlugins = useDawStore((s) => s.reorderPlugins);
+  const [showAddMenu, setShowAddMenu] = useState(false);
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
+
+  const auxTracks = tracks.filter((t) => t.kind === 'aux');
+  const sidechainCandidates = tracks.filter(
+    (t) => t.id !== track.id && (t.kind === 'audio' || t.kind === 'midi' || t.kind === 'aux'),
+  );
+  const primaryDyn = track.inserts.find(
+    (p) => p.kind === 'glue-comp' || p.kind === 'multiband-comp' || p.kind === 'de-esser',
+  );
+
+  return (
+    <div
+      className={`flex-1 min-w-0 flex flex-col ${
+        isDestination ? 'border-l border-white/[0.06] bg-[#101114]' : 'bg-[#131417]'
+      }`}
+    >
+      {/* Strip top header */}
+      <div className="px-2 py-1.5 border-b border-white/[0.06] bg-[#181A1F]">
+        <div className="h-[2px] w-full mb-1.5 rounded-full opacity-90" style={{ backgroundColor: track.color }} />
+        <div className="text-[10.5px] font-semibold text-[#F1F2F4] truncate" title={track.name}>
+          {track.name}
+        </div>
+        <div className="text-[9px] text-[#7A7F8C] truncate mt-0.5">
+          {isDestination ? 'Output Dest' : track.inputSource}
+        </div>
+      </div>
+
+      {/* Trim + Polarity Invert (Ø) */}
+      <div className="px-2 py-2 border-b border-white/[0.05] flex items-center justify-between gap-1">
+        <RotaryKnob
+          label="Trim"
+          value={track.trimDb}
+          min={-24}
+          max={24}
+          defaultValue={0}
+          step={0.5}
+          size={26}
+          bipolar
+          accent="neutral"
+          displayValue={`${formatDb(track.trimDb)}`}
+          onChange={(v) => updateTrack(track.id, { trimDb: v })}
+        />
+        <button
+          type="button"
+          aria-label={`Polarity Invert on ${track.name}`}
+          aria-pressed={track.phaseInvert}
+          title="Invert Phase Polarity (Ø)"
+          onClick={() => updateTrack(track.id, { phaseInvert: !track.phaseInvert })}
+          className={`w-6 h-6 text-[11px] font-mono rounded-[4px] transition-all ${
+            track.phaseInvert
+              ? 'bg-[#E59A3C]/22 text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.45)]'
+              : 'hw-well text-[#8A8F9D] hover:text-[#F1F2F4]'
+          }`}
+        >
+          Ø
+        </button>
+      </div>
+
+      {/* Inserts (Audio FX / Mastering Chain) */}
+      <div className="px-1.5 py-2 border-b border-white/[0.05] flex flex-col gap-1.5">
+        <div className="flex items-center justify-between px-0.5">
+          <span className="text-[9px] text-[#7A7F8C] font-medium">Inserts</span>
+          {track.kind !== 'vca' && (
+            <div className="relative">
+              <button
+                type="button"
+                aria-label={`Add insert plugin to ${track.name}`}
+                onClick={() => setShowAddMenu((v) => !v)}
+                className="w-4 h-4 flex items-center justify-center rounded-[3px] bg-white/[0.06] hover:bg-white/[0.12] text-[#C8CCD6] transition-colors"
+              >
+                <Plus className="w-2.5 h-2.5" />
+              </button>
+              {showAddMenu && (
+                <div className="absolute left-0 top-full mt-1 w-44 max-h-56 overflow-y-auto bg-[#181A1F]/95 backdrop-blur-md border border-white/[0.1] rounded-[6px] py-1 shadow-[0_14px_36px_rgba(0,0,0,0.75)] z-50">
+                  {STOCK_PLUGIN_CATALOG.map((item) => (
+                    <button
+                      key={item.kind}
+                      type="button"
+                      onClick={() => {
+                        addStockPlugin(track.id, item.kind);
+                        setShowAddMenu(false);
+                      }}
+                      className="w-full px-2.5 py-1.5 text-left text-[10.5px] text-[#ECEEF2] hover:bg-white/[0.07] flex items-center justify-between transition-colors"
+                    >
+                      <span className="truncate">{item.name}</span>
+                      <span className="text-[8.5px] text-[#6E7380] ml-1 shrink-0">{item.category}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="hw-well rounded-[4px] p-1 flex flex-col gap-1 min-h-[54px]">
+          {track.inserts.length === 0 ? (
+            <div className="text-[9px] text-[#555A66] py-2.5 text-center">
+              {track.kind === 'vca' ? 'VCA Fader' : 'Empty'}
+            </div>
+          ) : (
+            track.inserts.map((plg, idx) => (
+              <div
+                key={plg.id}
+                draggable
+                onDragStart={() => setDragIdx(idx)}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={() => {
+                  if (dragIdx !== null && dragIdx !== idx) {
+                    reorderPlugins(track.id, dragIdx, idx);
+                  }
+                  setDragIdx(null);
+                }}
+                className={`group flex items-center h-[20px] rounded-[3px] text-[9.5px] overflow-hidden transition-colors ${
+                  plg.bypass
+                    ? 'bg-[#121317] text-[#636874]'
+                    : 'bg-[#1E2026] hover:bg-[#252830] text-[#ECEEF2] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
+                }`}
+              >
+                <button
+                  type="button"
+                  aria-label={`Bypass ${plg.name}`}
+                  aria-pressed={plg.bypass}
+                  onClick={() => togglePluginBypass(track.id, plg.id)}
+                  className={`w-4 h-full flex items-center justify-center shrink-0 transition-colors ${
+                    plg.bypass ? 'text-[#4E5360]' : 'text-[#38B2C4]'
+                  }`}
+                >
+                  <Power className="w-2.5 h-2.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openPluginWindow(track.id, plg.id)}
+                  title={`Open ${plg.name} (${plg.mode})`}
+                  className="flex-1 min-w-0 text-left truncate px-0.5 hover:text-[#F2B15B] transition-colors"
+                >
+                  {plg.name}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Remove ${plg.name}`}
+                  onClick={() => removePlugin(track.id, plg.id)}
+                  className="w-3.5 h-full hidden group-hover:flex items-center justify-center text-[#6C707C] hover:text-[#F06C76] shrink-0"
+                >
+                  <Trash2 className="w-2.5 h-2.5" />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
+      {/* Sends (Pre / Post Fader) */}
+      {(track.kind === 'audio' || track.kind === 'midi') && (
+        <div className="px-1.5 py-2 border-b border-white/[0.05] flex flex-col gap-1.5">
+          <div className="flex items-center justify-between px-0.5">
+            <span className="text-[9px] text-[#7A7F8C] font-medium">Sends</span>
+            {auxTracks.length > 0 && (
+              <button
+                type="button"
+                aria-label={`Add send on ${track.name}`}
+                onClick={() => addSend(track.id, auxTracks[0].id)}
+                className="w-4 h-4 flex items-center justify-center rounded-[3px] bg-white/[0.06] hover:bg-white/[0.12] text-[#C8CCD6] transition-colors"
+              >
+                <Plus className="w-2.5 h-2.5" />
+              </button>
+            )}
+          </div>
+          {track.sends.map((snd) => {
+            const bus = tracks.find((t) => t.id === snd.targetBusId);
+            return (
+              <div key={snd.id} className="hw-well rounded-[4px] p-1.5">
+                <div className="flex items-center justify-between text-[8.5px] mb-1">
+                  <span className="text-[#C8CCD6] truncate">{bus?.name ?? 'Aux'}</span>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      aria-label={`Toggle pre/post fader on ${bus?.name ?? 'Aux'} send`}
+                      onClick={() => updateSend(track.id, snd.id, { preFader: !snd.preFader })}
+                      className={`px-1 rounded-[2px] font-mono text-[7.5px] transition-colors ${
+                        snd.preFader ? 'bg-[#38B2C4]/22 text-[#69CDDC]' : 'bg-white/[0.06] text-[#8E93A0]'
+                      }`}
+                    >
+                      {snd.preFader ? 'PRE' : 'PST'}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Remove send"
+                      onClick={() => removeSend(track.id, snd.id)}
+                      className="text-[#6C707C] hover:text-[#F06C76] px-0.5"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  aria-label={`Send level to ${bus?.name ?? 'Aux'}`}
+                  min={-48}
+                  max={6}
+                  step={0.5}
+                  value={snd.levelDb}
+                  onChange={(e) => updateSend(track.id, snd.id, { levelDb: parseFloat(e.target.value) })}
+                  className="mono-slider w-full h-2"
+                />
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Sidechain Source Selector */}
+      {primaryDyn && (
+        <div className="px-1.5 py-1.5 border-b border-white/[0.05]">
+          <label className="block text-[8.5px] text-[#7A7F8C] mb-1 px-0.5">
+            SC Key · {primaryDyn.name.split(' ')[0]}
+          </label>
+          <select
+            aria-label={`Sidechain source for ${primaryDyn.name}`}
+            value={primaryDyn.sidechainSourceId ?? ''}
+            onChange={(e) =>
+              setPluginSidechain(track.id, primaryDyn.id, e.target.value || null)
+            }
+            className="hw-well w-full h-5 rounded-[4px] text-[9px] text-[#C8CCD6] px-1.5 border border-white/[0.06]"
+          >
+            <option value="">Internal</option>
+            {sidechainCandidates.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {/* Output Routing */}
+      {track.kind !== 'master' && track.kind !== 'vca' && (
+        <div className="px-1.5 py-1.5 border-b border-white/[0.05]">
+          <select
+            aria-label={`Output destination for ${track.name}`}
+            value={track.outputBusId}
+            onChange={(e) => updateTrack(track.id, { outputBusId: e.target.value })}
+            className="hw-well w-full h-5 rounded-[4px] text-[9px] text-[#C8CCD6] px-1.5 border border-white/[0.06]"
+          >
+            <option value="master">Stereo Out</option>
+            {auxTracks
+              .filter((a) => a.id !== track.id)
+              .map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+          </select>
+        </div>
+      )}
+
+      {/* Pan Knob */}
+      <div className="py-2 flex justify-center border-b border-white/[0.05]">
+        <RotaryKnob
+          label="Pan"
+          value={track.pan}
+          min={-1}
+          max={1}
+          defaultValue={0}
+          step={0.02}
+          size={28}
+          bipolar
+          accent="cyan"
+          displayValue={formatPan(track.pan)}
+          onChange={(v) => updateTrack(track.id, { pan: v })}
+        />
+      </div>
+
+      {/* Fader + 60fps LED Meter */}
+      <div className="flex-1 flex flex-col items-center justify-between py-2 px-1 shrink-0">
+        <span className="hardware-lcd font-mono tabular-nums text-[9.5px] text-[#E8EAEF] rounded-[3px] px-2 py-0.5 mb-1.5 border border-white/[0.06]">
+          {formatDb(track.faderDb)}
+        </span>
+        <div className="flex items-center gap-1.5">
+          <ChannelFader
+            label={`${track.name} Fader`}
+            valueDb={track.faderDb}
+            height={88}
+            accent={track.kind === 'master' ? 'amber' : 'cyan'}
+            onChange={(db) => setTrackFaderLinked(track.id, db)}
+            showTicks={!isDestination}
+          />
+          <LedMeterCanvas
+            trackIndex={track.kind === 'master' ? undefined : track.index}
+            width={13}
+            height={88}
+            showGainReduction
+          />
+        </div>
+        {/* M / S / R inside unified recessed well */}
+        <div className="hw-well flex items-center gap-[2px] mt-2 p-[2px] rounded-[4px]">
+          <button
+            type="button"
+            aria-label={`Mute ${track.name}`}
+            aria-pressed={track.mute}
+            onClick={() => toggleTrackMuteLinked(track.id)}
+            className={`w-5 h-5 text-[9px] font-semibold rounded-[3px] transition-all ${
+              track.mute
+                ? 'bg-[#38B2C4]/25 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.45)]'
+                : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
+            }`}
+          >
+            M
+          </button>
+          {track.kind !== 'master' && (
+            <button
+              type="button"
+              aria-label={`Solo ${track.name}`}
+              aria-pressed={track.solo}
+              onClick={() => toggleTrackSolo(track.id)}
+              className={`w-5 h-5 text-[9px] font-semibold rounded-[3px] transition-all ${
+                track.solo
+                  ? 'bg-[#E59A3C]/28 text-[#F5C075] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.48)]'
+                  : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
+              }`}
+            >
+              S
+            </button>
+          )}
+          {(track.kind === 'audio' || track.kind === 'midi') && (
+            <button
+              type="button"
+              aria-label={`Record Arm ${track.name}`}
+              aria-pressed={track.recordArm}
+              onClick={() => updateTrack(track.id, { recordArm: !track.recordArm })}
+              className={`w-5 h-5 text-[9px] font-semibold rounded-[3px] transition-all ${
+                track.recordArm
+                  ? 'bg-[#D64550]/28 text-[#F47F88] shadow-[inset_0_0_0_1px_rgba(214,69,80,0.5)]'
+                  : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
+              }`}
+            >
+              R
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const InspectorPanel: React.FC = () => {
+  const tracks = useDawStore((s) => s.tracks);
+  const selectedTrackId = useDawStore((s) => s.selectedTrackId);
+  const sourceBeats = useDawStore((s) => s.sourceBeats);
+  const bpm = useDawStore((s) => s.bpm);
+  const setBpm = useDawStore((s) => s.setBpm);
+  const showToast = useDawStore((s) => s.showToast);
+
+  const selectedTrack = tracks.find((t) => t.id === selectedTrackId) ?? tracks[0];
+  const destTrack =
+    selectedTrack.kind === 'master'
+      ? null
+      : tracks.find((t) => t.id === selectedTrack.outputBusId) ??
+        tracks.find((t) => t.kind === 'master') ??
+        null;
+
+  const activeBeat = sourceBeats[0] ?? null;
+
+  return (
+    <aside
+      aria-label="Contextual Track Inspector"
+      className="w-[244px] bg-[#131417] border-r border-white/[0.07] flex flex-col shrink-0 overflow-hidden"
+    >
+      {/* Dual Channel Strip View */}
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+        <div className="flex w-full min-h-full items-stretch">
+          <InspectorStrip track={selectedTrack} />
+          {destTrack && <InspectorStrip track={destTrack} isDestination />}
+        </div>
+      </div>
+
+      {/* Project Beat Info Card (when a YouTube beat is in sourceBeats[]) */}
+      {activeBeat && (
+        <section
+          aria-label="Project Beat Info"
+          data-testid="inspector-beat-info"
+          className="relative z-10 border-t border-white/[0.07] bg-[#101114] p-3 shrink-0"
+        >
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-[10px] font-semibold text-[#D8DCE3]">
+              Project Beat Info
+            </span>
+            <span className="font-mono tabular-nums text-[9px] text-[#E59A3C]">
+              {activeBeat.bitDepth}b · {activeBeat.sampleRate / 1000}kHz WAV
+            </span>
+          </div>
+          <p className="text-[10.5px] text-[#F1F2F4] font-medium leading-snug line-clamp-2" title={activeBeat.videoTitle}>
+            {activeBeat.videoTitle}
+          </p>
+          <div className="flex items-center justify-between text-[9.5px] text-[#858A96] mt-1">
+            <span className="truncate">{activeBeat.channelName}</span>
+            <a
+              href={activeBeat.youtubeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-0.5 text-[#5CC5D6] hover:text-[#84D8E6] shrink-0 ml-2 transition-colors"
+            >
+              <span>YouTube</span>
+              <ExternalLink className="w-2.5 h-2.5" />
+            </a>
+          </div>
+
+          <div className="mt-2 pt-2 border-t border-white/[0.06] flex items-center justify-between gap-1">
+            <span className="font-mono tabular-nums text-[10px] text-[#D2D6DF]">
+              {activeBeat.detectedBpm.toFixed(1)} BPM
+            </span>
+            <div className="hw-well flex items-center gap-[2px] p-[2px] rounded-[4px]">
+              <button
+                type="button"
+                aria-label="Set tempo to half-time of beat"
+                onClick={() => {
+                  setBpm(activeBeat.halfTimeBpm);
+                  showToast(`Synced to half-time ${activeBeat.halfTimeBpm} BPM`);
+                }}
+                className="px-1.5 py-0.5 text-[9px] font-mono rounded-[2px] text-[#B4B8C4] hover:text-white hover:bg-white/[0.07] transition-colors"
+              >
+                ÷2
+              </button>
+              <button
+                type="button"
+                aria-label="Set tempo to double-time of beat"
+                onClick={() => {
+                  setBpm(activeBeat.doubleTimeBpm);
+                  showToast(`Synced to double-time ${activeBeat.doubleTimeBpm} BPM`);
+                }}
+                className="px-1.5 py-0.5 text-[9px] font-mono rounded-[2px] text-[#B4B8C4] hover:text-white hover:bg-white/[0.07] transition-colors"
+              >
+                ×2
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBpm(activeBeat.detectedBpm);
+                  showToast(`Synced project tempo to ${activeBeat.detectedBpm} BPM`);
+                }}
+                className={`px-1.5 py-0.5 text-[9px] font-medium rounded-[2px] transition-colors ${
+                  Math.abs(bpm - activeBeat.detectedBpm) < 0.1
+                    ? 'bg-[#E59A3C]/22 text-[#F2B15B]'
+                    : 'text-[#D8DCE3] hover:bg-white/[0.07]'
+                }`}
+              >
+                {Math.abs(bpm - activeBeat.detectedBpm) < 0.1 ? 'Synced' : 'Sync'}
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-1.5 text-[8.5px] font-mono text-[#656A76] truncate" title={activeBeat.wavRelativePath}>
+            WAV tags embedded · TBPM {activeBeat.wavTags.tbpm}
+          </div>
+        </section>
+      )}
+    </aside>
+  );
+};
