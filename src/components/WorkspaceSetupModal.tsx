@@ -12,6 +12,9 @@ import {
   Music2,
   Settings2,
 } from 'lucide-react';
+import brandEmblem from '../assets/brand/monolith-emblem.png';
+import brandLockup from '../assets/brand/monolith-lockup.png';
+import brandWordmark from '../assets/brand/monolith-wordmark.png';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import { WorkspaceBundleSummary } from '../types/daw';
@@ -146,9 +149,10 @@ export const WorkspaceSetupModal: React.FC = () => {
         {/* Header */}
         <div className="h-12 px-5 bg-[#181A1F] border-b border-[#252830] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <HardDrive size={15} className="text-[#E59A3C]" />
-            <span className="text-[12px] font-bold tracking-[0.08em] uppercase text-[#F1F2F4]">
-              {isSetupView ? 'First-Launch Projects Folder Setup' : 'Projects & Templates Workspace'}
+            <img src={brandEmblem} alt="" className="w-6 h-6 rounded-[5px] object-contain shrink-0" />
+            <img src={brandWordmark} alt="MONOLITH" className="h-3 w-auto object-contain shrink-0" />
+            <span className="text-[11px] font-mono text-[#7C8292] pl-1 border-l border-[#2C303A]">
+              {isSetupView ? 'Workspace Setup' : 'Projects & Templates'}
             </span>
           </div>
           {workspace?.projects_root ? (
@@ -181,15 +185,22 @@ export const WorkspaceSetupModal: React.FC = () => {
 
           {isSetupView ? (
             <div className="space-y-4">
-              <div>
-                <h2 className="text-[16px] font-semibold text-[#F1F2F4]">
-                  Choose where MONOLITH stores your projects, templates, and audio
-                </h2>
-                <p className="mt-1 text-[12.5px] text-[#9BA1AF] leading-relaxed">
-                  MONOLITH runs 100% offline. Every session lives inside its own portable{' '}
-                  <code className="font-mono text-[#E59A3C]">.mono</code> bundle folder containing
-                  multi-track recordings, waveform caches, and MIDI data.
-                </p>
+              <div className="flex items-center gap-4 p-3.5 rounded-md bg-[#0E1014] border border-[#242832]">
+                <img
+                  src={brandLockup}
+                  alt="MONOLITH Studio"
+                  className="h-24 w-auto rounded-[8px] object-contain shrink-0"
+                />
+                <div className="min-w-0">
+                  <h2 className="text-[15.5px] font-semibold text-[#F1F2F4]">
+                    Choose where MONOLITH stores your projects, templates, and audio
+                  </h2>
+                  <p className="mt-1 text-[12px] text-[#9BA1AF] leading-relaxed">
+                    MONOLITH runs 100% offline. Every session lives inside its own portable{' '}
+                    <code className="font-mono text-[#E59A3C]">.mono</code> bundle folder containing
+                    multi-track recordings, waveform caches, and MIDI data.
+                  </p>
+                </div>
               </div>
 
               <div className="bg-[#0D0E11] border border-[#252830] rounded p-3.5 space-y-2.5">

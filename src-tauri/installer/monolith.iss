@@ -3,7 +3,7 @@
 ;   ISCC.exe "/DMyAppExeSource=%LOCALAPPDATA%\monolith-target\release\monolith-daw.exe" monolith.iss
 
 #define MyAppName "MONOLITH"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.0.1"
 #define MyAppPublisher "Monolith Audio"
 #define MyAppURL "https://github.com/youngtoaster/MONOLITH"
 #define MyAppExeName "Monolith.exe"
@@ -27,6 +27,8 @@ LicenseFile=
 OutputDir=..\..\release
 OutputBaseFilename=Monolith-Setup-{#MyAppVersion}
 SetupIconFile=..\icons\icon.ico
+WizardImageFile=wizard-large.bmp
+WizardSmallImageFile=wizard-small.bmp
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

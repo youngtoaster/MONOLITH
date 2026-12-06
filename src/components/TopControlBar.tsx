@@ -18,6 +18,8 @@ import {
   Youtube,
   Zap,
 } from 'lucide-react';
+import brandEmblem from '../assets/brand/monolith-emblem.png';
+import brandWordmark from '../assets/brand/monolith-wordmark.png';
 import { engineBridge } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import { NOTE_NAMES, beatsToBarBeatTick, secondsToTimecode } from '../utils/dawMath';
@@ -127,15 +129,17 @@ export const TopControlBar: React.FC = () => {
     <header className="h-[52px] w-full bg-[#131417] border-b border-white/[0.07] px-3.5 flex items-center justify-between gap-2.5 shrink-0 z-30 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
       {/* Left Zone: Precision Brand, File Menu, Panel Toggles, Sculpted Transport */}
       <div className="flex items-center gap-2 min-w-0 shrink-0">
-        <div className="flex items-center gap-2 pr-2.5 border-r border-white/[0.07]">
-          {/* Minimalist precision Monolith mark */}
-          <span className="flex items-end gap-[2px] h-3.5" aria-hidden="true">
-            <span className="w-[3px] h-3.5 rounded-[1px] bg-[#E59A3C]" />
-            <span className="w-[3px] h-2.5 rounded-[1px] bg-[#F1F2F4]/75" />
-          </span>
-          <span className="font-semibold text-[12px] tracking-[0.2em] text-[#F1F2F4] whitespace-nowrap shrink-0">
-            MONOLITH
-          </span>
+        <div className="flex items-center gap-2 pr-3 border-r border-white/[0.07]">
+          <img
+            src={brandEmblem}
+            alt=""
+            className="w-7 h-7 rounded-[6px] object-contain shrink-0"
+          />
+          <img
+            src={brandWordmark}
+            alt="MONOLITH"
+            className="h-[14px] w-auto object-contain shrink-0 select-none"
+          />
         </div>
 
         {/* File Dropdown Menu */}
