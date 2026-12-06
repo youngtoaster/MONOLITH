@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { ExternalLink, Plus, Power, Trash2 } from 'lucide-react';
-import { STOCK_PLUGIN_CATALOG } from '../data/defaultSession';
+import { STOCK_PLUGIN_CATALOG, SYNTH_PATCH_CATALOG } from '../data/defaultSession';
 import { useDawStore } from '../store/useDawStore';
-import type { Track } from '../types/daw';
+import type { SynthPatch, Track } from '../types/daw';
 import { formatDb, formatPan } from '../utils/dawMath';
 import { ChannelFader, LedMeterCanvas, RotaryKnob } from './HardwareControls';
 
@@ -22,6 +22,8 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
   const removePlugin = useDawStore((s) => s.removePlugin);
   const openPluginWindow = useDawStore((s) => s.openPluginWindow);
   const addSend = useDawStore((s) => s.addSend);
+  const setTrackSynthPatch = useDawStore((s) => s.setTrackSynthPatch);
+  const importLocalAudioToTrack = useDawStore((s) => s.importLocalAudioToTrack);
   const updateSend = useDawStore((s) => s.updateSend);
   const removeSend = useDawStore((s) => s.removeSend);
   const setPluginSidechain = useDawStore((s) => s.setPluginSidechain);
@@ -52,6 +54,29 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
         <div className="text-[9px] text-[#7A7F8C] truncate mt-0.5">
           {isDestination ? 'Output Dest' : track.inputSource}
         </div>
+        {!isDestination && track.kind === 'midi' && (
+          <select
+            aria-label={`Synth patch for ${track.name}`}
+            value={track.synthPatch ?? 'analog-pad'}
+            onChange={(e) => setTrackSynthPatch(track.id, e.target.value as SynthPatch)}
+            className="mt-1.5 w-full h-5 px-1.5 rounded bg-[#0E1014] border border-white/[0.08] text-[9.5px] font-mono text-[#E59A3C]"
+          >
+            {SYNTH_PATCH_CATALOG.map((p) => (
+              <option key={p.kind} value={p.kind}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        )}
+        {!isDestination && track.kind === 'audio' && (
+          <button
+            type="button"
+            onClick={() => void importLocalAudioToTrack(track.id)}
+            className="mt-1.5 w-full h-5 px-1.5 rounded bg-[#142026] hover:bg-[#1A2B33] border border-[#38B2C4]/35 text-[9.5px] font-medium text-[#6FD4E2]"
+          >
+            + Import Audio File...
+          </button>
+        )}
       </div>
 
       {/* Trim + Polarity Invert (Ø) */}
@@ -75,7 +100,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
           aria-pressed={track.phaseInvert}
           title="Invert Phase Polarity (Ø)"
           onClick={() => updateTrack(track.id, { phaseInvert: !track.phaseInvert })}
-          className={`w-6 h-6 text-[11px] font-mono rounded-[4px] transition-all ${
+          className={`w-6 h-6 text-[11px] font-mono rounded-[4px] transition-colors ${
             track.phaseInvert
               ? 'bg-[#E59A3C]/22 text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.45)]'
               : 'hw-well text-[#8A8F9D] hover:text-[#F1F2F4]'
@@ -327,7 +352,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
             aria-label={`Mute ${track.name}`}
             aria-pressed={track.mute}
             onClick={() => toggleTrackMuteLinked(track.id)}
-            className={`w-5 h-5 text-[9px] font-semibold rounded-[3px] transition-all ${
+            className={`w-5 h-5 text-[9px] font-semibold rounded-[3px] transition-colors ${
               track.mute
                 ? 'bg-[#38B2C4]/25 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.45)]'
                 : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
@@ -341,7 +366,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
               aria-label={`Solo ${track.name}`}
               aria-pressed={track.solo}
               onClick={() => toggleTrackSolo(track.id)}
-              className={`w-5 h-5 text-[9px] font-semibold rounded-[3px] transition-all ${
+              className={`w-5 h-5 text-[9px] font-semibold rounded-[3px] transition-colors ${
                 track.solo
                   ? 'bg-[#E59A3C]/28 text-[#F5C075] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.48)]'
                   : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
@@ -356,7 +381,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
               aria-label={`Record Arm ${track.name}`}
               aria-pressed={track.recordArm}
               onClick={() => updateTrack(track.id, { recordArm: !track.recordArm })}
-              className={`w-5 h-5 text-[9px] font-semibold rounded-[3px] transition-all ${
+              className={`w-5 h-5 text-[9px] font-semibold rounded-[3px] transition-colors ${
                 track.recordArm
                   ? 'bg-[#D64550]/28 text-[#F47F88] shadow-[inset_0_0_0_1px_rgba(214,69,80,0.5)]'
                   : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Copy,
+  FileAudio,
   Layers,
   Magnet,
   Minus,
@@ -480,7 +481,7 @@ export const ArrangeTimeline: React.FC = () => {
               aria-expanded={addTrackOpen}
               aria-haspopup="menu"
               onClick={() => setAddTrackOpen((v) => !v)}
-              className="hw-keycap h-6 px-2.5 flex items-center gap-1 text-[10.5px] font-medium border border-white/[0.07] rounded-[5px] text-[#ECEEF2] active:scale-[0.97] transition-all whitespace-nowrap shrink-0"
+              className="hw-keycap h-6 px-2.5 flex items-center gap-1 text-[10.5px] font-medium border border-white/[0.07] rounded-[5px] text-[#ECEEF2] active:scale-[0.97] transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-3 h-3 text-[#E59A3C]" />
               <span>Track</span>
@@ -516,9 +517,19 @@ export const ArrangeTimeline: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => void useDawStore.getState().importLocalAudioToTrack()}
+            title="Import Offline Local Audio File (Ctrl+I)"
+            className="hw-keycap h-6 px-2.5 flex items-center gap-1 text-[10.5px] font-medium border border-white/[0.07] rounded-[5px] text-[#D8DCE6] hover:text-white active:scale-[0.97] transition-colors whitespace-nowrap shrink-0"
+          >
+            <FileAudio className="w-3 h-3 text-[#38B2C4]" />
+            <span>Audio File...</span>
+          </button>
+
+          <button
+            type="button"
             aria-pressed={showTempoTrack}
             onClick={toggleTempoTrack}
-            className={`h-6 px-2.5 text-[10.5px] font-medium rounded-[5px] transition-all whitespace-nowrap shrink-0 ${
+            className={`h-6 px-2.5 text-[10.5px] font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 ${
               showTempoTrack
                 ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.38)]'
                 : 'hw-well text-[#8E93A0] hover:text-[#ECEEF2]'
@@ -540,7 +551,7 @@ export const ArrangeTimeline: React.FC = () => {
                   onClick={() =>
                     splitRegionAtBeat(selectedRegion.id, engineBridge.getLatestFrame().playheadBeats)
                   }
-                  className="h-5 px-2 flex items-center gap-1 text-[10px] rounded-[3px] text-[#C8CCD6] hover:bg-white/[0.07] hover:text-white active:scale-[0.96] transition-all whitespace-nowrap shrink-0"
+                  className="h-5 px-2 flex items-center gap-1 text-[10px] rounded-[3px] text-[#C8CCD6] hover:bg-white/[0.07] hover:text-white active:scale-[0.96] transition-colors whitespace-nowrap shrink-0"
                 >
                   <Scissors className="w-3 h-3" />
                   <span>Split</span>
@@ -550,7 +561,7 @@ export const ArrangeTimeline: React.FC = () => {
                   aria-label="Duplicate selected region"
                   title="Duplicate selected region to next free slot"
                   onClick={() => duplicateRegion(selectedRegion.id)}
-                  className="h-5 px-2 flex items-center gap-1 text-[10px] rounded-[3px] text-[#C8CCD6] hover:bg-white/[0.07] hover:text-white active:scale-[0.96] transition-all whitespace-nowrap shrink-0"
+                  className="h-5 px-2 flex items-center gap-1 text-[10px] rounded-[3px] text-[#C8CCD6] hover:bg-white/[0.07] hover:text-white active:scale-[0.96] transition-colors whitespace-nowrap shrink-0"
                 >
                   <Copy className="w-3 h-3" />
                   <span>Dup</span>
@@ -560,7 +571,7 @@ export const ArrangeTimeline: React.FC = () => {
                   aria-label="Delete selected region"
                   title="Delete selected region"
                   onClick={() => deleteRegion(selectedRegion.id)}
-                  className="h-5 w-6 flex items-center justify-center rounded-[3px] text-[#858A96] hover:bg-[#D64550]/20 hover:text-[#F06C76] active:scale-[0.96] transition-all shrink-0"
+                  className="h-5 w-6 flex items-center justify-center rounded-[3px] text-[#858A96] hover:bg-[#D64550]/20 hover:text-[#F06C76] active:scale-[0.96] transition-colors shrink-0"
                 >
                   <Trash2 className="w-3 h-3" />
                 </button>
@@ -571,7 +582,7 @@ export const ArrangeTimeline: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void openFindBpmForRegion(selectedRegion.id)}
-                    className="h-6 px-2.5 flex items-center gap-1 text-[10px] font-medium bg-[#E59A3C]/16 hover:bg-[#E59A3C]/24 rounded-[5px] text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.35)] transition-all whitespace-nowrap shrink-0"
+                    className="h-6 px-2.5 flex items-center gap-1 text-[10px] font-medium bg-[#E59A3C]/16 hover:bg-[#E59A3C]/24 rounded-[5px] text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.35)] transition-colors whitespace-nowrap shrink-0"
                   >
                     <Activity className="w-3 h-3" />
                     <span>Find BPM</span>
@@ -600,7 +611,7 @@ export const ArrangeTimeline: React.FC = () => {
                   type="button"
                   aria-label="Edit MIDI in KeyMatrix"
                   onClick={() => setActiveEditorTab('keymatrix')}
-                  className="h-6 px-2.5 flex items-center gap-1 text-[10px] font-medium bg-[#38B2C4]/16 hover:bg-[#38B2C4]/24 rounded-[5px] text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)] transition-all whitespace-nowrap shrink-0"
+                  className="h-6 px-2.5 flex items-center gap-1 text-[10px] font-medium bg-[#38B2C4]/16 hover:bg-[#38B2C4]/24 rounded-[5px] text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)] transition-colors whitespace-nowrap shrink-0"
                 >
                   <Music className="w-3 h-3" />
                   <span>KeyMatrix</span>
@@ -966,7 +977,7 @@ export const ArrangeTimeline: React.FC = () => {
                               e.stopPropagation();
                               toggleTrackMuteLinked(track.id);
                             }}
-                            className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-all ${
+                            className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-colors ${
                               track.mute
                                 ? 'bg-[#38B2C4]/25 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.45)]'
                                 : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
@@ -982,7 +993,7 @@ export const ArrangeTimeline: React.FC = () => {
                               e.stopPropagation();
                               toggleTrackSolo(track.id);
                             }}
-                            className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-all ${
+                            className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-colors ${
                               track.solo
                                 ? 'bg-[#E59A3C]/28 text-[#F5C075] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.48)]'
                                 : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
@@ -998,7 +1009,7 @@ export const ArrangeTimeline: React.FC = () => {
                               e.stopPropagation();
                               updateTrack(track.id, { recordArm: !track.recordArm });
                             }}
-                            className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-all ${
+                            className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-colors ${
                               track.recordArm
                                 ? 'bg-[#D64550]/28 text-[#F47F88] shadow-[inset_0_0_0_1px_rgba(214,69,80,0.5)]'
                                 : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
@@ -1014,7 +1025,7 @@ export const ArrangeTimeline: React.FC = () => {
                               e.stopPropagation();
                               updateTrack(track.id, { inputMonitor: !track.inputMonitor });
                             }}
-                            className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-all ${
+                            className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-colors ${
                               track.inputMonitor
                                 ? 'bg-[#E59A3C]/20 text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.4)]'
                                 : 'text-[#6C707C] hover:text-white hover:bg-white/[0.06]'
@@ -1031,7 +1042,7 @@ export const ArrangeTimeline: React.FC = () => {
                               e.stopPropagation();
                               toggleTrackAutomationVisible(track.id);
                             }}
-                            className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-all ${
+                            className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-colors ${
                               track.showAutomation
                                 ? 'bg-[#38B2C4]/22 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.4)]'
                                 : 'text-[#6C707C] hover:text-white hover:bg-white/[0.06]'

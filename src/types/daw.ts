@@ -1,3 +1,5 @@
+export type SynthPatch = 'analog-pad' | 'sub-808' | 'glass-keys' | 'poly-pluck' | 'studio-kit';
+
 export type TrackKind = 'audio' | 'midi' | 'aux' | 'vca' | 'master';
 
 export type ProcessingMode = 'Stereo' | 'DualMono' | 'MidSide';
@@ -87,6 +89,7 @@ export interface VocalTake {
   name: string;
   recordedAt: string;
   color: string;
+  wavPath?: string;
   peaks: number[]; // normalized 0..1 amplitude envelope for crisp rendering
   transients: number[]; // relative beats
 }
@@ -131,6 +134,7 @@ export interface TimelineRegion {
   takeFolder?: TakeFolder;
   midiNotes?: MidiNote[];
   stripSilenceThresholdDb?: number;
+  activeGates?: Array<[number, number]>;
 }
 
 export interface Track {
@@ -152,6 +156,7 @@ export interface Track {
   phaseInvert: boolean;
   groupId: string | null; // e.g., 'A' | 'B' | null
   vcaTargetGroup?: string; // for VCA master tracks
+  synthPatch?: SynthPatch;
   automationMode: AutomationMode;
   automationLanes: AutomationLane[];
   showAutomation: boolean;
@@ -195,9 +200,12 @@ export interface ReferenceTrackState {
 }
 
 export interface AudioDeviceSettings {
-  driver: 'ASIO' | 'WASAPI';
+  driver: 'WASAPI' | 'WASAPI Shared' | 'ASIO';
   outputDevice: string;
   inputDevice: string;
+  availableOutputs?: string[];
+  availableInputs?: string[];
+  streamActive?: boolean;
   sampleRate: 44100 | 48000 | 96000;
   bitDepth: 16 | 24 | 32;
   bufferSize: 64 | 128 | 256 | 512 | 1024 | 2048;
@@ -331,4 +339,84 @@ export interface BpmAnalysisModalState {
 export interface ActivePluginWindow {
   trackId: string;
   pluginId: string;
+}
+
+export interface WorkspaceBundleSummary {
+  name: string;
+  title: string;
+  bundle_dir: string;
+  is_template: boolean;
+  bpm: number;
+  sample_rate: number;
+  key_root: string;
+  key_scale: string;
+  track_count: number;
+  region_count: number;
+  saved_at: string;
+}
+
+export interface WorkspaceStatus {
+  needs_setup: boolean;
+  projects_root: string | null;
+  suggested_default: string;
+  bounces_dir: string | null;
+  library_dir: string | null;
+  projects: WorkspaceBundleSummary[];
+  templates: WorkspaceBundleSummary[];
+  custom_plugin_paths: string[];
+}
+
+export interface AudioDeviceInventory {
+  output_devices: string[];
+  input_devices: string[];
+  active_output: string;
+  active_input: string;
+  sample_rate: number;
+  buffer_size: number;
+  stream_active: boolean;
+}
+
+export interface ImporterToolStatus {
+  yt_dlp_found: boolean;
+  yt_dlp_path: string | null;
+  ffmpeg_found: boolean;
+  ffmpeg_path: string | null;
+  bin_dir: string;
+}
+
+export interface ImportedAudioAsset {
+  title: string;
+  wav_relative_path: string;
+  peak_relative_path: string;
+  sample_rate: number;
+  bit_depth: number;
+  duration_seconds: number;
+  detected_bpm: number;
+  half_time_bpm: number;
+  double_time_bpm: number;
+  confidence: number;
+  integrated_lufs: number;
+  peaks: number[];
+  transients: number[];
+}
+
+export interface RecordedTakeResult {
+  wav_relative_path: string;
+  peak_relative_path: string;
+  duration_seconds: number;
+  peaks: number[];
+  transients: number[];
+}
+
+export interface ReferenceAudioResult {
+  name: string;
+  wav_relative_path: string;
+  integrated_lufs: number;
+}
+
+export interface ExportResult {
+  files: string[];
+  integrated_lufs: number;
+  true_peak_dbtp: number;
+  dither_applied: string;
 }

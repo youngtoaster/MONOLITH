@@ -10,6 +10,7 @@ import {
 import { InspectorPanel } from './components/InspectorPanel';
 import { PluginWindowLayer } from './components/PluginWindowLayer';
 import { TopControlBar } from './components/TopControlBar';
+import { WorkspaceSetupModal } from './components/WorkspaceSetupModal';
 import { FindBpmModal, YouTubeImportModal } from './components/YouTubeImportModal';
 import { engineBridge } from './engine/tauriBridge';
 import { useDawStore } from './store/useDawStore';
@@ -22,7 +23,7 @@ export function App() {
   const clearToast = useDawStore((s) => s.clearToast);
 
   useEffect(() => {
-    void engineBridge.start();
+    void useDawStore.getState().bootstrapApp();
     return () => engineBridge.stop();
   }, []);
 
@@ -37,9 +38,27 @@ export function App() {
           target.tagName === 'SELECT' ||
           target.isContentEditable);
 
+      const st = useDawStore.getState();
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void st.saveCurrentProject();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        st.setWorkspaceModalOpen(true, 'hub');
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'i') {
+        e.preventDefault();
+        void st.importLocalAudioToTrack();
+        return;
+      }
+
       if (e.key === 'Escape') {
-        const st = useDawStore.getState();
-        if (st.youtubeModalOpen) st.setYoutubeModalOpen(false);
+        if (st.workspaceModalOpen && st.workspace?.projects_root) {
+          st.setWorkspaceModalOpen(false);
+        } else if (st.youtubeModalOpen) st.setYoutubeModalOpen(false);
         else if (st.exportModalOpen) st.setExportModalOpen(false);
         else if (st.audioSettingsModalOpen) st.setAudioSettingsModalOpen(false);
         else if (st.pluginManagerModalOpen) st.setPluginManagerModalOpen(false);
@@ -98,6 +117,7 @@ export function App() {
       <PluginWindowLayer />
 
       {/* Modals */}
+      <WorkspaceSetupModal />
       <YouTubeImportModal />
       <FindBpmModal />
       <ExportBounceModal />

@@ -1,0 +1,434 @@
+//! Unified offline audio decoding (`hound` for WAV + `symphonia` for MP3/FLAC/OGG/AAC),
+//! sample-rate conversion (`rubato`), EBU R128 LUFS measurement, and waveform peak/transient extraction.
+
+use ebur128::{EbuR128, Mode};
+use hound::{SampleFormat, WavSpec, WavWriter};
+use rubato::{FftFixedIn, Resampler};
+use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::path::Path;
+use symphonia::core::audio::SampleBuffer;
+use symphonia::core::codecs::DecoderOptions;
+use symphonia::core::errors::Error as SymphoniaError;
+use symphonia::core::formats::FormatOptions;
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::probe::Hint;
+
+use crate::audio::bpm::analyze_pcm_bpm;
+use crate::project::bundle::write_peak_cache;
+
+#[derive(Clone, Debug)]
+pub struct DecodedAudio {
+    pub sample_rate: u32,
+    pub left: Vec<f32>,
+    pub right: Vec<f32>,
+    pub duration_seconds: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ImportedAudioAsset {
+    pub title: String,
+    pub wav_relative_path: String,
+    pub peak_relative_path: String,
+    pub sample_rate: u32,
+    pub bit_depth: u16,
+    pub duration_seconds: f64,
+    pub detected_bpm: f64,
+    pub half_time_bpm: f64,
+    pub double_time_bpm: f64,
+    pub confidence: f64,
+    pub integrated_lufs: f64,
+    pub peaks: Vec<f32>,
+    pub transients: Vec<f64>,
+}
+
+/// Decodes WAV, MP3, FLAC, OGG, or AAC/M4A into stereo `f32` PCM and resamples to `target_sr` if non-zero.
+pub fn decode_audio_file(path: &Path, target_sr: u32) -> Result<DecodedAudio, String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let mut decoded = if ext == "wav" {
+        decode_wav_fast(path).or_else(|_| decode_with_symphonia(path))?
+    } else {
+        decode_with_symphonia(path)?
+    };
+
+    if target_sr > 0 && decoded.sample_rate != target_sr && !decoded.left.is_empty() {
+        let (rl, rr) = resample_stereo(&decoded.left, &decoded.right, decoded.sample_rate, target_sr)?;
+        decoded.left = rl;
+        decoded.right = rr;
+        decoded.sample_rate = target_sr;
+        decoded.duration_seconds = decoded.left.len() as f64 / target_sr as f64;
+    }
+
+    Ok(decoded)
+}
+
+fn decode_wav_fast(path: &Path) -> Result<DecodedAudio, String> {
+    let mut reader = hound::WavReader::open(path).map_err(|e| format!("WAV open error: {e}"))?;
+    let spec = reader.spec();
+    let channels = spec.channels.max(1) as usize;
+    let sr = spec.sample_rate.max(1);
+
+    let interleaved: Vec<f32> = match spec.sample_format {
+        SampleFormat::Float => reader.samples::<f32>().filter_map(Result::ok).collect(),
+        SampleFormat::Int => {
+            let bits = spec.bits_per_sample.clamp(8, 32);
+            let scale = 1.0_f32 / ((1_i64 << (bits - 1)) as f32);
+            reader
+                .samples::<i32>()
+                .filter_map(Result::ok)
+                .map(|s| s as f32 * scale)
+                .collect()
+        }
+    };
+
+    let frames = interleaved.len() / channels;
+    let mut left = Vec::with_capacity(frames);
+    let mut right = Vec::with_capacity(frames);
+
+    for f in 0..frames {
+        let base = f * channels;
+        let l = interleaved[base];
+        let r = if channels >= 2 { interleaved[base + 1] } else { l };
+        left.push(l);
+        right.push(r);
+    }
+
+    let duration_seconds = frames as f64 / sr as f64;
+    Ok(DecodedAudio {
+        sample_rate: sr,
+        left,
+        right,
+        duration_seconds,
+    })
+}
+
+fn decode_with_symphonia(path: &Path) -> Result<DecodedAudio, String> {
+    let file = File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+
+    let probed = symphonia::default::get_probe()
+        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .map_err(|e| format!("Unsupported or invalid audio file: {e}"))?;
+
+    let mut format = probed.format;
+    let track = format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != symphonia::core::codecs::CODEC_TYPE_NULL)
+        .ok_or_else(|| "No decodable audio stream found in file".to_string())?;
+
+    let track_id = track.id;
+    let codec_params = track.codec_params.clone();
+    let sample_rate = codec_params.sample_rate.unwrap_or(48_000);
+
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&codec_params, &DecoderOptions::default())
+        .map_err(|e| format!("Codec init error: {e}"))?;
+
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    let mut sample_buf: Option<SampleBuffer<f32>> = None;
+
+    loop {
+        let packet = match format.next_packet() {
+            Ok(p) => p,
+            Err(SymphoniaError::IoError(ref e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                break;
+            }
+            Err(SymphoniaError::ResetRequired) => {
+                decoder.reset();
+                continue;
+            }
+            Err(_) => break,
+        };
+
+        if packet.track_id() != track_id {
+            continue;
+        }
+
+        match decoder.decode(&packet) {
+            Ok(decoded) => {
+                let spec = *decoded.spec();
+                let ch = spec.channels.count().max(1);
+                let frames = decoded.frames();
+                let buf = sample_buf.get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
+                if buf.capacity() < frames * ch {
+                    *buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+                }
+                buf.copy_interleaved_ref(decoded);
+                let data = buf.samples();
+                for f in 0..frames {
+                    let base = f * ch;
+                    let l = data[base];
+                    let r = if ch >= 2 { data[base + 1] } else { l };
+                    left.push(l);
+                    right.push(r);
+                }
+            }
+            Err(SymphoniaError::DecodeError(_)) => continue,
+            Err(_) => break,
+        }
+    }
+
+    if left.is_empty() {
+        return Err("Audio stream contained zero decoded frames".to_string());
+    }
+
+    let duration_seconds = left.len() as f64 / sample_rate as f64;
+    Ok(DecodedAudio {
+        sample_rate,
+        left,
+        right,
+        duration_seconds,
+    })
+}
+
+pub fn resample_stereo(
+    left: &[f32],
+    right: &[f32],
+    src_sr: u32,
+    dst_sr: u32,
+) -> Result<(Vec<f32>, Vec<f32>), String> {
+    if src_sr == dst_sr || left.is_empty() {
+        return Ok((left.to_vec(), right.to_vec()));
+    }
+
+    let chunk_size = 1024usize;
+    if left.len() < chunk_size * 2 {
+        return Ok(linear_resample_stereo(left, right, src_sr, dst_sr));
+    }
+
+    let mut resampler = FftFixedIn::<f32>::new(src_sr as usize, dst_sr as usize, chunk_size, 2, 2)
+        .map_err(|e| format!("Resampler init error: {e}"))?;
+
+    let expected_len = ((left.len() as f64) * (dst_sr as f64 / src_sr as f64)).ceil() as usize;
+    let mut out_l = Vec::with_capacity(expected_len + chunk_size);
+    let mut out_r = Vec::with_capacity(expected_len + chunk_size);
+
+    let mut pos = 0usize;
+    while pos < left.len() {
+        let end = (pos + chunk_size).min(left.len());
+        let mut in_l = Vec::with_capacity(chunk_size);
+        let mut in_r = Vec::with_capacity(chunk_size);
+        in_l.extend_from_slice(&left[pos..end]);
+        in_r.extend_from_slice(&right[pos..end]);
+        if in_l.len() < chunk_size {
+            in_l.resize(chunk_size, 0.0);
+            in_r.resize(chunk_size, 0.0);
+        }
+        let waves_in = vec![in_l, in_r];
+        let waves_out = resampler
+            .process(&waves_in, None)
+            .map_err(|e| format!("Resampler process error: {e}"))?;
+        out_l.extend_from_slice(&waves_out[0]);
+        out_r.extend_from_slice(&waves_out[1]);
+        pos += chunk_size;
+    }
+
+    out_l.truncate(expected_len);
+    out_r.truncate(expected_len);
+    Ok((out_l, out_r))
+}
+
+fn linear_resample_stereo(left: &[f32], right: &[f32], src_sr: u32, dst_sr: u32) -> (Vec<f32>, Vec<f32>) {
+    let ratio = src_sr as f64 / dst_sr as f64;
+    let out_len = ((left.len() as f64) / ratio).round().max(1.0) as usize;
+    let mut out_l = Vec::with_capacity(out_len);
+    let mut out_r = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let src_pos = i as f64 * ratio;
+        let idx = src_pos.floor() as usize;
+        let frac = (src_pos - idx as f64) as f32;
+        let idx_next = (idx + 1).min(left.len().saturating_sub(1));
+        let idx_clamped = idx.min(left.len().saturating_sub(1));
+        out_l.push(left[idx_clamped] * (1.0 - frac) + left[idx_next] * frac);
+        out_r.push(right[idx_clamped] * (1.0 - frac) + right[idx_next] * frac);
+    }
+    (out_l, out_r)
+}
+
+/// Computes normalized waveform peaks `[0.01..=1.0]` and normalized onset transient positions `[0.0..=1.0]`.
+pub fn compute_peaks_and_transients(
+    left: &[f32],
+    right: &[f32],
+    bucket_count: usize,
+) -> (Vec<f32>, Vec<f64>) {
+    let len = left.len().min(right.len());
+    if len == 0 || bucket_count == 0 {
+        return (vec![0.02; bucket_count.max(1)], Vec::new());
+    }
+
+    let count = bucket_count.min(len).max(16);
+    let mut peaks = Vec::with_capacity(count);
+    let step = len as f64 / count as f64;
+
+    for i in 0..count {
+        let s = (i as f64 * step) as usize;
+        let e = (((i + 1) as f64 * step) as usize).max(s + 1).min(len);
+        let mut max_amp = 0.0_f32;
+        for idx in s..e {
+            let amp = left[idx].abs().max(right[idx].abs());
+            if amp > max_amp {
+                max_amp = amp;
+            }
+        }
+        peaks.push(max_amp.clamp(0.008, 1.0));
+    }
+
+    let mut transients = Vec::new();
+    let mean: f32 = peaks.iter().sum::<f32>() / peaks.len().max(1) as f32;
+    let mut last_t = -1.0_f64;
+    for i in 1..peaks.len().saturating_sub(1) {
+        let diff = peaks[i] - peaks[i - 1];
+        let t = i as f64 / peaks.len() as f64;
+        if diff > (mean * 0.42).max(0.08)
+            && peaks[i] >= peaks[i + 1]
+            && peaks[i] > 0.14
+            && (last_t < 0.0 || t - last_t > 0.035)
+        {
+            transients.push((t * 1000.0).round() / 1000.0);
+            last_t = t;
+        }
+    }
+
+    (peaks, transients)
+}
+
+pub fn measure_audio_lufs(left: &[f32], right: &[f32], sample_rate: u32) -> f64 {
+    let len = left.len().min(right.len());
+    if len < 256 {
+        return -24.0;
+    }
+    let Ok(mut meter) = EbuR128::new(2, sample_rate.max(8000), Mode::I) else {
+        return -18.0;
+    };
+    let mut interleaved = Vec::with_capacity(len * 2);
+    for i in 0..len {
+        interleaved.push(left[i]);
+        interleaved.push(right[i]);
+    }
+    let _ = meter.add_frames_f32(&interleaved);
+    let lufs = meter.loudness_global().unwrap_or(-18.0);
+    if lufs.is_finite() && lufs > -70.0 {
+        (lufs * 10.0).round() / 10.0
+    } else {
+        -24.0
+    }
+}
+
+pub fn write_stereo_wav_24(path: &Path, left: &[f32], right: &[f32], sample_rate: u32) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create WAV dir: {e}"))?;
+    }
+    let mut writer = WavWriter::create(
+        path,
+        WavSpec {
+            channels: 2,
+            sample_rate,
+            bits_per_sample: 24,
+            sample_format: SampleFormat::Int,
+        },
+    )
+    .map_err(|e| format!("Failed to create WAV {}: {e}", path.display()))?;
+
+    let scale = ((1_i32 << 23) - 1) as f32;
+    for (&l, &r) in left.iter().zip(right.iter()) {
+        writer
+            .write_sample((l.clamp(-1.0, 1.0) * scale).round() as i32)
+            .map_err(|e| e.to_string())?;
+        writer
+            .write_sample((r.clamp(-1.0, 1.0) * scale).round() as i32)
+            .map_err(|e| e.to_string())?;
+    }
+    writer.finalize().map_err(|e| e.to_string())
+}
+
+fn sanitize_stem(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    if trimmed.is_empty() {
+        "imported_audio".to_string()
+    } else {
+        trimmed.chars().take(56).collect()
+    }
+}
+
+/// Imports a local audio file into `<bundle_dir>/audio/` as 24-bit WAV, writes `.peak`, and analyzes BPM & LUFS.
+pub fn import_audio_to_bundle(
+    src_path: &Path,
+    bundle_dir: &Path,
+    target_sr: u32,
+) -> Result<ImportedAudioAsset, String> {
+    let decoded = decode_audio_file(src_path, target_sr)?;
+    let raw_title = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Imported Audio")
+        .to_string();
+    let stem = format!(
+        "{}_{}",
+        sanitize_stem(&raw_title),
+        chrono::Utc::now().format("%H%M%S")
+    );
+
+    let wav_rel = format!("audio/{stem}.wav");
+    let peak_rel = format!("peaks/{stem}.peak");
+    let wav_abs = bundle_dir.join(&wav_rel);
+    let peak_abs = bundle_dir.join(&peak_rel);
+
+    std::fs::create_dir_all(bundle_dir.join("audio"))
+        .map_err(|e| format!("Failed to create audio dir: {e}"))?;
+    std::fs::create_dir_all(bundle_dir.join("peaks"))
+        .map_err(|e| format!("Failed to create peaks dir: {e}"))?;
+
+    write_stereo_wav_24(&wav_abs, &decoded.left, &decoded.right, decoded.sample_rate)?;
+
+    let (peaks, transients) = compute_peaks_and_transients(&decoded.left, &decoded.right, 260);
+    let peak_pairs: Vec<(f32, f32)> = peaks.iter().map(|&p| (-p, p)).collect();
+    let _ = write_peak_cache(&peak_abs, &peak_pairs);
+
+    let mono: Vec<f32> = decoded
+        .left
+        .iter()
+        .zip(decoded.right.iter())
+        .map(|(&l, &r)| (l + r) * 0.5)
+        .collect();
+    let bpm_res = analyze_pcm_bpm(&mono, decoded.sample_rate as f64);
+    let lufs = measure_audio_lufs(&decoded.left, &decoded.right, decoded.sample_rate);
+
+    Ok(ImportedAudioAsset {
+        title: raw_title,
+        wav_relative_path: wav_rel,
+        peak_relative_path: peak_rel,
+        sample_rate: decoded.sample_rate,
+        bit_depth: 24,
+        duration_seconds: decoded.duration_seconds,
+        detected_bpm: bpm_res.detected_bpm,
+        half_time_bpm: bpm_res.half_time_bpm,
+        double_time_bpm: bpm_res.double_time_bpm,
+        confidence: bpm_res.confidence,
+        integrated_lufs: lufs,
+        peaks,
+        transients,
+    })
+}

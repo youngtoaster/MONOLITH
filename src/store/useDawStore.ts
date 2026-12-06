@@ -4,12 +4,13 @@ import {
   DEFAULT_EXTERNAL_PLUGINS,
   DEFAULT_REFERENCE_TRACK,
   DEFAULT_SOURCE_BEATS,
+  SYNTH_PATCH_CATALOG,
   TRACK_COLOR_PALETTE,
   createInitialRegions,
   createInitialTracks,
   createStockPlugin,
 } from '../data/defaultSession';
-import { engineBridge } from '../engine/tauriBridge';
+import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import type {
   ActivePluginWindow,
   AudioDeviceSettings,
@@ -18,6 +19,7 @@ import type {
   DiscoveredExternalPlugin,
   EditorTab,
   EqBand,
+  ImporterToolStatus,
   MidiMonitorEvent,
   MidiNote,
   MidiRoutingState,
@@ -28,9 +30,11 @@ import type {
   SnapResolution,
   SourceBeatMetadata,
   StockPluginKind,
+  SynthPatch,
   TimelineRegion,
   Track,
   TrackKind,
+  WorkspaceStatus,
 } from '../types/daw';
 import {
   applyMidiHumanize,
@@ -100,6 +104,15 @@ interface DawState {
   audioSettingsModalOpen: boolean;
   pluginManagerModalOpen: boolean;
   bundleModalOpen: boolean;
+  workspaceModalOpen: boolean;
+  workspaceModalMode: 'setup' | 'hub';
+  workspace: WorkspaceStatus | null;
+  currentBundleDir: string | null;
+  hasUnsavedChanges: boolean;
+  ytTools: ImporterToolStatus | null;
+  activeRecordTrackId: string | null;
+  activeRecordBeatStart: number | null;
+  activeRecordWavRel: string | null;
   bpmModal: BpmAnalysisModalState;
   toastMessage: string | null;
 
@@ -125,6 +138,23 @@ interface DawState {
   setSnap: (snap: SnapResolution) => void;
   setZoom: (pxPerBeat: number) => void;
   toggleTempoTrack: () => void;
+
+  // Actions — Workspace, Projects & File Import
+  bootstrapApp: () => Promise<void>;
+  refreshWorkspaceStatus: () => Promise<void>;
+  initializeProjectsFolder: (rootDir: string, installTemplates: boolean) => Promise<void>;
+  createProjectFromTemplate: (templateBundleDir: string | null, projectName: string) => Promise<void>;
+  openProjectBundle: (bundleDir: string) => Promise<void>;
+  saveCurrentProject: (silent?: boolean) => Promise<boolean>;
+  saveProjectAsTemplate: (templateName: string) => Promise<void>;
+  deleteWorkspaceBundle: (bundleDir: string) => Promise<void>;
+  setWorkspaceModalOpen: (open: boolean, mode?: 'setup' | 'hub') => void;
+  refreshHardwareInventory: () => Promise<void>;
+  refreshYtTools: () => Promise<void>;
+  installYtTools: () => Promise<void>;
+  importLocalAudioToTrack: (trackId?: string, startBeat?: number) => Promise<void>;
+  pickAndLoadReferenceTrack: () => Promise<void>;
+  setTrackSynthPatch: (trackId: string, synthPatch: SynthPatch) => void;
 
   // Actions — Layout & Selection
   selectTrack: (trackId: string) => void;
@@ -217,10 +247,28 @@ interface DawState {
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let syncTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleEngineSync(immediate = false): void {
+  if (!isTauriRuntime()) return;
+  if (immediate) {
+    if (syncTimer) {
+      clearTimeout(syncTimer);
+      syncTimer = null;
+    }
+    void engineBridge.syncSession();
+    return;
+  }
+  if (syncTimer) clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => {
+    syncTimer = null;
+    void engineBridge.syncSession();
+  }, 35);
+}
 
 export const useDawStore = create<DawState>((set, get) => ({
-  projectTitle: 'Midnight Concrete',
-  bpm: 142.0,
+  projectTitle: 'Empty Studio Session',
+  bpm: 140.0,
   timeSigNum: 4,
   timeSigDen: 4,
   keyRoot: 'F',
@@ -231,7 +279,7 @@ export const useDawStore = create<DawState>((set, get) => ({
   isRecording: false,
   loopEnabled: true,
   loopStartBeat: 0,
-  loopEndBeat: 32,
+  loopEndBeat: 16,
   metronomeEnabled: false,
   countInEnabled: true,
   lowLatencyMode: false,
@@ -241,8 +289,8 @@ export const useDawStore = create<DawState>((set, get) => ({
   tapTimestamps: [],
   showTempoTrack: false,
 
-  selectedTrackId: 'trk_vox_lead',
-  selectedRegionId: 'reg_vox_hook',
+  selectedTrackId: 'trk_drums',
+  selectedRegionId: 'reg_drums_1',
   activeEditorTab: 'desk',
   drawerOpen: true,
   drawerHeightPx: 366,
@@ -254,7 +302,7 @@ export const useDawStore = create<DawState>((set, get) => ({
   referenceTrack: DEFAULT_REFERENCE_TRACK,
   audioSettings: DEFAULT_AUDIO_SETTINGS,
   midiRouting: {
-    activeTrackId: 'trk_midi_pad',
+    activeTrackId: 'trk_drums',
     channelFilter: 0,
     transposeSemitones: 0,
     velocityBias: 0,
@@ -264,7 +312,7 @@ export const useDawStore = create<DawState>((set, get) => ({
     lastEvent: null,
   },
   externalPlugins: DEFAULT_EXTERNAL_PLUGINS,
-  lastPluginScanAt: '2026-12-06 09:05',
+  lastPluginScanAt: 'Not scanned yet',
 
   openPluginWindows: [],
   youtubeModalOpen: false,
@@ -272,31 +320,538 @@ export const useDawStore = create<DawState>((set, get) => ({
   audioSettingsModalOpen: false,
   pluginManagerModalOpen: false,
   bundleModalOpen: false,
+  workspaceModalOpen: false,
+  workspaceModalMode: 'setup',
+  workspace: null,
+  currentBundleDir: null,
+  hasUnsavedChanges: false,
+  ytTools: null,
+  activeRecordTrackId: null,
+  activeRecordBeatStart: null,
+  activeRecordWavRel: null,
   bpmModal: {
     open: false,
     regionId: null,
     regionName: '',
-    detectedBpm: 142,
-    halfTimeBpm: 71,
-    doubleTimeBpm: 284,
+    detectedBpm: 140,
+    halfTimeBpm: 70,
+    doubleTimeBpm: 280,
     selectedMultiplier: 1,
-    confidence: 0.95,
-    onsetCount: 64,
+    confidence: 0,
+    onsetCount: 0,
   },
   toastMessage: null,
 
+  bootstrapApp: async () => {
+    engineBridge.bindStateProvider(
+      () => {
+        const s = get();
+        return {
+          bundleDir: s.currentBundleDir,
+          bpm: s.bpm,
+          timeSigNum: s.timeSigNum,
+          isPlaying: s.isPlaying,
+          isRecording: s.isRecording,
+          playheadBeats: engineBridge.getLatestFrame().playheadBeats,
+          loopEnabled: s.loopEnabled,
+          loopStartBeat: s.loopStartBeat,
+          loopEndBeat: s.loopEndBeat,
+          metronomeEnabled: s.metronomeEnabled,
+          lowLatencyMode: s.lowLatencyMode,
+          monoCheck: s.monoCheck,
+          tracks: s.tracks,
+          regions: s.regions,
+          referenceTrack: s.referenceTrack,
+        };
+      },
+      (beat) => {
+        const st = get();
+        if (st.isPlaying && beat < 0) {
+          // unused guard
+        }
+      }
+    );
+
+    if (!(useDawStore as unknown as { __monolithSubAttached?: boolean }).__monolithSubAttached) {
+      (useDawStore as unknown as { __monolithSubAttached?: boolean }).__monolithSubAttached = true;
+      useDawStore.subscribe((curr, prev) => {
+        if (
+          curr.tracks !== prev.tracks ||
+          curr.regions !== prev.regions ||
+          curr.bpm !== prev.bpm ||
+          curr.timeSigNum !== prev.timeSigNum ||
+          curr.loopEnabled !== prev.loopEnabled ||
+          curr.loopStartBeat !== prev.loopStartBeat ||
+          curr.loopEndBeat !== prev.loopEndBeat ||
+          curr.referenceTrack !== prev.referenceTrack ||
+          curr.currentBundleDir !== prev.currentBundleDir
+        ) {
+          if (curr.currentBundleDir && !curr.hasUnsavedChanges) {
+            set({ hasUnsavedChanges: true });
+          }
+          scheduleEngineSync(false);
+        }
+      });
+    }
+
+    await engineBridge.start();
+    engineBridge.subscribeMidi((evt) => {
+      get().handleIncomingMidiEvent(evt);
+    });
+
+    await Promise.all([
+      get().refreshHardwareInventory(),
+      get().refreshWorkspaceStatus(),
+      get().refreshYtTools(),
+    ]);
+
+    if (isTauriRuntime()) {
+      await get().scanExternalPlugins();
+      const ws = get().workspace;
+      if (ws?.needs_setup) {
+        set({ workspaceModalOpen: true, workspaceModalMode: 'setup' });
+      } else if (ws && ws.projects.length > 0 && !get().currentBundleDir) {
+        try {
+          await get().openProjectBundle(ws.projects[0].bundle_dir);
+        } catch (err) {
+          console.warn('[Monolith] Failed auto-loading latest project:', err);
+          scheduleEngineSync(true);
+        }
+      } else {
+        scheduleEngineSync(true);
+      }
+    } else {
+      scheduleEngineSync(true);
+    }
+  },
+
+  refreshWorkspaceStatus: async () => {
+    const ws = await engineBridge.getWorkspaceStatus();
+    set({ workspace: ws });
+  },
+
+  initializeProjectsFolder: async (rootDir, installTemplates) => {
+    const ws = await engineBridge.initializeWorkspace(rootDir, installTemplates);
+    set({
+      workspace: ws,
+      workspaceModalOpen: false,
+      workspaceModalMode: 'hub',
+    });
+    get().showToast(`Projects folder active: ${ws.projects_root ?? rootDir}`);
+  },
+
+  createProjectFromTemplate: async (templateBundleDir, projectName) => {
+    const created = await engineBridge.createProject(templateBundleDir, projectName);
+    const parsed = get().importMonoBundleJson(created.project_json);
+    if (!parsed.ok) {
+      throw new Error(parsed.error ?? 'Failed parsing created project bundle.');
+    }
+    set({
+      currentBundleDir: created.bundle_dir,
+      hasUnsavedChanges: false,
+      workspaceModalOpen: false,
+    });
+    await get().refreshWorkspaceStatus();
+    scheduleEngineSync(true);
+    get().showToast(`Opened project "${projectName.trim()}"`);
+  },
+
+  openProjectBundle: async (bundleDir) => {
+    const raw = await engineBridge.loadProjectBundle(bundleDir);
+    const parsed = get().importMonoBundleJson(raw);
+    if (!parsed.ok) {
+      throw new Error(parsed.error ?? 'Corrupted .mono project manifest.');
+    }
+    set({
+      currentBundleDir: bundleDir,
+      hasUnsavedChanges: false,
+      workspaceModalOpen: false,
+    });
+    await get().refreshWorkspaceStatus();
+    scheduleEngineSync(true);
+    get().showToast(`Loaded ${get().projectTitle}`);
+  },
+
+  saveCurrentProject: async (silent = false) => {
+    if (!isTauriRuntime()) {
+      if (!silent) get().showToast('Session snapshot exported (browser preview mode)');
+      return false;
+    }
+    let bundleDir = get().currentBundleDir;
+    const ws = get().workspace ?? (await engineBridge.getWorkspaceStatus());
+    if (!ws.projects_root) {
+      set({ workspaceModalOpen: true, workspaceModalMode: 'setup' });
+      if (!silent) get().showToast('Choose a Projects Folder before saving to disk.');
+      return false;
+    }
+    if (!bundleDir) {
+      const created = await engineBridge.createProject(null, get().projectTitle || 'Untitled Session');
+      bundleDir = created.bundle_dir;
+      set({ currentBundleDir: bundleDir });
+    }
+    const bundleJson = JSON.stringify(get().exportMonoBundleJson(), null, 2);
+    await engineBridge.saveProjectBundle(bundleDir, bundleJson);
+    set({ hasUnsavedChanges: false });
+    await get().refreshWorkspaceStatus();
+    if (!silent) get().showToast(`Saved "${get().projectTitle}" to disk`);
+    return true;
+  },
+
+  saveProjectAsTemplate: async (templateName) => {
+    const cleanName = templateName.trim();
+    if (!cleanName) throw new Error('Enter a template name.');
+    const bundleJson = JSON.stringify(get().exportMonoBundleJson(), null, 2);
+    await engineBridge.saveAsTemplate(get().currentBundleDir, cleanName, bundleJson);
+    await get().refreshWorkspaceStatus();
+    get().showToast(`Saved template "${cleanName}"`);
+  },
+
+  deleteWorkspaceBundle: async (bundleDir) => {
+    await engineBridge.deleteWorkspaceBundle(bundleDir);
+    if (get().currentBundleDir === bundleDir) {
+      set({ currentBundleDir: null, hasUnsavedChanges: true });
+    }
+    await get().refreshWorkspaceStatus();
+    get().showToast('Deleted bundle from Projects Folder');
+  },
+
+  setWorkspaceModalOpen: (open, mode) =>
+    set((s) => ({
+      workspaceModalOpen: open,
+      workspaceModalMode: mode ?? s.workspaceModalMode,
+    })),
+
+  refreshHardwareInventory: async () => {
+    const [inv, midiPorts] = await Promise.all([
+      engineBridge.getAudioInventory(),
+      engineBridge.getMidiInputs(),
+    ]);
+    set((s) => ({
+      audioSettings: {
+        ...s.audioSettings,
+        outputDevice: inv.active_output || inv.output_devices[0] || s.audioSettings.outputDevice,
+        inputDevice: inv.active_input || inv.input_devices[0] || s.audioSettings.inputDevice,
+        availableOutputs: inv.output_devices,
+        availableInputs: inv.input_devices,
+        streamActive: inv.stream_active,
+        sampleRate:
+          inv.sample_rate === 44100 || inv.sample_rate === 96000 ? inv.sample_rate : 48000,
+        bufferSize:
+          inv.buffer_size === 64 ||
+          inv.buffer_size === 128 ||
+          inv.buffer_size === 256 ||
+          inv.buffer_size === 512 ||
+          inv.buffer_size === 1024
+            ? inv.buffer_size
+            : 256,
+        midiInputs: midiPorts.map((p) => ({
+          id: String(p.index),
+          name: p.name,
+          enabled: p.connected,
+        })),
+      },
+    }));
+  },
+
+  refreshYtTools: async () => {
+    const ytTools = await engineBridge.getYtToolStatus();
+    set({ ytTools });
+  },
+
+  installYtTools: async () => {
+    const ytTools = await engineBridge.installYtTools();
+    set({ ytTools });
+    get().showToast('Installed yt-dlp + ffmpeg into Monolith local bin');
+  },
+
+  importLocalAudioToTrack: async (trackId, startBeat = 0) => {
+    if (!isTauriRuntime()) {
+      get().showToast('Local WAV/MP3/FLAC import runs in Monolith Desktop.');
+      return;
+    }
+    const filePath = await engineBridge.pickAudioFile('Import Audio Clip / Beat / Stem');
+    if (!filePath) return;
+
+    let bundleDir = get().currentBundleDir;
+    if (!bundleDir) {
+      const ws = get().workspace ?? (await engineBridge.getWorkspaceStatus());
+      if (!ws.projects_root) {
+        set({ workspaceModalOpen: true, workspaceModalMode: 'setup' });
+        get().showToast('Set your Projects Folder first so imported audio stays organized.');
+        return;
+      }
+      const created = await engineBridge.createProject(null, get().projectTitle || 'Untitled Session');
+      bundleDir = created.bundle_dir;
+      set({ currentBundleDir: bundleDir });
+    }
+
+    const asset = await engineBridge.importLocalAudio(filePath, bundleDir);
+    const state = get();
+    const targetTrack =
+      (trackId ? state.tracks.find((t) => t.id === trackId && t.kind === 'audio') : null) ??
+      state.tracks.find((t) => t.id === state.selectedTrackId && t.kind === 'audio') ??
+      state.tracks.find((t) => t.kind === 'audio');
+
+    const beatDuration = Math.max(1, (asset.duration_seconds * state.bpm) / 60);
+    const idSuffix = Date.now().toString(36);
+    const ensureTrack = targetTrack ?? (() => {
+      const newTrackId = `trk_audio_${idSuffix}`;
+      const newTrack: Track = {
+        id: newTrackId,
+        index: state.tracks.length,
+        name: asset.title.slice(0, 24),
+        kind: 'audio',
+        color: TRACK_COLOR_PALETTE[state.tracks.length % TRACK_COLOR_PALETTE.length],
+        inputSource: 'Imported File',
+        outputBusId: 'master',
+        trimDb: 0,
+        faderDb: -2,
+        pan: 0,
+        mute: false,
+        solo: false,
+        soloSafe: false,
+        recordArm: false,
+        inputMonitor: false,
+        phaseInvert: false,
+        groupId: null,
+        synthPatch: 'analog-pad',
+        automationMode: 'Read',
+        automationLanes: [],
+        showAutomation: false,
+        inserts: [createStockPlugin('sculpt-eq')],
+        sends: [],
+        heightPx: 92,
+      };
+      set((s) => {
+        const master = s.tracks.find((t) => t.kind === 'master');
+        const others = s.tracks.filter((t) => t.kind !== 'master');
+        const rebuilt = [...others, newTrack, ...(master ? [master] : [])].map((t, idx) => ({
+          ...t,
+          index: idx,
+        }));
+        return { tracks: rebuilt };
+      });
+      return newTrack;
+    })();
+
+    const existingOnTrack = get().regions.filter((r) => r.trackId === ensureTrack.id);
+    const safeStart = findNonOverlappingStartBeat(existingOnTrack, startBeat, beatDuration);
+    const newRegion: TimelineRegion = {
+      id: `reg_imp_${idSuffix}`,
+      trackId: ensureTrack.id,
+      name: asset.title,
+      kind: 'audio',
+      startBeat: safeStart,
+      durationBeats: beatDuration,
+      offsetBeats: 0,
+      clipGainDb: 0,
+      fadeInBeats: 0,
+      fadeOutBeats: 0,
+      fadeInCurve: 0,
+      fadeOutCurve: 0,
+      crossfadeOutBeats: 0,
+      color: ensureTrack.color,
+      muted: false,
+      wavPath: asset.wav_relative_path,
+      peakCachePath: asset.peak_relative_path,
+      detectedBpm: asset.detected_bpm,
+      peaks: asset.peaks,
+      transients: asset.transients,
+    };
+
+    set((s) => ({
+      regions: [...s.regions, newRegion],
+      selectedTrackId: ensureTrack.id,
+      selectedRegionId: newRegion.id,
+      totalBars: Math.max(s.totalBars, Math.ceil((safeStart + beatDuration) / 4) + 2),
+      hasUnsavedChanges: true,
+    }));
+    scheduleEngineSync(true);
+    get().showToast(`Imported "${asset.title}" (${asset.detected_bpm.toFixed(1)} BPM)`);
+  },
+
+  pickAndLoadReferenceTrack: async () => {
+    if (!isTauriRuntime()) {
+      get().showToast('Reference track file analysis requires Monolith Desktop.');
+      return;
+    }
+    const filePath = await engineBridge.pickAudioFile('Select Reference Mix for A/B Comparison');
+    if (!filePath) return;
+
+    let bundleDir = get().currentBundleDir;
+    if (!bundleDir) {
+      const ws = get().workspace ?? (await engineBridge.getWorkspaceStatus());
+      if (!ws.projects_root) {
+        set({ workspaceModalOpen: true, workspaceModalMode: 'setup' });
+        get().showToast('Choose a Projects Folder first.');
+        return;
+      }
+      const created = await engineBridge.createProject(null, get().projectTitle || 'Untitled Session');
+      bundleDir = created.bundle_dir;
+      set({ currentBundleDir: bundleDir });
+    }
+
+    const ref = await engineBridge.analyzeReferenceAudio(filePath, bundleDir);
+    set((s) => ({
+      referenceTrack: {
+        ...s.referenceTrack,
+        loaded: true,
+        name: ref.name,
+        filePath: ref.wav_relative_path,
+        integratedLufs: ref.integrated_lufs,
+        gainOffsetDb: s.referenceTrack.autoLoudnessMatch
+          ? Number((s.referenceTrack.mixIntegratedLufs - ref.integrated_lufs).toFixed(1))
+          : 0,
+      },
+      hasUnsavedChanges: true,
+    }));
+    scheduleEngineSync(true);
+    get().showToast(`Loaded Reference "${ref.name}" (${ref.integrated_lufs.toFixed(1)} LUFS)`);
+  },
+
+  setTrackSynthPatch: (trackId, synthPatch) => {
+    const label = SYNTH_PATCH_CATALOG.find((p) => p.kind === synthPatch)?.label ?? synthPatch;
+    set((s) => ({
+      tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, synthPatch } : t)),
+      hasUnsavedChanges: true,
+    }));
+    scheduleEngineSync(true);
+    get().showToast(`Instrument patch set to ${label}`);
+  },
+
   togglePlay: () => {
     const next = !get().isPlaying;
+    if (next) scheduleEngineSync(true);
     set({ isPlaying: next, isRecording: next ? get().isRecording : false });
     engineBridge.sendTransport(next ? 'play' : 'stop');
   },
 
   stop: () => {
-    const wasPlaying = get().isPlaying;
-    set({ isPlaying: false, isRecording: false });
+    const state = get();
+    const wasPlaying = state.isPlaying;
+    const wasRecording = state.isRecording;
+    const bundleDir = state.currentBundleDir;
+    const recTrackId = state.activeRecordTrackId;
+    const recStartBeat = state.activeRecordBeatStart ?? 0;
+
+    set({
+      isPlaying: false,
+      isRecording: false,
+      activeRecordTrackId: null,
+      activeRecordBeatStart: null,
+      activeRecordWavRel: null,
+    });
     engineBridge.sendTransport('stop');
-    if (!wasPlaying) {
+    if (!wasPlaying && !wasRecording) {
       engineBridge.setPlayheadBeats(0);
+    }
+
+    if (wasRecording && isTauriRuntime() && bundleDir && recTrackId) {
+      void engineBridge.stopRecordingTake(bundleDir).then((rec) => {
+        if (!rec) return;
+        const curr = get();
+        const durBeats = Math.max(0.5, (rec.duration_seconds * curr.bpm) / 60);
+        const recTrack = curr.tracks.find((t) => t.id === recTrackId);
+        if (!recTrack) return;
+        const idSuffix = Date.now().toString(36);
+        const stamp = new Date().toTimeString().slice(0, 5);
+        const existingTakeFolder = curr.regions.find(
+          (r) => r.trackId === recTrackId && r.takeFolder
+        );
+        if (existingTakeFolder && existingTakeFolder.takeFolder) {
+          const takeNum = existingTakeFolder.takeFolder.takes.length + 1;
+          const takeId = `take_${idSuffix}`;
+          const newTake = {
+            id: takeId,
+            name: `Take ${takeNum} — Live Pass`,
+            recordedAt: stamp,
+            color: TRACK_COLOR_PALETTE[takeNum % TRACK_COLOR_PALETTE.length],
+            wavPath: rec.wav_relative_path,
+            peaks: rec.peaks,
+            transients: rec.transients.map((t) => Math.round(t * durBeats * 100) / 100),
+          };
+          const endBeat = Math.max(existingTakeFolder.durationBeats, durBeats);
+          set((s) => ({
+            regions: s.regions.map((r) =>
+              r.id === existingTakeFolder.id && r.takeFolder
+                ? {
+                    ...r,
+                    durationBeats: endBeat,
+                    wavPath: rec.wav_relative_path,
+                    peakCachePath: rec.peak_relative_path,
+                    peaks: rec.peaks,
+                    transients: newTake.transients,
+                    name: `${recTrack.name} — Comp (${takeNum} Takes)`,
+                    takeFolder: {
+                      ...r.takeFolder,
+                      expanded: true,
+                      takes: [...r.takeFolder.takes, newTake],
+                      segments: [
+                        {
+                          id: `seg_${idSuffix}`,
+                          startBeat: 0,
+                          endBeat,
+                          takeId,
+                        },
+                      ],
+                    },
+                  }
+                : r
+            ),
+            selectedRegionId: existingTakeFolder.id,
+            hasUnsavedChanges: true,
+          }));
+        } else {
+          const newRegionId = `reg_rec_${idSuffix}`;
+          const takeId = `take_${idSuffix}`;
+          const mappedTransients = rec.transients.map((t) => Math.round(t * durBeats * 100) / 100);
+          const newRegion: TimelineRegion = {
+            id: newRegionId,
+            trackId: recTrackId,
+            name: `${recTrack.name} Take 1`,
+            kind: 'audio',
+            startBeat: recStartBeat,
+            durationBeats: durBeats,
+            offsetBeats: 0,
+            clipGainDb: 0,
+            fadeInBeats: 0.05,
+            fadeOutBeats: 0.05,
+            fadeInCurve: 0,
+            fadeOutCurve: 0,
+            crossfadeOutBeats: 0,
+            color: recTrack.color,
+            muted: false,
+            wavPath: rec.wav_relative_path,
+            peakCachePath: rec.peak_relative_path,
+            peaks: rec.peaks,
+            transients: mappedTransients,
+            takeFolder: {
+              expanded: true,
+              activeCompName: 'Comp A',
+              takes: [
+                {
+                  id: takeId,
+                  name: 'Take 1 — Live Pass',
+                  recordedAt: stamp,
+                  color: TRACK_COLOR_PALETTE[0],
+                  wavPath: rec.wav_relative_path,
+                  peaks: rec.peaks,
+                  transients: mappedTransients,
+                },
+              ],
+              segments: [{ id: `seg_${idSuffix}`, startBeat: 0, endBeat: durBeats, takeId }],
+            },
+          };
+          set((s) => ({
+            regions: [...s.regions, newRegion],
+            selectedRegionId: newRegionId,
+            totalBars: Math.max(s.totalBars, Math.ceil((recStartBeat + durBeats) / s.timeSigNum) + 2),
+            hasUnsavedChanges: true,
+          }));
+        }
+        scheduleEngineSync(true);
+        get().showToast(`Recorded ${rec.duration_seconds.toFixed(1)}s 24-bit WAV take`);
+      });
     }
   },
 
@@ -306,52 +861,110 @@ export const useDawStore = create<DawState>((set, get) => ({
   },
 
   toggleRecord: () => {
-    const next = !get().isRecording;
     const state = get();
-    if (next) {
-      set({ isRecording: true, isPlaying: true });
-      engineBridge.sendTransport('record_on');
-      state.showToast('Recording armed track to 24-bit/48kHz WAV stream');
-    } else {
-      // Commit a realistic recorded vocal take into the selected armed track's Take Folder
-      const armed = state.tracks.find((t) => t.recordArm && t.kind === 'audio');
-      if (armed) {
-        const takeRegion = state.regions.find((r) => r.trackId === armed.id && r.takeFolder);
-        if (takeRegion && takeRegion.takeFolder) {
-          const takeNum = takeRegion.takeFolder.takes.length + 1;
-          const synth = generateDeterministicPeaks(220, 500 + takeNum * 37, 'vocal');
-          const newTake = {
-            id: `take_${Date.now()}`,
-            name: `Take ${takeNum} — Live Pass`,
-            recordedAt: new Date().toTimeString().slice(0, 5),
-            color: TRACK_COLOR_PALETTE[takeNum % TRACK_COLOR_PALETTE.length],
-            peaks: synth.peaks,
-            transients: synth.transients.map((t) => Math.round(t * takeRegion.durationBeats * 100) / 100),
-          };
-          set((s) => ({
-            isRecording: false,
-            regions: s.regions.map((r) =>
-              r.id === takeRegion.id && r.takeFolder
-                ? {
-                    ...r,
-                    name: `${armed.name.split('—')[0].trim()} — Comp A (${takeNum} Takes)`,
-                    takeFolder: {
-                      ...r.takeFolder,
-                      takes: [...r.takeFolder.takes, newTake],
-                    },
-                  }
-                : r,
-            ),
-          }));
-          state.showToast(`Captured ${newTake.name} into Take Folder`);
-        } else {
-          set({ isRecording: false });
-        }
-      } else {
-        set({ isRecording: false });
-      }
-      engineBridge.sendTransport('record_off');
+    if (state.isRecording) {
+      get().stop();
+      return;
     }
+
+    const armedAudio =
+      state.tracks.find((t) => t.recordArm && t.kind === 'audio') ??
+      state.tracks.find((t) => t.id === state.selectedTrackId && t.kind === 'audio');
+    const armedMidi =
+      state.tracks.find((t) => t.recordArm && t.kind === 'midi') ??
+      state.tracks.find((t) => t.id === state.selectedTrackId && t.kind === 'midi');
+
+    if (!armedAudio && !armedMidi) {
+      get().showToast('Arm an Audio or MIDI track (R) before recording');
+      return;
+    }
+
+    const startBeat = engineBridge.getLatestFrame().playheadBeats;
+
+    if (armedAudio && isTauriRuntime()) {
+      void (async () => {
+        try {
+          let bundleDir = get().currentBundleDir;
+          if (!bundleDir) {
+            const ws = get().workspace ?? (await engineBridge.getWorkspaceStatus());
+            if (!ws.projects_root) {
+              set({ workspaceModalOpen: true, workspaceModalMode: 'setup' });
+              get().showToast('Select your Projects Folder before recording audio.');
+              return;
+            }
+            const created = await engineBridge.createProject(
+              null,
+              get().projectTitle || 'Untitled Session'
+            );
+            bundleDir = created.bundle_dir;
+            set({ currentBundleDir: bundleDir });
+          }
+          scheduleEngineSync(true);
+          const wavRel = await engineBridge.startRecordingTake(
+            bundleDir,
+            get().countInEnabled,
+            get().timeSigNum
+          );
+          set({
+            isPlaying: true,
+            isRecording: true,
+            activeRecordTrackId: armedAudio.id,
+            activeRecordBeatStart: startBeat,
+            activeRecordWavRel: wavRel,
+          });
+          engineBridge.sendTransport('play');
+          get().showToast(`Recording 24-bit WAV on ${armedAudio.name}`);
+        } catch (err) {
+          get().showToast(`Record start failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      })();
+      return;
+    }
+
+    if (armedMidi) {
+      const regId = `reg_midi_rec_${Date.now().toString(36)}`;
+      const existing = state.regions.find(
+        (r) =>
+          r.trackId === armedMidi.id &&
+          r.kind === 'midi' &&
+          startBeat >= r.startBeat &&
+          startBeat <= r.startBeat + r.durationBeats
+      );
+      if (!existing) {
+        set((s) => ({
+          regions: [
+            ...s.regions,
+            {
+              id: regId,
+              trackId: armedMidi.id,
+              name: `${armedMidi.name} Recording`,
+              kind: 'midi',
+              startBeat: Math.floor(startBeat),
+              durationBeats: 8,
+              offsetBeats: 0,
+              clipGainDb: 0,
+              fadeInBeats: 0,
+              fadeOutBeats: 0,
+              fadeInCurve: 0,
+              fadeOutCurve: 0,
+              crossfadeOutBeats: 0,
+              color: armedMidi.color,
+              muted: false,
+              midiNotes: [],
+            },
+          ],
+          selectedRegionId: regId,
+          hasUnsavedChanges: true,
+        }));
+      }
+      scheduleEngineSync(true);
+      set({ isPlaying: true, isRecording: true, activeRecordTrackId: armedMidi.id });
+      engineBridge.sendTransport('play');
+      get().showToast(`Recording live MIDI on ${armedMidi.name}`);
+      return;
+    }
+
+    get().showToast('Audio microphone recording requires Monolith Desktop');
   },
 
   seekToBeat: (beat) => {
@@ -911,31 +1524,13 @@ export const useDawStore = create<DawState>((set, get) => ({
 
   scanExternalPlugins: (customPath) => {
     const trimmed = customPath?.trim();
-    const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
-    if (trimmed) {
-      const filename = trimmed.split(/[\\/]/).pop() || 'CustomPlugin.vst3';
-      const isClap = filename.toLowerCase().endsWith('.clap');
-      const stem = filename.replace(/\.(vst3|clap)$/i, '');
-      const added: DiscoveredExternalPlugin = {
-        id: `custom_${Date.now()}`,
-        name: stem,
-        vendor: 'User Scan',
-        format: isClap ? 'CLAP' : 'VST3',
-        category: 'Dynamics',
-        path: trimmed,
-        sandboxed: true,
-        hasNativeGui: true,
-        version: '1.0.0',
-      };
-      set((s) => ({
-        externalPlugins: [added, ...s.externalPlugins],
-        lastPluginScanAt: stamp,
-      }));
-      get().showToast(`Discovered ${added.name} (${added.format}) in sandbox`);
-    } else {
-      set({ lastPluginScanAt: stamp });
-      get().showToast(`Scanned VST3 & CLAP directories — ${get().externalPlugins.length} verified`);
-    }
+    const extra = trimmed ? [trimmed] : (get().workspace?.custom_plugin_paths ?? []);
+    void engineBridge.scanExternalPlugins(extra).then((discovered) => {
+      const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
+      set({ externalPlugins: discovered, lastPluginScanAt: stamp });
+      void get().refreshWorkspaceStatus();
+      get().showToast(`Scanned VST3 & CLAP directories — ${discovered.length} installed`);
+    });
   },
 
   createRegionOnTrack: (trackId, preferredStartBeat) => {
@@ -1160,13 +1755,16 @@ export const useDawStore = create<DawState>((set, get) => ({
     }
     const threshLin = Math.pow(10, thresholdDb / 20);
     const cleanedPeaks = r.peaks.map((v) => (v < threshLin ? 0.008 : v));
+    const gates: Array<[number, number]> = phrases.map((p) => [p.startBeat, p.endBeat]);
     set((s) => ({
       regions: s.regions.map((item) =>
         item.id === regionId
-          ? { ...item, stripSilenceThresholdDb: thresholdDb, peaks: cleanedPeaks }
+          ? { ...item, stripSilenceThresholdDb: thresholdDb, peaks: cleanedPeaks, activeGates: gates }
           : item,
       ),
+      hasUnsavedChanges: true,
     }));
+    scheduleEngineSync(true);
     get().showToast(`Strip Silence isolated ${phrases.length} vocal phrases (${thresholdDb} dB gate)`);
   },
 
@@ -1412,6 +2010,8 @@ export const useDawStore = create<DawState>((set, get) => ({
     const regionId = `reg_yt_${Date.now()}`;
     const seed = meta.videoTitle.split('').reduce((a, c) => a + c.charCodeAt(0), 77);
     const { peaks, transients } = generateDeterministicPeaks(320, seed, 'beat');
+    const targetBpm = syncTempo ? meta.detectedBpm : state.bpm;
+    const durationBeats = Math.max(4, Math.round(((meta.durationSeconds * targetBpm) / 60) * 4) / 4);
 
     const newTrack: Track = {
       id: trackId,
@@ -1431,10 +2031,18 @@ export const useDawStore = create<DawState>((set, get) => ({
       inputMonitor: false,
       phaseInvert: false,
       groupId: null,
+      synthPatch: 'analog-pad',
       automationMode: 'Read',
       showAutomation: false,
       automationLanes: [
-        { param: 'volume', visible: true, points: [{ id: `ap_${trackId}_1`, beat: 0, value: 0.76 }, { id: `ap_${trackId}_2`, beat: 32, value: 0.76 }] },
+        {
+          param: 'volume',
+          visible: true,
+          points: [
+            { id: `ap_${trackId}_1`, beat: 0, value: 0.76 },
+            { id: `ap_${trackId}_2`, beat: durationBeats, value: 0.76 },
+          ],
+        },
       ],
       inserts: [createStockPlugin('sculpt-eq')],
       sends: [],
@@ -1447,7 +2055,7 @@ export const useDawStore = create<DawState>((set, get) => ({
       name: `${meta.videoTitle.slice(0, 32)}.wav`,
       kind: 'audio',
       startBeat: 0,
-      durationBeats: 32,
+      durationBeats,
       offsetBeats: 0,
       clipGainDb: 0,
       fadeInBeats: 0.25,
@@ -1463,7 +2071,7 @@ export const useDawStore = create<DawState>((set, get) => ({
       detectedBpm: meta.detectedBpm,
       sourceBeatId: meta.id,
       peaks,
-      transients: transients.map((t) => Math.round(t * 32 * 100) / 100),
+      transients: transients.map((t) => Math.round(t * durationBeats * 100) / 100),
     };
 
     set({
@@ -1472,12 +2080,15 @@ export const useDawStore = create<DawState>((set, get) => ({
       sourceBeats: [meta, ...state.sourceBeats],
       selectedTrackId: trackId,
       selectedRegionId: regionId,
-      bpm: syncTempo ? meta.detectedBpm : state.bpm,
+      bpm: targetBpm,
+      totalBars: Math.max(state.totalBars, Math.ceil((durationBeats + 4) / state.timeSigNum)),
       youtubeModalOpen: false,
+      hasUnsavedChanges: true,
     });
     if (syncTempo) {
       engineBridge.sendTransport('bpm', meta.detectedBpm);
     }
+    scheduleEngineSync(true);
     state.showToast(
       `Imported "${meta.videoTitle.slice(0, 34)}" (24b/48kHz WAV · ${meta.detectedBpm} BPM · Tags embedded)`,
     );
@@ -1486,20 +2097,24 @@ export const useDawStore = create<DawState>((set, get) => ({
   openFindBpmForRegion: async (regionId) => {
     const r = get().regions.find((item) => item.id === regionId);
     if (!r || r.kind !== 'audio') return;
-    const analysis = await engineBridge.analyzeRegionBpm(r, get().bpm);
-    set({
-      bpmModal: {
-        open: true,
-        regionId: r.id,
-        regionName: r.name,
-        detectedBpm: analysis.detectedBpm,
-        halfTimeBpm: analysis.halfTimeBpm,
-        doubleTimeBpm: analysis.doubleTimeBpm,
-        selectedMultiplier: 1,
-        confidence: analysis.confidence,
-        onsetCount: analysis.onsetCount,
-      },
-    });
+    try {
+      const analysis = await engineBridge.analyzeRegionBpm(r, get().bpm, get().currentBundleDir);
+      set({
+        bpmModal: {
+          open: true,
+          regionId: r.id,
+          regionName: r.name,
+          detectedBpm: analysis.detectedBpm,
+          halfTimeBpm: analysis.halfTimeBpm,
+          doubleTimeBpm: analysis.doubleTimeBpm,
+          selectedMultiplier: 1,
+          confidence: analysis.confidence,
+          onsetCount: r.transients?.length ?? 0,
+        },
+      });
+    } catch (err) {
+      get().showToast(`BPM analysis unavailable: ${err instanceof Error ? err.message : String(err)}`);
+    }
   },
 
   setBpmModalMultiplier: (mult) =>
@@ -1530,7 +2145,29 @@ export const useDawStore = create<DawState>((set, get) => ({
   updateAudioSettings: (patch) => {
     const next = { ...get().audioSettings, ...patch };
     set({ audioSettings: next });
-    void engineBridge.updateAudioConfig(next);
+    void engineBridge.updateAudioConfig(next).then((inv) => {
+      if (!inv) return;
+      set((s) => ({
+        audioSettings: {
+          ...s.audioSettings,
+          outputDevice: inv.active_output || s.audioSettings.outputDevice,
+          inputDevice: inv.active_input || s.audioSettings.inputDevice,
+          availableOutputs: inv.output_devices,
+          availableInputs: inv.input_devices,
+          streamActive: inv.stream_active,
+          sampleRate:
+            inv.sample_rate === 44100 || inv.sample_rate === 96000 ? inv.sample_rate : 48000,
+          bufferSize:
+            inv.buffer_size === 64 ||
+            inv.buffer_size === 128 ||
+            inv.buffer_size === 256 ||
+            inv.buffer_size === 512 ||
+            inv.buffer_size === 1024
+              ? inv.buffer_size
+              : s.audioSettings.bufferSize,
+        },
+      }));
+    });
   },
 
   toggleMidiInputPort: (portId) => {
@@ -1539,6 +2176,7 @@ export const useDawStore = create<DawState>((set, get) => ({
     if (portIndex < 0) return;
     const current = state.audioSettings.midiInputs[portIndex];
     const nextEnabled = !current.enabled;
+    const rustPortIdx = Number.isFinite(Number(portId)) ? Number(portId) : portIndex;
     set((s) => ({
       audioSettings: {
         ...s.audioSettings,
@@ -1548,10 +2186,10 @@ export const useDawStore = create<DawState>((set, get) => ({
       },
     }));
     if (nextEnabled) {
-      void engineBridge.connectMidiInput(portIndex);
+      void engineBridge.connectMidiInput(rustPortIdx);
       get().showToast(`Connected MIDI input: ${current.name}`);
     } else {
-      void engineBridge.disconnectMidiInput(portIndex);
+      void engineBridge.disconnectMidiInput(rustPortIdx);
       get().showToast(`Disconnected MIDI input: ${current.name}`);
     }
   },
@@ -1636,46 +2274,3 @@ function buildCompositePeaks(
   }
   return out;
 }
-
-// Bind live Zustand state into zero-copy binary telemetry engine once on load
-engineBridge.bindStateProvider(() => {
-  const s = useDawStore.getState();
-  return {
-    isPlaying: s.isPlaying,
-    isRecording: s.isRecording,
-    bpm: s.bpm,
-    loopEnabled: s.loopEnabled,
-    loopStartBeat: s.loopStartBeat,
-    loopEndBeat: s.loopEndBeat,
-    monoCheck: s.monoCheck,
-    lowLatency: s.lowLatencyMode,
-    refActiveB: s.referenceTrack.activeB,
-    refAutoMatch: s.referenceTrack.autoLoudnessMatch,
-    refGainOffsetDb: s.referenceTrack.gainOffsetDb,
-    tracks: s.tracks,
-    regions: s.regions,
-  };
-});
-
-// Forward live incoming Rust `midir` & virtual MIDI packets into Zustand MIDI monitor state
-engineBridge.subscribeMidi((pkt) => {
-  const s = useDawStore.getState();
-  const targetTrack =
-    s.tracks.find((t) => t.index === pkt.target_track_index) ??
-    s.tracks.find((t) => t.id === s.midiRouting.activeTrackId);
-  const kind = pkt.message.kind;
-  if (kind !== 'note_on' && kind !== 'note_off' && kind !== 'control_change' && kind !== 'pitch_bend') {
-    return;
-  }
-  s.handleIncomingMidiEvent({
-    timestampMs: Math.round(pkt.timestamp_us / 1000),
-    portName: pkt.port_name,
-    targetTrackId: targetTrack?.id ?? s.midiRouting.activeTrackId,
-    kind,
-    channel: pkt.message.channel ?? 1,
-    note: pkt.message.note,
-    velocity: pkt.message.velocity,
-    controller: pkt.message.controller,
-    value: pkt.message.value,
-  });
-});

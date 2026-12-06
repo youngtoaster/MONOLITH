@@ -1,10 +1,22 @@
-//! Offline bounce engine supporting Master Mix, Individual Track Stems, and Bus Stems
-//! with TPDF & Noise-Shaped dithering (for 16-bit WAV) and EBU R128 loudness normalization.
+//! Real offline bounce renderer supporting Master Mix, Track Stems, and Bus Stems
+//! with WAV (16/24/32-bit float), TPDF & Noise-Shaped dithering, pure-Rust 24-bit FLAC
+//! (`flacenc`), MP3 320kbps (via ffmpeg when present), and EBU R128 loudness normalization.
 
 use ebur128::{EbuR128, Mode};
+use flacenc::component::BitRepr;
+use flacenc::error::Verify;
 use hound::{SampleFormat, WavSpec, WavWriter};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::decode::DecodedAudio;
+use super::engine::{
+    db_to_lin, fader_norm_to_db, AudioEngineHandle, EngineAutoPoint, MixSessionSyncPayload,
+    PreparedRegion, PreparedTakeSegment, PreparedTrack, TrackKindRt,
+};
+use super::synth::SynthBank;
+use crate::dsp::plugins::TrackDspRack;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ExportScope {
@@ -40,6 +52,7 @@ pub struct ExportRequest {
     pub ceiling_dbtp: f64,
     pub output_dir: String,
     pub base_name: String,
+    pub session: Option<MixSessionSyncPayload>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -50,7 +63,6 @@ pub struct ExportResult {
     pub dither_applied: String,
 }
 
-/// Fast deterministic xorshift32 PRNG for TPDF dither generation.
 struct XorShift32(u32);
 impl XorShift32 {
     fn next_unit(&mut self) -> f32 {
@@ -67,9 +79,460 @@ impl XorShift32 {
     }
 }
 
-/// Writes interleaved stereo float PCM to WAV with optional TPDF or 1st-order
-/// high-pass noise-shaped dithering when reducing bit depth to 16-bit integer.
-pub fn write_bounced_wav(
+#[inline(always)]
+fn sample_audio_at(buf: &DecodedAudio, idx_f: f64) -> (f32, f32) {
+    if idx_f < 0.0 || buf.left.is_empty() {
+        return (0.0, 0.0);
+    }
+    let i0 = idx_f.floor() as usize;
+    if i0 >= buf.left.len() {
+        return (0.0, 0.0);
+    }
+    let i1 = (i0 + 1).min(buf.left.len() - 1);
+    let frac = (idx_f - i0 as f64) as f32;
+    (
+        buf.left[i0] * (1.0 - frac) + buf.left[i1] * frac,
+        buf.right[i0] * (1.0 - frac) + buf.right[i1] * frac,
+    )
+}
+
+fn eval_auto_db(points: &[EngineAutoPoint], beat: f64) -> Option<f32> {
+    if points.is_empty() {
+        return None;
+    }
+    if beat <= points[0].beat {
+        return Some(fader_norm_to_db(points[0].value));
+    }
+    for w in points.windows(2) {
+        if beat >= w[0].beat && beat <= w[1].beat {
+            let span = (w[1].beat - w[0].beat).max(1e-5);
+            let t = ((beat - w[0].beat) / span) as f32;
+            return Some(fader_norm_to_db(w[0].value + (w[1].value - w[0].value) * t));
+        }
+    }
+    points.last().map(|p| fader_norm_to_db(p.value))
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    if trimmed.is_empty() {
+        "Monolith_Export".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Result<ExportResult, String> {
+    let session = req
+        .session
+        .clone()
+        .or_else(|| engine.get_last_session())
+        .ok_or_else(|| "No active session synced to render.".to_string())?;
+
+    let sr = req.sample_rate.clamp(44_100, 96_000);
+    let bundle_dir = session.bundle_dir.as_deref().map(PathBuf::from);
+    let out_dir = PathBuf::from(&req.output_dir);
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("Cannot create export dir: {e}"))?;
+
+    let tracks: Vec<PreparedTrack> = session
+        .tracks
+        .iter()
+        .map(|t| PreparedTrack {
+            kind: match t.kind.as_str() {
+                "midi" => TrackKindRt::Midi,
+                "aux" => TrackKindRt::Aux,
+                "vca" => TrackKindRt::Vca,
+                "master" => TrackKindRt::Master,
+                _ => TrackKindRt::Audio,
+            },
+            trim_lin: db_to_lin(t.trim_db),
+            fader_lin: db_to_lin(t.fader_db),
+            pan: t.pan.clamp(-1.0, 1.0),
+            mute: t.mute,
+            solo: t.solo,
+            solo_safe: t.solo_safe,
+            record_arm: t.record_arm,
+            input_monitor: t.input_monitor,
+            phase: if t.phase_invert { -1.0 } else { 1.0 },
+            output_bus_index: t.output_bus_index,
+            group_id: t.group_id.clone(),
+            vca_target_group: t.vca_target_group.clone(),
+            synth_patch: t.synth_patch,
+            automation_enabled: t.automation_enabled,
+            automation_points: t.automation_points.clone(),
+            sends: t.sends.clone(),
+            inserts: t.inserts.clone(),
+        })
+        .collect();
+
+    let regions: Vec<PreparedRegion> = session
+        .regions
+        .iter()
+        .map(|r| {
+            let audio = r
+                .wav_path
+                .as_deref()
+                .and_then(|p| engine.get_or_decode_audio(p, bundle_dir.as_deref(), sr));
+            let take_segments = r
+                .take_segments
+                .iter()
+                .map(|seg| PreparedTakeSegment {
+                    start_beat: seg.start_beat,
+                    end_beat: seg.end_beat,
+                    audio: seg
+                        .wav_path
+                        .as_deref()
+                        .and_then(|p| engine.get_or_decode_audio(p, bundle_dir.as_deref(), sr)),
+                })
+                .collect();
+            PreparedRegion {
+                id: r.id.clone(),
+                track_index: r.track_index,
+                is_midi: r.kind == "midi",
+                start_beat: r.start_beat,
+                duration_beats: r.duration_beats.max(0.1),
+                offset_beats: r.offset_beats.max(0.0),
+                clip_gain_lin: db_to_lin(r.clip_gain_db),
+                fade_in_beats: r.fade_in_beats.max(0.0),
+                fade_out_beats: r.fade_out_beats.max(0.0),
+                muted: r.muted,
+                audio,
+                active_gates: r.active_gates.clone(),
+                take_segments,
+                midi_notes: r.midi_notes.clone(),
+            }
+        })
+        .collect();
+
+    let bpm = session.bpm.clamp(30.0, 300.0);
+    let max_region_beat = regions
+        .iter()
+        .filter(|r| !r.muted)
+        .map(|r| r.start_beat + r.duration_beats)
+        .fold(0.0_f64, f64::max);
+    let render_beats = if max_region_beat > 0.25 {
+        max_region_beat + 2.0 // Include reverb/delay tail
+    } else if session.loop_end_beat > session.loop_start_beat {
+        session.loop_end_beat
+    } else {
+        16.0
+    };
+    let total_frames = ((render_beats * 60.0 / bpm) * sr as f64).ceil() as usize;
+    let block = 512usize;
+
+    let track_count = tracks.len();
+    let mut track_racks: Vec<TrackDspRack> = tracks
+        .iter()
+        .map(|t| {
+            let mut r = TrackDspRack::new(sr as f32);
+            r.sync_from_configs(&t.inserts, bpm);
+            r
+        })
+        .collect();
+
+    let mut synth = SynthBank::new();
+    let any_solo = tracks
+        .iter()
+        .any(|t| t.solo && t.kind != TrackKindRt::Master);
+
+    // Pre-allocate stereo render targets per track/bus/master
+    let mut track_rendered: Vec<Vec<f32>> = vec![vec![0.0_f32; total_frames * 2]; track_count];
+    let mut master_pcm = vec![0.0_f32; total_frames * 2];
+
+    let mut track_work_l = vec![vec![0.0_f32; block]; track_count];
+    let mut track_work_r = vec![vec![0.0_f32; block]; track_count];
+    let mut master_work_l = vec![0.0_f32; block];
+    let mut master_work_r = vec![0.0_f32; block];
+
+    let spb = sr as f64 * 60.0 / bpm;
+    let mut prev_beat = 0.0_f64;
+
+    let mut frame_pos = 0usize;
+    while frame_pos < total_frames {
+        let n = (total_frames - frame_pos).min(block);
+        let beat_start = frame_pos as f64 / spb;
+        let beat_end = (frame_pos + n) as f64 / spb;
+
+        for t in 0..track_count {
+            track_work_l[t][..n].fill(0.0);
+            track_work_r[t][..n].fill(0.0);
+        }
+        master_work_l[..n].fill(0.0);
+        master_work_r[..n].fill(0.0);
+
+        for region in &regions {
+            if region.muted || region.is_midi || region.track_index >= track_count {
+                continue;
+            }
+            let reg_end = region.start_beat + region.duration_beats;
+            if beat_end <= region.start_beat || beat_start >= reg_end {
+                continue;
+            }
+            let t_idx = region.track_index;
+            for i in 0..n {
+                let b = (frame_pos + i) as f64 / spb;
+                if b < region.start_beat || b >= reg_end {
+                    continue;
+                }
+                let rel_beat = b - region.start_beat;
+                if !region.active_gates.is_empty()
+                    && !region
+                        .active_gates
+                        .iter()
+                        .any(|&(gs, ge)| rel_beat >= gs && rel_beat <= ge)
+                {
+                    continue;
+                }
+                let buf_opt = if !region.take_segments.is_empty() {
+                    region
+                        .take_segments
+                        .iter()
+                        .find(|seg| rel_beat >= seg.start_beat && rel_beat < seg.end_beat)
+                        .and_then(|seg| seg.audio.as_ref())
+                        .or(region.audio.as_ref())
+                } else {
+                    region.audio.as_ref()
+                };
+                let Some(buf) = buf_opt else { continue };
+                let media_sec = (rel_beat + region.offset_beats) * 60.0 / bpm;
+                let (mut sl, mut sr_s) = sample_audio_at(buf, media_sec * buf.sample_rate as f64);
+                let mut fade = 1.0_f32;
+                if region.fade_in_beats > 0.001 && rel_beat < region.fade_in_beats {
+                    fade *= (rel_beat / region.fade_in_beats) as f32;
+                }
+                if region.fade_out_beats > 0.001 && rel_beat > region.duration_beats - region.fade_out_beats {
+                    fade *= ((region.duration_beats - rel_beat) / region.fade_out_beats) as f32;
+                }
+                let g = region.clip_gain_lin * fade.clamp(0.0, 1.0);
+                sl *= g;
+                sr_s *= g;
+                track_work_l[t_idx][i] += sl;
+                track_work_r[t_idx][i] += sr_s;
+            }
+        }
+
+        for region in &regions {
+            if region.muted || !region.is_midi || region.track_index >= track_count {
+                continue;
+            }
+            let t_idx = region.track_index;
+            let patch = tracks[t_idx].synth_patch;
+            for note in &region.midi_notes {
+                let on_b = region.start_beat + note.start_beat;
+                let off_b = (on_b + note.duration_beats).min(region.start_beat + region.duration_beats);
+                if on_b >= prev_beat && on_b < beat_end && on_b < region.start_beat + region.duration_beats {
+                    synth.note_on(t_idx, note.pitch, note.velocity, patch);
+                }
+                if off_b >= prev_beat && off_b < beat_end {
+                    synth.note_off(t_idx, note.pitch, false);
+                }
+            }
+        }
+        prev_beat = beat_end;
+
+        for v in &mut synth.voices {
+            if !v.active || v.track_index >= track_count {
+                continue;
+            }
+            let t_idx = v.track_index;
+            for i in 0..n {
+                if !v.active {
+                    break;
+                }
+                let (vl, vr) = SynthBank::render_voice_sample(v, sr as f32, 0.0);
+                track_work_l[t_idx][i] += vl;
+                track_work_r[t_idx][i] += vr;
+            }
+        }
+
+        for t in 0..track_count {
+            let trk = &tracks[t];
+            if trk.kind != TrackKindRt::Audio && trk.kind != TrackKindRt::Midi {
+                continue;
+            }
+            let muted = trk.mute || (any_solo && !trk.solo && !trk.solo_safe);
+            let pre = trk.trim_lin * trk.phase;
+            for i in 0..n {
+                track_work_l[t][i] *= pre;
+                track_work_r[t][i] *= pre;
+            }
+            let _ = track_racks[t].process_block(&mut track_work_l[t][..n], &mut track_work_r[t][..n], &[]);
+
+            let vca_lin = trk
+                .group_id
+                .as_deref()
+                .and_then(|gid| {
+                    tracks
+                        .iter()
+                        .find(|v| v.kind == TrackKindRt::Vca && v.vca_target_group.as_deref() == Some(gid))
+                        .map(|v| if v.mute { 0.0 } else { v.fader_lin })
+                })
+                .unwrap_or(1.0);
+            let auto_lin = if trk.automation_enabled {
+                eval_auto_db(&trk.automation_points, beat_start)
+                    .map(db_to_lin)
+                    .unwrap_or(trk.fader_lin)
+            } else {
+                trk.fader_lin
+            };
+            let post_gain = if muted { 0.0 } else { auto_lin * vca_lin };
+            let pan_angle = (trk.pan + 1.0) * std::f32::consts::FRAC_PI_4;
+            let pan_l = pan_angle.cos();
+            let pan_r = pan_angle.sin();
+
+            for snd in &trk.sends {
+                if !snd.enabled || muted || snd.target_bus_index >= track_count || snd.target_bus_index == t {
+                    continue;
+                }
+                let s_lin = db_to_lin(snd.level_db) * if snd.pre_fader { 1.0 } else { post_gain };
+                let dst = snd.target_bus_index;
+                for i in 0..n {
+                    let sl = track_work_l[t][i] * s_lin;
+                    let sr_s = track_work_r[t][i] * s_lin;
+                    track_work_l[dst][i] += sl;
+                    track_work_r[dst][i] += sr_s;
+                }
+            }
+
+            for i in 0..n {
+                let fl = track_work_l[t][i] * post_gain * pan_l;
+                let fr = track_work_r[t][i] * post_gain * pan_r;
+                track_rendered[t][(frame_pos + i) * 2] = fl;
+                track_rendered[t][(frame_pos + i) * 2 + 1] = fr;
+                if let Some(bus_idx) = trk.output_bus_index {
+                    if bus_idx < track_count && bus_idx != t {
+                        track_work_l[bus_idx][i] += fl;
+                        track_work_r[bus_idx][i] += fr;
+                        continue;
+                    }
+                }
+                master_work_l[i] += fl;
+                master_work_r[i] += fr;
+            }
+        }
+
+        for t in 0..track_count {
+            let trk = &tracks[t];
+            if trk.kind != TrackKindRt::Aux {
+                continue;
+            }
+            let muted = trk.mute || (any_solo && !trk.solo && !trk.solo_safe);
+            let _ = track_racks[t].process_block(&mut track_work_l[t][..n], &mut track_work_r[t][..n], &[]);
+            let fader = if muted { 0.0 } else { trk.fader_lin * trk.phase };
+            let pan_angle = (trk.pan + 1.0) * std::f32::consts::FRAC_PI_4;
+            let pan_l = pan_angle.cos() * fader;
+            let pan_r = pan_angle.sin() * fader;
+            for i in 0..n {
+                let fl = track_work_l[t][i] * pan_l;
+                let fr = track_work_r[t][i] * pan_r;
+                track_rendered[t][(frame_pos + i) * 2] = fl;
+                track_rendered[t][(frame_pos + i) * 2 + 1] = fr;
+                master_work_l[i] += fl;
+                master_work_r[i] += fr;
+            }
+        }
+
+        if let Some(m_idx) = tracks.iter().position(|t| t.kind == TrackKindRt::Master) {
+            let m_trk = &tracks[m_idx];
+            let m_gain = if m_trk.mute { 0.0 } else { m_trk.fader_lin * m_trk.phase };
+            for i in 0..n {
+                master_work_l[i] *= m_gain;
+                master_work_r[i] *= m_gain;
+            }
+            let _ = track_racks[m_idx].process_block(&mut master_work_l[..n], &mut master_work_r[..n], &[]);
+        }
+
+        for i in 0..n {
+            master_pcm[(frame_pos + i) * 2] = master_work_l[i];
+            master_pcm[(frame_pos + i) * 2 + 1] = master_work_r[i];
+        }
+
+        frame_pos += n;
+    }
+
+    let safe_base = sanitize_filename(&req.base_name);
+    let ext = match req.format {
+        ExportFormat::Mp3320 => "mp3",
+        ExportFormat::Flac => "flac",
+        _ => "wav",
+    };
+    let norm = if req.normalize_loudness {
+        Some((req.target_lufs, req.ceiling_dbtp))
+    } else {
+        None
+    };
+
+    let mut written_files = Vec::new();
+    let mut final_lufs = -14.0;
+    let mut final_peak = -1.0;
+
+    match req.scope {
+        ExportScope::MasterMix => {
+            let out_path = out_dir.join(format!("{safe_base}_Master.{ext}"));
+            let (lufs, peak) = write_exported_file(&out_path, &mut master_pcm, sr, &req.format, &req.dither, norm)?;
+            final_lufs = lufs;
+            final_peak = peak;
+            written_files.push(out_path.to_string_lossy().to_string());
+        }
+        ExportScope::TrackStems => {
+            for (idx, trk) in tracks.iter().enumerate() {
+                if trk.kind != TrackKindRt::Audio && trk.kind != TrackKindRt::Midi {
+                    continue;
+                }
+                let tname = sanitize_filename(&session.tracks[idx].id);
+                let out_path = out_dir.join(format!("{safe_base}_STEM_{tname}.{ext}"));
+                let (lufs, peak) = write_exported_file(
+                    &out_path,
+                    &mut track_rendered[idx],
+                    sr,
+                    &req.format,
+                    &req.dither,
+                    norm,
+                )?;
+                final_lufs = lufs;
+                final_peak = peak;
+                written_files.push(out_path.to_string_lossy().to_string());
+            }
+        }
+        ExportScope::BusStems => {
+            for (idx, trk) in tracks.iter().enumerate() {
+                if trk.kind != TrackKindRt::Aux && trk.kind != TrackKindRt::Master {
+                    continue;
+                }
+                let tname = sanitize_filename(&session.tracks[idx].id);
+                let out_path = out_dir.join(format!("{safe_base}_BUS_{tname}.{ext}"));
+                let pcm = if trk.kind == TrackKindRt::Master {
+                    &mut master_pcm
+                } else {
+                    &mut track_rendered[idx]
+                };
+                let (lufs, peak) = write_exported_file(&out_path, pcm, sr, &req.format, &req.dither, norm)?;
+                final_lufs = lufs;
+                final_peak = peak;
+                written_files.push(out_path.to_string_lossy().to_string());
+            }
+        }
+    }
+
+    Ok(ExportResult {
+        files: written_files,
+        integrated_lufs: (final_lufs * 10.0).round() / 10.0,
+        true_peak_dbtp: (final_peak * 10.0).round() / 10.0,
+        dither_applied: format!("{:?}", req.dither),
+    })
+}
+
+fn write_exported_file(
     path: &Path,
     stereo_pcm: &mut [f32],
     sample_rate: u32,
@@ -80,17 +543,20 @@ pub fn write_bounced_wav(
     let mut meter = EbuR128::new(2, sample_rate, Mode::I | Mode::TRUE_PEAK)
         .map_err(|e| format!("EBU R128 init error: {e:?}"))?;
     meter.add_frames_f32(stereo_pcm).map_err(|e| format!("{e:?}"))?;
-    let mut integrated = meter.loudness_global().unwrap_or(-14.0);
+    let mut integrated = meter.loudness_global().unwrap_or(-24.0);
+    if !integrated.is_finite() || integrated < -70.0 {
+        integrated = -70.0;
+    }
     let mut true_peak_lin = meter
         .true_peak(0)
         .unwrap_or(0.0)
         .max(meter.true_peak(1).unwrap_or(0.0));
 
     if let Some((target_lufs, ceiling_dbtp)) = normalize_lufs {
+        let ceiling_lin = 10.0_f64.powf(ceiling_dbtp / 20.0);
         if integrated.is_finite() && integrated > -69.0 {
             let gain_db = target_lufs - integrated;
             let mut gain_lin = 10.0_f64.powf(gain_db / 20.0);
-            let ceiling_lin = 10.0_f64.powf(ceiling_dbtp / 20.0);
             if true_peak_lin * gain_lin > ceiling_lin && true_peak_lin > 0.0 {
                 gain_lin = ceiling_lin / true_peak_lin;
             }
@@ -102,10 +568,78 @@ pub fn write_bounced_wav(
         }
     }
 
+    match format {
+        ExportFormat::Flac => {
+            write_flac_24(path, stereo_pcm, sample_rate)?;
+        }
+        ExportFormat::Mp3320 => {
+            let temp_wav = path.with_extension("tmp.wav");
+            write_wav_pcm(&temp_wav, stereo_pcm, sample_rate, &ExportFormat::Wav24, dither)?;
+            let ffmpeg_bin = crate::youtube::importer::resolve_tool_executable("ffmpeg");
+            let status = Command::new(&ffmpeg_bin)
+                .args([
+                    "-y",
+                    "-i",
+                    &temp_wav.to_string_lossy(),
+                    "-b:a",
+                    "320k",
+                    &path.to_string_lossy(),
+                ])
+                .status();
+            let _ = std::fs::remove_file(&temp_wav);
+            match status {
+                Ok(st) if st.success() => {}
+                _ => {
+                    return Err(
+                        "MP3 encoding requires ffmpeg.exe (install via YT Beat Tools or export WAV/FLAC offline)."
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        _ => {
+            write_wav_pcm(path, stereo_pcm, sample_rate, format, dither)?;
+        }
+    }
+
+    let peak_dbtp = if true_peak_lin > 1e-6 {
+        20.0 * true_peak_lin.log10()
+    } else {
+        -96.0
+    };
+    Ok((integrated, peak_dbtp))
+}
+
+fn write_flac_24(path: &Path, stereo_pcm: &[f32], sample_rate: u32) -> Result<(), String> {
+    let scale = ((1_i32 << 23) - 1) as f32;
+    let samples_i32: Vec<i32> = stereo_pcm
+        .iter()
+        .map(|&s| (s.clamp(-1.0, 1.0) * scale).round() as i32)
+        .collect();
+    let config = flacenc::config::Encoder::default()
+        .into_verified()
+        .map_err(|e| format!("FLAC config error: {e:?}"))?;
+    let source = flacenc::source::MemSource::from_samples(&samples_i32, 2, 24, sample_rate as usize);
+    let flac_stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
+        .map_err(|e| format!("FLAC encode error: {e:?}"))?;
+    let mut sink = flacenc::bitsink::ByteSink::new();
+    flac_stream
+        .write(&mut sink)
+        .map_err(|e| format!("FLAC write error: {e:?}"))?;
+    std::fs::write(path, sink.as_slice()).map_err(|e| format!("Failed to write FLAC: {e}"))
+}
+
+fn write_wav_pcm(
+    path: &Path,
+    stereo_pcm: &[f32],
+    sample_rate: u32,
+    format: &ExportFormat,
+    dither: &DitherMode,
+) -> Result<(), String> {
     let (bits, sample_format) = match format {
         ExportFormat::Wav16 => (16, SampleFormat::Int),
-        ExportFormat::Wav24 | ExportFormat::Flac | ExportFormat::Mp3320 => (24, SampleFormat::Int),
         ExportFormat::Wav32Float => (32, SampleFormat::Float),
+        _ => (24, SampleFormat::Int),
     };
 
     let mut writer = WavWriter::create(
@@ -117,7 +651,7 @@ pub fn write_bounced_wav(
             sample_format,
         },
     )
-    .map_err(|e| format!("Failed to create export file: {e}"))?;
+    .map_err(|e| format!("Failed to create WAV file: {e}"))?;
 
     let mut rng = XorShift32(0x9E37_79B9);
     let mut err_l = 0.0_f32;
@@ -125,13 +659,13 @@ pub fn write_bounced_wav(
 
     match bits {
         32 => {
-            for &s in stereo_pcm.iter() {
+            for &s in stereo_pcm {
                 writer.write_sample(s).map_err(|e| e.to_string())?;
             }
         }
         24 => {
             let scale = ((1_i32 << 23) - 1) as f32;
-            for &s in stereo_pcm.iter() {
+            for &s in stereo_pcm {
                 writer
                     .write_sample((s.clamp(-1.0, 1.0) * scale).round() as i32)
                     .map_err(|e| e.to_string())?;
@@ -156,11 +690,57 @@ pub fn write_bounced_wav(
         }
     }
 
-    writer.finalize().map_err(|e| e.to_string())?;
-    let peak_dbtp = if true_peak_lin > 1e-6 {
-        20.0 * true_peak_lin.log10()
-    } else {
-        -96.0
-    };
-    Ok((integrated, peak_dbtp))
+    writer.finalize().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_wav24_and_flac_and_normalize_lufs() {
+        let tmp = std::env::temp_dir().join(format!("monolith_export_test_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).expect("create temp test dir");
+
+        let sr = 48_000u32;
+        let frames = sr as usize; // 1 second stereo
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let s = (2.0 * std::f32::consts::PI * 440.0 * (i as f32 / sr as f32)).sin() * 0.25;
+            pcm.push(s);
+            pcm.push(s);
+        }
+
+        let wav_path = tmp.join("test_master.wav");
+        let mut wav_pcm = pcm.clone();
+        let (lufs, peak_dbtp) = write_exported_file(
+            &wav_path,
+            &mut wav_pcm,
+            sr,
+            &ExportFormat::Wav24,
+            &DitherMode::None,
+            Some((-14.0, -1.0)),
+        )
+        .expect("wav24 export");
+        assert!(wav_path.exists());
+        assert!(std::fs::metadata(&wav_path).unwrap().len() > 1000);
+        assert!(lufs <= -13.5 && lufs >= -15.0, "unexpected LUFS: {lufs}");
+        assert!(peak_dbtp <= -0.95, "true peak exceeded ceiling: {peak_dbtp}");
+
+        let flac_path = tmp.join("test_master.flac");
+        let mut flac_pcm = pcm;
+        write_exported_file(
+            &flac_path,
+            &mut flac_pcm,
+            sr,
+            &ExportFormat::Flac,
+            &DitherMode::Tpdf,
+            None,
+        )
+        .expect("flac export");
+        assert!(flac_path.exists());
+        assert!(std::fs::metadata(&flac_path).unwrap().len() > 500);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

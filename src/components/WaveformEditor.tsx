@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Activity, Layers, Scissors, Sparkles } from 'lucide-react';
+import { Activity, Layers, Scissors, SlidersHorizontal } from 'lucide-react';
+import { engineBridge } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import { clamp, computeStripSilenceSegments, formatDb } from '../utils/dawMath';
 
@@ -183,7 +184,7 @@ export const WaveformEditor: React.FC = () => {
             type="button"
             aria-pressed={showTransients}
             onClick={() => setShowTransients((v) => !v)}
-            className={`h-6 px-2.5 text-[10px] font-medium rounded-[4px] transition-all whitespace-nowrap ${
+            className={`h-6 px-2.5 text-[10px] font-medium rounded-[4px] transition-colors whitespace-nowrap ${
               showTransients
                 ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)]'
                 : 'hw-well text-[#8E93A0] hover:text-white'
@@ -195,7 +196,7 @@ export const WaveformEditor: React.FC = () => {
           <button
             type="button"
             onClick={() => void openFindBpmForRegion(region.id)}
-            className="h-6 px-2.5 flex items-center gap-1 text-[10px] font-medium bg-[#E59A3C]/16 hover:bg-[#E59A3C]/24 rounded-[4px] text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.35)] transition-all whitespace-nowrap"
+            className="h-6 px-2.5 flex items-center gap-1 text-[10px] font-medium bg-[#E59A3C]/16 hover:bg-[#E59A3C]/24 rounded-[4px] text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.35)] transition-colors whitespace-nowrap"
           >
             <Activity className="w-3 h-3" />
             <span>Find BPM</span>
@@ -274,9 +275,9 @@ export const WaveformEditor: React.FC = () => {
             <button
               type="button"
               onClick={() => applyStripSilence(region.id, stripThresh)}
-              className="hw-keycap h-6 px-2.5 flex items-center gap-1 text-[10px] font-medium border border-white/[0.07] rounded-[4px] text-[#F1F2F4] active:scale-[0.97] transition-all whitespace-nowrap"
+              className="hw-keycap h-6 px-2.5 flex items-center gap-1 text-[10px] font-medium border border-white/[0.07] rounded-[4px] text-[#F1F2F4] active:scale-[0.97] transition-colors whitespace-nowrap"
             >
-              <Sparkles className="w-2.5 h-2.5 text-[#E59A3C]" />
+              <SlidersHorizontal className="w-2.5 h-2.5 text-[#E59A3C]" />
               <span>Strip Silence ({detectedPhraseCount})</span>
             </button>
           </div>
@@ -296,7 +297,16 @@ export const WaveformEditor: React.FC = () => {
             </span>
           </div>
           <div className={region.takeFolder ? 'h-[64px]' : 'h-[210px]'}>
-            <canvas ref={mainCanvasRef} className="w-full h-full block" />
+            <canvas
+              ref={mainCanvasRef}
+              title="Click to seek playhead inside region"
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const ratio = clamp((e.clientX - rect.left) / rect.width, 0, 1);
+                engineBridge.setPlayheadBeats(region.startBeat + ratio * region.durationBeats);
+              }}
+              className="w-full h-full block cursor-pointer"
+            />
           </div>
         </div>
 

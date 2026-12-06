@@ -1,5 +1,5 @@
 //! Dedicated disk-streaming thread writing recorded audio from the lock-free
-//! SPSC ring buffer into 24-bit integer or 32-bit float WAV files using `hound`.
+//! SPSC ring buffer into 16/24-bit integer or 32-bit float WAV files using `hound`.
 
 use hound::{SampleFormat, WavSpec, WavWriter};
 use ringbuf::traits::Consumer;
@@ -43,22 +43,31 @@ impl DiskRecorder {
             let scale_24 = ((1_i32 << 23) - 1) as f32;
             let scale_16 = i16::MAX as f32;
 
+            let mut write_sample = |sample: f32| -> Result<(), String> {
+                let clamped = sample.clamp(-1.0, 1.0);
+                if is_float {
+                    writer.write_sample(clamped).map_err(|e| e.to_string())
+                } else if bit_depth == 24 {
+                    writer.write_sample((clamped * scale_24) as i32).map_err(|e| e.to_string())
+                } else {
+                    writer.write_sample((clamped * scale_16) as i16).map_err(|e| e.to_string())
+                }
+            };
+
             while flag.load(Ordering::Relaxed) {
                 let mut drained = false;
                 while let Some(sample) = consumer.try_pop() {
                     drained = true;
-                    let clamped = sample.clamp(-1.0, 1.0);
-                    if is_float {
-                        writer.write_sample(clamped).map_err(|e| e.to_string())?;
-                    } else if bit_depth == 24 {
-                        writer.write_sample((clamped * scale_24) as i32).map_err(|e| e.to_string())?;
-                    } else {
-                        writer.write_sample((clamped * scale_16) as i16).map_err(|e| e.to_string())?;
-                    }
+                    write_sample(sample)?;
                 }
                 if !drained {
                     thread::sleep(Duration::from_millis(4));
                 }
+            }
+
+            // Flush any tail samples pushed right before stop
+            while let Some(sample) = consumer.try_pop() {
+                write_sample(sample)?;
             }
 
             writer.finalize().map_err(|e| e.to_string())?;

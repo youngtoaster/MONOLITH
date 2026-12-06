@@ -3,12 +3,15 @@ import {
   ChevronDown,
   Circle,
   Download,
+  FileAudio,
   FolderArchive,
+  FolderOpen,
   PanelBottom,
   PanelLeft,
   Play,
   Plug,
   Repeat,
+  Save,
   Settings,
   SkipBack,
   Square,
@@ -58,6 +61,10 @@ export const TopControlBar: React.FC = () => {
   const setAudioSettingsModalOpen = useDawStore((s) => s.setAudioSettingsModalOpen);
   const setPluginManagerModalOpen = useDawStore((s) => s.setPluginManagerModalOpen);
   const setBundleModalOpen = useDawStore((s) => s.setBundleModalOpen);
+  const setWorkspaceModalOpen = useDawStore((s) => s.setWorkspaceModalOpen);
+  const saveCurrentProject = useDawStore((s) => s.saveCurrentProject);
+  const importLocalAudioToTrack = useDawStore((s) => s.importLocalAudioToTrack);
+  const hasUnsavedChanges = useDawStore((s) => s.hasUnsavedChanges);
 
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [editingBpm, setEditingBpm] = useState(false);
@@ -147,7 +154,7 @@ export const TopControlBar: React.FC = () => {
             <div
               role="menu"
               aria-label="File menu"
-              className="absolute left-0 top-full mt-1.5 w-64 bg-[#181A1F]/95 backdrop-blur-md border border-white/[0.1] rounded-[6px] py-1.5 shadow-[0_18px_48px_rgba(0,0,0,0.72)] z-50"
+              className="absolute left-0 top-full mt-1.5 w-72 bg-[#181A1F]/95 backdrop-blur-md border border-white/[0.1] rounded-[6px] py-1.5 shadow-[0_18px_48px_rgba(0,0,0,0.72)] z-50"
             >
               <div className="px-3 py-1.5 border-b border-white/[0.07] text-[10px] font-mono text-[#7E8391] truncate">
                 {projectTitle}.mono
@@ -157,12 +164,58 @@ export const TopControlBar: React.FC = () => {
                 role="menuitem"
                 onClick={() => {
                   setFileMenuOpen(false);
+                  setWorkspaceModalOpen(true, 'hub');
+                }}
+                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
+              >
+                <span className="flex items-center gap-2.5">
+                  <FolderOpen className="w-3.5 h-3.5 text-[#E59A3C]" />
+                  Projects &amp; Templates Hub...
+                </span>
+                <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+O</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setFileMenuOpen(false);
+                  void saveCurrentProject();
+                }}
+                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Save className="w-3.5 h-3.5 text-[#45C486]" />
+                  Save Project Bundle
+                </span>
+                <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+S</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setFileMenuOpen(false);
                   setBundleModalOpen(true);
                 }}
                 className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
               >
-                <FolderArchive className="w-3.5 h-3.5 text-[#E59A3C]" />
-                Save / Open .mono Bundle...
+                <FolderArchive className="w-3.5 h-3.5 text-[#8E93A0]" />
+                Import / Export .mono Manifest...
+              </button>
+              <div className="my-1 border-t border-white/[0.07]" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setFileMenuOpen(false);
+                  void importLocalAudioToTrack();
+                }}
+                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
+              >
+                <span className="flex items-center gap-2.5">
+                  <FileAudio className="w-3.5 h-3.5 text-[#38B2C4]" />
+                  Import Local Audio File...
+                </span>
+                <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+I</span>
               </button>
               <button
                 type="button"
@@ -174,7 +227,7 @@ export const TopControlBar: React.FC = () => {
                 className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
               >
                 <Youtube className="w-3.5 h-3.5 text-[#E59A3C]" />
-                Import Beat from YouTube...
+                Import Beat from YouTube (Online)...
               </button>
               <button
                 type="button"
@@ -186,7 +239,7 @@ export const TopControlBar: React.FC = () => {
                 className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
               >
                 <Download className="w-3.5 h-3.5 text-[#38B2C4]" />
-                Export / Bounce Mix & Stems...
+                Export / Bounce Mix &amp; Stems...
               </button>
               <div className="my-1 border-t border-white/[0.07]" />
               <button
@@ -211,7 +264,19 @@ export const TopControlBar: React.FC = () => {
                 className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
               >
                 <Settings className="w-3.5 h-3.5 text-[#8E93A0]" />
-                Audio & MIDI Settings (ASIO/WASAPI)...
+                Audio &amp; MIDI Settings (WASAPI)...
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setFileMenuOpen(false);
+                  setWorkspaceModalOpen(true, 'setup');
+                }}
+                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-[#8E93A0]" />
+                Change Projects Folder Location...
               </button>
             </div>
           )}
@@ -225,7 +290,7 @@ export const TopControlBar: React.FC = () => {
             aria-pressed={inspectorOpen}
             title="Toggle Contextual Inspector"
             onClick={() => setInspectorOpen(!inspectorOpen)}
-            className={`w-6 h-6 flex items-center justify-center rounded-[3px] transition-all duration-150 ${
+            className={`w-6 h-6 flex items-center justify-center rounded-[3px] transition-colors duration-150 ${
               inspectorOpen
                 ? 'bg-[#23262D] text-[#5CC5D6] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
                 : 'text-[#6C707C] hover:text-[#D5D8E0]'
@@ -239,7 +304,7 @@ export const TopControlBar: React.FC = () => {
             aria-pressed={drawerOpen}
             title="Toggle Multi-Editor Drawer"
             onClick={() => setDrawerOpen(!drawerOpen)}
-            className={`w-6 h-6 flex items-center justify-center rounded-[3px] transition-all duration-150 ${
+            className={`w-6 h-6 flex items-center justify-center rounded-[3px] transition-colors duration-150 ${
               drawerOpen
                 ? 'bg-[#23262D] text-[#5CC5D6] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
                 : 'text-[#6C707C] hover:text-[#D5D8E0]'
@@ -256,7 +321,7 @@ export const TopControlBar: React.FC = () => {
             aria-label="Rewind to Start"
             title="Rewind (Return)"
             onClick={rewind}
-            className="w-7 h-7 flex items-center justify-center rounded-[4px] text-[#B4B8C4] hover:bg-white/[0.06] hover:text-[#F1F2F4] active:scale-[0.95] transition-all duration-150"
+            className="w-7 h-7 flex items-center justify-center rounded-[4px] text-[#B4B8C4] hover:bg-white/[0.06] hover:text-[#F1F2F4] active:scale-[0.95] transition-colors duration-150"
           >
             <SkipBack className="w-3.5 h-3.5" />
           </button>
@@ -265,7 +330,7 @@ export const TopControlBar: React.FC = () => {
             aria-label="Stop"
             title="Stop"
             onClick={stop}
-            className="w-7 h-7 flex items-center justify-center rounded-[4px] text-[#B4B8C4] hover:bg-white/[0.06] hover:text-[#F1F2F4] active:scale-[0.95] transition-all duration-150"
+            className="w-7 h-7 flex items-center justify-center rounded-[4px] text-[#B4B8C4] hover:bg-white/[0.06] hover:text-[#F1F2F4] active:scale-[0.95] transition-colors duration-150"
           >
             <Square className="w-3 h-3 fill-current" />
           </button>
@@ -275,7 +340,7 @@ export const TopControlBar: React.FC = () => {
             aria-pressed={isPlaying}
             title="Play / Pause (Space)"
             onClick={togglePlay}
-            className={`w-7 h-7 flex items-center justify-center rounded-[4px] active:scale-[0.95] transition-all duration-150 ${
+            className={`w-7 h-7 flex items-center justify-center rounded-[4px] active:scale-[0.95] transition-colors duration-150 ${
               isPlaying
                 ? 'bg-[#34B37E]/20 text-[#52D19A] shadow-[inset_0_0_0_1px_rgba(52,179,126,0.4)]'
                 : 'text-[#C6CAD4] hover:bg-white/[0.06] hover:text-white'
@@ -289,7 +354,7 @@ export const TopControlBar: React.FC = () => {
             aria-pressed={isRecording}
             title="Record Armed Track (R)"
             onClick={toggleRecord}
-            className={`w-7 h-7 flex items-center justify-center rounded-[4px] active:scale-[0.95] transition-all duration-150 ${
+            className={`w-7 h-7 flex items-center justify-center rounded-[4px] active:scale-[0.95] transition-colors duration-150 ${
               isRecording
                 ? 'bg-[#D64550]/25 text-[#F06C76] shadow-[inset_0_0_0_1px_rgba(214,69,80,0.5)]'
                 : 'text-[#D64550]/75 hover:bg-white/[0.06] hover:text-[#F06C76]'
@@ -304,7 +369,7 @@ export const TopControlBar: React.FC = () => {
             aria-pressed={loopEnabled}
             title="Toggle Loop Cycle (C)"
             onClick={toggleLoop}
-            className={`w-7 h-7 flex items-center justify-center rounded-[4px] active:scale-[0.95] transition-all duration-150 ${
+            className={`w-7 h-7 flex items-center justify-center rounded-[4px] active:scale-[0.95] transition-colors duration-150 ${
               loopEnabled
                 ? 'bg-[#E59A3C]/20 text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.38)]'
                 : 'text-[#6C707C] hover:bg-white/[0.06] hover:text-[#D5D8E0]'
@@ -318,7 +383,7 @@ export const TopControlBar: React.FC = () => {
             aria-pressed={countInEnabled}
             title="1-Bar Count-In"
             onClick={toggleCountIn}
-            className={`h-7 px-1.5 text-[10px] font-mono tabular-nums rounded-[4px] transition-all duration-150 whitespace-nowrap shrink-0 ${
+            className={`h-7 px-1.5 text-[10px] font-mono tabular-nums rounded-[4px] transition-colors duration-150 whitespace-nowrap shrink-0 ${
               countInEnabled
                 ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)]'
                 : 'text-[#6C707C] hover:text-[#D5D8E0]'
@@ -332,7 +397,7 @@ export const TopControlBar: React.FC = () => {
             aria-pressed={metronomeEnabled}
             title="Toggle Metronome Click (K)"
             onClick={toggleMetronome}
-            className={`h-7 px-2 text-[10px] font-medium rounded-[4px] transition-all duration-150 whitespace-nowrap shrink-0 ${
+            className={`h-7 px-2 text-[10px] font-medium rounded-[4px] transition-colors duration-150 whitespace-nowrap shrink-0 ${
               metronomeEnabled
                 ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)]'
                 : 'text-[#6C707C] hover:text-[#D5D8E0]'
@@ -402,7 +467,7 @@ export const TopControlBar: React.FC = () => {
             type="button"
             aria-label="Tap Tempo"
             onClick={tapTempo}
-            className="hw-keycap h-6 px-2 rounded-[4px] border border-white/[0.06] text-[9.5px] font-medium text-[#C8CCD6] hover:text-white active:scale-[0.95] active:text-[#F0AD54] whitespace-nowrap shrink-0 transition-all"
+            className="hw-keycap h-6 px-2 rounded-[4px] border border-white/[0.06] text-[9.5px] font-medium text-[#C8CCD6] hover:text-white active:scale-[0.95] active:text-[#F0AD54] whitespace-nowrap shrink-0 transition-colors"
           >
             Tap
           </button>
@@ -491,7 +556,7 @@ export const TopControlBar: React.FC = () => {
             aria-pressed={lowLatencyMode}
             title="Low-Latency Monitoring (bypasses linear-phase/lookahead plugins)"
             onClick={toggleLowLatency}
-            className={`h-7 px-2 flex items-center gap-1 text-[10.5px] font-medium rounded-[4px] transition-all duration-150 whitespace-nowrap shrink-0 ${
+            className={`h-7 px-2 flex items-center gap-1 text-[10.5px] font-medium rounded-[4px] transition-colors duration-150 whitespace-nowrap shrink-0 ${
               lowLatencyMode
                 ? 'bg-[#E59A3C]/20 text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.4)]'
                 : 'text-[#8E93A0] hover:text-[#ECEEF2] hover:bg-white/[0.05]'
@@ -508,7 +573,7 @@ export const TopControlBar: React.FC = () => {
             aria-pressed={monoCheck}
             title="Collapse Master Bus to Mono (phase translation check)"
             onClick={toggleMonoCheck}
-            className={`h-7 px-2 text-[10.5px] font-medium rounded-[4px] transition-all duration-150 whitespace-nowrap shrink-0 ${
+            className={`h-7 px-2 text-[10.5px] font-medium rounded-[4px] transition-colors duration-150 whitespace-nowrap shrink-0 ${
               monoCheck
                 ? 'bg-[#38B2C4]/20 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.4)]'
                 : 'text-[#8E93A0] hover:text-[#ECEEF2] hover:bg-white/[0.05]'
@@ -523,7 +588,7 @@ export const TopControlBar: React.FC = () => {
             aria-pressed={refActiveB}
             title="Switch between Active Mix (A) and Commercial Reference Track (B)"
             onClick={toggleReferenceAB}
-            className={`h-7 px-2 font-mono text-[10.5px] font-medium rounded-[4px] transition-all duration-150 whitespace-nowrap shrink-0 ${
+            className={`h-7 px-2 font-mono text-[10.5px] font-medium rounded-[4px] transition-colors duration-150 whitespace-nowrap shrink-0 ${
               refActiveB
                 ? 'bg-[#E59A3C]/22 text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.45)]'
                 : 'text-[#C6CAD4] hover:text-white hover:bg-white/[0.05]'
@@ -535,8 +600,41 @@ export const TopControlBar: React.FC = () => {
 
         <button
           type="button"
+          title="Projects & Templates Hub (Ctrl+O)"
+          onClick={() => setWorkspaceModalOpen(true, 'hub')}
+          className="hw-keycap h-7 px-2.5 flex items-center gap-1.5 text-[11px] font-medium rounded-[5px] border border-white/[0.07] text-[#E8EAEF] active:scale-[0.97] transition-colors whitespace-nowrap shrink-0"
+        >
+          <FolderOpen className="w-3.5 h-3.5 text-[#E59A3C]" />
+          <span>Projects</span>
+          {hasUnsavedChanges && (
+            <span className="w-1.5 h-1.5 rounded-full bg-[#E59A3C]" title="Unsaved changes" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          title="Save Project Bundle (Ctrl+S)"
+          onClick={() => void saveCurrentProject()}
+          className="hw-keycap h-7 px-2 flex items-center gap-1 text-[11px] font-medium rounded-[5px] border border-white/[0.07] text-[#D8DCE6] hover:text-white active:scale-[0.97] transition-colors whitespace-nowrap shrink-0"
+        >
+          <Save className="w-3.5 h-3.5 text-[#45C486]" />
+          <span className="hidden xl:inline">Save</span>
+        </button>
+
+        <button
+          type="button"
+          title="Import Offline Local Audio File (Ctrl+I)"
+          onClick={() => void importLocalAudioToTrack()}
+          className="hw-keycap h-7 px-2.5 flex items-center gap-1.5 text-[11px] font-medium rounded-[5px] border border-white/[0.07] text-[#E8EAEF] active:scale-[0.97] transition-colors whitespace-nowrap shrink-0"
+        >
+          <FileAudio className="w-3.5 h-3.5 text-[#38B2C4]" />
+          <span className="hidden lg:inline">Import Audio</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setYoutubeModalOpen(true)}
-          className="hw-keycap h-7 px-2.5 flex items-center gap-1.5 text-[11px] font-medium rounded-[5px] border border-white/[0.07] text-[#E8EAEF] active:scale-[0.97] transition-all whitespace-nowrap shrink-0"
+          className="hw-keycap h-7 px-2.5 flex items-center gap-1.5 text-[11px] font-medium rounded-[5px] border border-white/[0.07] text-[#E8EAEF] active:scale-[0.97] transition-colors whitespace-nowrap shrink-0"
         >
           <Youtube className="w-3.5 h-3.5 text-[#E59A3C]" />
           <span>YT Beat</span>
@@ -545,7 +643,7 @@ export const TopControlBar: React.FC = () => {
         <button
           type="button"
           onClick={() => setExportModalOpen(true)}
-          className="h-7 px-3 flex items-center gap-1.5 text-[11px] font-semibold rounded-[5px] bg-[#E59A3C] hover:bg-[#EEAA52] active:scale-[0.97] text-[#0C0C0E] shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_1px_3px_rgba(0,0,0,0.45)] transition-all whitespace-nowrap shrink-0"
+          className="h-7 px-3 flex items-center gap-1.5 text-[11px] font-semibold rounded-[5px] bg-[#E59A3C] hover:bg-[#EEAA52] active:scale-[0.97] text-[#0C0C0E] shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_1px_3px_rgba(0,0,0,0.45)] transition-colors whitespace-nowrap shrink-0"
         >
           <Download className="w-3.5 h-3.5" />
           <span>Export</span>

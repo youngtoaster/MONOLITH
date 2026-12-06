@@ -1,48 +1,42 @@
-//! Zero-allocation real-time audio engine backed by `cpal` (ASIO / WASAPI),
-//! lock-free `ringbuf` SPSC telemetry & recording buffers, and `crossbeam-channel`
-//! non-blocking control commands.
+//! Real-time audio engine backed by `cpal` (Windows WASAPI), lock-free `ringbuf`
+//! recording & telemetry SPSC buffers, `rustfft` 64-bin spectral analysis,
+//! `ebur128` loudness metering, multi-track clip/automation/MIDI playback, and
+//! per-track native Rust DSP chains.
 
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use crossbeam_channel::{bounded, Receiver, Sender};
 use ebur128::{EbuR128, Mode};
-use ringbuf::traits::{Consumer, Producer, Split};
+use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::HeapRb;
+use rustfft::{num_complex::Complex, Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
+use super::decode::{compute_peaks_and_transients, decode_audio_file, DecodedAudio};
+use super::recorder::DiskRecorder;
+use super::synth::{SynthBank, SynthPatch};
 use super::telemetry::{
     TelemetrySnapshot, TrackMeterSample, FFT_BIN_COUNT, GONIOMETER_POINTS, MAX_TELEMETRY_TRACKS,
 };
-use crate::dsp::plugins::{DspChain, ProcessingMode};
+use crate::dsp::plugins::{PluginSlotConfig, ProcessingMode, TrackDspRack};
 use crate::midi::events::{MidiMessage, RoutedMidiEvent};
+use crate::project::bundle::write_peak_cache;
 
-const MAX_MIDI_VOICES: usize = 16;
-
-#[derive(Clone, Copy, Default)]
-struct MidiSynthVoice {
-    active: bool,
-    releasing: bool,
-    sustained: bool,
-    track_index: usize,
-    note: u8,
-    velocity: f32,
-    phase: f32,
-    env: f32,
-}
-
-#[inline(always)]
-fn midi_note_to_hz(note: u8, pitch_bend_semitones: f32) -> f32 {
-    440.0 * 2.0_f32.powf((note as f32 + pitch_bend_semitones - 69.0) / 12.0)
-}
+const FFT_WINDOW_SIZE: usize = 1024;
+const INPUT_RB_CAPACITY: usize = 32_768;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AudioDeviceConfig {
-    pub driver: String, // "ASIO" | "WASAPI"
+    pub driver: String, // "WASAPI" | "WASAPI Shared"
     pub output_device: String,
     pub input_device: String,
-    pub sample_rate: u32, // 44100 | 48000 | 96000
-    pub buffer_size: u32, // 64..2048
+    pub sample_rate: u32,
+    pub buffer_size: u32,
     pub direct_monitoring: bool,
 }
 
@@ -50,59 +44,246 @@ impl Default for AudioDeviceConfig {
     fn default() -> Self {
         Self {
             driver: "WASAPI".to_string(),
-            output_device: "Default Studio Output (WASAPI Exclusive)".to_string(),
-            input_device: "Default Studio Input (Ch 1-2)".to_string(),
+            output_device: String::new(),
+            input_device: String::new(),
             sample_rate: 48_000,
-            buffer_size: 128,
+            buffer_size: 256,
             direct_monitoring: true,
         }
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AudioDeviceInventory {
+    pub output_devices: Vec<String>,
+    pub input_devices: Vec<String>,
+    pub active_output: String,
+    pub active_input: String,
+    pub sample_rate: u32,
+    pub buffer_size: u32,
+    pub stream_active: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EngineSendSpec {
+    pub target_bus_index: usize,
+    pub level_db: f32,
+    pub pre_fader: bool,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EngineAutoPoint {
+    pub beat: f64,
+    pub value: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EngineTrackSpec {
+    pub id: String,
+    pub index: usize,
+    pub kind: String, // "audio" | "midi" | "aux" | "vca" | "master"
+    pub trim_db: f32,
+    pub fader_db: f32,
+    pub pan: f32,
+    pub mute: bool,
+    pub solo: bool,
+    pub solo_safe: bool,
+    pub record_arm: bool,
+    pub input_monitor: bool,
+    pub phase_invert: bool,
+    pub output_bus_index: Option<usize>,
+    pub group_id: Option<String>,
+    pub vca_target_group: Option<String>,
+    pub synth_patch: SynthPatch,
+    pub automation_enabled: bool,
+    pub automation_points: Vec<EngineAutoPoint>,
+    pub sends: Vec<EngineSendSpec>,
+    pub inserts: Vec<PluginSlotConfig>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EngineCompSegment {
+    pub start_beat: f64,
+    pub end_beat: f64,
+    pub wav_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EngineMidiNote {
+    pub pitch: u8,
+    pub start_beat: f64,
+    pub duration_beats: f64,
+    pub velocity: u8,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EngineRegionSpec {
+    pub id: String,
+    pub track_index: usize,
+    pub kind: String, // "audio" | "midi"
+    pub start_beat: f64,
+    pub duration_beats: f64,
+    pub offset_beats: f64,
+    pub clip_gain_db: f32,
+    pub fade_in_beats: f64,
+    pub fade_out_beats: f64,
+    pub muted: bool,
+    pub wav_path: Option<String>,
+    pub active_gates: Vec<(f64, f64)>,
+    pub take_segments: Vec<EngineCompSegment>,
+    pub midi_notes: Vec<EngineMidiNote>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EngineReferenceSpec {
+    pub wav_path: String,
+    pub active_b: bool,
+    pub gain_offset_db: f32,
+    pub auto_match: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MixSessionSyncPayload {
+    pub bundle_dir: Option<String>,
+    pub bpm: f64,
+    pub time_sig_num: u32,
+    pub loop_enabled: bool,
+    pub loop_start_beat: f64,
+    pub loop_end_beat: f64,
+    pub tracks: Vec<EngineTrackSpec>,
+    pub regions: Vec<EngineRegionSpec>,
+    pub reference: Option<EngineReferenceSpec>,
+}
+
+#[derive(Clone)]
+pub struct PreparedTakeSegment {
+    pub start_beat: f64,
+    pub end_beat: f64,
+    pub audio: Option<Arc<DecodedAudio>>,
+}
+
+#[derive(Clone)]
+pub struct PreparedRegion {
+    pub id: String,
+    pub track_index: usize,
+    pub is_midi: bool,
+    pub start_beat: f64,
+    pub duration_beats: f64,
+    pub offset_beats: f64,
+    pub clip_gain_lin: f32,
+    pub fade_in_beats: f64,
+    pub fade_out_beats: f64,
+    pub muted: bool,
+    pub audio: Option<Arc<DecodedAudio>>,
+    pub active_gates: Vec<(f64, f64)>,
+    pub take_segments: Vec<PreparedTakeSegment>,
+    pub midi_notes: Vec<EngineMidiNote>,
+}
+
+#[derive(Clone)]
+pub struct PreparedTrack {
+    pub kind: TrackKindRt,
+    pub trim_lin: f32,
+    pub fader_lin: f32,
+    pub pan: f32,
+    pub mute: bool,
+    pub solo: bool,
+    pub solo_safe: bool,
+    pub record_arm: bool,
+    pub input_monitor: bool,
+    pub phase: f32,
+    pub output_bus_index: Option<usize>,
+    pub group_id: Option<String>,
+    pub vca_target_group: Option<String>,
+    pub synth_patch: SynthPatch,
+    pub automation_enabled: bool,
+    pub automation_points: Vec<EngineAutoPoint>,
+    pub sends: Vec<EngineSendSpec>,
+    pub inserts: Vec<PluginSlotConfig>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TrackKindRt {
+    Audio,
+    Midi,
+    Aux,
+    Vca,
+    Master,
+}
+
+pub struct PreparedGraph {
+    pub bpm: f64,
+    pub time_sig_num: u32,
+    pub loop_enabled: bool,
+    pub loop_start_beat: f64,
+    pub loop_end_beat: f64,
+    pub tracks: Vec<PreparedTrack>,
+    pub regions: Vec<PreparedRegion>,
+    pub ref_audio: Option<Arc<DecodedAudio>>,
+    pub ref_active_b: bool,
+    pub ref_match_lin: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RecordedTakeResult {
+    pub wav_relative_path: String,
+    pub peak_relative_path: String,
+    pub duration_seconds: f64,
+    pub peaks: Vec<f32>,
+    pub transients: Vec<f64>,
+}
+
 pub enum EngineCommand {
     Play,
     Stop,
     Rewind,
-    SetRecording(bool),
+    StartRecording {
+        tx: Option<ringbuf::HeapProd<f32>>,
+        count_in_beats: f64,
+    },
+    StopRecording,
     SeekBeats(f64),
     SetBpm(f64),
-    SetLoop { enabled: bool, start_beat: f64, end_beat: f64 },
+    SetLoop {
+        enabled: bool,
+        start_beat: f64,
+        end_beat: f64,
+    },
     SetMetronome(bool),
     SetLowLatency(bool),
     SetMonoCheck(bool),
-    SetReferenceMode { active_b: bool, match_gain_db: f32 },
-    SetTrackGain { index: usize, trim_db: f32, fader_db: f32, pan: f32, mute: bool, solo: bool, phase_invert: bool },
-    SetTrackPluginMode { track_index: usize, slot: usize, mode: ProcessingMode },
-    SetTrackPluginParam { track_index: usize, slot: usize, param_index: usize, value: f32 },
-}
-
-#[derive(Clone, Copy)]
-struct RtTrackState {
-    trim_lin: f32,
-    fader_lin: f32,
-    pan: f32,
-    mute: bool,
-    solo: bool,
-    phase: f32,
-}
-
-impl Default for RtTrackState {
-    fn default() -> Self {
-        Self {
-            trim_lin: 1.0,
-            fader_lin: 1.0,
-            pan: 0.0,
-            mute: false,
-            solo: false,
-            phase: 1.0,
-        }
-    }
+    SetReferenceMode {
+        active_b: bool,
+        match_gain_db: f32,
+    },
+    SetTrackGain {
+        index: usize,
+        trim_db: f32,
+        fader_db: f32,
+        pan: f32,
+        mute: bool,
+        solo: bool,
+        phase_invert: bool,
+    },
+    SetTrackPluginMode {
+        track_index: usize,
+        slot: usize,
+        mode: ProcessingMode,
+    },
+    SetTrackPluginParam {
+        track_index: usize,
+        slot: usize,
+        param_index: usize,
+        value: f32,
+    },
+    SwapGraph(PreparedGraph),
+    SetDirectMonitoring(bool),
 }
 
 #[inline(always)]
-fn db_to_lin(db: f32) -> f32 {
-    if db <= -90.0 {
+pub fn db_to_lin(db: f32) -> f32 {
+    if db <= -71.5 {
         0.0
     } else {
         10.0_f32.powf(db * 0.05)
@@ -110,25 +291,78 @@ fn db_to_lin(db: f32) -> f32 {
 }
 
 #[inline(always)]
-fn lin_to_db(lin: f32) -> f32 {
+pub fn lin_to_db(lin: f32) -> f32 {
     if lin <= 1.0e-5 {
         -96.0
     } else {
-        20.0 * lin.log10()
+        (20.0 * lin.log10()).clamp(-96.0, 6.0)
     }
 }
 
-/// Real-time audio callback state owned exclusively by the RT thread.
-/// Contains NO heap allocations, mutexes, or blocking syscalls inside `process`.
+#[inline(always)]
+pub fn fader_norm_to_db(norm: f32) -> f32 {
+    let n = norm.clamp(0.0, 1.0);
+    if n <= 0.002 {
+        return -72.0;
+    }
+    if n >= 0.78 {
+        return ((n - 0.78) / 0.22) * 6.0;
+    }
+    let ratio = (n / 0.78).powf(1.0 / 2.05);
+    ratio * 72.0 - 72.0
+}
+
+#[inline(always)]
+fn eval_automation_db(points: &[EngineAutoPoint], beat: f64) -> Option<f32> {
+    if points.is_empty() {
+        return None;
+    }
+    if beat <= points[0].beat {
+        return Some(fader_norm_to_db(points[0].value));
+    }
+    for w in points.windows(2) {
+        if beat >= w[0].beat && beat <= w[1].beat {
+            let span = (w[1].beat - w[0].beat).max(1e-5);
+            let t = ((beat - w[0].beat) / span) as f32;
+            let norm = w[0].value + (w[1].value - w[0].value) * t;
+            return Some(fader_norm_to_db(norm));
+        }
+    }
+    points.last().map(|p| fader_norm_to_db(p.value))
+}
+
+#[inline(always)]
+fn sample_audio_at(buf: &DecodedAudio, idx_f: f64) -> (f32, f32) {
+    if idx_f < 0.0 || buf.left.is_empty() {
+        return (0.0, 0.0);
+    }
+    let i0 = idx_f.floor() as usize;
+    if i0 >= buf.left.len() {
+        return (0.0, 0.0);
+    }
+    let i1 = (i0 + 1).min(buf.left.len() - 1);
+    let frac = (idx_f - i0 as f64) as f32;
+    let l = buf.left[i0] * (1.0 - frac) + buf.left[i1] * frac;
+    let r = buf.right[i0] * (1.0 - frac) + buf.right[i1] * frac;
+    (l, r)
+}
+
+/// Real-time audio processor executed strictly inside the `cpal` audio thread
+/// (or fallback tick thread when no audio device exists).
 pub struct RtProcessor {
     cmd_rx: Receiver<EngineCommand>,
     midi_rx: Receiver<RoutedMidiEvent>,
     telemetry_tx: ringbuf::HeapProd<TelemetrySnapshot>,
-    record_tx: ringbuf::HeapProd<f32>,
-    sample_rate: f64,
+    record_tx: Option<ringbuf::HeapProd<f32>>,
+    input_rx: Arc<Mutex<Option<ringbuf::HeapCons<f32>>>>,
+    reaper_tx: Sender<PreparedGraph>,
+
+    pub sample_rate: f64,
     bpm: f64,
+    time_sig_num: u32,
     playing: bool,
     recording: bool,
+    count_in_samples_left: u64,
     loop_enabled: bool,
     loop_start: f64,
     loop_end: f64,
@@ -137,19 +371,39 @@ pub struct RtProcessor {
     mono_check: bool,
     ref_b: bool,
     ref_match_lin: f32,
+    direct_monitoring: bool,
     playhead_samples: u64,
-    tracks: [RtTrackState; MAX_TELEMETRY_TRACKS],
-    track_count: usize,
-    voices: [MidiSynthVoice; MAX_MIDI_VOICES],
+    last_beat: f64,
+
+    graph: PreparedGraph,
+    racks: Vec<TrackDspRack>,
+    synth: SynthBank,
     sustain_down: bool,
     pitch_bend_semitones: f32,
-    master_chain: DspChain,
-    scratch_l: Vec<f32>,
-    scratch_r: Vec<f32>,
-    sidechain_buf: Vec<f32>,
+
+    track_bufs_l: Vec<Vec<f32>>,
+    track_bufs_r: Vec<Vec<f32>>,
+    track_gr: [f32; MAX_TELEMETRY_TRACKS],
+    track_peak_l: [f32; MAX_TELEMETRY_TRACKS],
+    track_peak_r: [f32; MAX_TELEMETRY_TRACKS],
+    track_rms_l: [f32; MAX_TELEMETRY_TRACKS],
+    track_rms_r: [f32; MAX_TELEMETRY_TRACKS],
+    master_l: Vec<f32>,
+    master_r: Vec<f32>,
+    input_scratch: Vec<f32>,
+
     ebur: Option<EbuR128>,
+    fft_plan: Arc<dyn Fft<f32>>,
+    fft_hann: Vec<f32>,
+    fft_ring: [f32; FFT_WINDOW_SIZE],
+    fft_ring_pos: usize,
+    fft_buf: Vec<Complex<f32>>,
+    fft_scratch: Vec<Complex<f32>>,
+    fft_smoothed: [f32; FFT_BIN_COUNT],
+
     frame_counter: u32,
     click_phase: f32,
+    count_in_click_pos: u64,
 }
 
 impl RtProcessor {
@@ -159,19 +413,49 @@ impl RtProcessor {
         cmd_rx: Receiver<EngineCommand>,
         midi_rx: Receiver<RoutedMidiEvent>,
         telemetry_tx: ringbuf::HeapProd<TelemetrySnapshot>,
-        record_tx: ringbuf::HeapProd<f32>,
+        input_rx: Arc<Mutex<Option<ringbuf::HeapCons<f32>>>>,
+        reaper_tx: Sender<PreparedGraph>,
     ) -> Self {
-        let ebur = EbuR128::new(2, sample_rate, Mode::M | Mode::S | Mode::I | Mode::LRA | Mode::TRUE_PEAK).ok();
+        let sr = sample_rate.max(8000);
+        let ebur = EbuR128::new(2, sr, Mode::M | Mode::S | Mode::I | Mode::LRA | Mode::TRUE_PEAK).ok();
+        let mut planner = FftPlanner::<f32>::new();
+        let fft_plan = planner.plan_fft_forward(FFT_WINDOW_SIZE);
+        let scratch_len = fft_plan.get_inplace_scratch_len();
+        let fft_hann: Vec<f32> = (0..FFT_WINDOW_SIZE)
+            .map(|i| 0.5 * (1.0 - (std::f32::consts::TAU * i as f32 / (FFT_WINDOW_SIZE - 1) as f32).cos()))
+            .collect();
+
+        let racks = (0..MAX_TELEMETRY_TRACKS)
+            .map(|_| TrackDspRack::new(sr as f32))
+            .collect();
+
+        let default_graph = PreparedGraph {
+            bpm: 120.0,
+            time_sig_num: 4,
+            loop_enabled: false,
+            loop_start_beat: 0.0,
+            loop_end_beat: 32.0,
+            tracks: Vec::new(),
+            regions: Vec::new(),
+            ref_audio: None,
+            ref_active_b: false,
+            ref_match_lin: 1.0,
+        };
+
         Self {
             cmd_rx,
             midi_rx,
             telemetry_tx,
-            record_tx,
-            sample_rate: sample_rate as f64,
-            bpm: 142.0,
+            record_tx: None,
+            input_rx,
+            reaper_tx,
+            sample_rate: sr as f64,
+            bpm: 120.0,
+            time_sig_num: 4,
             playing: false,
             recording: false,
-            loop_enabled: true,
+            count_in_samples_left: 0,
+            loop_enabled: false,
             loop_start: 0.0,
             loop_end: 32.0,
             metronome: false,
@@ -179,249 +463,601 @@ impl RtProcessor {
             mono_check: false,
             ref_b: false,
             ref_match_lin: 1.0,
+            direct_monitoring: true,
             playhead_samples: 0,
-            tracks: [RtTrackState::default(); MAX_TELEMETRY_TRACKS],
-            track_count: 8,
-            voices: [MidiSynthVoice::default(); MAX_MIDI_VOICES],
+            last_beat: 0.0,
+            graph: default_graph,
+            racks,
+            synth: SynthBank::new(),
             sustain_down: false,
             pitch_bend_semitones: 0.0,
-            master_chain: DspChain::new(sample_rate as f32),
-            scratch_l: vec![0.0; max_block],
-            scratch_r: vec![0.0; max_block],
-            sidechain_buf: vec![0.0; max_block],
+            track_bufs_l: (0..MAX_TELEMETRY_TRACKS).map(|_| vec![0.0; max_block]).collect(),
+            track_bufs_r: (0..MAX_TELEMETRY_TRACKS).map(|_| vec![0.0; max_block]).collect(),
+            track_gr: [0.0; MAX_TELEMETRY_TRACKS],
+            track_peak_l: [-96.0; MAX_TELEMETRY_TRACKS],
+            track_peak_r: [-96.0; MAX_TELEMETRY_TRACKS],
+            track_rms_l: [-96.0; MAX_TELEMETRY_TRACKS],
+            track_rms_r: [-96.0; MAX_TELEMETRY_TRACKS],
+            master_l: vec![0.0; max_block],
+            master_r: vec![0.0; max_block],
+            input_scratch: vec![0.0; max_block * 2],
             ebur,
+            fft_plan,
+            fft_hann,
+            fft_ring: [0.0; FFT_WINDOW_SIZE],
+            fft_ring_pos: 0,
+            fft_buf: vec![Complex::new(0.0, 0.0); FFT_WINDOW_SIZE],
+            fft_scratch: vec![Complex::new(0.0, 0.0); scratch_len],
+            fft_smoothed: [-96.0; FFT_BIN_COUNT],
             frame_counter: 0,
             click_phase: 0.0,
+            count_in_click_pos: 0,
         }
     }
 
-    /// Invoked strictly on the `cpal` real-time priority thread.
-    pub fn process_interleaved(&mut self, output: &mut [f32], input: Option<&[f32]>, channels: usize) {
-        let t0 = Instant::now();
-        let frames = output.len() / channels.max(1);
-        let n = frames.min(self.scratch_l.len());
+    pub fn set_sample_rate(&mut self, new_sr: u32) {
+        let sr = new_sr.max(8000);
+        if (self.sample_rate - sr as f64).abs() < 1.0 {
+            return;
+        }
+        self.sample_rate = sr as f64;
+        self.ebur = EbuR128::new(2, sr, Mode::M | Mode::S | Mode::I | Mode::LRA | Mode::TRUE_PEAK).ok();
+        for (idx, rack) in self.racks.iter_mut().enumerate() {
+            rack.sample_rate = sr as f32;
+            if let Some(trk) = self.graph.tracks.get(idx) {
+                rack.sync_from_configs(&trk.inserts, self.bpm);
+            }
+        }
+    }
 
-        // Drain lock-free control commands
-        while let Ok(cmd) = self.cmd_rx.try_recv() {
-            match cmd {
-                EngineCommand::Play => self.playing = true,
-                EngineCommand::Stop => {
-                    self.playing = false;
+    fn ensure_block_capacity(&mut self, n: usize) {
+        if self.master_l.len() < n {
+            self.master_l.resize(n, 0.0);
+            self.master_r.resize(n, 0.0);
+            self.input_scratch.resize(n * 2, 0.0);
+            for b in &mut self.track_bufs_l {
+                b.resize(n, 0.0);
+            }
+            for b in &mut self.track_bufs_r {
+                b.resize(n, 0.0);
+            }
+        }
+    }
+
+    fn apply_command(&mut self, cmd: EngineCommand) {
+        match cmd {
+            EngineCommand::Play => {
+                self.playing = true;
+                self.last_beat = (self.playhead_samples as f64 / self.sample_rate) * self.bpm / 60.0;
+            }
+            EngineCommand::Stop => {
+                self.playing = false;
+                self.recording = false;
+                self.count_in_samples_left = 0;
+                self.record_tx = None;
+                self.synth.all_notes_off();
+            }
+            EngineCommand::Rewind => {
+                self.playhead_samples = 0;
+                self.last_beat = 0.0;
+                self.synth.all_notes_off();
+            }
+            EngineCommand::StartRecording { tx, count_in_beats } => {
+                self.record_tx = tx;
+                if count_in_beats > 0.1 {
+                    let secs = count_in_beats * 60.0 / self.bpm;
+                    self.count_in_samples_left = (secs * self.sample_rate).round() as u64;
+                    self.count_in_click_pos = 0;
                     self.recording = false;
+                    self.playing = true;
+                } else {
+                    self.count_in_samples_left = 0;
+                    self.recording = true;
+                    self.playing = true;
                 }
-                EngineCommand::Rewind => self.playhead_samples = 0,
-                EngineCommand::SetRecording(r) => {
-                    self.recording = r;
-                    if r {
-                        self.playing = true;
+            }
+            EngineCommand::StopRecording => {
+                self.recording = false;
+                self.count_in_samples_left = 0;
+                self.record_tx = None;
+            }
+            EngineCommand::SeekBeats(beats) => {
+                let secs = beats.max(0.0) * 60.0 / self.bpm;
+                self.playhead_samples = (secs * self.sample_rate) as u64;
+                self.last_beat = beats.max(0.0);
+                self.synth.all_notes_off();
+            }
+            EngineCommand::SetBpm(bpm) => {
+                let current_beats = (self.playhead_samples as f64 / self.sample_rate) * self.bpm / 60.0;
+                self.bpm = bpm.clamp(30.0, 300.0);
+                self.playhead_samples = ((current_beats * 60.0 / self.bpm) * self.sample_rate) as u64;
+                for rack in &mut self.racks {
+                    rack.sync_bpm(self.bpm);
+                }
+            }
+            EngineCommand::SetLoop {
+                enabled,
+                start_beat,
+                end_beat,
+            } => {
+                self.loop_enabled = enabled;
+                self.loop_start = start_beat.max(0.0);
+                self.loop_end = end_beat.max(self.loop_start + 1.0);
+            }
+            EngineCommand::SetMetronome(m) => self.metronome = m,
+            EngineCommand::SetLowLatency(ll) => {
+                self.low_latency = ll;
+                for rack in &mut self.racks {
+                    rack.set_low_latency(ll);
+                }
+            }
+            EngineCommand::SetMonoCheck(m) => self.mono_check = m,
+            EngineCommand::SetReferenceMode {
+                active_b,
+                match_gain_db,
+            } => {
+                self.ref_b = active_b;
+                self.ref_match_lin = db_to_lin(match_gain_db);
+            }
+            EngineCommand::SetDirectMonitoring(dm) => self.direct_monitoring = dm,
+            EngineCommand::SetTrackGain {
+                index,
+                trim_db,
+                fader_db,
+                pan,
+                mute,
+                solo,
+                phase_invert,
+            } => {
+                if let Some(trk) = self.graph.tracks.get_mut(index) {
+                    trk.trim_lin = db_to_lin(trim_db);
+                    trk.fader_lin = db_to_lin(fader_db);
+                    trk.pan = pan.clamp(-1.0, 1.0);
+                    trk.mute = mute;
+                    trk.solo = solo;
+                    trk.phase = if phase_invert { -1.0 } else { 1.0 };
+                }
+            }
+            EngineCommand::SetTrackPluginMode {
+                track_index,
+                slot,
+                mode,
+            } => {
+                if let Some(rack) = self.racks.get_mut(track_index) {
+                    if let Some(s) = rack.slots.get_mut(slot) {
+                        s.mode = mode;
                     }
                 }
-                EngineCommand::SeekBeats(beats) => {
-                    let secs = beats * 60.0 / self.bpm;
-                    self.playhead_samples = (secs.max(0.0) * self.sample_rate) as u64;
-                }
-                EngineCommand::SetBpm(bpm) => self.bpm = bpm.clamp(30.0, 300.0),
-                EngineCommand::SetLoop { enabled, start_beat, end_beat } => {
-                    self.loop_enabled = enabled;
-                    self.loop_start = start_beat.max(0.0);
-                    self.loop_end = end_beat.max(self.loop_start + 1.0);
-                }
-                EngineCommand::SetMetronome(m) => self.metronome = m,
-                EngineCommand::SetLowLatency(ll) => {
-                    self.low_latency = ll;
-                    self.master_chain.set_bypass_lookahead(ll);
-                }
-                EngineCommand::SetMonoCheck(m) => self.mono_check = m,
-                EngineCommand::SetReferenceMode { active_b, match_gain_db } => {
-                    self.ref_b = active_b;
-                    self.ref_match_lin = db_to_lin(match_gain_db);
-                }
-                EngineCommand::SetTrackGain { index, trim_db, fader_db, pan, mute, solo, phase_invert } => {
-                    if index < MAX_TELEMETRY_TRACKS {
-                        self.tracks[index] = RtTrackState {
-                            trim_lin: db_to_lin(trim_db),
-                            fader_lin: db_to_lin(fader_db),
-                            pan: pan.clamp(-1.0, 1.0),
-                            mute,
-                            solo,
-                            phase: if phase_invert { -1.0 } else { 1.0 },
-                        };
+            }
+            EngineCommand::SetTrackPluginParam { .. } => {}
+            EngineCommand::SwapGraph(next_graph) => {
+                self.bpm = next_graph.bpm.clamp(30.0, 300.0);
+                self.time_sig_num = next_graph.time_sig_num.max(1);
+                self.loop_enabled = next_graph.loop_enabled;
+                self.loop_start = next_graph.loop_start_beat.max(0.0);
+                self.loop_end = next_graph.loop_end_beat.max(self.loop_start + 1.0);
+                self.ref_b = next_graph.ref_active_b;
+                self.ref_match_lin = next_graph.ref_match_lin;
+
+                for (idx, trk) in next_graph.tracks.iter().enumerate() {
+                    if let Some(rack) = self.racks.get_mut(idx) {
+                        rack.sync_from_configs(&trk.inserts, self.bpm);
+                        rack.set_low_latency(self.low_latency);
                     }
                 }
-                EngineCommand::SetTrackPluginMode { slot, mode, .. } => {
-                    self.master_chain.set_slot_mode(slot, mode);
+                let old = std::mem::replace(&mut self.graph, next_graph);
+                let _ = self.reaper_tx.try_send(old);
+            }
+        }
+    }
+
+    /// Invoked strictly inside the real-time audio callback (zero heap allocs for normal block sizes).
+    pub fn process_interleaved(&mut self, output: &mut [f32], channels: usize, emit_sound: bool) {
+        let t0 = Instant::now();
+        let ch = channels.max(1);
+        let n = output.len() / ch;
+        self.ensure_block_capacity(n);
+
+        while let Ok(cmd) = self.cmd_rx.try_recv() {
+            self.apply_command(cmd);
+        }
+
+        // Read live audio input samples from lock-free ring buffer (non-blocking)
+        let mut input_len_frames = 0usize;
+        if let Ok(mut guard) = self.input_rx.try_lock() {
+            if let Some(ref mut rx) = *guard {
+                let want = n * 2;
+                let avail = rx.occupied_len().min(want);
+                let frames_avail = (avail / 2) * 2;
+                for k in 0..frames_avail {
+                    self.input_scratch[k] = rx.try_pop().unwrap_or(0.0);
                 }
-                EngineCommand::SetTrackPluginParam { slot, param_index, value, .. } => {
-                    self.master_chain.set_slot_param(slot, param_index, value);
+                input_len_frames = frames_avail / 2;
+            }
+        }
+
+        // Write live mic/line input to disk recorder when actively recording
+        if self.recording && self.count_in_samples_left == 0 {
+            if let Some(ref mut rec_tx) = self.record_tx {
+                for f in 0..n {
+                    let (il, ir) = if f < input_len_frames {
+                        (self.input_scratch[f * 2], self.input_scratch[f * 2 + 1])
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    let _ = rec_tx.try_push(il);
+                    let _ = rec_tx.try_push(ir);
                 }
             }
         }
 
-        // Stream live input into lock-free recording SPSC ring buffer when armed
-        if self.recording {
-            if let Some(in_buf) = input {
-                for &sample in in_buf.iter().take(n * 2) {
-                    let _ = self.record_tx.try_push(sample);
-                }
-            }
-        }
-
-        // Clear pre-allocated mixing buffers
-        for i in 0..n {
-            self.scratch_l[i] = 0.0;
-            self.scratch_r[i] = 0.0;
-            self.sidechain_buf[i] = 0.0;
-        }
-
-        // Drain lock-free hardware/virtual MIDI events routed to active instrument track
+        // Drain hardware & virtual MIDI events into polyphonic SynthBank
         while let Ok(evt) = self.midi_rx.try_recv() {
             let track_idx = evt.target_track_index.min(MAX_TELEMETRY_TRACKS - 1);
+            let patch = self
+                .graph
+                .tracks
+                .get(track_idx)
+                .map(|t| t.synth_patch)
+                .unwrap_or(SynthPatch::AnalogPad);
             match evt.message {
                 MidiMessage::NoteOn { note, velocity, .. } => {
-                    // Retrigger existing voice for this note or steal quietest slot
-                    let mut target_slot = 0usize;
-                    let mut found = false;
-                    let mut min_env = f32::MAX;
-                    for (idx, v) in self.voices.iter().enumerate() {
-                        if !v.active || (v.note == note && v.track_index == track_idx) {
-                            target_slot = idx;
-                            found = true;
-                            break;
-                        }
-                        if v.env < min_env {
-                            min_env = v.env;
-                            target_slot = idx;
-                        }
-                    }
-                    let _ = found;
-                    self.voices[target_slot] = MidiSynthVoice {
-                        active: true,
-                        releasing: false,
-                        sustained: false,
-                        track_index: track_idx,
-                        note,
-                        velocity: (velocity as f32 / 127.0).clamp(0.05, 1.0),
-                        phase: 0.0,
-                        env: 0.001,
-                    };
+                    self.synth.note_on(track_idx, note, velocity, patch);
                 }
                 MidiMessage::NoteOff { note, .. } => {
-                    for v in &mut self.voices {
-                        if v.active && v.note == note && v.track_index == track_idx {
-                            if self.sustain_down {
-                                v.sustained = true;
-                            } else {
-                                v.releasing = true;
-                            }
-                        }
-                    }
+                    self.synth.note_off(track_idx, note, self.sustain_down);
                 }
                 MidiMessage::ControlChange { controller, value, .. } => {
                     if controller == 64 {
                         self.sustain_down = value >= 64;
                         if !self.sustain_down {
-                            for v in &mut self.voices {
-                                if v.active && v.sustained {
-                                    v.sustained = false;
-                                    v.releasing = true;
-                                }
-                            }
+                            self.synth.release_sustained();
                         }
                     } else if controller == 120 || controller == 123 {
-                        for v in &mut self.voices {
-                            v.active = false;
-                            v.releasing = false;
-                            v.sustained = false;
-                            v.env = 0.0;
-                        }
+                        self.synth.all_notes_off();
                     }
                 }
                 MidiMessage::PitchBend { value, .. } => {
-                    // +/- 2 semitones standard bend range
                     self.pitch_bend_semitones = (value as f32 / 8192.0) * 2.0;
                 }
                 _ => {}
             }
         }
 
-        // Synthesize active polyphonic instrument voices directly into pre-allocated bus
-        let any_solo = self.tracks[..self.track_count.min(MAX_TELEMETRY_TRACKS)]
-            .iter()
-            .any(|t| t.solo);
-        let sr = self.sample_rate as f32;
-        let attack_step = 1.0 / (sr * 0.012).max(1.0);
-        let release_mul = (-1.0 / (sr * 0.28).max(1.0)).exp();
+        let track_count = self.graph.tracks.len().min(MAX_TELEMETRY_TRACKS);
+        for t in 0..track_count {
+            self.track_bufs_l[t][..n].fill(0.0);
+            self.track_bufs_r[t][..n].fill(0.0);
+            self.track_gr[t] = 0.0;
+        }
+        self.master_l[..n].fill(0.0);
+        self.master_r[..n].fill(0.0);
 
-        for v in &mut self.voices {
-            if !v.active {
+        let counting_in = self.count_in_samples_left > 0;
+        let active_roll = self.playing && !counting_in;
+        let samples_per_beat = self.sample_rate * 60.0 / self.bpm.max(30.0);
+        let beat_start = self.playhead_samples as f64 / samples_per_beat;
+        let beat_end = (self.playhead_samples + n as u64) as f64 / samples_per_beat;
+
+        // 1. Render audio regions into per-track buffers
+        if active_roll {
+            for region in &self.graph.regions {
+                if region.muted || region.is_midi || region.track_index >= track_count {
+                    continue;
+                }
+                let reg_end = region.start_beat + region.duration_beats;
+                if beat_end <= region.start_beat || beat_start >= reg_end {
+                    continue;
+                }
+
+                let t_idx = region.track_index;
+                for i in 0..n {
+                    let b = (self.playhead_samples + i as u64) as f64 / samples_per_beat;
+                    if b < region.start_beat || b >= reg_end {
+                        continue;
+                    }
+                    let rel_beat = b - region.start_beat;
+
+                    // Honor Strip Silence gates if present
+                    if !region.active_gates.is_empty()
+                        && !region
+                            .active_gates
+                            .iter()
+                            .any(|&(gs, ge)| rel_beat >= gs && rel_beat <= ge)
+                    {
+                        continue;
+                    }
+
+                    // Select Take Folder segment buffer if present, else primary audio
+                    let buf_opt = if !region.take_segments.is_empty() {
+                        region
+                            .take_segments
+                            .iter()
+                            .find(|seg| rel_beat >= seg.start_beat && rel_beat < seg.end_beat)
+                            .and_then(|seg| seg.audio.as_ref())
+                            .or(region.audio.as_ref())
+                    } else {
+                        region.audio.as_ref()
+                    };
+
+                    let Some(buf) = buf_opt else { continue };
+                    let media_beat = rel_beat + region.offset_beats;
+                    let media_sec = media_beat * 60.0 / self.bpm;
+                    let media_sample = media_sec * buf.sample_rate as f64;
+                    let (mut sl, mut sr_s) = sample_audio_at(buf, media_sample);
+
+                    let mut fade = 1.0_f32;
+                    if region.fade_in_beats > 0.001 && rel_beat < region.fade_in_beats {
+                        fade *= (rel_beat / region.fade_in_beats) as f32;
+                    }
+                    if region.fade_out_beats > 0.001 && rel_beat > region.duration_beats - region.fade_out_beats {
+                        fade *= ((region.duration_beats - rel_beat) / region.fade_out_beats) as f32;
+                    }
+                    let gain = region.clip_gain_lin * fade.clamp(0.0, 1.0);
+                    sl *= gain;
+                    sr_s *= gain;
+                    self.track_bufs_l[t_idx][i] += sl;
+                    self.track_bufs_r[t_idx][i] += sr_s;
+                }
+            }
+
+            // 2. Schedule timeline MIDI notes whose note-on / note-off crossed this block
+            let prev_b = self.last_beat;
+            for region in &self.graph.regions {
+                if region.muted || !region.is_midi || region.track_index >= track_count {
+                    continue;
+                }
+                let t_idx = region.track_index;
+                let patch = self.graph.tracks[t_idx].synth_patch;
+                for note in &region.midi_notes {
+                    let abs_on = region.start_beat + note.start_beat;
+                    let abs_off = (abs_on + note.duration_beats).min(region.start_beat + region.duration_beats);
+                    if abs_on >= prev_b && abs_on < beat_end && abs_on < region.start_beat + region.duration_beats {
+                        self.synth.note_on(t_idx, note.pitch, note.velocity, patch);
+                    }
+                    if abs_off >= prev_b && abs_off < beat_end {
+                        self.synth.note_off(t_idx, note.pitch, false);
+                    }
+                }
+            }
+            self.last_beat = beat_end;
+        }
+
+        // 3. Render live + timeline MIDI synth voices into target tracks
+        let pb = self.pitch_bend_semitones;
+        let sr_f = self.sample_rate as f32;
+        for v in &mut self.synth.voices {
+            if !v.active || v.track_index >= track_count {
                 continue;
             }
-            let trk = self.tracks[v.track_index.min(MAX_TELEMETRY_TRACKS - 1)];
-            let audible = !trk.mute && (!any_solo || trk.solo);
-            let gain = if audible {
-                trk.trim_lin * trk.fader_lin * trk.phase * v.velocity * 0.14
+            let t_idx = v.track_index;
+            for i in 0..n {
+                if !v.active {
+                    break;
+                }
+                let (vl, vr) = SynthBank::render_voice_sample(v, sr_f, pb);
+                self.track_bufs_l[t_idx][i] += vl;
+                self.track_bufs_r[t_idx][i] += vr;
+            }
+        }
+
+        // 4. Direct input monitoring on armed audio tracks with Input Monitor enabled
+        if self.direct_monitoring && input_len_frames > 0 {
+            for t in 0..track_count {
+                let trk = &self.graph.tracks[t];
+                if trk.kind == TrackKindRt::Audio && trk.record_arm && trk.input_monitor {
+                    for i in 0..n.min(input_len_frames) {
+                        self.track_bufs_l[t][i] += self.input_scratch[i * 2];
+                        self.track_bufs_r[t][i] += self.input_scratch[i * 2 + 1];
+                    }
+                }
+            }
+        }
+
+        // 5. Compute VCA group offsets and Solo state
+        let any_solo = self.graph.tracks[..track_count]
+            .iter()
+            .any(|t| t.solo && t.kind != TrackKindRt::Master);
+
+        // 6. Process Audio/MIDI tracks -> DSP rack -> Sends -> Output Bus / Master
+        for t in 0..track_count {
+            let trk = &self.graph.tracks[t];
+            if trk.kind != TrackKindRt::Audio && trk.kind != TrackKindRt::Midi {
+                continue;
+            }
+            let muted = trk.mute || (any_solo && !trk.solo && !trk.solo_safe);
+
+            // Apply input trim & polarity
+            let pre_gain = trk.trim_lin * trk.phase;
+            for i in 0..n {
+                self.track_bufs_l[t][i] *= pre_gain;
+                self.track_bufs_r[t][i] *= pre_gain;
+            }
+
+            // Run track's native DSP rack (pass empty slice if no external SC to avoid borrow conflict)
+            let gr_db = self.racks[t].process_block(
+                &mut self.track_bufs_l[t][..n],
+                &mut self.track_bufs_r[t][..n],
+                &[],
+            );
+            self.track_gr[t] = gr_db;
+
+            // Compute VCA fader offset + Automation override
+            let vca_lin = trk
+                .group_id
+                .as_deref()
+                .and_then(|gid| {
+                    self.graph.tracks[..track_count]
+                        .iter()
+                        .find(|v| v.kind == TrackKindRt::Vca && v.vca_target_group.as_deref() == Some(gid))
+                        .map(|v| if v.mute { 0.0 } else { v.fader_lin })
+                })
+                .unwrap_or(1.0);
+
+            let auto_fader_lin = if trk.automation_enabled && active_roll {
+                eval_automation_db(&trk.automation_points, beat_start)
+                    .map(db_to_lin)
+                    .unwrap_or(trk.fader_lin)
             } else {
-                0.0
+                trk.fader_lin
             };
+
+            let post_fader_gain = if muted { 0.0 } else { auto_fader_lin * vca_lin };
             let pan_angle = (trk.pan + 1.0) * std::f32::consts::FRAC_PI_4;
             let pan_l = pan_angle.cos();
             let pan_r = pan_angle.sin();
-            let freq = midi_note_to_hz(v.note, self.pitch_bend_semitones);
-            let phase_inc = freq / sr;
+
+            // Pre-fader & Post-fader Sends into Aux buses
+            for snd in &trk.sends {
+                if !snd.enabled || muted || snd.target_bus_index >= track_count || snd.target_bus_index == t {
+                    continue;
+                }
+                let s_lin = db_to_lin(snd.level_db) * if snd.pre_fader { 1.0 } else { post_fader_gain };
+                let dst = snd.target_bus_index;
+                for i in 0..n {
+                    let sl = self.track_bufs_l[t][i] * s_lin;
+                    let sr_s = self.track_bufs_r[t][i] * s_lin;
+                    self.track_bufs_l[dst][i] += sl;
+                    self.track_bufs_r[dst][i] += sr_s;
+                }
+            }
+
+            // Apply fader + pan & measure post-fader track meter
+            let mut pk_l = 0.0_f32;
+            let mut pk_r = 0.0_f32;
+            let mut sq_l = 0.0_f32;
+            let mut sq_r = 0.0_f32;
+            let dest_bus = trk.output_bus_index;
 
             for i in 0..n {
-                if v.releasing {
-                    v.env *= release_mul;
-                    if v.env < 0.0002 {
-                        v.active = false;
-                        v.env = 0.0;
-                        break;
+                let fl = self.track_bufs_l[t][i] * post_fader_gain * pan_l;
+                let fr = self.track_bufs_r[t][i] * post_fader_gain * pan_r;
+                pk_l = pk_l.max(fl.abs());
+                pk_r = pk_r.max(fr.abs());
+                sq_l += fl * fl;
+                sq_r += fr * fr;
+
+                if let Some(bus_idx) = dest_bus {
+                    if bus_idx < track_count && bus_idx != t {
+                        self.track_bufs_l[bus_idx][i] += fl;
+                        self.track_bufs_r[bus_idx][i] += fr;
+                        continue;
                     }
-                } else if v.env < 1.0 {
-                    v.env = (v.env + attack_step).min(1.0);
                 }
-
-                // Warm band-limited dual-harmonic pad/keys voice (zero heap allocation)
-                let fundamental = (v.phase * std::f32::consts::TAU).sin();
-                let second = (v.phase * std::f32::consts::TAU * 2.0).sin() * (0.22 * v.velocity);
-                let sample = (fundamental + second) * v.env * gain;
-                self.scratch_l[i] += sample * pan_l;
-                self.scratch_r[i] += sample * pan_r;
-
-                v.phase += phase_inc;
-                if v.phase >= 1.0 {
-                    v.phase -= 1.0;
-                }
+                self.master_l[i] += fl;
+                self.master_r[i] += fr;
             }
+            self.track_peak_l[t] = lin_to_db(pk_l);
+            self.track_peak_r[t] = lin_to_db(pk_r);
+            self.track_rms_l[t] = lin_to_db((sq_l / n.max(1) as f32).sqrt());
+            self.track_rms_r[t] = lin_to_db((sq_r / n.max(1) as f32).sqrt());
         }
 
-        // Optional metronome click synthesis (zero allocations)
-        if self.playing && self.metronome {
-            let samples_per_beat = (self.sample_rate * 60.0 / self.bpm) as u64;
+        // 7. Process Aux Buses -> DSP rack -> Master Bus
+        for t in 0..track_count {
+            let trk = &self.graph.tracks[t];
+            if trk.kind != TrackKindRt::Aux {
+                continue;
+            }
+            let muted = trk.mute || (any_solo && !trk.solo && !trk.solo_safe);
+            let gr_db = self.racks[t].process_block(
+                &mut self.track_bufs_l[t][..n],
+                &mut self.track_bufs_r[t][..n],
+                &[],
+            );
+            self.track_gr[t] = gr_db;
+
+            let fader = if muted { 0.0 } else { trk.fader_lin * trk.phase };
+            let pan_angle = (trk.pan + 1.0) * std::f32::consts::FRAC_PI_4;
+            let pan_l = pan_angle.cos() * fader;
+            let pan_r = pan_angle.sin() * fader;
+
+            let mut pk_l = 0.0_f32;
+            let mut pk_r = 0.0_f32;
+            let mut sq_l = 0.0_f32;
+            let mut sq_r = 0.0_f32;
             for i in 0..n {
-                let pos = self.playhead_samples + i as u64;
-                let beat_offset = pos % samples_per_beat.max(1);
-                if beat_offset < (self.sample_rate * 0.018) as u64 {
-                    let is_downbeat = (pos / samples_per_beat.max(1)) % 4 == 0;
-                    let freq = if is_downbeat { 1200.0 } else { 880.0 };
-                    self.click_phase += freq / self.sample_rate as f32;
-                    let env = 1.0 - (beat_offset as f32 / (self.sample_rate as f32 * 0.018));
-                    let click = (self.click_phase * std::f32::consts::TAU).sin() * env * 0.16;
-                    self.scratch_l[i] += click;
-                    self.scratch_r[i] += click;
+                let fl = self.track_bufs_l[t][i] * pan_l;
+                let fr = self.track_bufs_r[t][i] * pan_r;
+                pk_l = pk_l.max(fl.abs());
+                pk_r = pk_r.max(fr.abs());
+                sq_l += fl * fl;
+                sq_r += fr * fr;
+                self.master_l[i] += fl;
+                self.master_r[i] += fr;
+            }
+            self.track_peak_l[t] = lin_to_db(pk_l);
+            self.track_peak_r[t] = lin_to_db(pk_r);
+            self.track_rms_l[t] = lin_to_db((sq_l / n.max(1) as f32).sqrt());
+            self.track_rms_r[t] = lin_to_db((sq_r / n.max(1) as f32).sqrt());
+        }
+
+        // 8. Metronome click synthesis (count-in OR active playback with metronome enabled)
+        if (counting_in || (active_roll && self.metronome)) && !self.ref_b {
+            let spb = samples_per_beat.max(1.0) as u64;
+            let click_len = (self.sample_rate * 0.018) as u64;
+            for i in 0..n {
+                let pos = if counting_in {
+                    self.count_in_click_pos + i as u64
+                } else {
+                    self.playhead_samples + i as u64
+                };
+                let beat_offset = pos % spb;
+                if beat_offset < click_len {
+                    let is_downbeat = (pos / spb) % (self.time_sig_num as u64).max(1) == 0;
+                    let freq = if is_downbeat { 1320.0 } else { 880.0 };
+                    self.click_phase = (self.click_phase + freq / sr_f).fract();
+                    let env = 1.0 - (beat_offset as f32 / click_len as f32);
+                    let click = (self.click_phase * std::f32::consts::TAU).sin() * env * 0.18;
+                    self.master_l[i] += click;
+                    self.master_r[i] += click;
                 }
             }
         }
 
-        // Run native master DSP chain (zero allocation in-place processing)
-        let gr_db = self.master_chain.process_block(
-            &mut self.scratch_l[..n],
-            &mut self.scratch_r[..n],
-            &self.sidechain_buf[..n],
-        );
+        // 9. Master Bus DSP rack + fader
+        let master_idx = self.graph.tracks[..track_count]
+            .iter()
+            .position(|t| t.kind == TrackKindRt::Master);
+        let master_gr_db = if let Some(m_idx) = master_idx {
+            let trk = &self.graph.tracks[m_idx];
+            let m_gain = if trk.mute { 0.0 } else { trk.fader_lin * trk.phase };
+            for i in 0..n {
+                self.master_l[i] *= m_gain;
+                self.master_r[i] *= m_gain;
+            }
+            let gr = self.racks[m_idx].process_block(
+                &mut self.master_l[..n],
+                &mut self.master_r[..n],
+                &[],
+            );
+            self.track_gr[m_idx] = gr;
+            gr
+        } else {
+            0.0
+        };
 
-        // Apply Reference A/B loudness match and Master Mono Check
-        let gain_scale = if self.ref_b { self.ref_match_lin } else { 1.0 };
+        // 10. Reference Track A/B switching (real PCM buffer with loudness match)
+        if self.ref_b {
+            if let Some(ref ref_buf) = self.graph.ref_audio {
+                if active_roll && !ref_buf.left.is_empty() {
+                    let secs0 = self.playhead_samples as f64 / self.sample_rate;
+                    let scale = ref_buf.sample_rate as f64 / self.sample_rate;
+                    for i in 0..n {
+                        let ref_idx = (secs0 * ref_buf.sample_rate as f64 + i as f64 * scale)
+                            % ref_buf.left.len() as f64;
+                        let (rl, rr) = sample_audio_at(ref_buf, ref_idx);
+                        self.master_l[i] = rl * self.ref_match_lin;
+                        self.master_r[i] = rr * self.ref_match_lin;
+                    }
+                } else {
+                    self.master_l[..n].fill(0.0);
+                    self.master_r[..n].fill(0.0);
+                }
+            }
+        }
+
+        // 11. Mono check, output write, FFT ring fill, and EBU R128 measurement
         let mut peak_l = 0.0_f32;
         let mut peak_r = 0.0_f32;
         let mut sum_sq_l = 0.0_f32;
@@ -429,53 +1065,114 @@ impl RtProcessor {
         let mut sum_lr = 0.0_f32;
 
         for i in 0..n {
-            let mut l = self.scratch_l[i] * gain_scale;
-            let mut r = self.scratch_r[i] * gain_scale;
+            let mut l = self.master_l[i].clamp(-1.5, 1.5);
+            let mut r = self.master_r[i].clamp(-1.5, 1.5);
             if self.mono_check {
                 let mid = (l + r) * 0.5;
                 l = mid;
                 r = mid;
             }
+            self.master_l[i] = l;
+            self.master_r[i] = r;
+
             peak_l = peak_l.max(l.abs());
             peak_r = peak_r.max(r.abs());
             sum_sq_l += l * l;
             sum_sq_r += r * r;
             sum_lr += l * r;
 
-            if channels >= 2 {
-                output[i * channels] = l;
-                output[i * channels + 1] = r;
-            } else if channels == 1 {
-                output[i] = (l + r) * 0.5;
+            self.fft_ring[self.fft_ring_pos] = (l + r) * 0.5;
+            self.fft_ring_pos = (self.fft_ring_pos + 1) % FFT_WINDOW_SIZE;
+
+            let out_l = if emit_sound { l.clamp(-1.0, 1.0) } else { 0.0 };
+            let out_r = if emit_sound { r.clamp(-1.0, 1.0) } else { 0.0 };
+            if ch >= 2 {
+                output[i * ch] = out_l;
+                output[i * ch + 1] = out_r;
+                for extra in 2..ch {
+                    output[i * ch + extra] = 0.0;
+                }
+            } else {
+                output[i] = (out_l + out_r) * 0.5;
             }
         }
 
-        if let Some(ref mut meter) = self.ebur {
-            let _ = meter.add_frames_f32(&output[..(n * channels.min(2))]);
+        if let Some(m_idx) = master_idx {
+            self.track_peak_l[m_idx] = lin_to_db(peak_l);
+            self.track_peak_r[m_idx] = lin_to_db(peak_r);
+            self.track_rms_l[m_idx] = lin_to_db((sum_sq_l / n.max(1) as f32).sqrt());
+            self.track_rms_r[m_idx] = lin_to_db((sum_sq_r / n.max(1) as f32).sqrt());
         }
 
-        // Advance playhead and honor loop cycle boundaries
-        if self.playing {
+        if let Some(ref mut meter) = self.ebur {
+            // Feed planar frames as &[&[f32]] so channels match cleanly
+            let slices: [&[f32]; 2] = [&self.master_l[..n], &self.master_r[..n]];
+            let _ = meter.add_frames_planar_f32(&slices);
+        }
+
+        // 12. Advance count-in or playhead & honor loop bounds
+        if counting_in {
+            if self.count_in_samples_left <= n as u64 {
+                self.count_in_samples_left = 0;
+                self.recording = self.record_tx.is_some();
+            } else {
+                self.count_in_samples_left -= n as u64;
+                self.count_in_click_pos += n as u64;
+            }
+        } else if self.playing {
             self.playhead_samples += n as u64;
             if self.loop_enabled {
                 let end_samples = (self.loop_end * 60.0 / self.bpm * self.sample_rate) as u64;
                 let start_samples = (self.loop_start * 60.0 / self.bpm * self.sample_rate) as u64;
-                if self.playhead_samples >= end_samples {
+                if end_samples > start_samples && self.playhead_samples >= end_samples {
                     self.playhead_samples = start_samples;
+                    self.last_beat = self.loop_start;
+                    self.synth.all_notes_off();
                 }
             }
         }
 
-        // Emit binary telemetry snapshot at ~60Hz over SPSC ring buffer
+        // 13. Emit real 60Hz binary telemetry snapshot
         self.frame_counter = self.frame_counter.wrapping_add(1);
         let blocks_per_telemetry = ((self.sample_rate / n.max(1) as f64) / 60.0).max(1.0) as u32;
         if self.frame_counter % blocks_per_telemetry == 0 {
+            // Real 1024-pt Hann-windowed rustfft 64-bin spectrum
+            for k in 0..FFT_WINDOW_SIZE {
+                let idx = (self.fft_ring_pos + k) % FFT_WINDOW_SIZE;
+                self.fft_buf[k] = Complex::new(self.fft_ring[idx] * self.fft_hann[k], 0.0);
+            }
+            self.fft_plan.process_with_scratch(&mut self.fft_buf, &mut self.fft_scratch);
+
+            let nyquist = self.sample_rate as f32 * 0.5;
+            let bin_hz = self.sample_rate as f32 / FFT_WINDOW_SIZE as f32;
+            for b in 0..FFT_BIN_COUNT {
+                let frac = b as f32 / (FFT_BIN_COUNT - 1) as f32;
+                let freq = 20.0 * (nyquist.min(20_000.0) / 20.0).powf(frac);
+                let center_bin = ((freq / bin_hz).round() as usize).clamp(1, FFT_WINDOW_SIZE / 2 - 1);
+                let lo = center_bin.saturating_sub(1).max(1);
+                let hi = (center_bin + 1).min(FFT_WINDOW_SIZE / 2 - 1);
+                let mut mag = 0.0_f32;
+                for k in lo..=hi {
+                    mag = mag.max(self.fft_buf[k].norm() / (FFT_WINDOW_SIZE as f32 * 0.25));
+                }
+                let db = lin_to_db(mag);
+                self.fft_smoothed[b] = if db > self.fft_smoothed[b] {
+                    self.fft_smoothed[b] + (db - self.fft_smoothed[b]) * 0.65
+                } else {
+                    (self.fft_smoothed[b] - 2.4).max(-96.0)
+                };
+            }
+
             let secs = self.playhead_samples as f64 / self.sample_rate;
             let beats = secs * self.bpm / 60.0;
             let budget_us = (n as f64 / self.sample_rate) * 1_000_000.0;
             let cpu_pct = ((t0.elapsed().as_micros() as f64 / budget_us.max(1.0)) * 100.0) as f32;
             let denom = (sum_sq_l * sum_sq_r).sqrt();
-            let corr = if denom > 1.0e-8 { (sum_lr / denom).clamp(-1.0, 1.0) } else { 1.0 };
+            let corr = if denom > 1.0e-8 {
+                (sum_lr / denom).clamp(-1.0, 1.0)
+            } else {
+                1.0
+            };
 
             let mut snap = TelemetrySnapshot {
                 playhead_beats: beats,
@@ -491,23 +1188,33 @@ impl RtProcessor {
                 master_peak_r: lin_to_db(peak_r),
                 master_rms_l: lin_to_db((sum_sq_l / n.max(1) as f32).sqrt()),
                 master_rms_r: lin_to_db((sum_sq_r / n.max(1) as f32).sqrt()),
-                master_gr_db: gr_db,
+                master_gr_db,
                 phase_correlation: corr,
                 lufs_momentary: self.ebur.as_ref().and_then(|m| m.loudness_momentary().ok()).unwrap_or(-70.0) as f32,
                 lufs_short_term: self.ebur.as_ref().and_then(|m| m.loudness_shortterm().ok()).unwrap_or(-70.0) as f32,
                 lufs_integrated: self.ebur.as_ref().and_then(|m| m.loudness_global().ok()).unwrap_or(-70.0) as f32,
                 lra_lu: self.ebur.as_ref().and_then(|m| m.loudness_range().ok()).unwrap_or(0.0) as f32,
                 true_peak_dbtp: lin_to_db(peak_l.max(peak_r)),
-                track_count: self.track_count as u32,
+                track_count: track_count as u32,
                 tracks: [TrackMeterSample::default(); MAX_TELEMETRY_TRACKS],
-                fft_bins: [-96.0; FFT_BIN_COUNT],
+                fft_bins: self.fft_smoothed,
                 goniometer: [(0.0, 0.0); GONIOMETER_POINTS],
             };
+
+            for t in 0..track_count {
+                snap.tracks[t] = TrackMeterSample {
+                    peak_l: self.track_peak_l[t],
+                    peak_r: self.track_peak_r[t],
+                    rms_l: self.track_rms_l[t],
+                    rms_r: self.track_rms_r[t],
+                    gr_db: self.track_gr[t],
+                };
+            }
 
             let step = (n / GONIOMETER_POINTS).max(1);
             for g in 0..GONIOMETER_POINTS {
                 let idx = (g * step).min(n.saturating_sub(1));
-                snap.goniometer[g] = (self.scratch_l[idx], self.scratch_r[idx]);
+                snap.goniometer[g] = (self.master_l[idx], self.master_r[idx]);
             }
 
             let _ = self.telemetry_tx.try_push(snap);
@@ -515,42 +1222,326 @@ impl RtProcessor {
     }
 }
 
+struct ActiveStreams {
+    _out_stream: Option<cpal::Stream>,
+    _in_stream: Option<cpal::Stream>,
+    fallback_stop: Option<Arc<AtomicBool>>,
+    fallback_handle: Option<JoinHandle<()>>,
+    active_output_name: String,
+    active_input_name: String,
+    active_sample_rate: u32,
+    stream_active: bool,
+}
+
+impl ActiveStreams {
+    fn shutdown(&mut self) {
+        if let Some(flag) = self.fallback_stop.take() {
+            flag.store(false, Ordering::Relaxed);
+        }
+        if let Some(h) = self.fallback_handle.take() {
+            let _ = h.join();
+        }
+        self._out_stream = None;
+        self._in_stream = None;
+        self.stream_active = false;
+    }
+}
+
+enum SupervisorCmd {
+    Configure(AudioDeviceConfig, Sender<AudioDeviceInventory>),
+    Query(Sender<AudioDeviceInventory>),
+}
+
 pub struct AudioEngineHandle {
     pub cmd_tx: Sender<EngineCommand>,
     pub midi_tx: Sender<RoutedMidiEvent>,
-    pub telemetry_rx: std::sync::Mutex<ringbuf::HeapCons<TelemetrySnapshot>>,
+    pub telemetry_rx: Mutex<ringbuf::HeapCons<TelemetrySnapshot>>,
     pub running: Arc<AtomicBool>,
-    pub config: std::sync::Mutex<AudioDeviceConfig>,
+    pub config: Mutex<AudioDeviceConfig>,
+
+    supervisor_tx: Sender<SupervisorCmd>,
+    active_sr: Arc<std::sync::atomic::AtomicU32>,
+    audio_cache: Mutex<HashMap<String, Arc<DecodedAudio>>>,
+    active_recorder: Mutex<Option<(DiskRecorder, PathBuf, String)>>,
+    last_bundle_dir: Mutex<Option<PathBuf>>,
+    last_session: Mutex<Option<MixSessionSyncPayload>>,
 }
 
 impl AudioEngineHandle {
-    pub fn init(config: AudioDeviceConfig) -> Self {
+    pub fn init(mut config: AudioDeviceConfig) -> Self {
         let (cmd_tx, cmd_rx) = bounded::<EngineCommand>(1024);
         let (midi_tx, midi_rx) = bounded::<RoutedMidiEvent>(2048);
         let telemetry_rb = HeapRb::<TelemetrySnapshot>::new(64);
         let (telemetry_tx, telemetry_rx) = telemetry_rb.split();
-        let record_rb = HeapRb::<f32>::new(config.sample_rate as usize * 8);
-        let (record_tx, _record_rx) = record_rb.split();
-        let running = Arc::new(AtomicBool::new(true));
+        let input_rx: Arc<Mutex<Option<ringbuf::HeapCons<f32>>>> = Arc::new(Mutex::new(None));
+        let (reaper_tx, reaper_rx) = bounded::<PreparedGraph>(32);
 
-        // On Windows 11 desktop builds, cpal binds ASIO or WASAPI host here.
-        // We retain the lock-free RtProcessor handle ready for hardware stream attachment.
-        let mut _rt = RtProcessor::new(
+        thread::spawn(move || {
+            while let Ok(old_graph) = reaper_rx.recv() {
+                drop(old_graph);
+            }
+        });
+
+        let rt = Arc::new(Mutex::new(RtProcessor::new(
             config.sample_rate,
-            2048,
+            4096,
             cmd_rx,
             midi_rx,
             telemetry_tx,
-            record_tx,
-        );
-        let _ = running.load(Ordering::Relaxed);
+            Arc::clone(&input_rx),
+            reaper_tx,
+        )));
+
+        let running = Arc::new(AtomicBool::new(true));
+        let active_sr = Arc::new(std::sync::atomic::AtomicU32::new(config.sample_rate.max(44_100)));
+        let (sup_tx, sup_rx) = bounded::<SupervisorCmd>(16);
+        let (init_tx, init_rx) = bounded::<AudioDeviceInventory>(1);
+
+        let rt_sup = Arc::clone(&rt);
+        let in_sup = Arc::clone(&input_rx);
+        let sr_sup = Arc::clone(&active_sr);
+        let mut init_cfg = config.clone();
+
+        thread::spawn(move || {
+            let mut active_streams = Self::build_streams(&mut init_cfg, &rt_sup, &in_sup);
+            sr_sup.store(active_streams.active_sample_rate, Ordering::Relaxed);
+            let host = cpal::default_host();
+            let make_inv = |st: &ActiveStreams, cfg: &AudioDeviceConfig| -> AudioDeviceInventory {
+                let output_devices: Vec<String> = host
+                    .output_devices()
+                    .map(|devs| devs.filter_map(|d| d.name().ok()).collect())
+                    .unwrap_or_default();
+                let input_devices: Vec<String> = host
+                    .input_devices()
+                    .map(|devs| devs.filter_map(|d| d.name().ok()).collect())
+                    .unwrap_or_default();
+                AudioDeviceInventory {
+                    output_devices,
+                    input_devices,
+                    active_output: st.active_output_name.clone(),
+                    active_input: st.active_input_name.clone(),
+                    sample_rate: st.active_sample_rate,
+                    buffer_size: cfg.buffer_size,
+                    stream_active: st.stream_active,
+                }
+            };
+            let _ = init_tx.send(make_inv(&active_streams, &init_cfg));
+
+            while let Ok(msg) = sup_rx.recv() {
+                match msg {
+                    SupervisorCmd::Configure(mut next_cfg, reply) => {
+                        active_streams.shutdown();
+                        active_streams = Self::build_streams(&mut next_cfg, &rt_sup, &in_sup);
+                        sr_sup.store(active_streams.active_sample_rate, Ordering::Relaxed);
+                        init_cfg = next_cfg;
+                        let _ = reply.send(make_inv(&active_streams, &init_cfg));
+                    }
+                    SupervisorCmd::Query(reply) => {
+                        let _ = reply.send(make_inv(&active_streams, &init_cfg));
+                    }
+                }
+            }
+            active_streams.shutdown();
+        });
+
+        if let Ok(inv) = init_rx.recv() {
+            config.output_device = inv.active_output;
+            config.input_device = inv.active_input;
+            config.sample_rate = inv.sample_rate;
+        }
 
         Self {
             cmd_tx,
             midi_tx,
-            telemetry_rx: std::sync::Mutex::new(telemetry_rx),
+            telemetry_rx: Mutex::new(telemetry_rx),
             running,
-            config: std::sync::Mutex::new(config),
+            config: Mutex::new(config),
+            supervisor_tx: sup_tx,
+            active_sr,
+            audio_cache: Mutex::new(HashMap::new()),
+            active_recorder: Mutex::new(None),
+            last_bundle_dir: Mutex::new(None),
+            last_session: Mutex::new(None),
+        }
+    }
+
+    fn build_streams(
+        config: &mut AudioDeviceConfig,
+        rt: &Arc<Mutex<RtProcessor>>,
+        input_rx_slot: &Arc<Mutex<Option<ringbuf::HeapCons<f32>>>>,
+    ) -> ActiveStreams {
+        let host = cpal::default_host();
+
+        // 1. Setup Input Stream (non-fatal if no mic connected)
+        let in_device = if !config.input_device.is_empty() {
+            host.input_devices()
+                .ok()
+                .and_then(|mut devs| devs.find(|d| d.name().ok().as_deref() == Some(config.input_device.as_str())))
+                .or_else(|| host.default_input_device())
+        } else {
+            host.default_input_device()
+        };
+
+        let mut active_input_name = "None".to_string();
+        let mut in_stream_opt = None;
+        if let Some(dev) = in_device {
+            if let Ok(name) = dev.name() {
+                active_input_name = name;
+            }
+            if let Ok(def_cfg) = dev.default_input_config() {
+                let in_ch = def_cfg.channels().max(1) as usize;
+                let in_rb = HeapRb::<f32>::new(INPUT_RB_CAPACITY);
+                let (mut in_prod, in_cons) = in_rb.split();
+                if let Ok(mut guard) = input_rx_slot.lock() {
+                    *guard = Some(in_cons);
+                }
+                let stream_cfg = cpal::StreamConfig {
+                    channels: def_cfg.channels(),
+                    sample_rate: def_cfg.sample_rate(),
+                    buffer_size: cpal::BufferSize::Default,
+                };
+                if let Ok(stream) = dev.build_input_stream(
+                    &stream_cfg,
+                    move |data: &[f32], _| {
+                        for frame in data.chunks(in_ch) {
+                            let l = frame[0];
+                            let r = if in_ch >= 2 { frame[1] } else { l };
+                            let _ = in_prod.try_push(l);
+                            let _ = in_prod.try_push(r);
+                        }
+                    },
+                    |_| {},
+                    None,
+                ) {
+                    if stream.play().is_ok() {
+                        in_stream_opt = Some(stream);
+                    }
+                }
+            }
+        }
+
+        // 2. Setup Output Stream (WASAPI)
+        let out_device = if !config.output_device.is_empty() {
+            host.output_devices()
+                .ok()
+                .and_then(|mut devs| devs.find(|d| d.name().ok().as_deref() == Some(config.output_device.as_str())))
+                .or_else(|| host.default_output_device())
+        } else {
+            host.default_output_device()
+        };
+
+        if let Some(dev) = out_device {
+            let out_name = dev.name().unwrap_or_else(|_| "Default Audio Output".to_string());
+            if let Ok(def_cfg) = dev.default_output_config() {
+                let desired_sr = config.sample_rate.clamp(44_100, 96_000);
+                let chosen_sr = dev
+                    .supported_output_configs()
+                    .ok()
+                    .and_then(|cfgs| {
+                        cfgs.filter(|c| c.channels() >= 2)
+                            .find(|c| c.min_sample_rate().0 <= desired_sr && c.max_sample_rate().0 >= desired_sr)
+                            .map(|_| desired_sr)
+                    })
+                    .unwrap_or_else(|| def_cfg.sample_rate().0);
+
+                let chosen_channels = def_cfg.channels().max(1).min(2);
+                let buffer_sz = if config.buffer_size >= 64 && config.buffer_size <= 2048 {
+                    cpal::BufferSize::Fixed(config.buffer_size)
+                } else {
+                    cpal::BufferSize::Default
+                };
+                let stream_cfg = cpal::StreamConfig {
+                    channels: chosen_channels,
+                    sample_rate: cpal::SampleRate(chosen_sr),
+                    buffer_size: buffer_sz,
+                };
+                if let Ok(mut rt_guard) = rt.lock() {
+                    rt_guard.set_sample_rate(chosen_sr);
+                }
+
+                let rt_clone = Arc::clone(rt);
+                let ch_usize = chosen_channels as usize;
+                let build_res = dev
+                    .build_output_stream(
+                        &stream_cfg,
+                        move |data: &mut [f32], _| {
+                            if let Ok(mut processor) = rt_clone.try_lock() {
+                                processor.process_interleaved(data, ch_usize, true);
+                            } else {
+                                data.fill(0.0);
+                            }
+                        },
+                        |_| {},
+                        None,
+                    )
+                    .or_else(|_| {
+                        // Retry with BufferSize::Default if Fixed buffer size rejected by driver
+                        let fallback_cfg = cpal::StreamConfig {
+                            channels: chosen_channels,
+                            sample_rate: cpal::SampleRate(chosen_sr),
+                            buffer_size: cpal::BufferSize::Default,
+                        };
+                        let rt_c2 = Arc::clone(rt);
+                        dev.build_output_stream(
+                            &fallback_cfg,
+                            move |data: &mut [f32], _| {
+                                if let Ok(mut processor) = rt_c2.try_lock() {
+                                    processor.process_interleaved(data, ch_usize, true);
+                                } else {
+                                    data.fill(0.0);
+                                }
+                            },
+                            |_| {},
+                            None,
+                        )
+                    });
+
+                if let Ok(stream) = build_res {
+                    if stream.play().is_ok() {
+                        config.output_device = out_name.clone();
+                        config.input_device = active_input_name.clone();
+                        config.sample_rate = chosen_sr;
+                        return ActiveStreams {
+                            _out_stream: Some(stream),
+                            _in_stream: in_stream_opt,
+                            fallback_stop: None,
+                            fallback_handle: None,
+                            active_output_name: out_name,
+                            active_input_name,
+                            active_sample_rate: chosen_sr,
+                            stream_active: true,
+                        };
+                    }
+                }
+            }
+        }
+
+        // 3. Headless / no-audio-device fallback timer so transport & telemetry still tick
+        let stop_flag = Arc::new(AtomicBool::new(true));
+        let flag_c = Arc::clone(&stop_flag);
+        let rt_c = Arc::clone(rt);
+        let sr = config.sample_rate.max(44_100);
+        let handle = thread::spawn(move || {
+            let block_frames = 512usize;
+            let mut dummy = vec![0.0_f32; block_frames * 2];
+            let sleep_dur = Duration::from_secs_f64(block_frames as f64 / sr as f64);
+            while flag_c.load(Ordering::Relaxed) {
+                if let Ok(mut p) = rt_c.try_lock() {
+                    p.process_interleaved(&mut dummy, 2, false);
+                }
+                thread::sleep(sleep_dur);
+            }
+        });
+
+        ActiveStreams {
+            _out_stream: None,
+            _in_stream: in_stream_opt,
+            fallback_stop: Some(stop_flag),
+            fallback_handle: Some(handle),
+            active_output_name: "No Audio Output Hardware".to_string(),
+            active_input_name,
+            active_sample_rate: sr,
+            stream_active: false,
         }
     }
 
@@ -559,10 +1550,266 @@ impl AudioEngineHandle {
     }
 
     pub fn list_devices() -> Vec<String> {
-        use cpal::traits::{DeviceTrait, HostTrait};
         let host = cpal::default_host();
         host.output_devices()
             .map(|devs| devs.filter_map(|d| d.name().ok()).collect())
             .unwrap_or_default()
+    }
+
+    pub fn get_device_inventory(&self) -> AudioDeviceInventory {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        if self.supervisor_tx.send(SupervisorCmd::Query(tx)).is_ok() {
+            if let Ok(inv) = rx.recv() {
+                return inv;
+            }
+        }
+        let cfg = self.config.lock().ok();
+        AudioDeviceInventory {
+            output_devices: Vec::new(),
+            input_devices: Vec::new(),
+            active_output: cfg.as_ref().map(|c| c.output_device.clone()).unwrap_or_default(),
+            active_input: cfg.as_ref().map(|c| c.input_device.clone()).unwrap_or_default(),
+            sample_rate: self.current_sample_rate(),
+            buffer_size: cfg.as_ref().map(|c| c.buffer_size).unwrap_or(256),
+            stream_active: false,
+        }
+    }
+
+    pub fn apply_audio_config(&self, next_cfg: AudioDeviceConfig) -> Result<AudioDeviceInventory, String> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.supervisor_tx
+            .send(SupervisorCmd::Configure(next_cfg.clone(), tx))
+            .map_err(|e| format!("Audio supervisor unavailable: {e}"))?;
+        let inv = rx
+            .recv()
+            .map_err(|e| format!("Audio device configuration failed: {e}"))?;
+
+        {
+            let mut cfg_guard = self.config.lock().map_err(|e| e.to_string())?;
+            cfg_guard.output_device = inv.active_output.clone();
+            cfg_guard.input_device = inv.active_input.clone();
+            cfg_guard.sample_rate = inv.sample_rate;
+            cfg_guard.buffer_size = inv.buffer_size;
+            cfg_guard.direct_monitoring = next_cfg.direct_monitoring;
+        }
+        self.send(EngineCommand::SetDirectMonitoring(next_cfg.direct_monitoring));
+        if let Ok(guard) = self.last_session.lock() {
+            if let Some(payload) = guard.clone() {
+                drop(guard);
+                let _ = self.sync_session(payload);
+            }
+        }
+        Ok(inv)
+    }
+
+    fn resolve_and_decode(&self, wav_path: &str, bundle_dir: Option<&Path>, target_sr: u32) -> Option<Arc<DecodedAudio>> {
+        let candidate = PathBuf::from(wav_path);
+        let abs = if candidate.is_absolute() {
+            candidate
+        } else if let Some(bdir) = bundle_dir {
+            bdir.join(wav_path)
+        } else {
+            return None;
+        };
+
+        if !abs.exists() {
+            return None;
+        }
+        let cache_key = format!("{}@{}", abs.to_string_lossy(), target_sr);
+        if let Ok(cache) = self.audio_cache.lock() {
+            if let Some(hit) = cache.get(&cache_key) {
+                return Some(Arc::clone(hit));
+            }
+        }
+        if let Ok(decoded) = decode_audio_file(&abs, target_sr) {
+            let arc = Arc::new(decoded);
+            if let Ok(mut cache) = self.audio_cache.lock() {
+                cache.insert(cache_key, Arc::clone(&arc));
+            }
+            return Some(arc);
+        }
+        None
+    }
+
+    pub fn current_sample_rate(&self) -> u32 {
+        self.active_sr.load(Ordering::Relaxed).max(44_100)
+    }
+
+    pub fn sync_session(&self, payload: MixSessionSyncPayload) -> Result<(), String> {
+        let target_sr = self.current_sample_rate();
+        let bundle_dir = payload.bundle_dir.as_deref().map(PathBuf::from);
+        if let Ok(mut guard) = self.last_bundle_dir.lock() {
+            *guard = bundle_dir.clone();
+        }
+        if let Ok(mut guard) = self.last_session.lock() {
+            *guard = Some(payload.clone());
+        }
+
+        let tracks = payload
+            .tracks
+            .iter()
+            .take(MAX_TELEMETRY_TRACKS)
+            .map(|t| PreparedTrack {
+                kind: match t.kind.as_str() {
+                    "midi" => TrackKindRt::Midi,
+                    "aux" => TrackKindRt::Aux,
+                    "vca" => TrackKindRt::Vca,
+                    "master" => TrackKindRt::Master,
+                    _ => TrackKindRt::Audio,
+                },
+                trim_lin: db_to_lin(t.trim_db),
+                fader_lin: db_to_lin(t.fader_db),
+                pan: t.pan.clamp(-1.0, 1.0),
+                mute: t.mute,
+                solo: t.solo,
+                solo_safe: t.solo_safe,
+                record_arm: t.record_arm,
+                input_monitor: t.input_monitor,
+                phase: if t.phase_invert { -1.0 } else { 1.0 },
+                output_bus_index: t.output_bus_index,
+                group_id: t.group_id.clone(),
+                vca_target_group: t.vca_target_group.clone(),
+                synth_patch: t.synth_patch,
+                automation_enabled: t.automation_enabled,
+                automation_points: t.automation_points.clone(),
+                sends: t.sends.clone(),
+                inserts: t.inserts.clone(),
+            })
+            .collect();
+
+        let regions = payload
+            .regions
+            .iter()
+            .map(|r| {
+                let primary_audio = r
+                    .wav_path
+                    .as_deref()
+                    .and_then(|p| self.resolve_and_decode(p, bundle_dir.as_deref(), target_sr));
+                let take_segments = r
+                    .take_segments
+                    .iter()
+                    .map(|seg| PreparedTakeSegment {
+                        start_beat: seg.start_beat,
+                        end_beat: seg.end_beat,
+                        audio: seg
+                            .wav_path
+                            .as_deref()
+                            .and_then(|p| self.resolve_and_decode(p, bundle_dir.as_deref(), target_sr)),
+                    })
+                    .collect();
+
+                PreparedRegion {
+                    id: r.id.clone(),
+                    track_index: r.track_index,
+                    is_midi: r.kind == "midi",
+                    start_beat: r.start_beat,
+                    duration_beats: r.duration_beats.max(0.1),
+                    offset_beats: r.offset_beats.max(0.0),
+                    clip_gain_lin: db_to_lin(r.clip_gain_db),
+                    fade_in_beats: r.fade_in_beats.max(0.0),
+                    fade_out_beats: r.fade_out_beats.max(0.0),
+                    muted: r.muted,
+                    audio: primary_audio,
+                    active_gates: r.active_gates.clone(),
+                    take_segments,
+                    midi_notes: r.midi_notes.clone(),
+                }
+            })
+            .collect();
+
+        let ref_audio = payload
+            .reference
+            .as_ref()
+            .and_then(|rf| self.resolve_and_decode(&rf.wav_path, bundle_dir.as_deref(), target_sr));
+        let (ref_active_b, ref_match_lin) = payload
+            .reference
+            .as_ref()
+            .map(|rf| (rf.active_b, if rf.auto_match { db_to_lin(rf.gain_offset_db) } else { 1.0 }))
+            .unwrap_or((false, 1.0));
+
+        self.send(EngineCommand::SwapGraph(PreparedGraph {
+            bpm: payload.bpm,
+            time_sig_num: payload.time_sig_num,
+            loop_enabled: payload.loop_enabled,
+            loop_start_beat: payload.loop_start_beat,
+            loop_end_beat: payload.loop_end_beat,
+            tracks,
+            regions,
+            ref_audio,
+            ref_active_b,
+            ref_match_lin,
+        }));
+        Ok(())
+    }
+
+    pub fn get_last_session(&self) -> Option<MixSessionSyncPayload> {
+        self.last_session.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub fn get_or_decode_audio(&self, wav_path: &str, bundle_dir: Option<&Path>, target_sr: u32) -> Option<Arc<DecodedAudio>> {
+        self.resolve_and_decode(wav_path, bundle_dir, target_sr)
+    }
+
+    pub fn start_recording_take(&self, bundle_dir: &Path, count_in: bool, time_sig_num: u32) -> Result<String, String> {
+        let sr = self.current_sample_rate();
+        let stamp = chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f");
+        let wav_rel = format!("audio/rec_{stamp}.wav");
+        let abs_wav = bundle_dir.join(&wav_rel);
+        std::fs::create_dir_all(bundle_dir.join("audio")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(bundle_dir.join("peaks")).map_err(|e| e.to_string())?;
+
+        let rb = HeapRb::<f32>::new(sr as usize * 8);
+        let (rec_tx, rec_rx) = rb.split();
+        let recorder = DiskRecorder::start(abs_wav.clone(), sr, 2, 24, rec_rx);
+
+        {
+            let mut guard = self.active_recorder.lock().map_err(|e| e.to_string())?;
+            if let Some((prev_rec, _, _)) = guard.take() {
+                let _ = prev_rec.stop();
+            }
+            *guard = Some((recorder, abs_wav, wav_rel.clone()));
+        }
+
+        self.send(EngineCommand::StartRecording {
+            tx: Some(rec_tx),
+            count_in_beats: if count_in { time_sig_num.max(1) as f64 } else { 0.0 },
+        });
+
+        Ok(wav_rel)
+    }
+
+    pub fn stop_recording_take(&self, bundle_dir: &Path) -> Result<Option<RecordedTakeResult>, String> {
+        self.send(EngineCommand::StopRecording);
+        thread::sleep(Duration::from_millis(35));
+
+        let active = {
+            let mut guard = self.active_recorder.lock().map_err(|e| e.to_string())?;
+            guard.take()
+        };
+
+        let Some((recorder, abs_wav, wav_rel)) = active else {
+            return Ok(None);
+        };
+        let finalized_path = recorder.stop()?;
+        let decoded = decode_audio_file(&finalized_path, self.current_sample_rate())?;
+        let (peaks, transients) = compute_peaks_and_transients(&decoded.left, &decoded.right, 220);
+
+        let peak_rel = wav_rel.replace("audio/", "peaks/").replace(".wav", ".peak");
+        let peak_abs = bundle_dir.join(&peak_rel);
+        let pairs: Vec<(f32, f32)> = peaks.iter().map(|&p| (-p, p)).collect();
+        let _ = write_peak_cache(&peak_abs, &pairs);
+
+        let cache_key = format!("{}@{}", abs_wav.to_string_lossy(), self.current_sample_rate());
+        if let Ok(mut cache) = self.audio_cache.lock() {
+            cache.insert(cache_key, Arc::new(decoded.clone()));
+        }
+
+        Ok(Some(RecordedTakeResult {
+            wav_relative_path: wav_rel,
+            peak_relative_path: peak_rel,
+            duration_seconds: decoded.duration_seconds,
+            peaks,
+            transients,
+        }))
     }
 }

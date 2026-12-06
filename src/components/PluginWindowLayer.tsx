@@ -28,6 +28,7 @@ interface EqDisplayProps {
 }
 
 const EqCurveCanvas: React.FC<EqDisplayProps> = ({
+  trackId,
   plugin,
   scaleDb,
   selectedBandId,
@@ -160,21 +161,67 @@ const EqCurveCanvas: React.FC<EqDisplayProps> = ({
   return (
     <canvas
       ref={canvasRef}
-      onClick={(e) => {
-        const rect = e.currentTarget.getBoundingClientRect();
-        const cx = ((e.clientX - rect.left) / rect.width) * 500;
-        let closest = bands[0]?.id ?? 1;
+      title="Drag EQ handle to adjust Frequency & Gain · Mouse wheel over handle to adjust Q"
+      onMouseDown={(e) => {
+        const canvas = e.currentTarget;
+        const rect = canvas.getBoundingClientRect();
+        const w = 500;
+        const h = 156;
+        const midY = h / 2;
+        const cx = ((e.clientX - rect.left) / rect.width) * w;
+        const cy = ((e.clientY - rect.top) / rect.height) * h;
+
+        let closest = bands[0];
         let bestDist = Infinity;
         for (const b of bands) {
-          const d = Math.abs(freqToNorm(b.freq) * 500 - cx);
+          const bx = freqToNorm(b.freq) * w;
+          const by =
+            b.type === 'hp' || b.type === 'lp'
+              ? midY
+              : midY - (b.gain / scaleDb) * (h * 0.44);
+          const d = Math.hypot(bx - cx, by - cy);
           if (d < bestDist) {
             bestDist = d;
-            closest = b.id;
+            closest = b;
           }
         }
-        onSelectBand(closest);
+        if (!closest) return;
+        onSelectBand(closest.id);
+
+        const updateFromPointer = (ev: MouseEvent) => {
+          const r2 = canvas.getBoundingClientRect();
+          const normX = clamp((ev.clientX - r2.left) / r2.width, 0, 1);
+          const py = clamp(((ev.clientY - r2.top) / r2.height) * h, 8, h - 8);
+          const freq = Math.round(EQ_MIN_HZ * Math.pow(EQ_MAX_HZ / EQ_MIN_HZ, normX));
+          const gain =
+            closest.type === 'hp' || closest.type === 'lp'
+              ? closest.gain
+              : Number(clamp(((midY - py) / (h * 0.44)) * scaleDb, -scaleDb, scaleDb).toFixed(1));
+          useDawStore.getState().updateEqBand(trackId, plugin.id, closest.id, {
+            enabled: true,
+            freq,
+            gain,
+          });
+        };
+
+        updateFromPointer(e.nativeEvent);
+        const onMove = (ev: MouseEvent) => updateFromPointer(ev);
+        const onUp = () => {
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
       }}
-      className="w-full h-[156px] block rounded-[5px] border border-white/[0.08] cursor-pointer shadow-[inset_0_2px_8px_rgba(0,0,0,0.65)]"
+      onWheel={(e) => {
+        e.preventDefault();
+        const active = bands.find((b) => b.id === selectedBandId);
+        if (!active) return;
+        const delta = e.deltaY < 0 ? 0.25 : -0.25;
+        const nextQ = Number(clamp(active.q + delta, 0.25, 12).toFixed(2));
+        useDawStore.getState().updateEqBand(trackId, plugin.id, active.id, { q: nextQ });
+      }}
+      className="w-full h-[156px] block rounded-[5px] border border-white/[0.08] cursor-crosshair shadow-[inset_0_2px_8px_rgba(0,0,0,0.65)]"
     />
   );
 };

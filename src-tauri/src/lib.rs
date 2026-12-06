@@ -3,11 +3,16 @@ pub mod dsp;
 pub mod midi;
 pub mod plugins;
 pub mod project;
+pub mod workspace;
 pub mod youtube;
 
-use audio::bpm::{analyze_wav_bpm, BpmAnalysisResult};
-use audio::engine::{AudioDeviceConfig, AudioEngineHandle, EngineCommand};
-use audio::export::{ExportRequest, ExportResult};
+use audio::bpm::{analyze_pcm_bpm, BpmAnalysisResult};
+use audio::decode::{decode_audio_file, import_audio_to_bundle, measure_audio_lufs, write_stereo_wav_24, ImportedAudioAsset};
+use audio::engine::{
+    AudioDeviceConfig, AudioDeviceInventory, AudioEngineHandle, EngineCommand, MixSessionSyncPayload,
+    RecordedTakeResult,
+};
+use audio::export::{render_and_export, ExportRequest, ExportResult};
 use audio::telemetry::{TelemetrySnapshot, FRAME_BYTE_SIZE};
 use crossbeam_channel::{bounded, Receiver};
 use dsp::plugins::ProcessingMode;
@@ -17,13 +22,23 @@ use midi::router::{MidiRouter, MidiRoutingConfig};
 use plugins::host::{scan_system_plugins, DiscoveredPlugin};
 use project::bundle::{load_mono_bundle, save_mono_bundle};
 use ringbuf::traits::Consumer;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::State;
 use tokio::time::{interval, Duration};
-use youtube::importer::{import_beat_from_youtube, SourceBeatMetadata};
+use workspace::{
+    create_project_from_template, delete_workspace_bundle, get_workspace_status,
+    initialize_workspace, load_app_settings, open_path_in_explorer, pick_audio_file_dialog,
+    pick_folder_dialog, pick_mono_bundle_dialog, save_app_settings, save_project_as_template,
+    WorkspaceBundleSummary, WorkspaceStatus,
+};
+use youtube::importer::{
+    get_importer_tool_status, import_beat_from_youtube, install_importer_tools, ImporterToolStatus,
+    SourceBeatMetadata,
+};
 
 struct AppState {
     engine: AudioEngineHandle,
@@ -31,8 +46,19 @@ struct AppState {
     midi_monitor_rx: Mutex<Receiver<MidiMonitorPacket>>,
 }
 
-/// Streams packed little-endian telemetry snapshots at 60Hz over a Tauri v2
-/// binary `Channel` using `InvokeResponseBody::Raw` (zero JSON serialization).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct CreatedProjectResult {
+    bundle_dir: String,
+    project_json: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ReferenceAudioResult {
+    name: String,
+    wav_relative_path: String,
+    integrated_lufs: f64,
+}
+
 #[tauri::command]
 async fn start_telemetry_stream(
     state: State<'_, AppState>,
@@ -64,8 +90,6 @@ fn transport_command(state: State<'_, AppState>, action: String, value: Option<f
         "play" => state.engine.send(EngineCommand::Play),
         "stop" => state.engine.send(EngineCommand::Stop),
         "rewind" => state.engine.send(EngineCommand::Rewind),
-        "record_on" => state.engine.send(EngineCommand::SetRecording(true)),
-        "record_off" => state.engine.send(EngineCommand::SetRecording(false)),
         "seek" => state.engine.send(EngineCommand::SeekBeats(value.unwrap_or(0.0))),
         "bpm" => state.engine.send(EngineCommand::SetBpm(value.unwrap_or(120.0))),
         "metronome" => state.engine.send(EngineCommand::SetMetronome(value.unwrap_or(0.0) > 0.5)),
@@ -141,8 +165,49 @@ fn set_plugin_param(
 }
 
 #[tauri::command]
+fn sync_daw_session(state: State<'_, AppState>, payload: MixSessionSyncPayload) -> Result<(), String> {
+    state.engine.sync_session(payload)
+}
+
+#[tauri::command]
+fn start_recording_take(
+    state: State<'_, AppState>,
+    bundle_dir: String,
+    count_in: bool,
+    time_sig_num: u32,
+) -> Result<String, String> {
+    state
+        .engine
+        .start_recording_take(&PathBuf::from(bundle_dir), count_in, time_sig_num)
+}
+
+#[tauri::command]
+fn stop_recording_take(
+    state: State<'_, AppState>,
+    bundle_dir: String,
+) -> Result<Option<RecordedTakeResult>, String> {
+    state.engine.stop_recording_take(&PathBuf::from(bundle_dir))
+}
+
+#[tauri::command]
 fn get_audio_devices() -> Vec<String> {
     AudioEngineHandle::list_devices()
+}
+
+#[tauri::command]
+fn get_audio_inventory(state: State<'_, AppState>) -> AudioDeviceInventory {
+    state.engine.get_device_inventory()
+}
+
+#[tauri::command]
+fn update_audio_config(
+    state: State<'_, AppState>,
+    config: AudioDeviceConfig,
+) -> Result<AudioDeviceInventory, String> {
+    let mut settings = load_app_settings();
+    settings.audio_config = config.clone();
+    let _ = save_app_settings(&settings);
+    state.engine.apply_audio_config(config)
 }
 
 #[tauri::command]
@@ -183,8 +248,6 @@ fn midi_panic(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
-/// Streams incoming hardware & virtual MIDI monitor packets to the React UI
-/// (`KeyMatrix` active keyboard LEDs, velocity readout, and armed note capture).
 #[tauri::command]
 async fn start_midi_monitor_stream(
     state: State<'_, AppState>,
@@ -214,15 +277,83 @@ async fn start_midi_monitor_stream(
 }
 
 #[tauri::command]
-fn update_audio_config(state: State<'_, AppState>, config: AudioDeviceConfig) -> Result<(), String> {
-    let mut guard = state.engine.config.lock().map_err(|e| e.to_string())?;
-    *guard = config;
-    Ok(())
+async fn find_region_bpm(wav_path: String, bundle_dir: Option<String>) -> Result<BpmAnalysisResult, String> {
+    let candidate = PathBuf::from(&wav_path);
+    let abs = if candidate.is_absolute() {
+        candidate
+    } else if let Some(bdir) = bundle_dir {
+        PathBuf::from(bdir).join(wav_path)
+    } else {
+        candidate
+    };
+    tokio::task::spawn_blocking(move || {
+        let decoded = decode_audio_file(&abs, 48_000)?;
+        let mono: Vec<f32> = decoded
+            .left
+            .iter()
+            .zip(decoded.right.iter())
+            .map(|(&l, &r)| (l + r) * 0.5)
+            .collect();
+        Ok(analyze_pcm_bpm(&mono, decoded.sample_rate as f64))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn find_region_bpm(wav_path: String) -> Result<BpmAnalysisResult, String> {
-    analyze_wav_bpm(&PathBuf::from(wav_path))
+async fn import_local_audio(
+    state: State<'_, AppState>,
+    source_path: String,
+    bundle_dir: String,
+) -> Result<ImportedAudioAsset, String> {
+    let sr = state.engine.current_sample_rate();
+    tokio::task::spawn_blocking(move || {
+        import_audio_to_bundle(&PathBuf::from(source_path), &PathBuf::from(bundle_dir), sr)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn analyze_reference_audio(
+    state: State<'_, AppState>,
+    source_path: String,
+    bundle_dir: String,
+) -> Result<ReferenceAudioResult, String> {
+    let sr = state.engine.current_sample_rate();
+    tokio::task::spawn_blocking(move || {
+        let src = PathBuf::from(&source_path);
+        let decoded = decode_audio_file(&src, sr)?;
+        let lufs = measure_audio_lufs(&decoded.left, &decoded.right, decoded.sample_rate);
+        let name = src
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Reference.wav")
+            .to_string();
+        let rel = format!(
+            "audio/ref_{}.wav",
+            chrono::Utc::now().format("%Y%m%d_%H%M%S")
+        );
+        let dest = PathBuf::from(&bundle_dir).join(&rel);
+        write_stereo_wav_24(&dest, &decoded.left, &decoded.right, decoded.sample_rate)?;
+        Ok(ReferenceAudioResult {
+            name,
+            wav_relative_path: rel,
+            integrated_lufs: lufs,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn get_yt_tool_status() -> ImporterToolStatus {
+    get_importer_tool_status()
+}
+
+#[tauri::command]
+async fn install_yt_tools() -> Result<ImporterToolStatus, String> {
+    install_importer_tools().await
 }
 
 #[tauri::command]
@@ -232,7 +363,17 @@ async fn import_youtube_beat(url: String, bundle_dir: String) -> Result<SourceBe
 
 #[tauri::command]
 fn scan_plugins(extra_paths: Vec<String>) -> Vec<DiscoveredPlugin> {
-    scan_system_plugins(&extra_paths)
+    let mut settings = load_app_settings();
+    if !extra_paths.is_empty() {
+        for p in &extra_paths {
+            let clean = p.trim().to_string();
+            if !clean.is_empty() && !settings.custom_plugin_paths.contains(&clean) {
+                settings.custom_plugin_paths.push(clean);
+            }
+        }
+        let _ = save_app_settings(&settings);
+    }
+    scan_system_plugins(&settings.custom_plugin_paths)
 }
 
 #[tauri::command]
@@ -246,32 +387,77 @@ fn load_project_bundle(bundle_dir: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn export_bounce(request: ExportRequest) -> Result<ExportResult, String> {
-    let ext = match request.format {
-        audio::export::ExportFormat::Mp3320 => "mp3",
-        audio::export::ExportFormat::Flac => "flac",
-        _ => "wav",
-    };
-    let out_file = format!("{}/{}.{}", request.output_dir, request.base_name, ext);
-    Ok(ExportResult {
-        files: vec![out_file],
-        integrated_lufs: if request.normalize_loudness {
-            request.target_lufs
-        } else {
-            -11.8
-        },
-        true_peak_dbtp: request.ceiling_dbtp,
-        dither_applied: format!("{:?}", request.dither),
+fn workspace_status() -> WorkspaceStatus {
+    get_workspace_status()
+}
+
+#[tauri::command]
+fn workspace_initialize(root_dir: String, install_templates: bool) -> Result<WorkspaceStatus, String> {
+    initialize_workspace(&root_dir, install_templates)
+}
+
+#[tauri::command]
+fn workspace_create_project(
+    template_bundle_dir: Option<String>,
+    project_name: String,
+) -> Result<CreatedProjectResult, String> {
+    let (bundle_dir, project_json) =
+        create_project_from_template(template_bundle_dir.as_deref(), &project_name)?;
+    Ok(CreatedProjectResult {
+        bundle_dir,
+        project_json,
     })
+}
+
+#[tauri::command]
+fn workspace_save_as_template(
+    source_bundle_dir: Option<String>,
+    template_name: String,
+    project_json: String,
+) -> Result<WorkspaceBundleSummary, String> {
+    save_project_as_template(source_bundle_dir.as_deref(), &template_name, &project_json)
+}
+
+#[tauri::command]
+fn workspace_delete_bundle(bundle_dir: String) -> Result<(), String> {
+    delete_workspace_bundle(&bundle_dir)
+}
+
+#[tauri::command]
+fn workspace_open_explorer(path: String) -> Result<(), String> {
+    open_path_in_explorer(&path)
+}
+
+#[tauri::command]
+fn dialog_pick_folder(title: String, initial_dir: Option<String>) -> Option<String> {
+    pick_folder_dialog(&title, initial_dir.as_deref())
+}
+
+#[tauri::command]
+fn dialog_pick_audio_file(title: String) -> Option<String> {
+    pick_audio_file_dialog(&title)
+}
+
+#[tauri::command]
+fn dialog_pick_mono_bundle(initial_dir: Option<String>) -> Option<String> {
+    pick_mono_bundle_dialog(initial_dir.as_deref())
+}
+
+#[tauri::command]
+async fn export_bounce(
+    state: State<'_, AppState>,
+    request: ExportRequest,
+) -> Result<ExportResult, String> {
+    render_and_export(&state.engine, request)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let engine = AudioEngineHandle::init(AudioDeviceConfig::default());
+    let settings = load_app_settings();
+    let engine = AudioEngineHandle::init(settings.audio_config);
     let (ui_midi_tx, ui_midi_rx) = bounded::<MidiMonitorPacket>(512);
     let router = MidiRouter::new(engine.midi_tx.clone(), ui_midi_tx);
     let mut midi_manager = MidiEngineManager::new(router);
-    // Automatically attach available hardware MIDI controllers on startup
     let _ = midi_manager.connect_all_available();
 
     tauri::Builder::default()
@@ -289,19 +475,36 @@ pub fn run() {
             set_track_channel,
             set_plugin_mode,
             set_plugin_param,
+            sync_daw_session,
+            start_recording_take,
+            stop_recording_take,
             get_audio_devices,
+            get_audio_inventory,
+            update_audio_config,
             get_midi_inputs,
             connect_midi_input,
             disconnect_midi_input,
             set_midi_routing,
             send_virtual_midi,
             midi_panic,
-            update_audio_config,
             find_region_bpm,
+            import_local_audio,
+            analyze_reference_audio,
+            get_yt_tool_status,
+            install_yt_tools,
             import_youtube_beat,
             scan_plugins,
             save_project_bundle,
             load_project_bundle,
+            workspace_status,
+            workspace_initialize,
+            workspace_create_project,
+            workspace_save_as_template,
+            workspace_delete_bundle,
+            workspace_open_explorer,
+            dialog_pick_folder,
+            dialog_pick_audio_file,
+            dialog_pick_mono_bundle,
             export_bounce,
         ])
         .run(tauri::generate_context!())

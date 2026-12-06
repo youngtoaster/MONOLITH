@@ -1,22 +1,16 @@
 import React, { useEffect, useRef } from 'react';
-import { Power, SlidersHorizontal, Upload } from 'lucide-react';
+import { FolderOpen, Power, SlidersHorizontal } from 'lucide-react';
 import { engineBridge } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import { STREAMING_LUFS_PRESETS, clamp } from '../utils/dawMath';
 import { LedMeterCanvas } from './HardwareControls';
-
-const SAMPLE_REFERENCES = [
-  { name: 'Commercial Ref — Nocturne Master (24b).wav', lufs: -9.2 },
-  { name: 'Streaming Ref — Spotify Alt-HipHop.wav', lufs: -13.8 },
-  { name: 'Vinyl Ref — Warm Analog Master.wav', lufs: -12.4 },
-];
 
 export const MasterRackView: React.FC = () => {
   const tracks = useDawStore((s) => s.tracks);
   const referenceTrack = useDawStore((s) => s.referenceTrack);
   const toggleReferenceAB = useDawStore((s) => s.toggleReferenceAB);
   const toggleReferenceAutoMatch = useDawStore((s) => s.toggleReferenceAutoMatch);
-  const loadReferenceTrack = useDawStore((s) => s.loadReferenceTrack);
+  const pickAndLoadReferenceTrack = useDawStore((s) => s.pickAndLoadReferenceTrack);
   const togglePluginBypass = useDawStore((s) => s.togglePluginBypass);
   const openPluginWindow = useDawStore((s) => s.openPluginWindow);
   const setPluginParam = useDawStore((s) => s.setPluginParam);
@@ -206,7 +200,7 @@ export const MasterRackView: React.FC = () => {
         <div className="bg-[#131418] border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
             <span className="text-[10.5px] font-semibold text-[#F1F2F4]">Master Bus Chain</span>
-            <span className="font-mono text-[9px] text-[#787D8A]">64-bit Float</span>
+            <span className="font-mono text-[9px] text-[#787D8A]">32-bit Float Rust</span>
           </div>
           <div className="hw-well rounded-[4px] p-1 flex flex-col gap-1">
             {masterTrack.inserts.map((plg) => (
@@ -251,7 +245,7 @@ export const MasterRackView: React.FC = () => {
               type="button"
               aria-pressed={referenceTrack.autoLoudnessMatch}
               onClick={toggleReferenceAutoMatch}
-              className={`px-2 py-0.5 text-[9px] font-mono rounded-[4px] transition-all ${
+              className={`px-2 py-0.5 text-[9px] font-mono rounded-[4px] transition-colors ${
                 referenceTrack.autoLoudnessMatch
                   ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)]'
                   : 'hw-well text-[#787D8A] hover:text-white'
@@ -267,7 +261,7 @@ export const MasterRackView: React.FC = () => {
               onClick={() => {
                 if (referenceTrack.activeB) toggleReferenceAB();
               }}
-              className={`h-7 text-[10.5px] font-semibold rounded-[3px] transition-all ${
+              className={`h-7 text-[10.5px] font-semibold rounded-[3px] transition-colors ${
                 !referenceTrack.activeB
                   ? 'bg-[#38B2C4]/22 text-[#7ED9E8] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.42)]'
                   : 'text-[#787D8A] hover:text-[#ECEEF2]'
@@ -281,7 +275,7 @@ export const MasterRackView: React.FC = () => {
               onClick={() => {
                 if (!referenceTrack.activeB) toggleReferenceAB();
               }}
-              className={`h-7 text-[10.5px] font-semibold rounded-[3px] transition-all ${
+              className={`h-7 text-[10.5px] font-semibold rounded-[3px] transition-colors ${
                 referenceTrack.activeB
                   ? 'bg-[#E59A3C]/24 text-[#F5C075] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.45)]'
                   : 'text-[#787D8A] hover:text-[#ECEEF2]'
@@ -291,36 +285,25 @@ export const MasterRackView: React.FC = () => {
             </button>
           </div>
           <div className="flex items-center gap-1.5">
-            <select
-              aria-label="Select reference track"
-              value={referenceTrack.name}
-              onChange={(e) => {
-                const match = SAMPLE_REFERENCES.find((r) => r.name === e.target.value);
-                if (match) loadReferenceTrack(match.name, match.lufs);
-              }}
-              className="hw-well flex-1 min-w-0 h-6 border border-white/[0.07] rounded-[4px] text-[9.5px] text-[#C8CCD6] px-1.5"
+            <div className="hw-well flex-1 min-w-0 h-6 border border-white/[0.07] rounded-[4px] px-2 flex items-center justify-between text-[9.5px] text-[#C8CCD6]">
+              <span className="truncate">
+                {referenceTrack.loaded ? referenceTrack.name : 'No reference mix loaded'}
+              </span>
+              {referenceTrack.loaded && (
+                <span className="font-mono text-[9px] text-[#E59A3C] ml-1.5 shrink-0">
+                  {referenceTrack.integratedLufs.toFixed(1)} LUFS
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => void pickAndLoadReferenceTrack()}
+              title="Load Local WAV/MP3/FLAC Reference Mix (EBU R128 Measured)"
+              className="hw-keycap h-6 px-2 border border-white/[0.07] rounded-[4px] flex items-center gap-1 text-[9.5px] text-[#C8CCD6] hover:text-white transition-colors shrink-0"
             >
-              {SAMPLE_REFERENCES.map((r) => (
-                <option key={r.name} value={r.name}>
-                  {r.name} ({r.lufs} LUFS)
-                </option>
-              ))}
-            </select>
-            <label
-              title="Load local WAV/MP3 reference name"
-              className="hw-keycap h-6 px-2 border border-white/[0.07] rounded-[4px] flex items-center cursor-pointer text-[#C8CCD6] hover:text-white transition-colors"
-            >
-              <Upload className="w-3 h-3" />
-              <input
-                type="file"
-                accept=".wav,.mp3,.flac"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) loadReferenceTrack(f.name, -10.5);
-                }}
-              />
-            </label>
+              <FolderOpen className="w-3 h-3 text-[#E59A3C]" />
+              <span>Load Ref...</span>
+            </button>
           </div>
         </div>
       </div>
@@ -354,7 +337,7 @@ export const MasterRackView: React.FC = () => {
                   setPluginParam('master', limiter.id, 'driveDb', drive);
                   showToast(`Applied ${preset.label} mastering target (${preset.targetLufs} LUFS / ${preset.ceilingDbtp} dBTP)`);
                 }}
-                className={`px-2 py-0.5 text-[9px] font-mono rounded-[2.5px] transition-all whitespace-nowrap ${
+                className={`px-2 py-0.5 text-[9px] font-mono rounded-[2.5px] transition-colors whitespace-nowrap ${
                   activePresetId === preset.id
                     ? 'bg-[#E59A3C]/22 text-[#F2B15B]'
                     : 'text-[#858A96] hover:text-white'

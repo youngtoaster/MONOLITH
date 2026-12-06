@@ -1,260 +1,337 @@
-import React, { useState } from 'react';
-import { Activity, CheckCircle2, ExternalLink, Tag, X, Youtube } from 'lucide-react';
-import { engineBridge } from '../engine/tauriBridge';
+import React, { useEffect, useState } from 'react';
+import {
+  Activity,
+  CheckCircle2,
+  DownloadCloud,
+  FileAudio,
+  FolderOpen,
+  Tag,
+  Wifi,
+  X,
+  Youtube,
+} from 'lucide-react';
+import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import type { SourceBeatMetadata } from '../types/daw';
-import { validateYouTubeUrl } from '../utils/dawMath';
 
 export const YouTubeImportModal: React.FC = () => {
   const open = useDawStore((s) => s.youtubeModalOpen);
   const setOpen = useDawStore((s) => s.setYoutubeModalOpen);
   const addImportedYouTubeBeat = useDawStore((s) => s.addImportedYouTubeBeat);
+  const importLocalAudioToTrack = useDawStore((s) => s.importLocalAudioToTrack);
+  const currentBundleDir = useDawStore((s) => s.currentBundleDir);
+  const workspace = useDawStore((s) => s.workspace);
+  const projectTitle = useDawStore((s) => s.projectTitle);
+  const setWorkspaceModalOpen = useDawStore((s) => s.setWorkspaceModalOpen);
+  const ytTools = useDawStore((s) => s.ytTools);
+  const refreshYtTools = useDawStore((s) => s.refreshYtTools);
+  const installYtTools = useDawStore((s) => s.installYtTools);
+  const showToast = useDawStore((s) => s.showToast);
 
-  const [url, setUrl] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [stage, setStage] = useState<'idle' | 'fetching' | 'converting' | 'analyzing' | 'ready'>('idle');
+  const [tab, setTab] = useState<'local' | 'youtube'>('local');
+  const [urlInput, setUrlInput] = useState('');
+  const [status, setStatus] = useState<'idle' | 'installing' | 'fetching' | 'ready' | 'error'>('idle');
+  const [statusText, setStatusText] = useState('');
   const [result, setResult] = useState<SourceBeatMetadata | null>(null);
-  const [bpmMultiplier, setBpmMultiplier] = useState<0.5 | 1 | 2>(1);
   const [syncTempo, setSyncTempo] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      void refreshYtTools();
+      setErrorMsg(null);
+    }
+  }, [open, refreshYtTools]);
 
   if (!open) return null;
 
-  const resetAndClose = () => {
-    setError(null);
-    setStage('idle');
-    setResult(null);
-    setBpmMultiplier(1);
-    setOpen(false);
+  const ensureBundleDir = async (): Promise<string | null> => {
+    if (currentBundleDir) return currentBundleDir;
+    const ws = workspace ?? (await engineBridge.getWorkspaceStatus());
+    if (!ws.projects_root) {
+      setOpen(false);
+      setWorkspaceModalOpen(true, 'setup');
+      showToast('Set your Projects Folder first before importing audio.');
+      return null;
+    }
+    const created = await engineBridge.createProject(null, projectTitle || 'Untitled Session');
+    useDawStore.setState({ currentBundleDir: created.bundle_dir });
+    await useDawStore.getState().refreshWorkspaceStatus();
+    return created.bundle_dir;
   };
 
-  const handleAnalyze = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const check = validateYouTubeUrl(url);
-    if (!check.valid) {
-      setError(check.error ?? 'Invalid YouTube URL.');
+  const handleInstallTools = async () => {
+    setStatus('installing');
+    setStatusText('Downloading yt-dlp.exe & ffmpeg.exe from official GitHub releases...');
+    setErrorMsg(null);
+    try {
+      await installYtTools();
+      setStatus('idle');
+      setStatusText('');
+    } catch (err) {
+      setStatus('error');
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleFetchYouTube = async () => {
+    const cleanUrl = urlInput.trim();
+    if (!cleanUrl) {
+      setErrorMsg('Paste a valid YouTube video URL.');
       return;
     }
-    setError(null);
+    setErrorMsg(null);
     setResult(null);
-    setStage('fetching');
+    setStatus('fetching');
+    setStatusText('Fetching audio via yt-dlp -> transcoding 24-bit/48kHz WAV -> measuring BPM...');
 
     try {
-      await new Promise((r) => setTimeout(r, 120));
-      setStage('converting');
-      await new Promise((r) => setTimeout(r, 120));
-      setStage('analyzing');
-      const meta = await engineBridge.importYouTubeBeat(url);
+      const bundleDir = await ensureBundleDir();
+      if (!bundleDir) {
+        setStatus('idle');
+        return;
+      }
+      const meta = await engineBridge.importYouTubeBeat(cleanUrl, bundleDir);
       setResult(meta);
-      setBpmMultiplier(1);
-      setStage('ready');
+      setStatus('ready');
+      setStatusText('');
     } catch (err) {
-      setStage('idle');
-      setError(err instanceof Error ? err.message : 'Failed to import YouTube beat.');
+      setStatus('error');
+      setStatusText('');
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const chosenBpm = result
-    ? bpmMultiplier === 0.5
-      ? result.halfTimeBpm
-      : bpmMultiplier === 2
-        ? result.doubleTimeBpm
-        : result.detectedBpm
-    : 0;
-
-  const handleCommit = () => {
-    if (!result) return;
-    const adjusted: SourceBeatMetadata = {
-      ...result,
-      detectedBpm: chosenBpm,
-      wavTags: {
-        ...result.wavTags,
-        tbpm: String(Math.round(chosenBpm)),
-      },
-    };
-    addImportedYouTubeBeat(adjusted, syncTempo);
-    setUrl('');
-    setResult(null);
-    setStage('idle');
-    setError(null);
+  const handleLocalImport = async () => {
+    try {
+      await importLocalAudioToTrack();
+      setOpen(false);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
   };
 
+  const handleCommitYouTube = () => {
+    if (!result) return;
+    addImportedYouTubeBeat(result, syncTempo);
+    setResult(null);
+    setUrlInput('');
+    setStatus('idle');
+  };
+
+  const toolsReady = Boolean(ytTools?.yt_dlp_found && ytTools?.ffmpeg_found);
+
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="yt-import-title"
-      className="fixed inset-0 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4 z-50"
-    >
-      <div className="w-[540px] max-w-full bg-[#141519] border border-white/[0.1] rounded-[8px] shadow-[0_24px_64px_rgba(0,0,0,0.78)] overflow-hidden">
-        <div className="h-[44px] px-4 bg-[#191B20] border-b border-white/[0.07] flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Youtube className="w-4 h-4 text-[#E59A3C]" />
-            <h2 id="yt-import-title" className="text-[13px] font-semibold text-[#F1F2F4]">
-              Import Beat from YouTube
-            </h2>
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="w-full max-w-[620px] bg-[#131417] border border-[#2C303A] rounded-lg shadow-2xl overflow-hidden flex flex-col">
+        {/* Header */}
+        <div className="h-12 px-5 bg-[#181A1F] border-b border-[#252830] flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            {tab === 'local' ? (
+              <FileAudio size={15} className="text-[#38B2C4]" />
+            ) : (
+              <Youtube size={15} className="text-[#E59A3C]" />
+            )}
+            <span className="text-[12px] font-bold tracking-[0.08em] uppercase text-[#F1F2F4]">
+              Audio &amp; Beat Importer
+            </span>
           </div>
           <button
-            type="button"
-            aria-label="Close YouTube import dialog"
-            onClick={resetAndClose}
-            className="w-7 h-7 flex items-center justify-center text-[#8E93A0] hover:text-white rounded-[5px] hover:bg-white/[0.06] transition-colors"
+            onClick={() => setOpen(false)}
+            className="w-7 h-7 rounded flex items-center justify-center text-[#8B91A0] hover:text-[#F1F2F4] hover:bg-[#23262E]"
           >
-            <X className="w-4 h-4" />
+            <X size={15} />
           </button>
         </div>
 
-        <div className="p-4 flex flex-col gap-4">
-          <form onSubmit={handleAnalyze} noValidate className="flex flex-col gap-2">
-            <label htmlFor="yt-url-input" className="text-[11px] font-medium text-[#C8CCD6]">
-              YouTube Video URL
-            </label>
-            <div className="flex gap-2">
-              <input
-                id="yt-url-input"
-                type="url"
-                value={url}
-                onChange={(e) => {
-                  setUrl(e.target.value);
-                  if (error) setError(null);
-                }}
-                placeholder="https://www.youtube.com/watch?v=..."
-                className="hw-well flex-1 h-9 border border-white/[0.08] focus:border-[#E59A3C]/65 rounded-[5px] px-3 text-[12px] font-mono text-[#F1F2F4] placeholder:text-[#555A66]"
-              />
-              <button
-                type="submit"
-                disabled={stage === 'fetching' || stage === 'converting' || stage === 'analyzing'}
-                className="h-9 px-4 bg-[#E59A3C] hover:bg-[#EEAA52] disabled:opacity-50 text-[#0C0C0E] text-[11.5px] font-semibold rounded-[5px] shadow-[inset_0_1px_0_rgba(255,255,255,0.25)] transition-all whitespace-nowrap shrink-0"
-              >
-                {stage === 'fetching'
-                  ? 'Fetching...'
-                  : stage === 'converting'
-                    ? 'Converting...'
-                    : stage === 'analyzing'
-                      ? 'Finding BPM...'
-                      : 'Fetch & Analyze'}
-              </button>
+        {/* Mode Tabs */}
+        <div className="px-5 pt-3.5 border-b border-[#242730] bg-[#14161A] flex gap-2">
+          <button
+            onClick={() => {
+              setTab('local');
+              setErrorMsg(null);
+            }}
+            className={`px-3.5 py-2 text-[11.5px] font-semibold border-b-2 transition-colors flex items-center gap-1.5 ${
+              tab === 'local'
+                ? 'border-[#38B2C4] text-[#F1F2F4]'
+                : 'border-transparent text-[#858B99] hover:text-[#C8CDD8]'
+            }`}
+          >
+            <FolderOpen size={13} className="text-[#38B2C4]" />
+            Local Audio File (100% Offline)
+          </button>
+          <button
+            onClick={() => {
+              setTab('youtube');
+              setErrorMsg(null);
+            }}
+            className={`px-3.5 py-2 text-[11.5px] font-semibold border-b-2 transition-colors flex items-center gap-1.5 ${
+              tab === 'youtube'
+                ? 'border-[#E59A3C] text-[#F1F2F4]'
+                : 'border-transparent text-[#858B99] hover:text-[#C8CDD8]'
+            }`}
+          >
+            <Wifi size={13} className="text-[#E59A3C]" />
+            YouTube URL (Online)
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          {errorMsg && (
+            <div className="px-3 py-2.5 rounded bg-[#E04F5F]/12 border border-[#E04F5F]/40 text-[#F48B96] text-[12px]">
+              {errorMsg}
             </div>
-            {error && (
-              <p role="alert" className="text-[11px] text-[#F06C76]">
-                {error}
-              </p>
-            )}
-            <p className="text-[10.5px] text-[#7A7F8C] leading-relaxed">
-              Pipeline: <span className="font-mono text-[#A4A8B3]">yt-dlp --dump-json</span> → lossless <span className="font-mono text-[#A4A8B3]">ffmpeg</span> 24-bit/48kHz stereo WAV into <span className="font-mono text-[#A4A8B3]">/audio/</span> → native <span className="font-mono text-[#A4A8B3]">rustfft</span> BPM detection → <span className="font-mono text-[#A4A8B3]">lofty</span> WAV tag embedding.
-            </p>
-          </form>
+          )}
 
-          {result && (
-            <div className="bg-[#0F1014] border border-white/[0.08] rounded-[6px] p-3.5 flex flex-col gap-3">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-[10px] text-[#52D19A] mb-0.5">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Converted to 24-bit / 48 kHz Stereo WAV</span>
-                  </div>
-                  <div className="text-[12.5px] font-semibold text-[#F1F2F4] leading-snug">
-                    {result.videoTitle}
-                  </div>
-                  <div className="text-[11px] text-[#8E93A0] mt-0.5 flex items-center gap-2">
-                    <span>{result.channelName}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono tabular-nums">
-                      {Math.floor(result.durationSeconds / 60)}:
-                      {String(Math.floor(result.durationSeconds % 60)).padStart(2, '0')}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <a
-                      href={result.youtubeUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-0.5 text-[#5CC5D6] hover:underline"
-                    >
-                      Source <ExternalLink className="w-2.5 h-2.5" />
-                    </a>
-                  </div>
+          {tab === 'local' ? (
+            <div className="space-y-4">
+              <div className="p-4 rounded bg-[#0E1014] border border-[#252830] space-y-2">
+                <div className="text-[13px] font-semibold text-[#F1F2F4]">
+                  Decode &amp; Copy Any Local Audio File into Your Session
                 </div>
+                <p className="text-[12px] text-[#949AA8] leading-relaxed">
+                  Supports <span className="font-mono text-[#D8DCE6]">.wav</span>,{' '}
+                  <span className="font-mono text-[#D8DCE6]">.mp3</span>,{' '}
+                  <span className="font-mono text-[#D8DCE6]">.flac</span>,{' '}
+                  <span className="font-mono text-[#D8DCE6]">.ogg</span>,{' '}
+                  <span className="font-mono text-[#D8DCE6]">.aac</span>, and{' '}
+                  <span className="font-mono text-[#D8DCE6]">.m4a</span> completely offline using
+                  MONOLITH&apos;s built-in Rust decoder and sample-rate converter. Automatically computes
+                  waveform peaks, onset transients, BPM, and EBU R128 loudness.
+                </p>
               </div>
-
-              <div className="hardware-lcd border border-white/[0.07] rounded-[5px] p-3 flex items-center justify-between gap-3">
-                <div>
-                  <span className="text-[9.5px] text-[#7A7F8C] block">Detected Tempo (rustfft)</span>
-                  <div className="flex items-baseline gap-1.5 mt-0.5">
-                    <span className="font-mono tabular-nums text-[24px] font-semibold text-[#F0AD54] leading-none">
-                      {chosenBpm.toFixed(1)}
-                    </span>
-                    <span className="font-mono text-[10px] text-[#7A7F8C]">BPM</span>
-                    <span className="font-mono text-[9.5px] text-[#5CC5D6] ml-1">
-                      {Math.round(result.confidence * 100)}% conf
-                    </span>
-                  </div>
-                </div>
-                <div className="hw-well flex items-center p-[2px] gap-[2px] rounded-[5px]">
-                  {(
-                    [
-                      [0.5, `÷2 (${result.halfTimeBpm})`],
-                      [1, `1× (${result.detectedBpm})`],
-                      [2, `×2 (${result.doubleTimeBpm})`],
-                    ] as const
-                  ).map(([mult, label]) => (
-                    <button
-                      key={mult}
-                      type="button"
-                      aria-pressed={bpmMultiplier === mult}
-                      onClick={() => setBpmMultiplier(mult)}
-                      className={`px-2 py-1 font-mono text-[10px] rounded-[3px] transition-all ${
-                        bpmMultiplier === mult
-                          ? 'bg-[#E59A3C]/24 text-[#F5C075] font-semibold'
-                          : 'text-[#8E93A0] hover:text-white'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="bg-[#141519] border border-white/[0.06] rounded-[5px] p-2.5 text-[10px]">
-                <div className="flex items-center gap-1.5 text-[#D8DCE3] font-medium mb-1">
-                  <Tag className="w-3 h-3 text-[#38B2C4]" />
-                  <span>Embedded WAV Tags (lofty · RIFF INFO / ID3v2)</span>
-                </div>
-                <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 font-mono text-[9.5px] text-[#8E93A0]">
-                  <span className="truncate">Title = {result.wavTags.title}</span>
-                  <span className="truncate">Artist = {result.wavTags.artist}</span>
-                  <span className="truncate">Comment = {result.wavTags.comment}</span>
-                  <span className="text-[#F2B15B]">TBPM = {Math.round(chosenBpm)}</span>
-                </div>
-                <div className="font-mono text-[9px] text-[#666B77] mt-1 truncate">
-                  Bundle path: {result.wavRelativePath} · Saved to project.json → sourceBeats[]
-                </div>
-              </div>
-
-              <label className="flex items-center gap-2 text-[11px] text-[#C8CCD6] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={syncTempo}
-                  onChange={(e) => setSyncTempo(e.target.checked)}
-                  className="accent-[#E59A3C]"
-                />
-                <span>Sync Project Tempo to Beat ({chosenBpm.toFixed(1)} BPM)</span>
-              </label>
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-white/[0.07]">
+              <div className="flex justify-end gap-2">
                 <button
-                  type="button"
-                  onClick={resetAndClose}
-                  className="hw-keycap h-8 px-3.5 text-[11px] text-[#C8CCD6] hover:text-white border border-white/[0.07] rounded-[5px] transition-all"
+                  onClick={() => setOpen(false)}
+                  className="h-9 px-3.5 rounded bg-[#1E2129] hover:bg-[#272B35] text-[12px] text-[#C8CCD6]"
                 >
                   Cancel
                 </button>
                 <button
-                  type="button"
-                  onClick={handleCommit}
-                  className="h-8 px-4 text-[11px] font-semibold bg-[#E59A3C] hover:bg-[#EEAA52] text-[#0C0C0E] rounded-[5px] shadow-[inset_0_1px_0_rgba(255,255,255,0.25)] transition-all"
+                  onClick={handleLocalImport}
+                  disabled={!isTauriRuntime()}
+                  className="h-9 px-4 rounded bg-[#38B2C4] hover:bg-[#4CC3D4] text-[#0C0C0E] text-[12px] font-bold flex items-center gap-2 disabled:opacity-40"
                 >
-                  Add Beat to Timeline
+                  <FileAudio size={14} />
+                  Browse Local Audio File...
                 </button>
               </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {/* yt-dlp & ffmpeg real readiness banner */}
+              <div className="p-3 rounded bg-[#0E1014] border border-[#252830] flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[11.5px] font-semibold text-[#F1F2F4] flex items-center gap-1.5">
+                    {toolsReady ? (
+                      <>
+                        <CheckCircle2 size={13} className="text-[#45C486]" />
+                        yt-dlp &amp; ffmpeg Ready
+                      </>
+                    ) : (
+                      <>
+                        <DownloadCloud size={13} className="text-[#E59A3C]" />
+                        Optional Online Dependency Check
+                      </>
+                    )}
+                  </div>
+                  <div className="text-[10.5px] font-mono text-[#7C8292] truncate mt-0.5">
+                    yt-dlp: {ytTools?.yt_dlp_found ? 'Installed' : 'Not installed'} · ffmpeg:{' '}
+                    {ytTools?.ffmpeg_found ? 'Installed' : 'Not installed'}
+                  </div>
+                </div>
+                {!toolsReady && (
+                  <button
+                    onClick={handleInstallTools}
+                    disabled={status === 'installing' || !isTauriRuntime()}
+                    className="h-8 px-3 rounded bg-[#232732] hover:bg-[#2C3140] border border-[#E59A3C]/45 text-[11px] font-semibold text-[#F2B15B] flex items-center gap-1.5 shrink-0 disabled:opacity-45"
+                  >
+                    <DownloadCloud size={13} />
+                    {status === 'installing' ? 'Downloading...' : 'Install yt-dlp + ffmpeg'}
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0] mb-1.5">
+                  YouTube Video URL
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="url"
+                    value={urlInput}
+                    onChange={(e) => setUrlInput(e.target.value)}
+                    placeholder="https://www.youtube.com/watch?v=..."
+                    className="flex-1 h-9 px-3 rounded bg-[#0E1014] border border-[#2C303A] text-[12px] font-mono text-[#F1F2F4] focus:outline-none focus:border-[#E59A3C]"
+                  />
+                  <button
+                    onClick={handleFetchYouTube}
+                    disabled={status === 'fetching' || status === 'installing' || !isTauriRuntime()}
+                    className="h-9 px-4 rounded bg-[#E59A3C] hover:bg-[#EEAC54] text-[#0C0C0E] text-[12px] font-bold whitespace-nowrap disabled:opacity-45"
+                  >
+                    {status === 'fetching' ? 'Importing...' : 'Fetch Audio'}
+                  </button>
+                </div>
+              </div>
+
+              {(status === 'installing' || status === 'fetching') && statusText && (
+                <div className="px-3 py-2 rounded bg-[#181B22] border border-[#2A2F3C] text-[11.5px] font-mono text-[#C8CDD8]">
+                  {statusText}
+                </div>
+              )}
+
+              {result && (
+                <div className="p-3.5 rounded bg-[#161920] border border-[#323746] space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="text-[13px] font-semibold text-[#F1F2F4]">
+                        {result.videoTitle}
+                      </div>
+                      <div className="text-[11px] text-[#8E93A0]">
+                        {result.channelName} · {result.durationSeconds.toFixed(1)}s · 24-bit/{result.sampleRate / 1000}kHz WAV
+                      </div>
+                    </div>
+                    <div className="px-2 py-1 rounded bg-[#232732] font-mono text-[11.5px] font-bold text-[#E59A3C]">
+                      {result.detectedBpm.toFixed(1)} BPM
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 text-[10.5px] font-mono text-[#8B91A0]">
+                    <Tag size={12} className="text-[#38B2C4]" />
+                    <span className="truncate">
+                      Saved to bundle: {result.wavRelativePath} (BWF + ID3 metadata embedded)
+                    </span>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-[11.5px] text-[#D8DCE6] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={syncTempo}
+                      onChange={(e) => setSyncTempo(e.target.checked)}
+                      className="accent-[#E59A3C]"
+                    />
+                    Sync project BPM to {result.detectedBpm.toFixed(1)} BPM on insert
+                  </label>
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      onClick={() => {
+                        setResult(null);
+                        setStatus('idle');
+                      }}
+                      className="h-8 px-3 rounded bg-[#20232B] hover:bg-[#292D38] text-[11.5px] text-[#C8CDD8]"
+                    >
+                      Discard
+                    </button>
+                    <button
+                      onClick={handleCommitYouTube}
+                      className="h-8 px-4 rounded bg-[#E59A3C] hover:bg-[#EEAC54] text-[#0C0C0E] text-[11.5px] font-bold"
+                    >
+                      Add Beat to Session
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -271,94 +348,76 @@ export const FindBpmModal: React.FC = () => {
 
   if (!bpmModal.open) return null;
 
-  const displayBpm =
-    bpmModal.selectedMultiplier === 0.5
-      ? bpmModal.halfTimeBpm
-      : bpmModal.selectedMultiplier === 2
-        ? bpmModal.doubleTimeBpm
-        : bpmModal.detectedBpm;
+  const candidates: Array<{ mult: 0.5 | 1 | 2; label: string; bpm: number }> = [
+    { mult: 0.5, label: 'Half-Time (0.5x)', bpm: bpmModal.halfTimeBpm },
+    { mult: 1, label: 'Detected Primary (1x)', bpm: bpmModal.detectedBpm },
+    { mult: 2, label: 'Double-Time (2x)', bpm: bpmModal.doubleTimeBpm },
+  ];
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="find-bpm-title"
-      className="fixed inset-0 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4 z-50"
-    >
-      <div className="w-[420px] max-w-full bg-[#141519] border border-white/[0.1] rounded-[8px] shadow-[0_24px_64px_rgba(0,0,0,0.78)] overflow-hidden">
-        <div className="h-[42px] px-4 bg-[#191B20] border-b border-white/[0.07] flex items-center justify-between">
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="w-full max-w-[460px] bg-[#131417] border border-[#2C303A] rounded-lg shadow-2xl overflow-hidden">
+        <div className="h-11 px-4 bg-[#181A1F] border-b border-[#252830] flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Activity className="w-4 h-4 text-[#E59A3C]" />
-            <h2 id="find-bpm-title" className="text-[12.5px] font-semibold text-[#F1F2F4]">
-              Find BPM — Onset & Autocorrelation
-            </h2>
+            <Activity size={14} className="text-[#E59A3C]" />
+            <span className="text-[11.5px] font-bold tracking-[0.08em] uppercase text-[#F1F2F4]">
+              Transient BPM Analyzer
+            </span>
           </div>
           <button
-            type="button"
-            aria-label="Close Find BPM dialog"
             onClick={close}
-            className="w-6 h-6 flex items-center justify-center text-[#8E93A0] hover:text-white rounded-[4px] hover:bg-white/[0.06] transition-colors"
+            className="w-6 h-6 rounded flex items-center justify-center text-[#8B91A0] hover:text-[#F1F2F4]"
           >
-            <X className="w-3.5 h-3.5" />
+            <X size={14} />
           </button>
         </div>
 
-        <div className="p-4 flex flex-col gap-3.5">
-          <div className="text-[11px] text-[#8E93A0] truncate">
-            Region: <span className="text-[#ECEEF2] font-medium">{bpmModal.regionName}</span>
-          </div>
-
-          <div className="hardware-lcd border border-white/[0.07] rounded-[6px] p-3.5 flex flex-col items-center">
-            <div className="flex items-baseline gap-1.5">
-              <span className="font-mono tabular-nums text-[34px] font-bold text-[#F0AD54] leading-none">
-                {displayBpm.toFixed(1)}
-              </span>
-              <span className="font-mono text-[11px] text-[#7A7F8C]">BPM</span>
+        <div className="p-4 space-y-3.5">
+          <div>
+            <div className="text-[12.5px] font-semibold text-[#F1F2F4] truncate">
+              {bpmModal.regionName}
             </div>
-            <div className="text-[10px] font-mono text-[#5CC5D6] mt-1">
-              Confidence {Math.round(bpmModal.confidence * 100)}% · {bpmModal.onsetCount} detected transients
+            <div className="text-[11px] font-mono text-[#8B91A0] mt-0.5">
+              Confidence: {Math.round(bpmModal.confidence * 100)}% · {bpmModal.onsetCount} detected transients
             </div>
           </div>
 
-          <div className="hw-well grid grid-cols-3 p-[3px] gap-[3px] rounded-[6px]">
-            {(
-              [
-                [0.5, `÷2 Half`, bpmModal.halfTimeBpm],
-                [1, `1× Base`, bpmModal.detectedBpm],
-                [2, `×2 Double`, bpmModal.doubleTimeBpm],
-              ] as const
-            ).map(([mult, label, val]) => (
-              <button
-                key={mult}
-                type="button"
-                aria-pressed={bpmModal.selectedMultiplier === mult}
-                onClick={() => setMultiplier(mult)}
-                className={`py-1.5 rounded-[4px] flex flex-col items-center transition-all ${
-                  bpmModal.selectedMultiplier === mult
-                    ? 'bg-[#E59A3C]/22 text-[#F5C075] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.45)]'
-                    : 'text-[#8E93A0] hover:text-white hover:bg-white/[0.05]'
-                }`}
-              >
-                <span className="text-[10px] font-semibold">{label}</span>
-                <span className="font-mono tabular-nums text-[9.5px]">{val.toFixed(1)}</span>
-              </button>
-            ))}
+          <div className="grid grid-cols-3 gap-2">
+            {candidates.map((c) => {
+              const active = bpmModal.selectedMultiplier === c.mult;
+              return (
+                <button
+                  key={c.mult}
+                  onClick={() => setMultiplier(c.mult)}
+                  className={`py-2 px-2 rounded border flex flex-col items-center transition-colors ${
+                    active
+                      ? 'bg-[#21252F] border-[#E59A3C] text-[#F1F2F4]'
+                      : 'bg-[#0E1014] border-[#262932] text-[#9BA1AF] hover:border-[#373C4A]'
+                  }`}
+                >
+                  <span className="text-[9.5px] uppercase tracking-wide text-[#7E8494]">
+                    {c.label}
+                  </span>
+                  <span className="text-[15px] font-mono font-bold mt-0.5">
+                    {c.bpm.toFixed(1)}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-white/[0.07]">
+          <div className="flex justify-end gap-2 pt-1">
             <button
-              type="button"
               onClick={close}
-              className="hw-keycap h-8 px-3.5 text-[11px] border border-white/[0.07] rounded-[5px] text-[#C8CCD6] hover:text-white transition-all"
+              className="h-8 px-3.5 rounded bg-[#1E2129] hover:bg-[#272B35] text-[11.5px] text-[#C8CCD6]"
             >
-              Close
+              Cancel
             </button>
             <button
-              type="button"
               onClick={apply}
-              className="h-8 px-4 text-[11px] font-semibold bg-[#E59A3C] hover:bg-[#EEAA52] text-[#0C0C0E] rounded-[5px] shadow-[inset_0_1px_0_rgba(255,255,255,0.25)] transition-all"
+              className="h-8 px-4 rounded bg-[#E59A3C] hover:bg-[#EEAC54] text-[#0C0C0E] text-[11.5px] font-bold"
             >
-              Sync Project Tempo to Beat
+              Sync Project Tempo
             </button>
           </div>
         </div>

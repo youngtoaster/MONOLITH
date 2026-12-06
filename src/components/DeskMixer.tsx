@@ -322,7 +322,7 @@ export const DeskMixer: React.FC = () => {
                 e.stopPropagation();
                 toggleTrackMuteLinked(track.id);
               }}
-              className={`w-[19px] h-[17px] text-[8.5px] font-semibold rounded-[2.5px] transition-all ${
+              className={`w-[19px] h-[17px] text-[8.5px] font-semibold rounded-[2.5px] transition-colors ${
                 track.mute
                   ? 'bg-[#38B2C4]/25 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.45)]'
                   : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
@@ -339,7 +339,7 @@ export const DeskMixer: React.FC = () => {
                   e.stopPropagation();
                   toggleTrackSolo(track.id);
                 }}
-                className={`w-[19px] h-[17px] text-[8.5px] font-semibold rounded-[2.5px] transition-all ${
+                className={`w-[19px] h-[17px] text-[8.5px] font-semibold rounded-[2.5px] transition-colors ${
                   track.solo
                     ? 'bg-[#E59A3C]/28 text-[#F5C075] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.48)]'
                     : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
@@ -358,7 +358,7 @@ export const DeskMixer: React.FC = () => {
                   e.stopPropagation();
                   updateTrack(track.id, { soloSafe: !track.soloSafe });
                 }}
-                className={`w-[19px] h-[17px] flex items-center justify-center rounded-[2.5px] transition-all ${
+                className={`w-[19px] h-[17px] flex items-center justify-center rounded-[2.5px] transition-colors ${
                   track.soloSafe
                     ? 'bg-[#34B37E]/22 text-[#52D19A] shadow-[inset_0_0_0_1px_rgba(52,179,126,0.4)]'
                     : 'text-[#6C707C] hover:text-white hover:bg-white/[0.06]'
@@ -376,7 +376,7 @@ export const DeskMixer: React.FC = () => {
                   e.stopPropagation();
                   updateTrack(track.id, { recordArm: !track.recordArm });
                 }}
-                className={`w-[19px] h-[17px] text-[8.5px] font-semibold rounded-[2.5px] transition-all ${
+                className={`w-[19px] h-[17px] text-[8.5px] font-semibold rounded-[2.5px] transition-colors ${
                   track.recordArm
                     ? 'bg-[#D64550]/28 text-[#F47F88] shadow-[inset_0_0_0_1px_rgba(214,69,80,0.5)]'
                     : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
@@ -418,7 +418,7 @@ export const DeskMixer: React.FC = () => {
               key={id}
               type="button"
               onClick={() => setFilter(id)}
-              className={`px-2 py-0.5 text-[10px] rounded-[3px] transition-all whitespace-nowrap shrink-0 ${
+              className={`px-2 py-0.5 text-[10px] rounded-[3px] transition-colors whitespace-nowrap shrink-0 ${
                 filter === id
                   ? 'bg-[#23262D] text-[#F1F2F4] font-medium shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
                   : 'text-[#7E8391] hover:text-[#D5D8E0]'
@@ -433,14 +433,14 @@ export const DeskMixer: React.FC = () => {
           <button
             type="button"
             onClick={() => addTrack('aux')}
-            className="hw-keycap h-5 px-2 border border-white/[0.07] rounded-[4px] text-[#D8DCE3] hover:text-white transition-all whitespace-nowrap shrink-0"
+            className="hw-keycap h-5 px-2 border border-white/[0.07] rounded-[4px] text-[#D8DCE3] hover:text-white transition-colors whitespace-nowrap shrink-0"
           >
             + Aux Bus
           </button>
           <button
             type="button"
             onClick={() => addTrack('vca')}
-            className="hw-keycap h-5 px-2 border border-white/[0.07] rounded-[4px] text-[#D8DCE3] hover:text-white transition-all whitespace-nowrap shrink-0"
+            className="hw-keycap h-5 px-2 border border-white/[0.07] rounded-[4px] text-[#D8DCE3] hover:text-white transition-colors whitespace-nowrap shrink-0"
           >
             + VCA
           </button>

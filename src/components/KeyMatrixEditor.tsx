@@ -5,13 +5,13 @@ import {
   Pencil,
   Shuffle,
   SlidersHorizontal,
-  Sparkles,
   TrendingDown,
   TrendingUp,
   Zap,
 } from 'lucide-react';
+import { SYNTH_PATCH_CATALOG } from '../data/defaultSession';
 import { useDawStore } from '../store/useDawStore';
-import type { MidiNote } from '../types/daw';
+import type { MidiNote, SynthPatch } from '../types/daw';
 import { clamp, isPitchInScale, midiPitchToName } from '../utils/dawMath';
 import {
   type VelocityCurveShape,
@@ -49,6 +49,7 @@ export const KeyMatrixEditor: React.FC = () => {
   const updateMidiRouting = useDawStore((s) => s.updateMidiRouting);
   const triggerVirtualMidiNote = useDawStore((s) => s.triggerVirtualMidiNote);
   const sendMidiPanic = useDawStore((s) => s.sendMidiPanic);
+  const setTrackSynthPatch = useDawStore((s) => s.setTrackSynthPatch);
 
   const midiTracks = useMemo(() => tracks.filter((t) => t.kind === 'midi'), [tracks]);
   const midiRegions = useMemo(() => regions.filter((r) => r.kind === 'midi'), [regions]);
@@ -64,6 +65,7 @@ export const KeyMatrixEditor: React.FC = () => {
   const gridScrollRef = useRef<HTMLDivElement | null>(null);
   const velScrollRef = useRef<HTMLDivElement | null>(null);
   const isSyncingScrollRef = useRef(false);
+  const suppressGridClickRef = useRef(false);
   const velCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [dragOverlay, setDragOverlay] = useState<
@@ -273,6 +275,10 @@ export const KeyMatrixEditor: React.FC = () => {
   };
 
   const handleGridClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (suppressGridClickRef.current) {
+      suppressGridClickRef.current = false;
+      return;
+    }
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
@@ -436,7 +442,7 @@ export const KeyMatrixEditor: React.FC = () => {
             type="button"
             aria-pressed={scaleHighlight}
             onClick={() => setScaleHighlight((v) => !v)}
-            className={`h-6 px-2.5 text-[10px] font-medium rounded-[4px] transition-all whitespace-nowrap ${
+            className={`h-6 px-2.5 text-[10px] font-medium rounded-[4px] transition-colors whitespace-nowrap ${
               scaleHighlight
                 ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)]'
                 : 'hw-well text-[#8E93A0] hover:text-white'
@@ -449,20 +455,34 @@ export const KeyMatrixEditor: React.FC = () => {
             <button
               type="button"
               onClick={() => quantizeRegionMidi(region.id, gridBeats)}
-              className="h-5 px-2 flex items-center gap-1 text-[10px] rounded-[3px] text-[#ECEEF2] hover:bg-white/[0.07] active:scale-[0.96] transition-all whitespace-nowrap"
+              className="h-5 px-2 flex items-center gap-1 text-[10px] rounded-[3px] text-[#ECEEF2] hover:bg-white/[0.07] active:scale-[0.96] transition-colors whitespace-nowrap"
             >
-              <Sparkles className="w-2.5 h-2.5 text-[#E59A3C]" />
+              <Grid className="w-2.5 h-2.5 text-[#E59A3C]" />
               <span>Quantize</span>
             </button>
             <button
               type="button"
               onClick={() => humanizeRegionMidi(region.id)}
-              className="h-5 px-2 flex items-center gap-1 text-[10px] rounded-[3px] text-[#C8CCD6] hover:bg-white/[0.07] hover:text-white active:scale-[0.96] transition-all whitespace-nowrap"
+              className="h-5 px-2 flex items-center gap-1 text-[10px] rounded-[3px] text-[#C8CCD6] hover:bg-white/[0.07] hover:text-white active:scale-[0.96] transition-colors whitespace-nowrap"
             >
               <Shuffle className="w-2.5 h-2.5" />
               <span>Humanize</span>
             </button>
           </div>
+          {activeMidiTrack && (
+            <select
+              aria-label="Instrument Synth Patch"
+              value={activeMidiTrack.synthPatch ?? 'analog-pad'}
+              onChange={(e) => setTrackSynthPatch(activeMidiTrack.id, e.target.value as SynthPatch)}
+              className="hw-well h-6 border border-white/[0.07] rounded-[4px] font-mono text-[10px] text-[#E59A3C] px-1.5"
+            >
+              {SYNTH_PATCH_CATALOG.map((p) => (
+                <option key={p.kind} value={p.kind}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         {/* Live Hardware midir Routing Controls & Monitor */}
@@ -518,7 +538,7 @@ export const KeyMatrixEditor: React.FC = () => {
             type="button"
             onClick={sendMidiPanic}
             title="Send All Notes Off (CC 123) to active instrument track"
-            className="hw-keycap h-6 px-2 text-[9.5px] font-mono border border-white/[0.07] hover:border-[#D64550]/50 rounded-[4px] text-[#A4A8B3] hover:text-[#F47F88] transition-all whitespace-nowrap"
+            className="hw-keycap h-6 px-2 text-[9.5px] font-mono border border-white/[0.07] hover:border-[#D64550]/50 rounded-[4px] text-[#A4A8B3] hover:text-[#F47F88] transition-colors whitespace-nowrap"
           >
             Panic
           </button>
@@ -617,11 +637,56 @@ export const KeyMatrixEditor: React.FC = () => {
               if (rowIdx < 0 || rowIdx >= PITCH_ROWS.length) return null;
               const isSelected = note.id === selectedNoteId;
               const fillHex = isSelected ? '#F2B15B' : velocityToHardwareColor(note.velocity);
+              const noteWidthPx = Math.max(8, note.durationBeats * pxPerBeat - 1);
               return (
-                <button
+                <div
                   key={note.id}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   aria-label={`MIDI note ${midiPitchToName(note.pitch)} beat ${note.startBeat} velocity ${note.velocity}`}
+                  onMouseDown={(e) => {
+                    if (e.button !== 0) return;
+                    e.stopPropagation();
+                    setSelectedNoteId(note.id);
+                    const startX = e.clientX;
+                    const startY = e.clientY;
+                    const origBeat = note.startBeat;
+                    const origPitch = note.pitch;
+                    let moved = false;
+
+                    const onMove = (ev: MouseEvent) => {
+                      const dx = ev.clientX - startX;
+                      const dy = ev.clientY - startY;
+                      if (!moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
+                      moved = true;
+                      suppressGridClickRef.current = true;
+                      const deltaBeats = dx / pxPerBeat;
+                      const step = ev.altKey ? 0.0625 : gridBeats;
+                      const snappedBeat = clamp(
+                        Math.round((origBeat + deltaBeats) / step) * step,
+                        0,
+                        Math.max(0, totalBeats - 0.125)
+                      );
+                      const deltaRows = Math.round(dy / ROW_HEIGHT);
+                      const nextPitch = clamp(origPitch - deltaRows, MIN_PITCH, MAX_PITCH);
+                      updateMidiNote(region.id, note.id, {
+                        startBeat: snappedBeat,
+                        pitch: nextPitch,
+                      });
+                    };
+
+                    const onUp = () => {
+                      window.removeEventListener('mousemove', onMove);
+                      window.removeEventListener('mouseup', onUp);
+                      if (moved) {
+                        setTimeout(() => {
+                          suppressGridClickRef.current = false;
+                        }, 40);
+                      }
+                    };
+                    window.addEventListener('mousemove', onMove);
+                    window.addEventListener('mouseup', onUp);
+                  }}
                   onClick={(e) => {
                     e.stopPropagation();
                     setSelectedNoteId(note.id);
@@ -638,17 +703,49 @@ export const KeyMatrixEditor: React.FC = () => {
                   style={{
                     left: note.startBeat * pxPerBeat + 0.5,
                     top: rowIdx * ROW_HEIGHT + 1,
-                    width: Math.max(8, note.durationBeats * pxPerBeat - 1),
+                    width: noteWidthPx,
                     height: ROW_HEIGHT - 2,
                     backgroundColor: fillHex,
                     opacity: isSelected ? 1 : 0.72 + (note.velocity / 127) * 0.28,
                   }}
-                  className={`absolute rounded-[2px] border text-left px-1 font-mono text-[7px] leading-none text-[#090A0C] font-semibold overflow-hidden transition-[filter] ${
+                  className={`group absolute rounded-[2px] border text-left px-1 font-mono text-[7px] leading-none text-[#090A0C] font-semibold overflow-hidden cursor-grab active:cursor-grabbing select-none flex items-center ${
                     isSelected ? 'border-white z-10' : 'border-black/45 hover:brightness-110'
                   }`}
                 >
-                  {note.durationBeats >= 1 ? `${midiPitchToName(note.pitch)} · ${note.velocity}` : ''}
-                </button>
+                  <span className="truncate pointer-events-none">
+                    {note.durationBeats >= 1 ? `${midiPitchToName(note.pitch)} · ${note.velocity}` : ''}
+                  </span>
+                  <div
+                    title="Drag right edge to resize duration"
+                    onMouseDown={(e) => {
+                      if (e.button !== 0) return;
+                      e.stopPropagation();
+                      setSelectedNoteId(note.id);
+                      const startX = e.clientX;
+                      const origDur = note.durationBeats;
+                      suppressGridClickRef.current = true;
+                      const onMove = (ev: MouseEvent) => {
+                        const deltaBeats = (ev.clientX - startX) / pxPerBeat;
+                        const step = ev.altKey ? 0.0625 : gridBeats;
+                        const nextDur = Math.max(
+                          step,
+                          Math.round((origDur + deltaBeats) / step) * step
+                        );
+                        updateMidiNote(region.id, note.id, { durationBeats: nextDur });
+                      };
+                      const onUp = () => {
+                        window.removeEventListener('mousemove', onMove);
+                        window.removeEventListener('mouseup', onUp);
+                        setTimeout(() => {
+                          suppressGridClickRef.current = false;
+                        }, 40);
+                      };
+                      window.addEventListener('mousemove', onMove);
+                      window.addEventListener('mouseup', onUp);
+                    }}
+                    className="absolute right-0 top-0 bottom-0 w-[5px] cursor-ew-resize hover:bg-black/30"
+                  />
+                </div>
               );
             })}
           </div>
@@ -682,7 +779,7 @@ export const KeyMatrixEditor: React.FC = () => {
                   type="button"
                   aria-pressed={velTool === mode}
                   onClick={() => setVelTool(mode)}
-                  className={`h-[18px] px-2 flex items-center gap-1 text-[9px] rounded-[2.5px] whitespace-nowrap transition-all ${
+                  className={`h-[18px] px-2 flex items-center gap-1 text-[9px] rounded-[2.5px] whitespace-nowrap transition-colors ${
                     velTool === mode
                       ? 'bg-[#E59A3C]/22 text-[#F2B15B] font-medium'
                       : 'text-[#858A96] hover:text-[#ECEEF2]'

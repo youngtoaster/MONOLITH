@@ -1,18 +1,22 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Cpu,
   Download,
   FolderArchive,
+  FolderOpen,
+  HardDrive,
+  Headphones,
   Plug,
   RefreshCw,
-  Settings,
-  Shield,
+  Save,
+  Sliders,
   Upload,
   X,
 } from 'lucide-react';
-import { engineBridge } from '../engine/tauriBridge';
+import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
-import type { DitherMode, ExportFormat, ExportScope } from '../types/daw';
+import type { DitherMode, ExportFormat, ExportResult, ExportScope } from '../types/daw';
 import { computeLatencyMs } from '../utils/dawMath';
 
 export const ExportBounceModal: React.FC = () => {
@@ -21,224 +25,309 @@ export const ExportBounceModal: React.FC = () => {
   const projectTitle = useDawStore((s) => s.projectTitle);
   const sampleRate = useDawStore((s) => s.audioSettings.sampleRate);
   const tracks = useDawStore((s) => s.tracks);
+  const workspace = useDawStore((s) => s.workspace);
   const showToast = useDawStore((s) => s.showToast);
 
   const [scope, setScope] = useState<ExportScope>('master');
   const [format, setFormat] = useState<ExportFormat>('wav-24');
-  const [dither, setDither] = useState<DitherMode>('tpdf');
-  const [normalize, setNormalize] = useState(true);
+  const [dither, setDither] = useState<DitherMode>('noise-shaped');
+  const [exportSr, setExportSr] = useState<44100 | 48000 | 96000>(sampleRate);
+  const [normalizeLoudness, setNormalizeLoudness] = useState(true);
   const [targetLufs, setTargetLufs] = useState(-14.0);
   const [ceilingDbtp, setCeilingDbtp] = useState(-1.0);
+  const [baseName, setBaseName] = useState(projectTitle || 'Monolith_Mix');
+  const [outputDir, setOutputDir] = useState('');
   const [bouncing, setBouncing] = useState(false);
-  const [doneResult, setDoneResult] = useState<{
-    files: string[];
-    integratedLufs: number;
-    truePeakDbtp: number;
-  } | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [doneResult, setDoneResult] = useState<ExportResult | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setBaseName(projectTitle || 'Monolith_Mix');
+    setExportSr(sampleRate);
+    if (!outputDir && workspace?.bounces_dir) {
+      setOutputDir(workspace.bounces_dir);
+    }
+    setErrorMsg(null);
+  }, [open, projectTitle, sampleRate, workspace?.bounces_dir, outputDir]);
 
   if (!open) return null;
 
   const is16Bit = format === 'wav-16';
-  const safeBase = projectTitle.replace(/[^a-zA-Z0-9]+/g, '_') || 'Monolith_Session';
+  const trackStemCount = tracks.filter((t) => t.kind === 'audio' || t.kind === 'midi').length;
+  const busStemCount = tracks.filter((t) => t.kind === 'aux' || t.kind === 'master').length;
+
+  const handleBrowseOutput = async () => {
+    const picked = await engineBridge.pickFolder('Select Export Output Folder', outputDir || workspace?.bounces_dir);
+    if (picked) {
+      setOutputDir(picked);
+      setErrorMsg(null);
+    }
+  };
 
   const handleBounce = async () => {
+    const dest = outputDir.trim() || workspace?.bounces_dir || '';
+    if (!dest) {
+      setErrorMsg('Choose an output folder first (or initialize your Projects Folder).');
+      return;
+    }
     setBouncing(true);
+    setErrorMsg(null);
     setDoneResult(null);
-    await new Promise((r) => setTimeout(r, 220));
-    const res = await engineBridge.bounceOffline({
-      scope,
-      format,
-      dither: is16Bit ? dither : 'none',
-      sampleRate,
-      normalizeLoudness: normalize,
-      targetLufs,
-      ceilingDbtp,
-      baseName: safeBase,
-      tracks,
-    });
-    setBouncing(false);
-    setDoneResult(res);
-    showToast(`Exported ${res.files.length} file(s) · ${res.integratedLufs.toFixed(1)} LUFS`);
+    try {
+      const res = await engineBridge.bounceOffline({
+        scope,
+        format,
+        dither: is16Bit ? dither : 'none',
+        sampleRate: exportSr,
+        normalizeLoudness,
+        targetLufs,
+        ceilingDbtp,
+        outputDir: dest,
+        baseName: baseName.trim() || 'Monolith_Mix',
+      });
+      setDoneResult(res);
+      showToast(`Exported ${res.files.length} file(s) (${res.integrated_lufs.toFixed(1)} LUFS)`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBouncing(false);
+    }
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="export-modal-title"
-      className="fixed inset-0 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4 z-50"
-    >
-      <div className="w-[520px] max-w-full bg-[#141519] border border-white/[0.1] rounded-[8px] shadow-[0_24px_64px_rgba(0,0,0,0.78)] overflow-hidden">
-        <div className="h-[44px] px-4 bg-[#191B20] border-b border-white/[0.07] flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Download className="w-4 h-4 text-[#E59A3C]" />
-            <h2 id="export-modal-title" className="text-[13px] font-semibold text-[#F1F2F4]">
-              Offline Bounce & Dithering Engine
-            </h2>
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="w-full max-w-[600px] bg-[#131417] border border-[#2C303A] rounded-lg shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+        <div className="h-12 px-5 bg-[#181A1F] border-b border-[#252830] flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <Download size={15} className="text-[#E59A3C]" />
+            <span className="text-[12px] font-bold tracking-[0.08em] uppercase text-[#F1F2F4]">
+              Offline Mixdown &amp; Stems Bounce
+            </span>
           </div>
           <button
-            type="button"
-            aria-label="Close export dialog"
-            onClick={() => {
-              setDoneResult(null);
-              setOpen(false);
-            }}
-            className="w-7 h-7 flex items-center justify-center text-[#8E93A0] hover:text-white rounded-[5px] hover:bg-white/[0.06] transition-colors"
+            onClick={() => setOpen(false)}
+            className="w-7 h-7 rounded flex items-center justify-center text-[#8B91A0] hover:text-[#F1F2F4] hover:bg-[#23262E]"
           >
-            <X className="w-4 h-4" />
+            <X size={15} />
           </button>
         </div>
 
-        <div className="p-4 flex flex-col gap-4 text-[11px]">
-          <div>
-            <span className="block text-[#8E93A0] mb-1.5">Bounce Scope</span>
-            <div className="hw-well grid grid-cols-3 p-[3px] gap-[3px] rounded-[6px]">
-              {(
-                [
-                  ['master', 'Master Mix'],
-                  ['track-stems', 'Track Stems'],
-                  ['bus-stems', 'Bus Stems'],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  aria-pressed={scope === id}
-                  onClick={() => setScope(id)}
-                  className={`h-8 rounded-[4px] font-medium transition-all ${
-                    scope === id
-                      ? 'bg-[#E59A3C]/22 text-[#F5C075] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.45)]'
-                      : 'text-[#8E93A0] hover:text-white hover:bg-white/[0.05]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <label className="flex flex-col gap-1.5">
-              <span className="text-[#8E93A0]">Audio Format</span>
-              <select
-                aria-label="Export audio format"
-                value={format}
-                onChange={(e) => setFormat(e.target.value as ExportFormat)}
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-[#F1F2F4]"
-              >
-                <option value="wav-16">WAV 16-bit PCM (CD / Streaming)</option>
-                <option value="wav-24">WAV 24-bit PCM (Master)</option>
-                <option value="wav-32f">WAV 32-bit Float (Archive)</option>
-                <option value="flac">FLAC Lossless (24-bit)</option>
-                <option value="mp3-320">MP3 320 kbps CBR</option>
-              </select>
-            </label>
-
-            <label className="flex flex-col gap-1.5">
-              <span className="text-[#8E93A0]">
-                Dithering {is16Bit ? '(Active for 16-bit)' : '(16-bit only)'}
-              </span>
-              <select
-                aria-label="Dithering algorithm"
-                disabled={!is16Bit}
-                value={is16Bit ? dither : 'none'}
-                onChange={(e) => setDither(e.target.value as DitherMode)}
-                className="hw-well h-8 border border-white/[0.08] disabled:opacity-45 rounded-[5px] px-2.5 text-[#F1F2F4]"
-              >
-                <option value="tpdf">TPDF (Triangular PDF)</option>
-                <option value="noise-shaped">POW-r / 1st-Order Noise-Shaped</option>
-                <option value="none">None (Truncate)</option>
-              </select>
-            </label>
-          </div>
-
-          <div className="bg-[#0F1014] border border-white/[0.07] rounded-[6px] p-3 flex flex-col gap-2.5">
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-[#ECEEF2] font-medium">
-                Offline EBU R128 Loudness Normalization
-              </span>
-              <input
-                type="checkbox"
-                checked={normalize}
-                onChange={(e) => setNormalize(e.target.checked)}
-                className="accent-[#38B2C4]"
-              />
-            </label>
-            {normalize && (
-              <div className="grid grid-cols-2 gap-3 pt-1">
-                <label className="flex items-center justify-between text-[10.5px]">
-                  <span className="text-[#8E93A0]">Target LUFS</span>
-                  <select
-                    value={targetLufs}
-                    onChange={(e) => setTargetLufs(parseFloat(e.target.value))}
-                    className="hw-well h-6 border border-white/[0.08] rounded-[4px] font-mono px-2 text-[#F2B15B]"
-                  >
-                    <option value={-14}>-14.0 LUFS (Spotify / YT)</option>
-                    <option value={-16}>-16.0 LUFS (Apple Music)</option>
-                    <option value={-9}>-9.0 LUFS (Club / CD)</option>
-                    <option value={-23}>-23.0 LUFS (Broadcast)</option>
-                  </select>
-                </label>
-                <label className="flex items-center justify-between text-[10.5px]">
-                  <span className="text-[#8E93A0]">True Peak</span>
-                  <select
-                    value={ceilingDbtp}
-                    onChange={(e) => setCeilingDbtp(parseFloat(e.target.value))}
-                    className="hw-well h-6 border border-white/[0.08] rounded-[4px] font-mono px-2 text-[#66CCDC]"
-                  >
-                    <option value={-1.0}>-1.0 dBTP</option>
-                    <option value={-0.3}>-0.3 dBTP</option>
-                    <option value={-1.5}>-1.5 dBTP</option>
-                    <option value={-2.0}>-2.0 dBTP</option>
-                  </select>
-                </label>
-              </div>
-            )}
-          </div>
-
-          {doneResult && (
-            <div className="bg-[#0D1511] border border-[#34B37E]/40 rounded-[6px] p-3 text-[10.5px]">
-              <div className="flex items-center gap-1.5 text-[#52D19A] font-medium mb-1">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>
-                  Bounce Complete · {doneResult.integratedLufs.toFixed(1)} LUFS ·{' '}
-                  {doneResult.truePeakDbtp.toFixed(1)} dBTP
-                </span>
-              </div>
-              <ul className="font-mono text-[9.5px] text-[#C8CCD6] max-h-24 overflow-y-auto space-y-0.5">
-                {doneResult.files.map((f) => (
-                  <li key={f} className="truncate">
-                    {f}
-                  </li>
-                ))}
-              </ul>
+        <div className="p-5 overflow-y-auto space-y-4 text-[12px]">
+          {errorMsg && (
+            <div className="px-3 py-2 rounded bg-[#E04F5F]/12 border border-[#E04F5F]/40 text-[#F48B96]">
+              {errorMsg}
             </div>
           )}
 
-          <div className="flex items-center justify-between pt-2.5 border-t border-white/[0.07]">
-            <span className="font-mono text-[10px] text-[#7A7F8C]">
-              {sampleRate / 1000} kHz · Real-time Rust DSP offline render
-            </span>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setDoneResult(null);
-                  setOpen(false);
-                }}
-                className="hw-keycap h-8 px-3.5 border border-white/[0.07] rounded-[5px] text-[#C8CCD6] hover:text-white transition-all"
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                disabled={bouncing}
-                onClick={() => void handleBounce()}
-                className="h-8 px-4 font-semibold bg-[#E59A3C] hover:bg-[#EEAA52] disabled:opacity-50 text-[#0C0C0E] rounded-[5px] shadow-[inset_0_1px_0_rgba(255,255,255,0.25)] transition-all"
-              >
-                {bouncing ? 'Rendering Offline...' : 'Start Bounce'}
-              </button>
+          {/* Export Scope */}
+          <div>
+            <label className="block text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0] mb-1.5">
+              Bounce Scope
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'master', label: 'Master Stereo', sub: '1 stereo file' },
+                  { id: 'track-stems', label: 'Track Stems', sub: `${trackStemCount} tracks` },
+                  { id: 'bus-stems', label: 'Bus Stems', sub: `${busStemCount} buses` },
+                ] as const
+              ).map((item) => {
+                const active = scope === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setScope(item.id)}
+                    className={`p-2.5 rounded border text-left transition-colors ${
+                      active
+                        ? 'bg-[#20242E] border-[#E59A3C] text-[#F1F2F4]'
+                        : 'bg-[#0E1014] border-[#252830] text-[#9BA1AF] hover:border-[#363B48]'
+                    }`}
+                  >
+                    <div className="font-semibold text-[11.5px]">{item.label}</div>
+                    <div className="text-[10px] font-mono text-[#7C8292]">{item.sub}</div>
+                  </button>
+                );
+              })}
             </div>
+          </div>
+
+          {/* Format + Sample Rate */}
+          <div className="grid grid-cols-2 gap-3">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0]">
+                Output Format
+              </span>
+              <select
+                value={format}
+                onChange={(e) => setFormat(e.target.value as ExportFormat)}
+                className="hw-well h-9 px-2.5 rounded border border-white/[0.08] text-[#F1F2F4]"
+              >
+                <option value="wav-24">WAV 24-bit PCM (Studio Standard)</option>
+                <option value="wav-16">WAV 16-bit PCM (CD / Release)</option>
+                <option value="wav-32f">WAV 32-bit Float (Headroom Master)</option>
+                <option value="flac">FLAC 24-bit Lossless (Native Rust)</option>
+                <option value="mp3-320">MP3 320 kbps CBR (Requires ffmpeg)</option>
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0]">
+                Render Sample Rate
+              </span>
+              <select
+                value={exportSr}
+                onChange={(e) => setExportSr(Number(e.target.value) as 44100 | 48000 | 96000)}
+                className="hw-well h-9 px-2.5 rounded border border-white/[0.08] text-[#F1F2F4]"
+              >
+                <option value={44100}>44.1 kHz</option>
+                <option value={48000}>48.0 kHz</option>
+                <option value={96000}>96.0 kHz</option>
+              </select>
+            </label>
+          </div>
+
+          {/* Dither + Normalization */}
+          <div className="grid grid-cols-2 gap-3 p-3 rounded bg-[#0E1014] border border-[#252830]">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0]">
+                16-Bit Dither
+              </span>
+              <select
+                value={is16Bit ? dither : 'none'}
+                disabled={!is16Bit}
+                onChange={(e) => setDither(e.target.value as DitherMode)}
+                className="hw-well h-8 px-2 rounded border border-white/[0.08] text-[#F1F2F4] disabled:opacity-45"
+              >
+                <option value="noise-shaped">Noise-Shaped POW-R</option>
+                <option value="tpdf">TPDF Triangular</option>
+                <option value="none">None (Truncate)</option>
+              </select>
+            </label>
+
+            <div className="flex flex-col gap-1.5">
+              <label className="flex items-center gap-2 text-[#F1F2F4] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={normalizeLoudness}
+                  onChange={(e) => setNormalizeLoudness(e.target.checked)}
+                  className="accent-[#E59A3C]"
+                />
+                <span className="text-[11px] font-semibold">EBU R128 Loudness Normalize</span>
+              </label>
+              <div className="flex items-center gap-2 font-mono text-[11px]">
+                <input
+                  type="number"
+                  step={0.5}
+                  min={-24}
+                  max={-6}
+                  disabled={!normalizeLoudness}
+                  value={targetLufs}
+                  onChange={(e) => setTargetLufs(Number(e.target.value))}
+                  className="w-16 h-7 px-2 rounded bg-[#15181F] border border-[#2C303A] text-[#F1F2F4] disabled:opacity-40"
+                />
+                <span className="text-[#7C8292]">LUFS</span>
+                <input
+                  type="number"
+                  step={0.1}
+                  min={-3}
+                  max={0}
+                  disabled={!normalizeLoudness}
+                  value={ceilingDbtp}
+                  onChange={(e) => setCeilingDbtp(Number(e.target.value))}
+                  className="w-16 h-7 px-2 rounded bg-[#15181F] border border-[#2C303A] text-[#F1F2F4] disabled:opacity-40"
+                />
+                <span className="text-[#7C8292]">dBTP</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Output Name + Folder */}
+          <div className="space-y-2.5">
+            <label className="flex flex-col gap-1">
+              <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0]">
+                File Prefix
+              </span>
+              <input
+                type="text"
+                value={baseName}
+                onChange={(e) => setBaseName(e.target.value)}
+                className="h-8 px-2.5 rounded bg-[#0E1014] border border-[#2A2E38] font-mono text-[#F1F2F4]"
+              />
+            </label>
+            <div className="flex flex-col gap-1">
+              <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0]">
+                Output Directory
+              </span>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={outputDir}
+                  onChange={(e) => setOutputDir(e.target.value)}
+                  placeholder="Select output folder..."
+                  className="flex-1 h-8 px-2.5 rounded bg-[#0E1014] border border-[#2A2E38] font-mono text-[11px] text-[#F1F2F4]"
+                />
+                <button
+                  type="button"
+                  onClick={handleBrowseOutput}
+                  disabled={!isTauriRuntime()}
+                  className="h-8 px-3 rounded bg-[#21252F] hover:bg-[#2A2F3C] border border-[#343948] text-[11px] font-medium text-[#E4E7EE] flex items-center gap-1.5 disabled:opacity-40"
+                >
+                  <FolderOpen size={13} className="text-[#E59A3C]" />
+                  Browse...
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {doneResult && (
+            <div className="p-3 rounded bg-[#13221C] border border-[#45C486]/40 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-semibold text-[#66DCA2] flex items-center gap-1.5">
+                  <CheckCircle2 size={14} />
+                  Bounce Complete ({doneResult.files.length} file{doneResult.files.length === 1 ? '' : 's'})
+                </span>
+                <span className="text-[11px] font-mono text-[#D5E6DD]">
+                  {doneResult.integrated_lufs.toFixed(1)} LUFS · {doneResult.true_peak_dbtp.toFixed(1)} dBTP
+                </span>
+              </div>
+              <div className="max-h-24 overflow-y-auto space-y-0.5 text-[10.5px] font-mono text-[#A6BEB2]">
+                {doneResult.files.map((f) => (
+                  <div key={f} className="truncate">
+                    {f}
+                  </div>
+                ))}
+              </div>
+              {outputDir && (
+                <button
+                  type="button"
+                  onClick={() => void engineBridge.openPathInExplorer(outputDir)}
+                  className="h-7 px-2.5 rounded bg-[#1B332A] hover:bg-[#234337] text-[11px] font-semibold text-[#7CE7B2] flex items-center gap-1.5"
+                >
+                  <FolderOpen size={12} />
+                  Open Output Folder in Explorer
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="h-8 px-3.5 rounded bg-[#1E2129] hover:bg-[#272B35] text-[#C8CCD6]"
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              disabled={bouncing || !isTauriRuntime()}
+              onClick={() => void handleBounce()}
+              className="h-8 px-4 font-semibold bg-[#E59A3C] hover:bg-[#EEAA52] disabled:opacity-50 text-[#0C0C0E] rounded-[5px] shadow-[inset_0_1px_0_rgba(255,255,255,0.25)] transition-colors"
+            >
+              {bouncing ? 'Rendering Offline...' : 'Start Bounce'}
+            </button>
           </div>
         </div>
       </div>
@@ -252,47 +341,84 @@ export const AudioSettingsModal: React.FC = () => {
   const settings = useDawStore((s) => s.audioSettings);
   const update = useDawStore((s) => s.updateAudioSettings);
   const toggleMidi = useDawStore((s) => s.toggleMidiInputPort);
+  const refreshHardware = useDawStore((s) => s.refreshHardwareInventory);
+
+  useEffect(() => {
+    if (open) void refreshHardware();
+  }, [open, refreshHardware]);
 
   if (!open) return null;
 
-  const latency = computeLatencyMs(settings.sampleRate, settings.bufferSize, settings.driver);
+  const latency = computeLatencyMs(
+    settings.sampleRate,
+    settings.bufferSize,
+    settings.driver === 'ASIO' ? 'ASIO' : 'WASAPI'
+  );
+  const outputOptions = Array.from(
+    new Set([...(settings.availableOutputs ?? []), settings.outputDevice].filter(Boolean))
+  );
+  const inputOptions = Array.from(
+    new Set([...(settings.availableInputs ?? []), settings.inputDevice].filter(Boolean))
+  );
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="audio-settings-title"
-      className="fixed inset-0 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4 z-50"
-    >
-      <div className="w-[480px] max-w-full bg-[#141519] border border-white/[0.1] rounded-[8px] shadow-[0_24px_64px_rgba(0,0,0,0.78)] overflow-hidden">
-        <div className="h-[44px] px-4 bg-[#191B20] border-b border-white/[0.07] flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Settings className="w-4 h-4 text-[#38B2C4]" />
-            <h2 id="audio-settings-title" className="text-[13px] font-semibold text-[#F1F2F4]">
-              Audio & MIDI Engine (cpal + midir)
-            </h2>
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="w-full max-w-[580px] bg-[#131417] border border-[#2C303A] rounded-lg shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+        <div className="h-12 px-5 bg-[#181A1F] border-b border-[#252830] flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <Sliders size={15} className="text-[#38B2C4]" />
+            <span className="text-[12px] font-bold tracking-[0.08em] uppercase text-[#F1F2F4]">
+              Audio &amp; Hardware MIDI I/O
+            </span>
           </div>
-          <button
-            type="button"
-            aria-label="Close audio settings"
-            onClick={() => setOpen(false)}
-            className="w-7 h-7 flex items-center justify-center text-[#8E93A0] hover:text-white rounded-[5px] hover:bg-white/[0.06] transition-colors"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void refreshHardware()}
+              className="h-7 px-2.5 rounded bg-[#20242E] hover:bg-[#2A2F3C] border border-[#343948] text-[10.5px] font-medium text-[#D8DCE6] flex items-center gap-1.5"
+            >
+              <RefreshCw size={12} className="text-[#38B2C4]" />
+              Refresh Hardware
+            </button>
+            <button
+              onClick={() => setOpen(false)}
+              className="w-7 h-7 rounded flex items-center justify-center text-[#8B91A0] hover:text-[#F1F2F4] hover:bg-[#23262E]"
+            >
+              <X size={15} />
+            </button>
+          </div>
         </div>
 
-        <div className="p-4 flex flex-col gap-3.5 text-[11px]">
+        <div className="p-5 overflow-y-auto space-y-4 text-[12px]">
+          {/* Stream Status Banner */}
+          <div className="px-3 py-2 rounded bg-[#0E1014] border border-[#252830] flex items-center justify-between">
+            <span className="text-[11px] font-mono text-[#9BA1AF] flex items-center gap-2">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  settings.streamActive ? 'bg-[#45C486]' : 'bg-[#E59A3C]'
+                }`}
+              />
+              {settings.streamActive
+                ? 'WASAPI Hardware Output Active'
+                : 'Offline / Virtual Clock Active (no audio device bound)'}
+            </span>
+            <span className="text-[11px] font-mono text-[#38B2C4]">
+              Roundtrip ~{latency.roundTripMs.toFixed(1)} ms
+            </span>
+          </div>
+
           <div className="grid grid-cols-2 gap-3">
             <label className="flex flex-col gap-1.5">
-              <span className="text-[#8E93A0]">Windows Driver Backend</span>
+              <span className="text-[#8E93A0]">Windows Audio Backend</span>
               <select
                 value={settings.driver}
-                onChange={(e) => update({ driver: e.target.value as 'ASIO' | 'WASAPI' })}
+                onChange={(e) =>
+                  update({ driver: e.target.value as 'WASAPI' | 'WASAPI Shared' })
+                }
                 className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-[#F1F2F4]"
               >
-                <option value="ASIO">ASIO (Low-Latency Tracking)</option>
-                <option value="WASAPI">WASAPI Exclusive Mode</option>
+                <option value="WASAPI">Windows WASAPI</option>
+                <option value="WASAPI Shared">WASAPI Shared Low-Latency</option>
               </select>
             </label>
 
@@ -300,25 +426,71 @@ export const AudioSettingsModal: React.FC = () => {
               <span className="text-[#8E93A0]">Sample Rate</span>
               <select
                 value={settings.sampleRate}
-                onChange={(e) => update({ sampleRate: Number(e.target.value) as 44100 | 48000 | 96000 })}
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 font-mono text-[#F1F2F4]"
+                onChange={(e) =>
+                  update({ sampleRate: Number(e.target.value) as 44100 | 48000 | 96000 })
+                }
+                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-[#F1F2F4]"
               >
-                <option value={44100}>44.1 kHz</option>
-                <option value={48000}>48.0 kHz</option>
-                <option value={96000}>96.0 kHz</option>
+                <option value={44100}>44,100 Hz</option>
+                <option value={48000}>48,000 Hz</option>
+                <option value={96000}>96,000 Hz</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[#8E93A0]">Output Device</span>
+              <select
+                value={settings.outputDevice}
+                onChange={(e) => update({ outputDevice: e.target.value })}
+                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-[#F1F2F4]"
+              >
+                {outputOptions.length === 0 ? (
+                  <option value="">No output device detected</option>
+                ) : (
+                  outputOptions.map((dev) => (
+                    <option key={dev} value={dev}>
+                      {dev}
+                    </option>
+                  ))
+                )}
               </select>
             </label>
 
             <label className="flex flex-col gap-1.5">
-              <span className="text-[#8E93A0]">I/O Buffer Size</span>
+              <span className="text-[#8E93A0]">Input Device (Mic / Interface)</span>
+              <select
+                value={settings.inputDevice}
+                onChange={(e) => update({ inputDevice: e.target.value })}
+                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-[#F1F2F4]"
+              >
+                {inputOptions.length === 0 ? (
+                  <option value="">No input device detected</option>
+                ) : (
+                  inputOptions.map((dev) => (
+                    <option key={dev} value={dev}>
+                      {dev}
+                    </option>
+                  ))
+                )}
+              </select>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 items-center">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[#8E93A0]">Buffer Size (Samples)</span>
               <select
                 value={settings.bufferSize}
                 onChange={(e) =>
-                  update({ bufferSize: Number(e.target.value) as 64 | 128 | 256 | 512 | 1024 | 2048 })
+                  update({
+                    bufferSize: Number(e.target.value) as 64 | 128 | 256 | 512 | 1024,
+                  })
                 }
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 font-mono text-[#F1F2F4]"
+                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-[#F1F2F4]"
               >
-                {[64, 128, 256, 512, 1024, 2048].map((sz) => (
+                {[64, 128, 256, 512, 1024].map((sz) => (
                   <option key={sz} value={sz}>
                     {sz} samples
                   </option>
@@ -326,107 +498,46 @@ export const AudioSettingsModal: React.FC = () => {
               </select>
             </label>
 
-            <label className="flex flex-col gap-1.5">
-              <span className="text-[#8E93A0]">Recording Bit Depth</span>
-              <select
-                value={settings.bitDepth}
-                onChange={(e) => update({ bitDepth: Number(e.target.value) as 16 | 24 | 32 })}
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 font-mono text-[#F1F2F4]"
-              >
-                <option value={16}>16-bit Integer WAV</option>
-                <option value={24}>24-bit Integer WAV</option>
-                <option value={32}>32-bit Float WAV</option>
-              </select>
-            </label>
-          </div>
-
-          <div className="hardware-lcd border border-white/[0.07] rounded-[6px] p-3 grid grid-cols-3 text-center font-mono">
-            <div>
-              <span className="block text-[9px] text-[#7A7F8C]">Input</span>
-              <span className="text-[13px] text-[#ECEEF2] tabular-nums">{latency.inputMs} ms</span>
-            </div>
-            <div>
-              <span className="block text-[9px] text-[#7A7F8C]">Output</span>
-              <span className="text-[13px] text-[#ECEEF2] tabular-nums">{latency.outputMs} ms</span>
-            </div>
-            <div>
-              <span className="block text-[9px] text-[#7A7F8C]">Round-Trip</span>
-              <span
-                className={`text-[13px] font-semibold tabular-nums ${
-                  latency.roundTripMs < 10 ? 'text-[#52D19A]' : 'text-[#F0AD54]'
-                }`}
-              >
-                {latency.roundTripMs} ms
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between gap-4">
-            <label className="flex items-center gap-2 cursor-pointer text-[#C8CCD6]">
+            <label className="flex items-center gap-2 mt-4 cursor-pointer text-[#E4E7EE]">
               <input
                 type="checkbox"
                 checked={settings.directMonitoring}
                 onChange={(e) => update({ directMonitoring: e.target.checked })}
-                className="accent-[#38B2C4]"
-              />
-              <span>Direct Input Monitoring</span>
-            </label>
-            <label className="flex items-center gap-2 cursor-pointer text-[#C8CCD6]">
-              <input
-                type="checkbox"
-                checked={settings.punchInEnabled}
-                onChange={(e) => update({ punchInEnabled: e.target.checked })}
                 className="accent-[#E59A3C]"
               />
-              <span>Auto Punch-In Over Loop</span>
+              <Headphones size={14} className="text-[#E59A3C]" />
+              Zero-Latency Direct Input Monitor
             </label>
           </div>
 
-          <div className="border-t border-white/[0.07] pt-3">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[#8E93A0]">Hardware MIDI Inputs (midir)</span>
-              <span className="font-mono text-[10px] text-[#5CC5D6]">
-                Lock-free route → Active Instrument Track
-              </span>
+          {/* Hardware MIDI Inputs */}
+          <div className="pt-2 border-t border-[#242730] space-y-2">
+            <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0]">
+              Detected MIDI Controllers ({settings.midiInputs.length})
             </div>
-            <div className="flex flex-col gap-1.5">
-              {settings.midiInputs.map((port) => (
-                <label
-                  key={port.id}
-                  className="hw-well flex items-center justify-between px-3 py-2 border border-white/[0.06] rounded-[5px] cursor-pointer hover:border-white/[0.12] transition-colors"
-                >
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        port.enabled ? 'bg-[#38B2C4]' : 'bg-[#464B57]'
-                      }`}
-                    />
-                    <span className="text-[#ECEEF2]">{port.name}</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-[9.5px] text-[#7A7F8C]">
-                      {port.enabled ? 'Connected' : 'Off'}
-                    </span>
+            {settings.midiInputs.length === 0 ? (
+              <div className="px-3 py-3 rounded bg-[#0E1014] border border-dashed border-[#272B35] text-[11.5px] text-[#7D8494]">
+                No USB/DIN MIDI hardware controllers detected. Connect a keyboard and click{' '}
+                <strong className="text-[#C8CDD8]">Refresh Hardware</strong>, or play using KeyMatrix Virtual Keyboard.
+              </div>
+            ) : (
+              <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                {settings.midiInputs.map((port) => (
+                  <label
+                    key={port.id}
+                    className="flex items-center justify-between px-3 py-2 rounded bg-[#0E1014] border border-[#252830] cursor-pointer hover:border-[#343948]"
+                  >
+                    <span className="font-mono text-[11.5px] text-[#F1F2F4]">{port.name}</span>
                     <input
                       type="checkbox"
                       checked={port.enabled}
                       onChange={() => toggleMidi(port.id)}
                       className="accent-[#38B2C4]"
                     />
-                  </div>
-                </label>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex justify-end pt-2 border-t border-white/[0.07]">
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              className="h-8 px-4 font-semibold bg-[#E59A3C] hover:bg-[#EEAA52] text-[#0C0C0E] rounded-[5px] shadow-[inset_0_1px_0_rgba(255,255,255,0.25)] transition-all"
-            >
-              Done
-            </button>
+                  </label>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -441,114 +552,116 @@ export const PluginManagerModal: React.FC = () => {
   const lastScan = useDawStore((s) => s.lastPluginScanAt);
   const selectedTrackId = useDawStore((s) => s.selectedTrackId);
   const tracks = useDawStore((s) => s.tracks);
-  const addExternalPlugin = useDawStore((s) => s.addExternalPlugin);
-  const toggleSandbox = useDawStore((s) => s.toggleExternalPluginSandbox);
   const scanPlugins = useDawStore((s) => s.scanExternalPlugins);
+  const showToast = useDawStore((s) => s.showToast);
 
   const [formatFilter, setFormatFilter] = useState<'ALL' | 'VST3' | 'CLAP'>('ALL');
   const [customPath, setCustomPath] = useState('');
 
   if (!open) return null;
 
-  const targetTrack = tracks.find((t) => t.id === selectedTrackId) ?? tracks[0];
-  const filtered = plugins.filter((p) => formatFilter === 'ALL' || p.format === formatFilter);
+  const filtered = plugins.filter(
+    (p) => formatFilter === 'ALL' || p.format === formatFilter
+  );
+  const targetTrack = tracks.find((t) => t.id === selectedTrackId);
+
+  const handleBrowsePluginFolder = async () => {
+    const folder = await engineBridge.pickFolder('Select Custom VST3 / CLAP Folder');
+    if (folder) scanPlugins(folder);
+  };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="plugin-mgr-title"
-      className="fixed inset-0 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4 z-50"
-    >
-      <div className="w-[620px] max-w-full bg-[#141519] border border-white/[0.1] rounded-[8px] shadow-[0_24px_64px_rgba(0,0,0,0.78)] overflow-hidden">
-        <div className="h-[44px] px-4 bg-[#191B20] border-b border-white/[0.07] flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Plug className="w-4 h-4 text-[#E59A3C]" />
-            <h2 id="plugin-mgr-title" className="text-[13px] font-semibold text-[#F1F2F4]">
-              3rd-Party Plugin Host (VST3 & CLAP)
-            </h2>
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="w-full max-w-[660px] bg-[#131417] border border-[#2C303A] rounded-lg shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
+        <div className="h-12 px-5 bg-[#181A1F] border-b border-[#252830] flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <Plug size={15} className="text-[#E59A3C]" />
+            <span className="text-[12px] font-bold tracking-[0.08em] uppercase text-[#F1F2F4]">
+              System VST3 / CLAP Plugin Scanner
+            </span>
           </div>
           <button
-            type="button"
-            aria-label="Close plugin manager"
             onClick={() => setOpen(false)}
-            className="w-7 h-7 flex items-center justify-center text-[#8E93A0] hover:text-white rounded-[5px] hover:bg-white/[0.06] transition-colors"
+            className="w-7 h-7 rounded flex items-center justify-center text-[#8B91A0] hover:text-[#F1F2F4] hover:bg-[#23262E]"
           >
-            <X className="w-4 h-4" />
+            <X size={15} />
           </button>
         </div>
 
-        <div className="p-4 flex flex-col gap-3.5 text-[11px]">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="hw-well flex items-center p-[2px] gap-[2px] rounded-[5px]">
-              {(['ALL', 'VST3', 'CLAP'] as const).map((fmt) => (
+        <div className="p-5 overflow-y-auto space-y-4 text-[12px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1 bg-[#0E1014] p-1 rounded border border-[#252830]">
+              {(['ALL', 'VST3', 'CLAP'] as const).map((f) => (
                 <button
-                  key={fmt}
-                  type="button"
-                  onClick={() => setFormatFilter(fmt)}
-                  className={`px-2.5 py-1 text-[10px] font-mono rounded-[3px] transition-all ${
-                    formatFilter === fmt
-                      ? 'bg-[#E59A3C]/22 text-[#F5C075]'
-                      : 'text-[#8E93A0] hover:text-white'
+                  key={f}
+                  onClick={() => setFormatFilter(f)}
+                  className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
+                    formatFilter === f
+                      ? 'bg-[#222631] text-[#F1F2F4]'
+                      : 'text-[#848A98] hover:text-[#D5DAE4]'
                   }`}
                 >
-                  {fmt}
+                  {f}
                 </button>
               ))}
             </div>
-            <div className="flex items-center gap-2.5">
-              <span className="font-mono text-[9.5px] text-[#7A7F8C]">Last scan: {lastScan}</span>
+            <div className="flex items-center gap-2">
+              <span className="text-[10.5px] font-mono text-[#7C8292]">
+                Last scan: {lastScan}
+              </span>
               <button
-                type="button"
                 onClick={() => scanPlugins()}
-                className="hw-keycap h-7 px-2.5 flex items-center gap-1.5 border border-white/[0.07] rounded-[5px] text-[#F1F2F4] transition-all"
+                className="h-8 px-3 rounded bg-[#21252F] hover:bg-[#2A2F3C] border border-[#343948] text-[11px] font-semibold text-[#F1F2F4] flex items-center gap-1.5"
               >
-                <RefreshCw className="w-3 h-3 text-[#38B2C4]" />
-                <span>Rescan</span>
+                <RefreshCw size={12} className="text-[#38B2C4]" />
+                Rescan Directories
               </button>
             </div>
           </div>
 
-          <div className="max-h-[244px] overflow-y-auto border border-white/[0.07] rounded-[6px] divide-y divide-white/[0.06]">
-            {filtered.map((plg) => (
-              <div
-                key={plg.id}
-                className="px-3 py-2.5 bg-[#0F1014] hover:bg-[#15171D] flex items-center justify-between gap-3 transition-colors"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-[#F1F2F4]">{plg.name}</span>
-                    <span className="text-[10px] text-[#8E93A0]">
-                      {plg.vendor} · {plg.format} · v{plg.version}
-                    </span>
-                  </div>
-                  <div className="font-mono text-[9px] text-[#666B77] truncate">{plg.path}</div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    aria-pressed={plg.sandboxed}
-                    onClick={() => toggleSandbox(plg.id)}
-                    title="Out-of-process crash-safe sandbox"
-                    className={`h-6 px-2 flex items-center gap-1 text-[9.5px] rounded-[4px] transition-all ${
-                      plg.sandboxed
-                        ? 'bg-[#34B37E]/16 text-[#52D19A] shadow-[inset_0_0_0_1px_rgba(52,179,126,0.35)]'
-                        : 'hw-well text-[#7A7F8C] hover:text-white'
-                    }`}
-                  >
-                    <Shield className="w-3 h-3" />
-                    <span>{plg.sandboxed ? 'Sandboxed' : 'In-Proc'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => addExternalPlugin(targetTrack.id, plg)}
-                    className="h-6 px-2.5 text-[10px] font-semibold bg-[#E59A3C] hover:bg-[#EEAA52] text-[#0C0C0E] rounded-[4px] transition-all"
-                  >
-                    Insert → {targetTrack.name.slice(0, 12)}
-                  </button>
-                </div>
+          <div className="px-3 py-2 rounded bg-[#0E1014] border border-[#252830] text-[11px] text-[#9BA1AF] flex items-center gap-2">
+            <Cpu size={13} className="text-[#E59A3C] shrink-0" />
+            <span>
+              Discovers real `.vst3` &amp; `.clap` bundles installed on Windows. Active real-time insert slots
+              process via Monolith&apos;s 11 native Rust DSP modules; third-party binary hosting is sandbox-indexed here.
+            </span>
+          </div>
+
+          <div className="max-h-56 overflow-y-auto space-y-1.5">
+            {filtered.length === 0 ? (
+              <div className="py-10 text-center text-[#7D8494] border border-dashed border-[#272B35] rounded">
+                No {formatFilter === 'ALL' ? 'VST3 / CLAP' : formatFilter} plugins found in standard Windows directories.
               </div>
-            ))}
+            ) : (
+              filtered.map((pl) => (
+                <div
+                  key={pl.id}
+                  className="px-3 py-2 rounded bg-[#16181E] border border-[#262A34] flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[12px] font-semibold text-[#F1F2F4] truncate flex items-center gap-2">
+                      {pl.name}
+                      <span className="px-1.5 py-0.5 rounded bg-[#232732] font-mono text-[9.5px] text-[#E59A3C]">
+                        {pl.format}
+                      </span>
+                    </div>
+                    <div className="text-[10.5px] font-mono text-[#7D8494] truncate">
+                      {pl.path}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() =>
+                      showToast(
+                        `Indexed ${pl.name} (${pl.format}). Native DSP racks run Monolith built-in processors for ${targetTrack?.name ?? 'Master'}.`
+                      )
+                    }
+                    className="h-7 px-2.5 rounded bg-[#20242E] hover:bg-[#2A2F3C] text-[10.5px] text-[#C8CDD8] shrink-0"
+                  >
+                    Inspect
+                  </button>
+                </div>
+              ))
+            )}
           </div>
 
           <form
@@ -564,14 +677,22 @@ export const PluginManagerModal: React.FC = () => {
               type="text"
               value={customPath}
               onChange={(e) => setCustomPath(e.target.value)}
-              placeholder="Add custom .vst3 or .clap path (e.g. C:\Plugins\TapeComp.clap)"
+              placeholder="Add custom plugin scan folder (e.g. D:\Plugins\VST3)"
               className="hw-well flex-1 h-8 border border-white/[0.08] rounded-[5px] px-2.5 font-mono text-[10.5px] text-[#ECEEF2] placeholder:text-[#555A66]"
             />
             <button
-              type="submit"
-              className="hw-keycap h-8 px-3.5 border border-white/[0.07] rounded-[5px] text-[#ECEEF2] hover:text-white transition-all"
+              type="button"
+              onClick={handleBrowsePluginFolder}
+              disabled={!isTauriRuntime()}
+              className="h-8 px-3 rounded bg-[#1E2129] hover:bg-[#272B35] border border-[#323746] text-[11px] text-[#D5DAE4] disabled:opacity-40"
             >
-              Register
+              Browse...
+            </button>
+            <button
+              type="submit"
+              className="h-8 px-3 rounded bg-[#E59A3C] hover:bg-[#EEAA52] text-[#0C0C0E] text-[11px] font-bold"
+            >
+              Scan Path
             </button>
           </form>
         </div>
@@ -585,8 +706,13 @@ export const MonoBundleModal: React.FC = () => {
   const setOpen = useDawStore((s) => s.setBundleModalOpen);
   const projectTitle = useDawStore((s) => s.projectTitle);
   const setProjectTitle = useDawStore((s) => s.setProjectTitle);
+  const currentBundleDir = useDawStore((s) => s.currentBundleDir);
   const exportMonoBundleJson = useDawStore((s) => s.exportMonoBundleJson);
   const importMonoBundleJson = useDawStore((s) => s.importMonoBundleJson);
+  const saveCurrentProject = useDawStore((s) => s.saveCurrentProject);
+  const openProjectBundle = useDawStore((s) => s.openProjectBundle);
+  const setWorkspaceModalOpen = useDawStore((s) => s.setWorkspaceModalOpen);
+  const workspace = useDawStore((s) => s.workspace);
   const showToast = useDawStore((s) => s.showToast);
 
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -595,115 +721,144 @@ export const MonoBundleModal: React.FC = () => {
 
   const bundle = exportMonoBundleJson();
 
-  const handleDownload = () => {
+  const handleDownloadJson = () => {
     const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${bundle.bundleName}.project.json`;
+    a.download = `${projectTitle.replace(/[^a-z0-9_-]+/gi, '_')}.mono.json`;
     a.click();
     URL.revokeObjectURL(url);
-    showToast(`Saved ${bundle.bundleName}/project.json`);
+    showToast('Exported project manifest JSON');
+  };
+
+  const handleUploadJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const res = importMonoBundleJson(text);
+    if (!res.ok) {
+      setLoadError(res.error ?? 'Invalid .mono manifest JSON');
+    } else {
+      setLoadError(null);
+      setOpen(false);
+    }
+  };
+
+  const handleOpenDiskBundle = async () => {
+    const picked = await engineBridge.pickMonoBundle(workspace?.projects_root ?? undefined);
+    if (!picked) return;
+    try {
+      await openProjectBundle(picked);
+      setOpen(false);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="bundle-modal-title"
-      className="fixed inset-0 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4 z-50"
-    >
-      <div className="w-[540px] max-w-full bg-[#141519] border border-white/[0.1] rounded-[8px] shadow-[0_24px_64px_rgba(0,0,0,0.78)] overflow-hidden">
-        <div className="h-[44px] px-4 bg-[#191B20] border-b border-white/[0.07] flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <FolderArchive className="w-4 h-4 text-[#E59A3C]" />
-            <h2 id="bundle-modal-title" className="text-[13px] font-semibold text-[#F1F2F4]">
-              .mono Self-Contained Project Bundle
-            </h2>
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="w-full max-w-[540px] bg-[#131417] border border-[#2C303A] rounded-lg shadow-2xl overflow-hidden">
+        <div className="h-12 px-5 bg-[#181A1F] border-b border-[#252830] flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <FolderArchive size={15} className="text-[#E59A3C]" />
+            <span className="text-[12px] font-bold tracking-[0.08em] uppercase text-[#F1F2F4]">
+              .mono Project Bundle Manager
+            </span>
           </div>
           <button
-            type="button"
-            aria-label="Close project bundle dialog"
             onClick={() => setOpen(false)}
-            className="w-7 h-7 flex items-center justify-center text-[#8E93A0] hover:text-white rounded-[5px] hover:bg-white/[0.06] transition-colors"
+            className="w-7 h-7 rounded flex items-center justify-center text-[#8B91A0] hover:text-[#F1F2F4]"
           >
-            <X className="w-4 h-4" />
+            <X size={15} />
           </button>
         </div>
 
-        <div className="p-4 flex flex-col gap-3.5 text-[11px]">
+        <div className="p-5 space-y-4 text-[12px]">
+          {loadError && (
+            <div className="px-3 py-2 rounded bg-[#E04F5F]/12 border border-[#E04F5F]/40 text-[#F48B96]">
+              {loadError}
+            </div>
+          )}
+
           <label className="flex flex-col gap-1.5">
-            <span className="text-[#8E93A0]">Session Title</span>
+            <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0]">
+              Session Title
+            </span>
             <input
               type="text"
               value={projectTitle}
               onChange={(e) => setProjectTitle(e.target.value)}
-              className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-3 text-[#F1F2F4]"
+              className="h-8 px-2.5 rounded bg-[#0E1014] border border-[#2A2E38] text-[#F1F2F4]"
             />
           </label>
 
-          <div className="hardware-lcd border border-white/[0.07] rounded-[6px] p-3 font-mono text-[10px] text-[#C8CCD6] space-y-1 max-h-[200px] overflow-y-auto">
-            <div className="text-[#F0AD54] font-semibold">{bundle.bundleName}/</div>
-            <div className="pl-3">
-              ├─ project.json ({bundle.tracks.length} tracks · {bundle.regions.length} regions · {bundle.sourceBeats.length} sourceBeats)
+          <div className="p-3 rounded bg-[#0E1014] border border-[#252830] font-mono text-[11px] text-[#9BA1AF] space-y-1">
+            <div>Bundle Directory: {currentBundleDir ?? 'Unsaved (Scratch Memory)'}</div>
+            <div>
+              Tracks: {bundle.tracks.length} · Regions: {bundle.regions.length} ·{' '}
+              {bundle.session.bpm} BPM ({bundle.session.sampleRate / 1000}kHz/{bundle.session.bitDepth}-bit)
             </div>
-            <div className="pl-3 text-[#5CC5D6]">├─ audio/ ({bundle.directories.audio.length} WAV files with BWF timestamps)</div>
-            {bundle.directories.audio.map((f) => (
-              <div key={f} className="pl-8 text-[#787D8A] truncate">
-                · {f}
-              </div>
-            ))}
-            <div className="pl-3 text-[#5CC5D6]">└─ peaks/ ({bundle.directories.peaks.length} .peak waveform caches)</div>
           </div>
 
-          {loadError && (
-            <p role="alert" className="text-[10.5px] text-[#F06C76]">
-              {loadError}
-            </p>
-          )}
-
-          <div className="flex items-center justify-between pt-2.5 border-t border-white/[0.07]">
-            <label className="hw-keycap h-8 px-3 inline-flex items-center gap-1.5 border border-white/[0.07] rounded-[5px] text-[#ECEEF2] hover:text-white cursor-pointer transition-all">
-              <Upload className="w-3.5 h-3.5" />
-              <span>Load project.json</span>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                setWorkspaceModalOpen(true, 'hub');
+              }}
+              className="h-9 px-3 rounded bg-[#20242E] hover:bg-[#2A2F3C] border border-[#343948] text-[#F1F2F4] flex items-center justify-center gap-1.5"
+            >
+              <HardDrive size={14} className="text-[#E59A3C]" />
+              Open Workspace Hub
+            </button>
+            <button
+              type="button"
+              onClick={() => void saveCurrentProject()}
+              disabled={!isTauriRuntime()}
+              className="h-9 px-3 rounded bg-[#182923] hover:bg-[#20382F] border border-[#45C486]/45 text-[#7CE7B2] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40"
+            >
+              <Save size={14} />
+              Save to Disk Bundle
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenDiskBundle}
+              disabled={!isTauriRuntime()}
+              className="h-9 px-3 rounded bg-[#1E2129] hover:bg-[#272B35] border border-[#323746] text-[#D8DCE6] flex items-center justify-center gap-1.5 disabled:opacity-40"
+            >
+              <FolderOpen size={14} className="text-[#38B2C4]" />
+              Open Folder Bundle...
+            </button>
+            <label className="h-9 px-3 rounded bg-[#1E2129] hover:bg-[#272B35] border border-[#323746] text-[#D8DCE6] flex items-center justify-center gap-1.5 cursor-pointer">
+              <Upload size={14} className="text-[#E59A3C]" />
+              Import JSON Manifest
               <input
                 type="file"
-                accept=".json"
+                accept=".json,.mono.json"
+                onChange={handleUploadJson}
                 className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (!file) return;
-                  const reader = new FileReader();
-                  reader.onload = () => {
-                    const res = importMonoBundleJson(String(reader.result ?? ''));
-                    if (!res.ok) {
-                      setLoadError(res.error ?? 'Failed to load bundle.');
-                    } else {
-                      setLoadError(null);
-                      setOpen(false);
-                    }
-                  };
-                  reader.readAsText(file);
-                }}
               />
             </label>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                className="hw-keycap h-8 px-3.5 border border-white/[0.07] rounded-[5px] text-[#C8CCD6] hover:text-white transition-all"
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={handleDownload}
-                className="h-8 px-4 inline-flex items-center gap-1.5 font-semibold bg-[#E59A3C] hover:bg-[#EEAA52] text-[#0C0C0E] rounded-[5px] shadow-[inset_0_1px_0_rgba(255,255,255,0.25)] transition-all"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Save .mono Manifest</span>
-              </button>
-            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="h-8 px-3.5 rounded bg-[#1E2129] hover:bg-[#272B35] text-[#C8CCD6]"
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadJson}
+              className="h-8 px-4 inline-flex items-center gap-1.5 font-semibold bg-[#E59A3C] hover:bg-[#EEAA52] text-[#0C0C0E] rounded-[5px] shadow-[inset_0_1px_0_rgba(255,255,255,0.25)] transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export JSON Backup
+            </button>
           </div>
         </div>
       </div>

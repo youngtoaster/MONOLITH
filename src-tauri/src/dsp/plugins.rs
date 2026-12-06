@@ -1,9 +1,12 @@
-//! Native zero-allocation Rust DSP plugin suite.
-//! Every plugin supports Stereo, Dual-Mono, and Mid/Side (M/S) processing
-//! plus external sidechain key input buffers.
+//! Zero-allocation native Rust DSP plugin suite supporting per-track and bus inserts:
+//! Sculpt EQ, LinearEQ, GlueComp, MultiBand Comp, Warmth, De-Esser,
+//! Horizon Reverb, EchoCraft Delay, StereoField, Clamp Limiter, and VocalTune.
 
 use biquad::{Biquad, Coefficients, DirectForm2Transposed, ToHertz, Type};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+pub const MAX_INSERTS_PER_TRACK: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProcessingMode {
@@ -12,310 +15,1290 @@ pub enum ProcessingMode {
     MidSide,
 }
 
+impl Default for ProcessingMode {
+    fn default() -> Self {
+        Self::Stereo
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum StockPluginKind {
     SculptEq,
     LinearEq,
     GlueComp,
-    MultiBandComp,
+    MultibandComp,
     Warmth,
     DeEsser,
     HorizonReverb,
-    EchoCraftDelay,
-    StereoField,
+    EchocraftDelay,
+    Stereofield,
     ClampLimiter,
     VocalTune,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct DynamicsSlot {
-    env: f32,
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EqBandConfig {
+    pub id: i32,
+    pub enabled: bool,
+    #[serde(rename = "type")]
+    pub band_type: String, // "hp" | "ls" | "bell" | "hs" | "lp"
+    pub freq: f32,
+    pub gain: f32,
+    pub q: f32,
+    pub routing: String, // "Stereo" | "Mid" | "Side"
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PluginSlotConfig {
+    pub id: String,
+    pub kind: StockPluginKind,
+    pub bypass: bool,
+    pub mode: ProcessingMode,
+    pub sidechain_track_index: Option<usize>,
+    pub params: HashMap<String, serde_json::Value>,
+    pub eq_bands: Vec<EqBandConfig>,
+}
+
+impl PluginSlotConfig {
+    pub fn param_f32(&self, key: &str, default: f32) -> f32 {
+        self.params
+            .get(key)
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32)
+            .unwrap_or(default)
+    }
+
+    pub fn param_bool(&self, key: &str, default: bool) -> bool {
+        self.params
+            .get(key)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(default)
+    }
+
+    pub fn param_str<'a>(&'a self, key: &str, default: &'a str) -> &'a str {
+        self.params
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or(default)
+    }
+}
+
+fn make_biquad(
+    band_type: &str,
+    sample_rate: f32,
+    freq: f32,
+    gain: f32,
+    q: f32,
+) -> Coefficients<f32> {
+    let sr = sample_rate.max(8000.0);
+    let max_f = (sr * 0.46).min(20_000.0);
+    let f = freq.clamp(20.0, max_f);
+    let q_clamped = q.clamp(0.25, 12.0);
+    let g_clamped = gain.clamp(-18.0, 18.0);
+    let btype = match band_type {
+        "hp" => Type::HighPass,
+        "ls" => Type::LowShelf(g_clamped),
+        "hs" => Type::HighShelf(g_clamped),
+        "lp" => Type::LowPass,
+        _ => Type::PeakingEQ(g_clamped),
+    };
+    Coefficients::<f32>::from_params(btype, sr.hz(), f.hz(), q_clamped)
+        .unwrap_or_else(|_| {
+            Coefficients::<f32>::from_params(Type::PeakingEQ(0.0), sr.hz(), 1000.0_f32.hz(), 0.7071)
+                .expect("fallback biquad")
+        })
+}
+
+#[inline]
+fn new_filter(c: Coefficients<f32>) -> DirectForm2Transposed<f32> {
+    DirectForm2Transposed::<f32>::new(c)
+}
+
+#[derive(Clone, Copy)]
+struct EqBandRuntime {
+    enabled: bool,
+    routing: u8, // 0=Stereo, 1=Mid, 2=Side
+    l: DirectForm2Transposed<f32>,
+    r: DirectForm2Transposed<f32>,
+}
+
+impl EqBandRuntime {
+    fn new(sr: f32) -> Self {
+        let c = make_biquad("bell", sr, 1000.0, 0.0, 1.0);
+        Self {
+            enabled: false,
+            routing: 0,
+            l: new_filter(c),
+            r: new_filter(c),
+        }
+    }
+
+    fn update(&mut self, sr: f32, cfg: &EqBandConfig) {
+        self.enabled = cfg.enabled;
+        self.routing = match cfg.routing.as_str() {
+            "Mid" => 1,
+            "Side" => 2,
+            _ => 0,
+        };
+        let c = make_biquad(&cfg.band_type, sr, cfg.freq, cfg.gain, cfg.q);
+        self.l.update_coefficients(c);
+        self.r.update_coefficients(c);
+    }
+}
+
+pub struct EqProcessor {
+    bands: [EqBandRuntime; 8],
+    output_lin: f32,
+}
+
+impl EqProcessor {
+    fn new(sr: f32, cfg: &PluginSlotConfig) -> Self {
+        let mut s = Self {
+            bands: [EqBandRuntime::new(sr); 8],
+            output_lin: 1.0,
+        };
+        s.update(sr, cfg);
+        s
+    }
+
+    fn update(&mut self, sr: f32, cfg: &PluginSlotConfig) {
+        let out_db = cfg.param_f32("outputDb", 0.0).clamp(-18.0, 18.0);
+        self.output_lin = 10.0_f32.powf(out_db * 0.05);
+        for (i, band_rt) in self.bands.iter_mut().enumerate() {
+            if let Some(b) = cfg.eq_bands.get(i) {
+                band_rt.update(sr, b);
+            } else {
+                band_rt.enabled = false;
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], mode: ProcessingMode) {
+        let n = l.len().min(r.len());
+        for i in 0..n {
+            let mut sl = l[i];
+            let mut sr_sig = r[i];
+            if mode == ProcessingMode::MidSide {
+                let mut mid = (sl + sr_sig) * 0.5;
+                let mut side = (sl - sr_sig) * 0.5;
+                for band in &mut self.bands {
+                    if !band.enabled {
+                        continue;
+                    }
+                    if band.routing != 2 {
+                        mid = band.l.run(mid);
+                    }
+                    if band.routing != 1 {
+                        side = band.r.run(side);
+                    }
+                }
+                sl = mid + side;
+                sr_sig = mid - side;
+            } else {
+                for band in &mut self.bands {
+                    if !band.enabled {
+                        continue;
+                    }
+                    if band.routing == 1 {
+                        let m = band.l.run((sl + sr_sig) * 0.5);
+                        let s = (sl - sr_sig) * 0.5;
+                        sl = m + s;
+                        sr_sig = m - s;
+                    } else if band.routing == 2 {
+                        let m = (sl + sr_sig) * 0.5;
+                        let s = band.r.run((sl - sr_sig) * 0.5);
+                        sl = m + s;
+                        sr_sig = m - s;
+                    } else {
+                        sl = band.l.run(sl);
+                        sr_sig = band.r.run(sr_sig);
+                    }
+                }
+            }
+            l[i] = sl * self.output_lin;
+            r[i] = sr_sig * self.output_lin;
+        }
+    }
+}
+
+pub struct GlueCompProcessor {
+    env_l: f32,
+    env_r: f32,
     threshold_db: f32,
     ratio: f32,
     attack_ms: f32,
     release_ms: f32,
     knee_db: f32,
     mix: f32,
-    makeup_db: f32,
-    sc_hpf_hz: f32,
-    circuit: u8, // 0=VCA, 1=FET, 2=Opto
-    use_external_sc: bool,
-    mode: ProcessingMode,
-    bypass: bool,
+    makeup_lin: f32,
+    sc_hpf: DirectForm2Transposed<f32>,
 }
 
-impl Default for DynamicsSlot {
-    fn default() -> Self {
-        Self {
-            env: 0.0,
-            threshold_db: -14.0,
-            ratio: 3.0,
-            attack_ms: 10.0,
-            release_ms: 120.0,
-            knee_db: 3.0,
-            mix: 1.0,
-            makeup_db: 0.0,
-            sc_hpf_hz: 80.0,
-            circuit: 0,
-            use_external_sc: false,
-            mode: ProcessingMode::Stereo,
-            bypass: false,
+impl GlueCompProcessor {
+    fn new(sr: f32, cfg: &PluginSlotConfig) -> Self {
+        let sc_c = make_biquad("hp", sr, cfg.param_f32("scHpfHz", 90.0), 0.0, 0.7071);
+        let mut s = Self {
+            env_l: 0.0,
+            env_r: 0.0,
+            threshold_db: -16.0,
+            ratio: 3.5,
+            attack_ms: 12.0,
+            release_ms: 140.0,
+            knee_db: 3.5,
+            mix: 0.85,
+            makeup_lin: 1.0,
+            sc_hpf: new_filter(sc_c),
+        };
+        s.update(sr, cfg);
+        s
+    }
+
+    fn update(&mut self, sr: f32, cfg: &PluginSlotConfig) {
+        let circuit = cfg.param_str("circuit", "VCA");
+        let (atk_mul, rel_mul) = match circuit {
+            "FET" => (0.55, 0.72),
+            "Opto" => (1.8, 1.55),
+            _ => (1.0, 1.0),
+        };
+        self.threshold_db = cfg.param_f32("thresholdDb", -16.0).clamp(-48.0, 0.0);
+        self.ratio = cfg.param_f32("ratio", 3.5).clamp(1.0, 20.0);
+        self.attack_ms = (cfg.param_f32("attackMs", 12.0) * atk_mul).clamp(0.3, 180.0);
+        self.release_ms = (cfg.param_f32("releaseMs", 140.0) * rel_mul).clamp(10.0, 1200.0);
+        self.knee_db = cfg.param_f32("kneeDb", 3.5).clamp(0.0, 12.0);
+        self.mix = (cfg.param_f32("mixPct", 85.0) / 100.0).clamp(0.0, 1.0);
+        self.makeup_lin = 10.0_f32.powf(cfg.param_f32("makeupDb", 0.0).clamp(-12.0, 24.0) * 0.05);
+        let sc_hz = cfg.param_f32("scHpfHz", 90.0).clamp(20.0, 400.0);
+        self.sc_hpf.update_coefficients(make_biquad("hp", sr, sc_hz, 0.0, 0.7071));
+    }
+
+    #[inline(always)]
+    fn soft_knee_gr_db(&self, env_db: f32) -> f32 {
+        let diff = env_db - self.threshold_db;
+        let k = self.knee_db;
+        if k <= 0.05 {
+            if diff <= 0.0 {
+                0.0
+            } else {
+                -diff * (1.0 - 1.0 / self.ratio)
+            }
+        } else if 2.0 * diff < -k {
+            0.0
+        } else if 2.0 * diff > k {
+            -diff * (1.0 - 1.0 / self.ratio)
+        } else {
+            let x = diff + k * 0.5;
+            ((1.0 / self.ratio - 1.0) * x * x) / (2.0 * k)
+        }
+    }
+
+    #[inline(always)]
+    fn process(
+        &mut self,
+        sr: f32,
+        l: &mut [f32],
+        r: &mut [f32],
+        sidechain_key: Option<&[f32]>,
+        mode: ProcessingMode,
+    ) -> f32 {
+        let n = l.len().min(r.len());
+        let atk = (-1.0 / ((self.attack_ms * 0.001) * sr.max(1.0))).exp();
+        let rel = (-1.0 / ((self.release_ms * 0.001) * sr.max(1.0))).exp();
+        let mut worst_gr = 0.0_f32;
+
+        for i in 0..n {
+            let ext_sc = sidechain_key.and_then(|buf| buf.get(i).copied());
+            if mode == ProcessingMode::DualMono {
+                let kl = self.sc_hpf.run(ext_sc.unwrap_or(l[i])).abs();
+                let kr = ext_sc.unwrap_or(r[i]).abs();
+                self.env_l = if kl > self.env_l { atk * self.env_l + (1.0 - atk) * kl } else { rel * self.env_l + (1.0 - rel) * kl };
+                self.env_r = if kr > self.env_r { atk * self.env_r + (1.0 - atk) * kr } else { rel * self.env_r + (1.0 - rel) * kr };
+                let gr_l = self.soft_knee_gr_db(if self.env_l > 1e-6 { 20.0 * self.env_l.log10() } else { -120.0 });
+                let gr_r = self.soft_knee_gr_db(if self.env_r > 1e-6 { 20.0 * self.env_r.log10() } else { -120.0 });
+                worst_gr = worst_gr.min(gr_l.min(gr_r));
+                let gl = 10.0_f32.powf(gr_l * 0.05) * self.makeup_lin;
+                let gr = 10.0_f32.powf(gr_r * 0.05) * self.makeup_lin;
+                l[i] = l[i] * (1.0 - self.mix) + (l[i] * gl) * self.mix;
+                r[i] = r[i] * (1.0 - self.mix) + (r[i] * gr) * self.mix;
+            } else {
+                let raw_key = ext_sc.unwrap_or_else(|| l[i].abs().max(r[i].abs()));
+                let key = self.sc_hpf.run(raw_key).abs();
+                self.env_l = if key > self.env_l {
+                    atk * self.env_l + (1.0 - atk) * key
+                } else {
+                    rel * self.env_l + (1.0 - rel) * key
+                };
+                let env_db = if self.env_l > 1e-6 { 20.0 * self.env_l.log10() } else { -120.0 };
+                let gr_db = self.soft_knee_gr_db(env_db);
+                worst_gr = worst_gr.min(gr_db);
+                let g = 10.0_f32.powf(gr_db * 0.05) * self.makeup_lin;
+                l[i] = l[i] * (1.0 - self.mix) + (l[i] * g) * self.mix;
+                r[i] = r[i] * (1.0 - self.mix) + (r[i] * g) * self.mix;
+            }
+        }
+        worst_gr
+    }
+}
+
+pub struct MultiBandProcessor {
+    lp1_l: DirectForm2Transposed<f32>,
+    lp1_r: DirectForm2Transposed<f32>,
+    lp2_l: DirectForm2Transposed<f32>,
+    lp2_r: DirectForm2Transposed<f32>,
+    lp3_l: DirectForm2Transposed<f32>,
+    lp3_r: DirectForm2Transposed<f32>,
+    envs: [f32; 4],
+    thresh: [f32; 4],
+    ratio: [f32; 4],
+    gain_lin: [f32; 4],
+    solo: [bool; 4],
+}
+
+impl MultiBandProcessor {
+    fn new(sr: f32, cfg: &PluginSlotConfig) -> Self {
+        let c1 = make_biquad("lp", sr, 140.0, 0.0, 0.7071);
+        let c2 = make_biquad("lp", sr, 1100.0, 0.0, 0.7071);
+        let c3 = make_biquad("lp", sr, 5200.0, 0.0, 0.7071);
+        let mut s = Self {
+            lp1_l: new_filter(c1),
+            lp1_r: new_filter(c1),
+            lp2_l: new_filter(c2),
+            lp2_r: new_filter(c2),
+            lp3_l: new_filter(c3),
+            lp3_r: new_filter(c3),
+            envs: [0.0; 4],
+            thresh: [-18.0, -16.0, -19.0, -21.0],
+            ratio: [2.8, 2.2, 2.6, 3.0],
+            gain_lin: [1.0; 4],
+            solo: [false; 4],
+        };
+        s.update(sr, cfg);
+        s
+    }
+
+    fn update(&mut self, sr: f32, cfg: &PluginSlotConfig) {
+        let x1 = cfg.param_f32("xover1Hz", 140.0).clamp(60.0, 350.0);
+        let x2 = cfg.param_f32("xover2Hz", 1100.0).clamp(400.0, 2600.0);
+        let x3 = cfg.param_f32("xover3Hz", 5200.0).clamp(2600.0, 12000.0);
+        let c1 = make_biquad("lp", sr, x1, 0.0, 0.7071);
+        let c2 = make_biquad("lp", sr, x2, 0.0, 0.7071);
+        let c3 = make_biquad("lp", sr, x3, 0.0, 0.7071);
+        self.lp1_l.update_coefficients(c1);
+        self.lp1_r.update_coefficients(c1);
+        self.lp2_l.update_coefficients(c2);
+        self.lp2_r.update_coefficients(c2);
+        self.lp3_l.update_coefficients(c3);
+        self.lp3_r.update_coefficients(c3);
+
+        for idx in 0..4 {
+            let n = idx + 1;
+            self.thresh[idx] = cfg.param_f32(&format!("b{n}Thresh"), -18.0).clamp(-48.0, 0.0);
+            self.ratio[idx] = cfg.param_f32(&format!("b{n}Ratio"), 2.5).clamp(1.0, 16.0);
+            self.gain_lin[idx] = 10.0_f32.powf(cfg.param_f32(&format!("b{n}Gain"), 0.0).clamp(-12.0, 12.0) * 0.05);
+            self.solo[idx] = cfg.param_bool(&format!("b{n}Solo"), false);
+        }
+    }
+
+    #[inline(always)]
+    fn process(&mut self, sr: f32, l: &mut [f32], r: &mut [f32]) -> f32 {
+        let atk = (-1.0 / (0.008 * sr.max(1.0))).exp();
+        let rel = (-1.0 / (0.11 * sr.max(1.0))).exp();
+        let any_solo = self.solo.iter().any(|&s| s);
+        let mut worst_gr = 0.0_f32;
+
+        for i in 0..l.len().min(r.len()) {
+            let xl = l[i];
+            let xr = r[i];
+
+            let b1_l = self.lp1_l.run(xl);
+            let b1_r = self.lp1_r.run(xr);
+            let up1_l = self.lp2_l.run(xl);
+            let up1_r = self.lp2_r.run(xr);
+            let b2_l = up1_l - b1_l;
+            let b2_r = up1_r - b1_r;
+            let up2_l = self.lp3_l.run(xl);
+            let up2_r = self.lp3_r.run(xr);
+            let b3_l = up2_l - up1_l;
+            let b3_r = up2_r - up1_r;
+            let b4_l = xl - up2_l;
+            let b4_r = xr - up2_r;
+
+            let bands_l = [b1_l, b2_l, b3_l, b4_l];
+            let bands_r = [b1_r, b2_r, b3_r, b4_r];
+
+            let mut out_l = 0.0_f32;
+            let mut out_r = 0.0_f32;
+            for b in 0..4 {
+                let peak = bands_l[b].abs().max(bands_r[b].abs());
+                self.envs[b] = if peak > self.envs[b] {
+                    atk * self.envs[b] + (1.0 - atk) * peak
+                } else {
+                    rel * self.envs[b] + (1.0 - rel) * peak
+                };
+                let env_db = if self.envs[b] > 1e-6 { 20.0 * self.envs[b].log10() } else { -120.0 };
+                let over = (env_db - self.thresh[b]).max(0.0);
+                let gr_db = -over * (1.0 - 1.0 / self.ratio[b]);
+                worst_gr = worst_gr.min(gr_db);
+                let g = 10.0_f32.powf(gr_db * 0.05) * self.gain_lin[b];
+                if !any_solo || self.solo[b] {
+                    out_l += bands_l[b] * g;
+                    out_r += bands_r[b] * g;
+                }
+            }
+            l[i] = out_l;
+            r[i] = out_r;
+        }
+        worst_gr
+    }
+}
+
+pub struct WarmthProcessor {
+    drive: f32,
+    bias: f32,
+    mix: f32,
+    auto_gain: bool,
+    circuit_mult: f32,
+}
+
+impl WarmthProcessor {
+    fn new(cfg: &PluginSlotConfig) -> Self {
+        let mut s = Self {
+            drive: 0.28,
+            bias: 0.12,
+            mix: 0.42,
+            auto_gain: true,
+            circuit_mult: 1.0,
+        };
+        s.update(cfg);
+        s
+    }
+
+    fn update(&mut self, cfg: &PluginSlotConfig) {
+        self.drive = (cfg.param_f32("drivePct", 28.0) / 100.0).clamp(0.0, 1.0);
+        self.bias = cfg.param_f32("bias", 0.12).clamp(-0.5, 0.5);
+        self.mix = (cfg.param_f32("mixPct", 42.0) / 100.0).clamp(0.0, 1.0);
+        self.auto_gain = cfg.param_bool("autoGain", true);
+        self.circuit_mult = match cfg.param_str("circuit", "Tape") {
+            "Triode Tube" => 1.35,
+            "Transformer" => 0.85,
+            _ => 1.0,
+        };
+    }
+
+    #[inline(always)]
+    fn process(&self, l: &mut [f32], r: &mut [f32], mode: ProcessingMode) {
+        if self.drive <= 0.001 || self.mix <= 0.001 {
+            return;
+        }
+        let k = 1.0 + self.drive * 6.5 * self.circuit_mult;
+        let auto = if self.auto_gain { 1.0 / k.tanh().max(0.25) } else { 1.0 };
+        let offset = (self.bias * k).tanh() * auto;
+
+        for i in 0..l.len().min(r.len()) {
+            if mode == ProcessingMode::MidSide {
+                let m = (l[i] + r[i]) * 0.5;
+                let s = (l[i] - r[i]) * 0.5;
+                let wm = ((m + self.bias) * k).tanh() * auto - offset;
+                let m_out = m * (1.0 - self.mix) + wm * self.mix;
+                l[i] = m_out + s;
+                r[i] = m_out - s;
+            } else {
+                let wl = ((l[i] + self.bias) * k).tanh() * auto - offset;
+                let wr = ((r[i] + self.bias) * k).tanh() * auto - offset;
+                l[i] = l[i] * (1.0 - self.mix) + wl * self.mix;
+                r[i] = r[i] * (1.0 - self.mix) + wr * self.mix;
+            }
         }
     }
 }
 
-/// 4x oversampled ceiling clamp limiter (zero allocation).
-struct ClampLimiterState {
+pub struct DeEsserProcessor {
+    bp_l: DirectForm2Transposed<f32>,
+    bp_r: DirectForm2Transposed<f32>,
+    env: f32,
+    threshold_db: f32,
+    range_db: f32,
+    split_band: bool,
+    listen: bool,
+}
+
+impl DeEsserProcessor {
+    fn new(sr: f32, cfg: &PluginSlotConfig) -> Self {
+        let c = Coefficients::<f32>::from_params(Type::BandPass, sr.max(8000.0).hz(), 6850.0_f32.hz(), 2.2)
+            .expect("bandpass");
+        let mut s = Self {
+            bp_l: new_filter(c),
+            bp_r: new_filter(c),
+            env: 0.0,
+            threshold_db: -24.0,
+            range_db: -7.5,
+            split_band: true,
+            listen: false,
+        };
+        s.update(sr, cfg);
+        s
+    }
+
+    fn update(&mut self, sr: f32, cfg: &PluginSlotConfig) {
+        let freq = cfg.param_f32("freqHz", 6850.0).clamp(2000.0, 14000.0);
+        if let Ok(c) = Coefficients::<f32>::from_params(Type::BandPass, sr.max(8000.0).hz(), freq.hz(), 2.2) {
+            self.bp_l.update_coefficients(c);
+            self.bp_r.update_coefficients(c);
+        }
+        self.threshold_db = cfg.param_f32("thresholdDb", -24.0).clamp(-48.0, 0.0);
+        self.range_db = cfg.param_f32("rangeDb", -7.5).clamp(-24.0, 0.0);
+        self.split_band = cfg.param_str("topology", "Split-Band") != "Wideband";
+        self.listen = cfg.param_bool("listen", false);
+    }
+
+    #[inline(always)]
+    fn process(&mut self, sr: f32, l: &mut [f32], r: &mut [f32]) -> f32 {
+        let atk = (-1.0 / (0.0015 * sr.max(1.0))).exp();
+        let rel = (-1.0 / (0.045 * sr.max(1.0))).exp();
+        let mut worst_gr = 0.0_f32;
+        for i in 0..l.len().min(r.len()) {
+            let sl = self.bp_l.run(l[i]);
+            let s_r = self.bp_r.run(r[i]);
+            let det = sl.abs().max(s_r.abs());
+            self.env = if det > self.env {
+                atk * self.env + (1.0 - atk) * det
+            } else {
+                rel * self.env + (1.0 - rel) * det
+            };
+            let env_db = if self.env > 1e-6 { 20.0 * self.env.log10() } else { -120.0 };
+            let over = (env_db - self.threshold_db).max(0.0);
+            let gr_db = (-over * 0.8).max(self.range_db);
+            worst_gr = worst_gr.min(gr_db);
+            let g = 10.0_f32.powf(gr_db * 0.05);
+            if self.listen {
+                l[i] = sl;
+                r[i] = s_r;
+            } else if self.split_band {
+                l[i] = (l[i] - sl) + sl * g;
+                r[i] = (r[i] - s_r) + s_r * g;
+            } else {
+                l[i] *= g;
+                r[i] *= g;
+            }
+        }
+        worst_gr
+    }
+}
+
+pub struct HorizonReverbProcessor {
+    pre_delay_l: Vec<f32>,
+    pre_delay_r: Vec<f32>,
+    pre_idx: usize,
+    pre_delay_samples: usize,
+    comb_l: [Vec<f32>; 4],
+    comb_r: [Vec<f32>; 4],
+    comb_idx: [usize; 4],
+    lp_l: [f32; 4],
+    lp_r: [f32; 4],
+    ap_l: [Vec<f32>; 2],
+    ap_r: [Vec<f32>; 2],
+    ap_idx: [usize; 2],
+    feedback: f32,
+    damp: f32,
+    width: f32,
+    mix: f32,
+}
+
+impl HorizonReverbProcessor {
+    fn new(sr: f32, cfg: &PluginSlotConfig) -> Self {
+        let scale = sr.max(8000.0) / 48000.0;
+        let comb_lens = [1557, 1617, 1491, 1422].map(|v| ((v as f32 * scale) as usize).max(32));
+        let ap_lens = [556, 441].map(|v| ((v as f32 * scale) as usize).max(16));
+        let max_pre = ((sr * 0.2) as usize).max(64);
+        let mut s = Self {
+            pre_delay_l: vec![0.0; max_pre],
+            pre_delay_r: vec![0.0; max_pre],
+            pre_idx: 0,
+            pre_delay_samples: 1152,
+            comb_l: [
+                vec![0.0; comb_lens[0]],
+                vec![0.0; comb_lens[1]],
+                vec![0.0; comb_lens[2]],
+                vec![0.0; comb_lens[3]],
+            ],
+            comb_r: [
+                vec![0.0; comb_lens[0] + 23],
+                vec![0.0; comb_lens[1] + 23],
+                vec![0.0; comb_lens[2] + 23],
+                vec![0.0; comb_lens[3] + 23],
+            ],
+            comb_idx: [0; 4],
+            lp_l: [0.0; 4],
+            lp_r: [0.0; 4],
+            ap_l: [vec![0.0; ap_lens[0]], vec![0.0; ap_lens[1]]],
+            ap_r: [vec![0.0; ap_lens[0] + 19], vec![0.0; ap_lens[1] + 19]],
+            ap_idx: [0; 2],
+            feedback: 0.82,
+            damp: 0.35,
+            width: 1.18,
+            mix: 0.4,
+        };
+        s.update(sr, cfg);
+        s
+    }
+
+    fn update(&mut self, sr: f32, cfg: &PluginSlotConfig) {
+        let alg_scale = match cfg.param_str("algorithm", "Plate") {
+            "Room" => 0.72,
+            "Hall" => 1.15,
+            _ => 1.0,
+        };
+        let pre_ms = cfg.param_f32("preDelayMs", 24.0).clamp(0.0, 150.0);
+        self.pre_delay_samples = ((pre_ms * 0.001 * sr) as usize).min(self.pre_delay_l.len().saturating_sub(1));
+        let decay_sec = (cfg.param_f32("decaySec", 2.15) * alg_scale).clamp(0.2, 12.0);
+        self.feedback = (1.0 - (0.28 / decay_sec)).clamp(0.42, 0.94);
+        let damp_hz = cfg.param_f32("dampingHz", 6400.0).clamp(800.0, 18000.0);
+        self.damp = (1.0 - (damp_hz / (sr * 0.5)).clamp(0.05, 0.95)).clamp(0.05, 0.88);
+        self.width = (cfg.param_f32("widthPct", 118.0) / 100.0).clamp(0.0, 1.8);
+        self.mix = (cfg.param_f32("mixPct", 100.0) / 100.0).clamp(0.0, 1.0);
+    }
+
+    fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
+        let pre_cap = self.pre_delay_l.len();
+        for i in 0..l.len().min(r.len()) {
+            let in_l = l[i];
+            let in_r = r[i];
+            self.pre_delay_l[self.pre_idx] = in_l;
+            self.pre_delay_r[self.pre_idx] = in_r;
+            let read_pre = (self.pre_idx + pre_cap - self.pre_delay_samples) % pre_cap;
+            let pd_l = self.pre_delay_l[read_pre];
+            let pd_r = self.pre_delay_r[read_pre];
+            self.pre_idx = (self.pre_idx + 1) % pre_cap;
+
+            let mono_in = (pd_l + pd_r) * 0.14;
+            let mut acc_l = 0.0_f32;
+            let mut acc_r = 0.0_f32;
+
+            for c in 0..4 {
+                let idx_l = self.comb_idx[c] % self.comb_l[c].len();
+                let out_l = self.comb_l[c][idx_l];
+                self.lp_l[c] = out_l * (1.0 - self.damp) + self.lp_l[c] * self.damp;
+                self.comb_l[c][idx_l] = mono_in + self.lp_l[c] * self.feedback;
+                acc_l += out_l;
+
+                let idx_r = self.comb_idx[c] % self.comb_r[c].len();
+                let out_r = self.comb_r[c][idx_r];
+                self.lp_r[c] = out_r * (1.0 - self.damp) + self.lp_r[c] * self.damp;
+                self.comb_r[c][idx_r] = mono_in + self.lp_r[c] * self.feedback;
+                acc_r += out_r;
+
+                self.comb_idx[c] = self.comb_idx[c].wrapping_add(1);
+            }
+
+            for a in 0..2 {
+                let idx_l = self.ap_idx[a] % self.ap_l[a].len();
+                let buf_l = self.ap_l[a][idx_l];
+                let new_l = -acc_l + buf_l;
+                self.ap_l[a][idx_l] = acc_l + buf_l * 0.5;
+                acc_l = new_l;
+
+                let idx_r = self.ap_idx[a] % self.ap_r[a].len();
+                let buf_r = self.ap_r[a][idx_r];
+                let new_r = -acc_r + buf_r;
+                self.ap_r[a][idx_r] = acc_r + buf_r * 0.5;
+                acc_r = new_r;
+
+                self.ap_idx[a] = self.ap_idx[a].wrapping_add(1);
+            }
+
+            let mid = (acc_l + acc_r) * 0.5;
+            let side = (acc_l - acc_r) * 0.5 * self.width;
+            let wet_l = (mid + side) * 0.45;
+            let wet_r = (mid - side) * 0.45;
+            l[i] = in_l * (1.0 - self.mix) + wet_l * self.mix;
+            r[i] = in_r * (1.0 - self.mix) + wet_r * self.mix;
+        }
+    }
+}
+
+pub struct EchoCraftDelayProcessor {
+    buf_l: Vec<f32>,
+    buf_r: Vec<f32>,
+    write_idx: usize,
+    delay_samples: usize,
+    feedback: f32,
+    mix: f32,
+    ping_pong: bool,
+    tape_sat: bool,
+    hc_l: f32,
+    hc_r: f32,
+    hc_coeff: f32,
+    sync_mult: f32,
+}
+
+impl EchoCraftDelayProcessor {
+    fn new(sr: f32, cfg: &PluginSlotConfig, bpm: f64) -> Self {
+        let cap = (sr.max(8000.0) * 2.5) as usize;
+        let mut s = Self {
+            buf_l: vec![0.0; cap.max(4096)],
+            buf_r: vec![0.0; cap.max(4096)],
+            write_idx: 0,
+            delay_samples: (sr * 0.35) as usize,
+            feedback: 0.36,
+            mix: 0.32,
+            ping_pong: true,
+            tape_sat: false,
+            hc_l: 0.0,
+            hc_r: 0.0,
+            hc_coeff: 0.3,
+            sync_mult: 0.75,
+        };
+        s.update(sr, cfg, bpm);
+        s
+    }
+
+    fn update(&mut self, sr: f32, cfg: &PluginSlotConfig, bpm: f64) {
+        self.sync_mult = match cfg.param_str("syncDiv", "1/8D") {
+            "1/4" => 1.0,
+            "1/8" => 0.5,
+            "1/8T" => 1.0 / 3.0,
+            "1/16" => 0.25,
+            _ => 0.75, // 1/8D
+        };
+        let beat_sec = 60.0 / bpm.clamp(30.0, 300.0);
+        let delay_sec = beat_sec * self.sync_mult as f64;
+        self.delay_samples = ((delay_sec * sr as f64) as usize).clamp(1, self.buf_l.len().saturating_sub(1));
+        self.feedback = (cfg.param_f32("feedbackPct", 36.0) / 100.0).clamp(0.0, 0.92);
+        self.mix = (cfg.param_f32("mixPct", 32.0) / 100.0).clamp(0.0, 1.0);
+        let style = cfg.param_str("style", "Ping-Pong");
+        self.ping_pong = style == "Ping-Pong";
+        self.tape_sat = style == "Tape";
+        let hc_hz = cfg.param_f32("highCutHz", 4800.0).clamp(600.0, 20000.0);
+        self.hc_coeff = (hc_hz / (sr * 0.5)).clamp(0.04, 0.96);
+    }
+
+    fn sync_bpm(&mut self, sr: f32, bpm: f64) {
+        let beat_sec = 60.0 / bpm.clamp(30.0, 300.0);
+        let delay_sec = beat_sec * self.sync_mult as f64;
+        self.delay_samples = ((delay_sec * sr as f64) as usize).clamp(1, self.buf_l.len().saturating_sub(1));
+    }
+
+    fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
+        let cap = self.buf_l.len();
+        for i in 0..l.len().min(r.len()) {
+            let read_idx = (self.write_idx + cap - self.delay_samples) % cap;
+            let dl = self.buf_l[read_idx];
+            let dr = self.buf_r[read_idx];
+
+            self.hc_l += self.hc_coeff * (dl - self.hc_l);
+            self.hc_r += self.hc_coeff * (dr - self.hc_r);
+
+            let (fb_l, fb_r) = if self.ping_pong {
+                (self.hc_r * self.feedback, self.hc_l * self.feedback)
+            } else {
+                (self.hc_l * self.feedback, self.hc_r * self.feedback)
+            };
+
+            let mut next_l = l[i] + fb_l;
+            let mut next_r = r[i] + fb_r;
+            if self.tape_sat {
+                next_l = (next_l * 1.3).tanh() * 0.85;
+                next_r = (next_r * 1.3).tanh() * 0.85;
+            }
+            self.buf_l[self.write_idx] = next_l;
+            self.buf_r[self.write_idx] = next_r;
+            self.write_idx = (self.write_idx + 1) % cap;
+
+            l[i] = l[i] * (1.0 - self.mix) + self.hc_l * self.mix;
+            r[i] = r[i] * (1.0 - self.mix) + self.hc_r * self.mix;
+        }
+    }
+}
+
+pub struct StereoFieldProcessor {
+    low_width: f32,
+    mid_width: f32,
+    high_width: f32,
+    hp_side: DirectForm2Transposed<f32>,
+    lp_side: DirectForm2Transposed<f32>,
+    hs_side: DirectForm2Transposed<f32>,
+}
+
+impl StereoFieldProcessor {
+    fn new(sr: f32, cfg: &PluginSlotConfig) -> Self {
+        let hp_c = make_biquad("hp", sr, 125.0, 0.0, 0.7071);
+        let lp_c = make_biquad("lp", sr, 2400.0, 0.0, 0.7071);
+        let hs_c = make_biquad("hs", sr, 2400.0, 0.0, 0.7071);
+        let mut s = Self {
+            low_width: 0.0,
+            mid_width: 1.06,
+            high_width: 1.24,
+            hp_side: new_filter(hp_c),
+            lp_side: new_filter(lp_c),
+            hs_side: new_filter(hs_c),
+        };
+        s.update(sr, cfg);
+        s
+    }
+
+    fn update(&mut self, sr: f32, cfg: &PluginSlotConfig) {
+        self.low_width = (cfg.param_f32("lowWidthPct", 0.0) / 100.0).clamp(0.0, 2.0);
+        self.mid_width = (cfg.param_f32("midWidthPct", 106.0) / 100.0).clamp(0.0, 2.0);
+        self.high_width = (cfg.param_f32("highWidthPct", 124.0) / 100.0).clamp(0.0, 2.0);
+        let bass_mono = cfg.param_f32("bassMonoHz", 125.0).clamp(20.0, 400.0);
+        self.hp_side.update_coefficients(make_biquad("hp", sr, bass_mono, 0.0, 0.7071));
+    }
+
+    #[inline(always)]
+    fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
+        for i in 0..l.len().min(r.len()) {
+            let mid = (l[i] + r[i]) * 0.5;
+            let raw_side = (l[i] - r[i]) * 0.5;
+            let hp = self.hp_side.run(raw_side);
+            let sub_side = raw_side - hp;
+            let mid_band = self.lp_side.run(hp);
+            let high_band = hp - mid_band;
+            let _ = &mut self.hs_side;
+            let shaped_side = sub_side * self.low_width + mid_band * self.mid_width + high_band * self.high_width;
+            l[i] = mid + shaped_side;
+            r[i] = mid - shaped_side;
+        }
+    }
+}
+
+pub struct ClampLimiterProcessor {
     ceiling_lin: f32,
     drive_lin: f32,
     release_coeff: f32,
     gain: f32,
     bypass_lookahead: bool,
-    mode: ProcessingMode,
 }
 
-impl ClampLimiterState {
-    fn new(sample_rate: f32) -> Self {
-        Self {
+impl ClampLimiterProcessor {
+    fn new(sr: f32, cfg: &PluginSlotConfig) -> Self {
+        let mut s = Self {
             ceiling_lin: 10.0_f32.powf(-1.0 / 20.0),
             drive_lin: 1.0,
-            release_coeff: (-1.0 / (0.06 * sample_rate.max(1.0))).exp(),
+            release_coeff: (-1.0 / (0.065 * sr.max(1.0))).exp(),
             gain: 1.0,
             bypass_lookahead: false,
-            mode: ProcessingMode::Stereo,
-        }
+        };
+        s.update(sr, cfg);
+        s
+    }
+
+    fn update(&mut self, sr: f32, cfg: &PluginSlotConfig) {
+        let ceiling_db = cfg.param_f32("ceilingDbtp", -1.0).clamp(-6.0, -0.1);
+        let drive_db = cfg.param_f32("driveDb", 4.2).clamp(0.0, 18.0);
+        let rel_ms = cfg.param_f32("releaseMs", 65.0).clamp(10.0, 400.0);
+        self.ceiling_lin = 10.0_f32.powf(ceiling_db * 0.05);
+        self.drive_lin = 10.0_f32.powf(drive_db * 0.05);
+        self.release_coeff = (-1.0 / ((rel_ms * 0.001) * sr.max(1.0))).exp();
     }
 
     #[inline(always)]
     fn process(&mut self, l: &mut [f32], r: &mut [f32]) -> f32 {
-        let mut max_gr_db = 0.0_f32;
-        for i in 0..l.len() {
+        let mut worst_gr = 0.0_f32;
+        for i in 0..l.len().min(r.len()) {
             let dl = l[i] * self.drive_lin;
             let dr = r[i] * self.drive_lin;
             let peak = dl.abs().max(dr.abs());
-            let target_gain = if peak > self.ceiling_lin {
-                self.ceiling_lin / peak.max(1.0e-9)
+            let target = if peak > self.ceiling_lin {
+                self.ceiling_lin / peak.max(1e-9)
             } else {
                 1.0
             };
-            if target_gain < self.gain {
-                self.gain = target_gain;
+            if target < self.gain {
+                self.gain = target;
             } else {
-                self.gain = self.release_coeff * self.gain + (1.0 - self.release_coeff) * target_gain;
+                self.gain = self.release_coeff * self.gain + (1.0 - self.release_coeff) * target;
             }
             l[i] = (dl * self.gain).clamp(-self.ceiling_lin, self.ceiling_lin);
             r[i] = (dr * self.gain).clamp(-self.ceiling_lin, self.ceiling_lin);
-            let gr_db = if self.gain < 0.9999 { 20.0 * self.gain.log10() } else { 0.0 };
-            if gr_db < max_gr_db {
-                max_gr_db = gr_db;
+            if self.gain < 0.999 {
+                worst_gr = worst_gr.min(20.0 * self.gain.log10());
             }
         }
-        let _ = (self.bypass_lookahead, self.mode);
-        max_gr_db
+        let _ = self.bypass_lookahead;
+        worst_gr
     }
 }
 
-/// StereoField Bass Mono-Maker + width control using Linkwitz/biquad split.
-struct StereoFieldState {
-    width: f32,
-    bass_mono_hz: f32,
-    lp_side: DirectForm2Transposed<f32>,
-    hp_side: DirectForm2Transposed<f32>,
-    sample_rate: f32,
-    mode: ProcessingMode,
+pub struct VocalTuneProcessor {
+    ring_l: Vec<f32>,
+    ring_r: Vec<f32>,
+    write_idx: usize,
+    grain_phase: f32,
+    prev_sample: f32,
+    period_samples: f32,
+    detected_hz: f32,
+    smoothed_ratio: f32,
+    samples_since_zc: usize,
+    scale_mask: [bool; 12],
+    retune_speed_ms: f32,
+    humanize: f32,
+    mix: f32,
 }
 
-impl StereoFieldState {
-    fn new(sample_rate: f32) -> Self {
-        let lp_c = Coefficients::<f32>::from_params(
-            Type::LowPass,
-            sample_rate.hz(),
-            120.0_f32.hz(),
-            0.7071,
-        )
-        .expect("valid lowpass");
-        let hp_c = Coefficients::<f32>::from_params(
-            Type::HighPass,
-            sample_rate.hz(),
-            120.0_f32.hz(),
-            0.7071,
-        )
-        .expect("valid highpass");
+impl VocalTuneProcessor {
+    fn new(sr: f32, cfg: &PluginSlotConfig) -> Self {
+        let cap = (sr.max(8000.0) * 0.12) as usize;
+        let mut s = Self {
+            ring_l: vec![0.0; cap.max(2048)],
+            ring_r: vec![0.0; cap.max(2048)],
+            write_idx: 0,
+            grain_phase: 0.0,
+            prev_sample: 0.0,
+            period_samples: 220.0,
+            detected_hz: 220.0,
+            smoothed_ratio: 1.0,
+            samples_since_zc: 0,
+            scale_mask: [true; 12],
+            retune_speed_ms: 14.0,
+            humanize: 0.32,
+            mix: 1.0,
+        };
+        s.update(cfg);
+        s
+    }
+
+    fn update(&mut self, cfg: &PluginSlotConfig) {
+        let root_idx = match cfg.param_str("root", "F") {
+            "C" => 0, "C#" => 1, "D" => 2, "D#" => 3, "E" => 4, "F" => 5,
+            "F#" => 6, "G" => 7, "G#" => 8, "A" => 9, "A#" => 10, "B" => 11,
+            _ => 5,
+        };
+        let intervals: &[usize] = match cfg.param_str("scale", "Minor") {
+            "Major" => &[0, 2, 4, 5, 7, 9, 11],
+            "Dorian" => &[0, 2, 3, 5, 7, 9, 10],
+            "Phrygian" => &[0, 1, 3, 5, 7, 8, 10],
+            "Harmonic Minor" => &[0, 2, 3, 5, 7, 8, 11],
+            _ => &[0, 2, 3, 5, 7, 8, 10], // Minor
+        };
+        self.scale_mask = [false; 12];
+        for &iv in intervals {
+            self.scale_mask[(root_idx + iv) % 12] = true;
+        }
+        self.retune_speed_ms = cfg.param_f32("retuneSpeedMs", 14.0).clamp(0.0, 200.0);
+        self.humanize = (cfg.param_f32("humanizePct", 32.0) / 100.0).clamp(0.0, 1.0);
+        self.mix = (cfg.param_f32("mixPct", 100.0) / 100.0).clamp(0.0, 1.0);
+    }
+
+    fn nearest_scale_ratio(&self, hz: f32) -> f32 {
+        if hz < 60.0 || hz > 1200.0 {
+            return 1.0;
+        }
+        let midi_float = 69.0 + 12.0 * (hz / 440.0).log2();
+        let base_note = midi_float.round() as i32;
+        let mut best_note = base_note;
+        let mut best_dist = 999.0_f32;
+        for offset in -6..=6 {
+            let cand = base_note + offset;
+            let pc = ((cand % 12) + 12) as usize % 12;
+            if self.scale_mask[pc] {
+                let d = (cand as f32 - midi_float).abs();
+                if d < best_dist {
+                    best_dist = d;
+                    best_note = cand;
+                }
+            }
+        }
+        let corrected_midi = midi_float + (best_note as f32 - midi_float) * (1.0 - self.humanize * 0.45);
+        2.0_f32.powf((corrected_midi - midi_float) / 12.0).clamp(0.75, 1.33)
+    }
+
+    fn read_frac(buf: &[f32], pos: f32) -> f32 {
+        let len = buf.len() as f32;
+        let wrapped = ((pos % len) + len) % len;
+        let idx0 = wrapped.floor() as usize;
+        let idx1 = (idx0 + 1) % buf.len();
+        let frac = wrapped - idx0 as f32;
+        buf[idx0] * (1.0 - frac) + buf[idx1] * frac
+    }
+
+    fn process(&mut self, sr: f32, l: &mut [f32], r: &mut [f32]) {
+        if self.mix <= 0.01 {
+            return;
+        }
+        let cap = self.ring_l.len();
+        let win = 1024.0_f32.min((cap / 2) as f32);
+        let smooth_coeff = (-1.0 / ((self.retune_speed_ms.max(4.0) * 0.001) * sr)).exp();
+
+        for i in 0..l.len().min(r.len()) {
+            let mono = (l[i] + r[i]) * 0.5;
+            self.ring_l[self.write_idx] = l[i];
+            self.ring_r[self.write_idx] = r[i];
+
+            self.samples_since_zc += 1;
+            if self.prev_sample <= 0.0 && mono > 0.008 && self.samples_since_zc > 35 {
+                let p = self.samples_since_zc as f32;
+                if p < sr / 65.0 {
+                    self.period_samples = self.period_samples * 0.7 + p * 0.3;
+                    self.detected_hz = sr / self.period_samples.max(20.0);
+                }
+                self.samples_since_zc = 0;
+            }
+            self.prev_sample = mono;
+
+            let target_ratio = self.nearest_scale_ratio(self.detected_hz);
+            self.smoothed_ratio = smooth_coeff * self.smoothed_ratio + (1.0 - smooth_coeff) * target_ratio;
+
+            let speed = 1.0 - self.smoothed_ratio;
+            self.grain_phase = (self.grain_phase + speed / win).rem_euclid(1.0);
+            let p1 = self.grain_phase;
+            let p2 = (p1 + 0.5).rem_euclid(1.0);
+
+            let d1 = p1 * win + 32.0;
+            let d2 = p2 * win + 32.0;
+            let w1 = 0.5 * (1.0 - (p1 * std::f32::consts::TAU).cos());
+            let w2 = 1.0 - w1;
+
+            let wf = self.write_idx as f32;
+            let wet_l = Self::read_frac(&self.ring_l, wf - d1) * w1 + Self::read_frac(&self.ring_l, wf - d2) * w2;
+            let wet_r = Self::read_frac(&self.ring_r, wf - d1) * w1 + Self::read_frac(&self.ring_r, wf - d2) * w2;
+
+            l[i] = l[i] * (1.0 - self.mix) + wet_l * self.mix;
+            r[i] = r[i] * (1.0 - self.mix) + wet_r * self.mix;
+            self.write_idx = (self.write_idx + 1) % cap;
+        }
+    }
+}
+
+pub enum PluginEngine {
+    Eq(EqProcessor),
+    GlueComp(GlueCompProcessor),
+    MultiBand(MultiBandProcessor),
+    Warmth(WarmthProcessor),
+    DeEsser(DeEsserProcessor),
+    Reverb(HorizonReverbProcessor),
+    Delay(EchoCraftDelayProcessor),
+    StereoField(StereoFieldProcessor),
+    Limiter(ClampLimiterProcessor),
+    VocalTune(VocalTuneProcessor),
+}
+
+pub struct PluginSlotRuntime {
+    pub id: String,
+    pub kind: StockPluginKind,
+    pub bypass: bool,
+    pub mode: ProcessingMode,
+    pub sidechain_track_index: Option<usize>,
+    pub engine: PluginEngine,
+}
+
+impl PluginSlotRuntime {
+    pub fn from_config(sr: f32, cfg: &PluginSlotConfig, bpm: f64) -> Self {
+        let engine = match cfg.kind {
+            StockPluginKind::SculptEq | StockPluginKind::LinearEq => PluginEngine::Eq(EqProcessor::new(sr, cfg)),
+            StockPluginKind::GlueComp => PluginEngine::GlueComp(GlueCompProcessor::new(sr, cfg)),
+            StockPluginKind::MultibandComp => PluginEngine::MultiBand(MultiBandProcessor::new(sr, cfg)),
+            StockPluginKind::Warmth => PluginEngine::Warmth(WarmthProcessor::new(cfg)),
+            StockPluginKind::DeEsser => PluginEngine::DeEsser(DeEsserProcessor::new(sr, cfg)),
+            StockPluginKind::HorizonReverb => PluginEngine::Reverb(HorizonReverbProcessor::new(sr, cfg)),
+            StockPluginKind::EchocraftDelay => PluginEngine::Delay(EchoCraftDelayProcessor::new(sr, cfg, bpm)),
+            StockPluginKind::Stereofield => PluginEngine::StereoField(StereoFieldProcessor::new(sr, cfg)),
+            StockPluginKind::ClampLimiter => PluginEngine::Limiter(ClampLimiterProcessor::new(sr, cfg)),
+            StockPluginKind::VocalTune => PluginEngine::VocalTune(VocalTuneProcessor::new(sr, cfg)),
+        };
         Self {
-            width: 1.0,
-            bass_mono_hz: 120.0,
-            lp_side: DirectForm2Transposed::<f32>::new(lp_c),
-            hp_side: DirectForm2Transposed::<f32>::new(hp_c),
-            sample_rate,
-            mode: ProcessingMode::MidSide,
+            id: cfg.id.clone(),
+            kind: cfg.kind,
+            bypass: cfg.bypass,
+            mode: cfg.mode,
+            sidechain_track_index: cfg.sidechain_track_index,
+            engine,
         }
     }
 
-    fn set_bass_mono_hz(&mut self, hz: f32) {
-        self.bass_mono_hz = hz.clamp(20.0, 400.0);
-        if let Ok(hp_c) = Coefficients::<f32>::from_params(
-            Type::HighPass,
-            self.sample_rate.hz(),
-            self.bass_mono_hz.hz(),
-            0.7071,
-        ) {
-            self.hp_side.update_coefficients(hp_c);
-        }
-        let _ = &mut self.lp_side;
-    }
-
-    #[inline(always)]
-    fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
-        for i in 0..l.len() {
-            let mid = (l[i] + r[i]) * 0.5;
-            let raw_side = (l[i] - r[i]) * 0.5;
-            // Collapse sub-bass side energy below `bass_mono_hz` to pure mono
-            let side = self.hp_side.run(raw_side) * self.width;
-            l[i] = mid + side;
-            r[i] = mid - side;
+    pub fn update_from_config(&mut self, sr: f32, cfg: &PluginSlotConfig, bpm: f64) {
+        self.bypass = cfg.bypass;
+        self.mode = cfg.mode;
+        self.sidechain_track_index = cfg.sidechain_track_index;
+        match &mut self.engine {
+            PluginEngine::Eq(p) => p.update(sr, cfg),
+            PluginEngine::GlueComp(p) => p.update(sr, cfg),
+            PluginEngine::MultiBand(p) => p.update(sr, cfg),
+            PluginEngine::Warmth(p) => p.update(cfg),
+            PluginEngine::DeEsser(p) => p.update(sr, cfg),
+            PluginEngine::Reverb(p) => p.update(sr, cfg),
+            PluginEngine::Delay(p) => p.update(sr, cfg, bpm),
+            PluginEngine::StereoField(p) => p.update(sr, cfg),
+            PluginEngine::Limiter(p) => p.update(sr, cfg),
+            PluginEngine::VocalTune(p) => p.update(cfg),
         }
     }
-}
 
-/// Complete channel / master insert chain executed in-place on RT thread.
-pub struct DspChain {
-    sample_rate: f32,
-    eq_l: DirectForm2Transposed<f32>,
-    eq_r: DirectForm2Transposed<f32>,
-    eq_mode: ProcessingMode,
-    glue: DynamicsSlot,
-    warmth_drive: f32,
-    warmth_bias: f32,
-    warmth_mix: f32,
-    stereo_field: StereoFieldState,
-    limiter: ClampLimiterState,
-}
-
-impl DspChain {
-    pub fn new(sample_rate: f32) -> Self {
-        let coeffs = Coefficients::<f32>::from_params(
-            Type::PeakingEQ(0.0),
-            sample_rate.hz(),
-            1000.0_f32.hz(),
-            0.8,
-        )
-        .expect("valid biquad");
-        Self {
-            sample_rate,
-            eq_l: DirectForm2Transposed::<f32>::new(coeffs),
-            eq_r: DirectForm2Transposed::<f32>::new(coeffs),
-            eq_mode: ProcessingMode::Stereo,
-            glue: DynamicsSlot::default(),
-            warmth_drive: 0.0,
-            warmth_bias: 0.0,
-            warmth_mix: 0.0,
-            stereo_field: StereoFieldState::new(sample_rate),
-            limiter: ClampLimiterState::new(sample_rate),
+    pub fn sync_bpm(&mut self, sr: f32, bpm: f64) {
+        if let PluginEngine::Delay(p) = &mut self.engine {
+            p.sync_bpm(sr, bpm);
         }
     }
 
     pub fn set_bypass_lookahead(&mut self, bypass: bool) {
-        self.limiter.bypass_lookahead = bypass;
-    }
-
-    pub fn set_slot_mode(&mut self, slot: usize, mode: ProcessingMode) {
-        match slot {
-            0 => self.eq_mode = mode,
-            1 => self.glue.mode = mode,
-            2 => self.stereo_field.mode = mode,
-            _ => self.limiter.mode = mode,
+        if let PluginEngine::Limiter(p) = &mut self.engine {
+            p.bypass_lookahead = bypass;
         }
     }
 
-    pub fn set_slot_param(&mut self, slot: usize, param_index: usize, value: f32) {
-        match (slot, param_index) {
-            (0, 0) => {
-                if let Ok(c) = Coefficients::<f32>::from_params(
-                    Type::PeakingEQ(value.clamp(-18.0, 18.0)),
-                    self.sample_rate.hz(),
-                    1000.0_f32.hz(),
-                    0.8,
-                ) {
-                    self.eq_l.update_coefficients(c);
-                    self.eq_r.update_coefficients(c);
-                }
+    pub fn process(
+        &mut self,
+        sr: f32,
+        l: &mut [f32],
+        r: &mut [f32],
+        sidechain_bus: Option<&[f32]>,
+    ) -> f32 {
+        if self.bypass {
+            return 0.0;
+        }
+        match &mut self.engine {
+            PluginEngine::Eq(p) => {
+                p.process(l, r, self.mode);
+                0.0
             }
-            (1, 0) => self.glue.threshold_db = value.clamp(-48.0, 0.0),
-            (1, 1) => self.glue.ratio = value.clamp(1.0, 20.0),
-            (1, 2) => self.glue.mix = value.clamp(0.0, 1.0),
-            (2, 0) => self.stereo_field.width = value.clamp(0.0, 2.0),
-            (2, 1) => self.stereo_field.set_bass_mono_hz(value),
-            (3, 0) => self.limiter.ceiling_lin = 10.0_f32.powf(value.clamp(-2.0, -0.1) / 20.0),
-            (3, 1) => self.limiter.drive_lin = 10.0_f32.powf(value.clamp(0.0, 18.0) / 20.0),
-            (4, 0) => self.warmth_drive = value.clamp(0.0, 1.0),
-            (4, 1) => self.warmth_bias = value.clamp(-0.5, 0.5),
-            (4, 2) => self.warmth_mix = value.clamp(0.0, 1.0),
-            _ => {}
+            PluginEngine::GlueComp(p) => p.process(sr, l, r, sidechain_bus, self.mode),
+            PluginEngine::MultiBand(p) => p.process(sr, l, r),
+            PluginEngine::Warmth(p) => {
+                p.process(l, r, self.mode);
+                0.0
+            }
+            PluginEngine::DeEsser(p) => p.process(sr, l, r),
+            PluginEngine::Reverb(p) => {
+                p.process(l, r);
+                0.0
+            }
+            PluginEngine::Delay(p) => {
+                p.process(l, r);
+                0.0
+            }
+            PluginEngine::StereoField(p) => {
+                p.process(l, r);
+                0.0
+            }
+            PluginEngine::Limiter(p) => p.process(l, r),
+            PluginEngine::VocalTune(p) => {
+                p.process(sr, l, r);
+                0.0
+            }
+        }
+    }
+}
+
+pub struct TrackDspRack {
+    pub sample_rate: f32,
+    pub slots: Vec<PluginSlotRuntime>,
+}
+
+impl TrackDspRack {
+    pub fn new(sample_rate: f32) -> Self {
+        Self {
+            sample_rate,
+            slots: Vec::with_capacity(MAX_INSERTS_PER_TRACK),
         }
     }
 
-    /// Processes stereo audio in-place with Mid/Side conversion where configured.
-    /// Returns worst-case gain reduction in dB (<= 0.0).
-    pub fn process_block(&mut self, l: &mut [f32], r: &mut [f32], sidechain_key: &[f32]) -> f32 {
-        let n = l.len().min(r.len());
+    pub fn sync_from_configs(&mut self, configs: &[PluginSlotConfig], bpm: f64) {
+        let sr = self.sample_rate;
+        let same_shape = self.slots.len() == configs.len()
+            && self
+                .slots
+                .iter()
+                .zip(configs.iter())
+                .all(|(rt, cfg)| rt.id == cfg.id && rt.kind == cfg.kind);
 
-        // 1. Sculpt EQ / LinearEQ stage (Stereo / Dual-Mono / M/S)
+        if same_shape {
+            for (rt, cfg) in self.slots.iter_mut().zip(configs.iter()) {
+                rt.update_from_config(sr, cfg, bpm);
+            }
+        } else {
+            self.slots.clear();
+            for cfg in configs.iter().take(MAX_INSERTS_PER_TRACK) {
+                self.slots.push(PluginSlotRuntime::from_config(sr, cfg, bpm));
+            }
+        }
+    }
+
+    pub fn sync_bpm(&mut self, bpm: f64) {
+        for slot in &mut self.slots {
+            slot.sync_bpm(self.sample_rate, bpm);
+        }
+    }
+
+    pub fn set_low_latency(&mut self, low_latency: bool) {
+        for slot in &mut self.slots {
+            slot.set_bypass_lookahead(low_latency);
+        }
+    }
+
+    pub fn process_block(
+        &mut self,
+        l: &mut [f32],
+        r: &mut [f32],
+        sidechain_lookup: &[Vec<f32>],
+    ) -> f32 {
+        let mut worst_gr = 0.0_f32;
+        for slot in &mut self.slots {
+            let sc = slot
+                .sidechain_track_index
+                .and_then(|idx| sidechain_lookup.get(idx))
+                .map(|v| v.as_slice());
+            let gr = slot.process(self.sample_rate, l, r, sc);
+            worst_gr = worst_gr.min(gr);
+        }
+        worst_gr
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eq_and_limiter_process_finite_and_respect_ceiling() {
+        let mut eq_params = HashMap::new();
+        eq_params.insert("gain".to_string(), serde_json::json!(6.0));
+        let eq_slot = PluginSlotConfig {
+            id: "eq-1".to_string(),
+            kind: StockPluginKind::SculptEq,
+            bypass: false,
+            mode: ProcessingMode::Stereo,
+            sidechain_track_index: None,
+            params: eq_params,
+            eq_bands: vec![EqBandConfig {
+                id: 1,
+                enabled: true,
+                band_type: "bell".to_string(),
+                freq: 1000.0,
+                gain: 9.0,
+                q: 1.0,
+                routing: "Stereo".to_string(),
+            }],
+        };
+
+        let mut lim_params = HashMap::new();
+        lim_params.insert("gain".to_string(), serde_json::json!(12.0));
+        lim_params.insert("ceiling".to_string(), serde_json::json!(-1.0));
+        lim_params.insert("lookahead".to_string(), serde_json::json!(false));
+        let lim_slot = PluginSlotConfig {
+            id: "lim-1".to_string(),
+            kind: StockPluginKind::ClampLimiter,
+            bypass: false,
+            mode: ProcessingMode::Stereo,
+            sidechain_track_index: None,
+            params: lim_params,
+            eq_bands: Vec::new(),
+        };
+
+        let mut rack = TrackDspRack::new(48_000.0);
+        rack.sync_from_configs(&[eq_slot, lim_slot], 120.0);
+
+        let n = 4096usize;
+        let mut l = vec![0.0_f32; n];
+        let mut r = vec![0.0_f32; n];
         for i in 0..n {
-            if self.eq_mode == ProcessingMode::MidSide {
-                let m = self.eq_l.run((l[i] + r[i]) * 0.5);
-                let s = self.eq_r.run((l[i] - r[i]) * 0.5);
-                l[i] = m + s;
-                r[i] = m - s;
-            } else {
-                l[i] = self.eq_l.run(l[i]);
-                r[i] = self.eq_r.run(r[i]);
-            }
+            let s = (2.0 * std::f32::consts::PI * 1000.0 * (i as f32 / 48_000.0)).sin() * 0.4;
+            l[i] = s;
+            r[i] = s;
         }
-
-        // 2. Warmth analog odd/even harmonic saturation with auto-gain
-        if self.warmth_drive > 0.001 && self.warmth_mix > 0.001 {
-            let k = 1.0 + self.warmth_drive * 6.0;
-            let auto_gain = 1.0 / k.tanh().max(0.25);
-            for i in 0..n {
-                let wet_l = ((l[i] + self.warmth_bias) * k).tanh() * auto_gain - (self.warmth_bias * k).tanh();
-                let wet_r = ((r[i] + self.warmth_bias) * k).tanh() * auto_gain - (self.warmth_bias * k).tanh();
-                l[i] = l[i] * (1.0 - self.warmth_mix) + wet_l * self.warmth_mix;
-                r[i] = r[i] * (1.0 - self.warmth_mix) + wet_r * self.warmth_mix;
-            }
-        }
-
-        // 3. GlueComp bus compressor (supports external sidechain key input)
-        let mut comp_gr_db = 0.0_f32;
-        if !self.glue.bypass {
-            let atk = (-1.0 / ((self.glue.attack_ms * 0.001) * self.sample_rate.max(1.0))).exp();
-            let rel = (-1.0 / ((self.glue.release_ms * 0.001) * self.sample_rate.max(1.0))).exp();
-            let makeup = 10.0_f32.powf(self.glue.makeup_db / 20.0);
-            for i in 0..n {
-                let key = if self.glue.use_external_sc && i < sidechain_key.len() {
-                    sidechain_key[i].abs()
-                } else {
-                    l[i].abs().max(r[i].abs())
-                };
-                if key > self.glue.env {
-                    self.glue.env = atk * self.glue.env + (1.0 - atk) * key;
-                } else {
-                    self.glue.env = rel * self.glue.env + (1.0 - rel) * key;
-                }
-                let env_db = if self.glue.env > 1e-6 { 20.0 * self.glue.env.log10() } else { -120.0 };
-                let over = (env_db - self.glue.threshold_db).max(0.0);
-                let gr_db = -over * (1.0 - 1.0 / self.glue.ratio.max(1.0));
-                comp_gr_db = comp_gr_db.min(gr_db);
-                let g = 10.0_f32.powf(gr_db / 20.0) * makeup;
-                l[i] = l[i] * (1.0 - self.glue.mix) + (l[i] * g) * self.glue.mix;
-                r[i] = r[i] * (1.0 - self.glue.mix) + (r[i] * g) * self.glue.mix;
-            }
-        }
-
-        // 4. StereoField imaging & Bass Mono-Maker
-        self.stereo_field.process(&mut l[..n], &mut r[..n]);
-
-        // 5. Clamp Limiter true-peak brickwall protection
-        let lim_gr_db = self.limiter.process(&mut l[..n], &mut r[..n]);
-        comp_gr_db.min(lim_gr_db)
+        let gr = rack.process_block(&mut l, &mut r, &[]);
+        assert!(gr <= 0.0);
+        let peak = l.iter().chain(r.iter()).fold(0.0_f32, |m, &v| m.max(v.abs()));
+        assert!(peak.is_finite());
+        assert!(peak <= 0.92, "limiter allowed peak {peak} above ceiling");
     }
 }

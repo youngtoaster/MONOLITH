@@ -1,0 +1,120 @@
+# MONOLITH DAW `v2.0.0`
+
+**MONOLITH** is an offline-first, standalone Windows desktop Digital Audio Workstation built with **Rust** (real-time audio mixing, synthesis, DSP, EBU R128 loudness metering, multi-format decoding & offline bounce), **Tauri v2**, and **React / TypeScript**.
+
+Every transport control, MIDI instrument, WASAPI audio stream, insert processor, project bundle, and export renderer works **100% locally with zero internet required**. Optional online features (such as importing YouTube backing tracks via `yt-dlp`) live behind explicit manual triggers.
+
+---
+
+## Core Architecture & Features
+
+### 1. First-Launch Projects Folder & `.mono` Workspace
+On first launch, MONOLITH guides you through selecting a root **Projects Folder** (stored persistently in `%APPDATA%\com.monolith.daw\app_settings.json` and defaulting to `%USERPROFILE%\Documents\Monolith Projects`). Inside that root, MONOLITH organizes:
+- `Projects/` — Portable `<SessionName>.mono` project bundles (`project.json`, `audio/*.wav`, `peaks/*.peak`).
+- `Templates/` — Reusable starter templates, pre-populated on setup with **4 offline templates**:
+  1. **Empty Studio** — Clean multi-track setup with Lead Vocal (Sculpt EQ + De-Esser + GlueComp), FX Bus, Sub 808 MIDI, Analog Pad MIDI, Drum Kit MIDI, and Master Bus.
+  2. **Vocal + Beat Trap (142 BPM Fm)** — Includes a real synthesized 24-bit/48kHz stereo backing loop (`audio/trap_loop_142_fm.wav`) + armed Vocal Comping Take Folder + FX sends.
+  3. **Beat & 808 Lab (140 BPM Fm)** — Pre-programmed 4-bar MIDI Drum Kit, Sub 808 Bass, and Analog Pad chord progression.
+  4. **Mastering Suite** — High-headroom stereo print bus + 5-stage mastering rack.
+- `Bounces/` — Default folder for finished masters, track stems, and bus stems.
+- `Library/` — Local sample & audio pool directory.
+
+All starter projects, `.mono` saving/loading (`Ctrl+S`), template creation (**Save As Template**), and Explorer links operate completely offline.
+
+---
+
+### 2. Real-Time Rust Audio & Synthesis Engine
+- **Windows WASAPI Engine (`cpal`)**: Dedicated Audio Device Supervisor enumerating physical Windows output & input devices, configurable sample rates (`44.1 kHz`, `48 kHz`, `96 kHz`) and buffer sizes (`64`–`1024` samples), zero-latency direct input monitoring toggle, and an automatic virtual clock fallback when no hardware audio output is present.
+- **24-bit WAV Microphone & Line Recording (`hound` + lock-free `ringbuf`)**: Arm any audio track (`R`) and hit Record to capture live 24-bit/48kHz stereo WAV audio straight to the active `.mono` bundle with optional count-in, auto-extracted waveform peaks, onset transients, and multi-pass **Take Folder Swipe Comping**.
+- **Built-In Multi-Timbral Synthesizer (`SynthBank` — 32 voices)**:
+  - **Analog Pad** — Detuned dual PolyBLEP saw oscillators with resonant low-pass envelope filter.
+  - **Sub 808 Bass** — Pitch-glide kick punch into soft-saturated sub sine sustain.
+  - **Glass Keys** — FM bell-harmonic electric keys.
+  - **Poly Pluck** — Snappy damped sawtooth/triangle pluck.
+  - **Studio Drum Kit** — Pitch-enveloped kick, resonant snare/clap bursts, closed/open noise hats, and pitched toms mapped to GM Drum notes (`36` Kick, `38` Snare, `39` Clap, `42` Closed Hat, `46` Open Hat).
+- **Hardware & Virtual MIDI (`midir`)**: Real-time Windows MIDI port enumeration, hot-plug refresh, channel filtering, transpose, velocity bias, sustain pedal tracking, Panic (`All Notes Off`), plus interactive **KeyMatrix Piano Roll** with click-to-insert, note drag-move, right-edge note duration resize, velocity curve tools (pencil, ramp, presets), quantize, and humanize.
+
+---
+
+### 3. Native Rust DSP Suite (Per-Track & Master Bus)
+All 11 built-in inserts process real-time audio and offline exports in 32-bit float with M/S, Stereo, and Dual-Mono support and external sidechaining:
+1. **Sculpt EQ** — 8-band parametric EQ (HP/LP/Low-Shelf/High-Shelf/Bell) with interactive drag handles & Q scroll wheel.
+2. **LinearEQ** — High-precision phase-clean 8-band mastering EQ.
+3. **GlueComp** — Bus VCA/RMS compressor with sidechain key input, knee, attack/release, makeup, and real gain-reduction metering.
+4. **MultiBand Comp** — 3-band crossover dynamics processor (`Low` / `Mid` / `High` split).
+5. **Warmth** — Tube / Transformer / Tape harmonic saturation with adjustable bias and wet/dry mix.
+6. **De-Esser** — Split-band sibilance detector & reducer (`4 kHz`–`10 kHz`).
+7. **Horizon Reverb** — Stereo algorithmic room/hall/plate Schroeder tank with pre-delay and damping.
+8. **EchoCraft Delay** — Host-BPM-synced stereo delay with high/low feedback damping.
+9. **StereoField** — M/S stereo width controller + LF Mono-Maker high-pass filter on the Side channel.
+10. **Clamp Limiter** — Lookahead brickwall peak ceiling limiter (`-3.0 dBTP` to `0.0 dBTP`).
+11. **VocalTune** — Chromatic / scale-snapped pitch detector and formant-preserving pitch shifter.
+
+Plus an **EBU R128 (`ebur128`)** metering core powering 60fps real-time binary telemetry (`1,232`-byte frames): Momentary/Short-Term/Integrated LUFS, LRA, True Peak `dBTP`, Phase Correlation, 32-point Stereo Goniometer, and 64-bin `rustfft` Spectrum Analyzer.
+
+---
+
+### 4. Local Audio Import, Strip Silence, BPM Analysis & Export
+- **Offline Audio Import (`Ctrl+I`)**: Imports `.wav` (`hound`), `.mp3`, `.flac`, `.ogg`, `.aac`, and `.m4a` (`symphonia`) resampled via `rubato` to the session sample rate, extracting peaks, transients, BPM, and LUFS automatically.
+- **Reference A/B Comparator**: Load any local audio file via Explorer to measure its EBU R128 loudness and toggle loudness-matched **Active Mix (A) vs Reference (B)** in real time.
+- **Strip Silence**: Computes threshold gate intervals from region peaks and applies real audio gating on playback & export.
+- **Offline Mix & Stem Renderer**: Renders **Master Stereo Mix**, **Track Stems**, or **Bus Stems** faster than real time into:
+  - **WAV 24-bit PCM**, **WAV 16-bit PCM** (None, TPDF, or Noise-Shaped dither), **WAV 32-bit Float**
+  - **FLAC 24-bit Lossless** (pure-Rust `flacenc`, 100% offline)
+  - **MP3 320 kbps** (when `ffmpeg` is installed)
+  - Optional EBU R128 loudness normalization & true-peak ceiling enforcement.
+
+### 5. Optional Online Features & VST3/CLAP Discovery
+- **YouTube Beat Importer (Online Only)**: Requires internet and external `yt-dlp.exe` + `ffmpeg.exe` (includes a 1-click downloader into `%LOCALAPPDATA%\Monolith\bin` or uses existing `PATH` binaries). Converts imports straight into 24-bit/48kHz WAV with BWF/ID3 tags inside the project bundle.
+- **System VST3 / CLAP Scanner**: Recursively indexes `.vst3` & `.clap` bundles installed on Windows (`Common Files\VST3`, `Common Files\CLAP`, `Program Files`, plus user folders). *(Built-in DSP chains execute through Monolith's 11 native Rust processors.)*
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Space` | Play / Pause |
+| `Enter` | Return playhead to beat `0` |
+| `R` | Record arm capture start / stop |
+| `C` | Toggle Loop Cycle |
+| `K` | Toggle Metronome click |
+| `Ctrl + S` | Save current `.mono` project bundle to disk |
+| `Ctrl + O` | Open Projects & Templates Hub |
+| `Ctrl + I` | Import local audio file (`.wav/.mp3/.flac/.ogg/.m4a`) |
+| `Ctrl + T` | Split selected region at playhead |
+| `Esc` | Close active modal or floating plugin window |
+
+---
+
+## Developer Setup & Building from Source (Windows)
+
+### Prerequisites
+- **Node.js** 22+ (`npm.cmd`)
+- **Rust** toolchain (`stable-x86_64-pc-windows-gnu` or `msvc`)
+- **WebView2 Runtime** (included on Windows 10/11)
+- **Inno Setup 6** (`ISCC.exe`) for building the `Monolith-Setup-<version>.exe` Windows installer
+
+### Commands
+```powershell
+# Install JavaScript dependencies
+npm.cmd install
+
+# Run TypeScript check and frontend unit tests
+npm.cmd run lint
+npm.cmd run test
+
+# Run Rust engine unit tests (use a space-free target dir if compiling with GNU windres)
+$env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\monolith-target"
+cd src-tauri
+cargo test --lib
+cd ..
+
+# Build offline frontend + release Windows executable
+npm.cmd run build
+$env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\monolith-target"
+.\node_modules\.bin\tauri.cmd build --no-bundle
+
+# Compile Windows setup installer (requires Inno Setup 6)
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" src-tauri\installer\monolith.iss
+```
