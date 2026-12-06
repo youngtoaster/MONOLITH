@@ -2,7 +2,7 @@
   <img src="./docs/brand/monolith-lockup.png" alt="MONOLITH DAW" width="640" />
 </div>
 
-# MONOLITH DAW `v2.0.1`
+# MONOLITH DAW `v2.0.2`
 
 **MONOLITH** is an offline-first, standalone Windows desktop Digital Audio Workstation built with **Rust** (real-time audio mixing, synthesis, DSP, EBU R128 loudness metering, multi-format decoding & offline bounce), **Tauri v2**, and **React / TypeScript**.
 
@@ -120,5 +120,5 @@ $env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\monolith-target"
 .\node_modules\.bin\tauri.cmd build --no-bundle
 
 # Compile Windows setup installer (requires Inno Setup 6)
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" src-tauri\installer\monolith.iss
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" "/DMyAppReleaseDir=$env:LOCALAPPDATA\monolith-target\release" src-tauri\installer\monolith.iss
 ```

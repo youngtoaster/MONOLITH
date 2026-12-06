@@ -1,15 +1,15 @@
 ; Inno Setup 6 script for MONOLITH DAW standalone Windows installer
 ; Build via:
-;   ISCC.exe "/DMyAppExeSource=%LOCALAPPDATA%\monolith-target\release\monolith-daw.exe" monolith.iss
+;   ISCC.exe "/DMyAppReleaseDir=%LOCALAPPDATA%\monolith-target\release" monolith.iss
 
 #define MyAppName "MONOLITH"
-#define MyAppVersion "2.0.1"
+#define MyAppVersion "2.0.2"
 #define MyAppPublisher "Monolith Audio"
 #define MyAppURL "https://github.com/youngtoaster/MONOLITH"
 #define MyAppExeName "Monolith.exe"
 
-#ifndef MyAppExeSource
-  #define MyAppExeSource "..\target\release\monolith-daw.exe"
+#ifndef MyAppReleaseDir
+  #define MyAppReleaseDir "..\target\release"
 #endif
 
 [Setup]
@@ -46,7 +46,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "{#MyAppExeSource}"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
+Source: "{#MyAppReleaseDir}\monolith-daw.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
+Source: "{#MyAppReleaseDir}\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
