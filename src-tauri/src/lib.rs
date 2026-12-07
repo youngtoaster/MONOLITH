@@ -648,19 +648,37 @@ async fn check_for_updates(force: bool) -> Result<AppUpdateInfo, String> {
 #[tauri::command]
 async fn download_and_install_update(
     app: tauri::AppHandle,
+    state: State<'_, AppState>,
     installer_url: String,
     installer_name: String,
     expected_size_bytes: Option<u64>,
     on_progress: Channel<UpdateProgressEvent>,
 ) -> Result<(), String> {
-    download_and_install_github_update(
-        app,
+    let res = download_and_install_github_update(
+        app.clone(),
         installer_url,
         installer_name,
         expected_size_bytes.unwrap_or(0),
         on_progress,
     )
-    .await
+    .await;
+    if res.is_ok() {
+        state.engine.shutdown();
+        let app_for_exit = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(180));
+            let app_inner = app_for_exit.clone();
+            if app_for_exit
+                .run_on_main_thread(move || {
+                    app_inner.exit(0);
+                })
+                .is_err()
+            {
+                std::process::exit(0);
+            }
+        });
+    }
+    res
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

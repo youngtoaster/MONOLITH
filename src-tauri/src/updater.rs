@@ -5,14 +5,15 @@
 //! upgrading, and cleanly restarts the desktop application.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use tauri::ipc::Channel;
 use tokio::process::Command;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(target_os = "windows")]
-const DETACHED_PROCESS: u32 = 0x0000_0008;
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 pub const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_LATEST_RELEASE_API: &str =
@@ -185,8 +186,70 @@ pub async fn check_github_latest_release() -> Result<AppUpdateInfo, String> {
     })
 }
 
+pub fn build_apply_update_script(
+    pid: u32,
+    installer_path: &Path,
+    install_dir: &Path,
+    exe_path: &Path,
+    log_path: &Path,
+    runner_log: &Path,
+) -> String {
+    let esc = |p: &Path| p.to_string_lossy().replace('\'', "''");
+    format!(
+        r#"$ErrorActionPreference = 'SilentlyContinue'
+$runnerLog = '{runner_log}'
+function Log-Step([string]$msg) {{
+  $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff'
+  Add-Content -Path $runnerLog -Value "[$ts] $msg"
+}}
+Log-Step "Updater helper started; waiting for PID {pid} to exit"
+try {{ Wait-Process -Id {pid} -Timeout 25 -ErrorAction SilentlyContinue }} catch {{}}
+Start-Sleep -Milliseconds 700
+$installer = '{installer}'
+$installDir = '{install_dir}'
+$installLog = '{log_path}'
+$exePath = '{exe}'
+for ($i = 0; $i -lt 12; $i++) {{
+  if (-not (Test-Path $exePath)) {{ break }}
+  try {{
+    $fs = [System.IO.File]::Open($exePath, 'Open', 'ReadWrite', 'None')
+    $fs.Close()
+    break
+  }} catch {{
+    Start-Sleep -Milliseconds 350
+  }}
+}}
+# NOTE: Inno Setup expects outer quotes around the whole switch ("/LOG=..."), never inner quotes after '='
+$argLine = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS `"/LOG=$installLog`" `"/DIR=$installDir`""
+Log-Step "Launching silent installer: $installer $argLine"
+$proc = Start-Process -FilePath $installer -ArgumentList $argLine -Wait -PassThru
+$exitCode = if ($proc) {{ $proc.ExitCode }} else {{ -1 }}
+Log-Step "Installer finished with exit code $exitCode"
+if ($exitCode -ne 0) {{
+  Log-Step "Silent upgrade returned non-zero ($exitCode); falling back to interactive installer"
+  $fallback = Start-Process -FilePath $installer -ArgumentList "`"/DIR=$installDir`"" -Wait -PassThru
+  $fbCode = if ($fallback) {{ $fallback.ExitCode }} else {{ -1 }}
+  Log-Step "Interactive installer fallback exited with $fbCode"
+}}
+Start-Sleep -Milliseconds 450
+if (Test-Path $exePath) {{
+  Log-Step "Relaunching updated MONOLITH: $exePath"
+  Start-Process -FilePath $exePath -WorkingDirectory $installDir
+}} else {{
+  Log-Step "WARNING: Updated executable not found at $exePath"
+}}
+"#,
+        pid = pid,
+        runner_log = esc(runner_log),
+        installer = esc(installer_path),
+        install_dir = esc(install_dir),
+        log_path = esc(log_path),
+        exe = esc(exe_path),
+    )
+}
+
 pub async fn download_and_install_github_update(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     installer_url: String,
     installer_name: String,
     expected_size_bytes: u64,
@@ -293,34 +356,19 @@ pub async fn download_and_install_github_update(
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     let pid = std::process::id();
-
-    let esc = |p: &std::path::Path| p.to_string_lossy().replace('\'', "''");
     let log_path = update_dir.join("install.log");
+    let runner_log = update_dir.join("updater.log");
+    let _ = tokio::fs::remove_file(&log_path).await;
+    let _ = tokio::fs::remove_file(&runner_log).await;
+
     let script_path = update_dir.join("apply_update.ps1");
-    let script_body = format!(
-        r#"$ErrorActionPreference = 'SilentlyContinue'
-try {{ Wait-Process -Id {pid} -Timeout 30 -ErrorAction SilentlyContinue }} catch {{}}
-Start-Sleep -Milliseconds 650
-$setupArgs = @(
-  '/VERYSILENT',
-  '/SUPPRESSMSGBOXES',
-  '/NORESTART',
-  '/CLOSEAPPLICATIONS',
-  '/FORCECLOSEAPPLICATIONS',
-  '/LOG="{log_path}"',
-  '/DIR="{install_dir}"'
-)
-Start-Process -FilePath '{installer}' -ArgumentList $setupArgs -Wait
-Start-Sleep -Milliseconds 400
-if (Test-Path '{exe}') {{
-  Start-Process -FilePath '{exe}'
-}}
-"#,
-        pid = pid,
-        install_dir = esc(&install_dir),
-        log_path = esc(&log_path),
-        installer = esc(&installer_path),
-        exe = esc(&current_exe),
+    let script_body = build_apply_update_script(
+        pid,
+        &installer_path,
+        &install_dir,
+        &current_exe,
+        &log_path,
+        &runner_log,
     );
     tokio::fs::write(&script_path, script_body)
         .await
@@ -336,10 +384,14 @@ if (Test-Path '{exe}') {{
         "-File",
         &script_path.to_string_lossy(),
     ]);
+    runner
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        runner.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+        runner.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
     runner
         .spawn()
@@ -349,11 +401,6 @@ if (Test-Path '{exe}') {{
         stage: "restarting".to_string(),
         percent: 100.0,
         message: "Installing update and restarting MONOLITH...".to_string(),
-    });
-
-    tokio::spawn(async move {
-        tokio::time::sleep(tokio::time::Duration::from_millis(240)).await;
-        app.exit(0);
     });
 
     Ok(())
@@ -374,5 +421,21 @@ mod tests {
             "https://github.com/youngtoaster/MONOLITH/releases/download/v2.1.0/Monolith-Setup-2.1.0.exe"
         ));
         assert!(!is_allowed_github_download_url("https://evil.example.com/setup.exe"));
+    }
+
+    #[test]
+    fn update_script_formats_inno_switches_without_inner_quotes() {
+        let script = build_apply_update_script(
+            4242,
+            Path::new(r"C:\Temp\John Doe\Monolith-Setup-2.3.1.exe"),
+            Path::new(r"C:\Users\John Doe\AppData\Local\Programs\MONOLITH"),
+            Path::new(r"C:\Users\John Doe\AppData\Local\Programs\MONOLITH\Monolith.exe"),
+            Path::new(r"C:\Temp\John Doe\install.log"),
+            Path::new(r"C:\Temp\John Doe\updater.log"),
+        );
+        assert!(script.contains(r#"`"/LOG=$installLog`""#));
+        assert!(script.contains(r#"`"/DIR=$installDir`""#));
+        assert!(!script.contains(r#"/LOG=""#));
+        assert!(!script.contains(r#"/DIR=""#));
     }
 }

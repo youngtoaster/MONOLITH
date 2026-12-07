@@ -1,5 +1,5 @@
 {
   "name": "MONOLITH DAW",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Standalone offline-first Windows Digital Audio Workstation powered by native Rust DSP, WASAPI real-time audio, multi-timbral synthesis, and portable .mono project bundles."
 }

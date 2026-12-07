@@ -1378,6 +1378,7 @@ impl ActiveStreams {
 enum SupervisorCmd {
     Configure(AudioDeviceConfig, Sender<AudioDeviceInventory>),
     Query(Sender<AudioDeviceInventory>),
+    Shutdown(Sender<()>),
 }
 
 pub struct AudioEngineHandle {
@@ -1471,6 +1472,11 @@ impl AudioEngineHandle {
                     }
                     SupervisorCmd::Query(reply) => {
                         let _ = reply.send(make_inv(&active_streams, &init_cfg));
+                    }
+                    SupervisorCmd::Shutdown(reply) => {
+                        active_streams.shutdown();
+                        let _ = reply.send(());
+                        break;
                     }
                 }
             }
@@ -1849,6 +1855,21 @@ impl AudioEngineHandle {
             sample_rate: self.current_sample_rate(),
             buffer_size: cfg.as_ref().map(|c| c.buffer_size).unwrap_or(256),
             stream_active: false,
+        }
+    }
+
+    pub fn shutdown(&self) {
+        self.running.store(false, Ordering::Relaxed);
+        self.send(EngineCommand::StopRecording);
+        self.send(EngineCommand::Stop);
+        if let Ok(mut guard) = self.active_recorder.lock() {
+            if let Some((rec, _, _)) = guard.take() {
+                let _ = rec.stop();
+            }
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        if self.supervisor_tx.send(SupervisorCmd::Shutdown(tx)).is_ok() {
+            let _ = rx.recv_timeout(Duration::from_millis(600));
         }
     }
 
