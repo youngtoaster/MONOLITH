@@ -84,6 +84,24 @@ import {
   type CommandHistoryState,
   type DawHistorySnapshot,
 } from '../utils/commandHistory';
+import {
+  DEFAULT_HORIZONTAL_ZOOM,
+  DEFAULT_VERTICAL_ZOOM,
+  clampHorizontalZoom,
+  clampVerticalZoom,
+} from '../utils/timelineZoom';
+import {
+  applySnapshotDelta,
+  sanitizeDisplayName,
+  type CollabCursorPayload,
+  type CollabPeer,
+  type CollabSnapshotDelta,
+} from '../utils/collabProtocol';
+import {
+  collabClient,
+  type CollabActivityEvent,
+  type CollabConnectionStatus,
+} from '../engine/collabClient';
 
 interface DawState {
   // Session metadata
@@ -107,6 +125,7 @@ interface DawState {
   monoCheck: boolean;
   snap: SnapResolution;
   zoomPxPerBeat: number;
+  verticalZoom: number;
   tapTimestamps: number[];
   showTempoTrack: boolean;
 
@@ -176,6 +195,17 @@ interface DawState {
   bpmModal: BpmAnalysisModalState;
   toastMessage: string | null;
 
+  // Real-time Multiplayer Collaboration
+  collabStatus: CollabConnectionStatus;
+  collabRoomCode: string | null;
+  collabInviteUrl: string | null;
+  collabSelfPeerId: string | null;
+  collabDisplayName: string;
+  collabPeers: CollabPeer[];
+  collabMultiplayerView: boolean;
+  collabError: string | null;
+  collabLastActivity: CollabActivityEvent | null;
+
   // Actions — Transport
   togglePlay: () => void;
   stop: () => void;
@@ -197,7 +227,17 @@ interface DawState {
   loadReferenceTrack: (name: string, lufs: number) => void;
   setSnap: (snap: SnapResolution) => void;
   setZoom: (pxPerBeat: number) => void;
+  setVerticalZoom: (scale: number) => void;
+  resetTimelineZoom: () => void;
   toggleTempoTrack: () => void;
+
+  // Actions — Real-time Multiplayer Session
+  setCollabDisplayName: (name: string) => void;
+  setCollabMultiplayerView: (enabled: boolean) => void;
+  createMultiplayerSession: (displayName?: string) => Promise<{ roomCode: string; inviteUrl: string }>;
+  joinMultiplayerSession: (roomOrUrl: string, displayName?: string) => Promise<{ roomCode: string; inviteUrl: string }>;
+  leaveMultiplayerSession: () => void;
+  sendCollabCursor: (cursor: CollabCursorPayload) => void;
 
   // Actions — Workspace, Projects & File Import
   bootstrapApp: () => Promise<void>;
@@ -424,6 +464,9 @@ export const useDawStore = create<DawState>((set, get) => {
     if (nextHistory !== curr.commandHistory) {
       set(syncHistoryFlags(nextHistory));
     }
+    if (!collabClient.isRemoteApplying()) {
+      collabClient.broadcastLocalState(after, label);
+    }
   };
 
   const withHistory = <T,>(
@@ -446,10 +489,9 @@ export const useDawStore = create<DawState>((set, get) => {
     }
   };
 
-  const applyRestoredSnapshot = (
+  const applySnapshotStateAndSyncEngine = (
     snapshot: DawHistorySnapshot,
-    nextHistory: CommandHistoryState,
-    toastText: string,
+    extraPatch: Partial<DawState> = {},
   ) => {
     const state = get();
     const reconciled = reconcileSelectionAfterSnapshot(
@@ -480,7 +522,7 @@ export const useDawStore = create<DawState>((set, get) => {
       sourceBeats: snapshot.sourceBeats,
       referenceTrack: snapshot.referenceTrack,
       ...reconciled,
-      ...syncHistoryFlags(nextHistory),
+      ...extraPatch,
     });
 
     engineBridge.sendTransport('bpm', snapshot.bpm);
@@ -505,8 +547,115 @@ export const useDawStore = create<DawState>((set, get) => {
       });
     }
     scheduleEngineSync(true);
+  };
+
+  const applyRestoredSnapshot = (
+    snapshot: DawHistorySnapshot,
+    nextHistory: CommandHistoryState,
+    toastText: string,
+  ) => {
+    applySnapshotStateAndSyncEngine(snapshot, syncHistoryFlags(nextHistory));
+    if (!collabClient.isRemoteApplying()) {
+      collabClient.broadcastLocalState(snapshot, toastText);
+    }
     get().showToast(toastText);
   };
+
+  // Bind real-time multiplayer WebSocket callbacks once per store creation
+  collabClient.bind({
+    getLocalSnapshot: captureSnapshot,
+    onStatusChange: (status, error) => {
+      set((s) => ({
+        collabStatus: status,
+        collabError: error ?? null,
+        ...(status === 'disconnected'
+          ? {
+              collabPeers: [],
+              collabSelfPeerId: null,
+            }
+          : { collabRoomCode: s.collabRoomCode }),
+      }));
+    },
+    onRoomInit: ({ roomCode, peerId, peers, snapshot }) => {
+      const inviteUrl =
+        typeof window !== 'undefined'
+          ? `${window.location.origin}/?session=${encodeURIComponent(roomCode)}`
+          : null;
+      const basePatch: Partial<DawState> = {
+        collabStatus: 'connected',
+        collabRoomCode: roomCode,
+        collabInviteUrl: inviteUrl,
+        collabSelfPeerId: peerId,
+        collabPeers: peers,
+        collabMultiplayerView: true,
+        collabError: null,
+      };
+      if (snapshot) {
+        applySnapshotStateAndSyncEngine(snapshot, {
+          ...basePatch,
+          ...syncHistoryFlags(createHistoryState()),
+        });
+      } else {
+        set(basePatch);
+      }
+    },
+    onPeersChange: (peers) => {
+      set({ collabPeers: peers });
+    },
+    onPeerUpdated: (peer) => {
+      set((s) => ({
+        collabPeers: s.collabPeers.map((p) => (p.id === peer.id ? { ...p, ...peer } : p)),
+      }));
+    },
+    onCursorMoved: ({ peerId, name, color, cursor, selectedTrackId }) => {
+      const now = Date.now();
+      set((s) => {
+        const exists = s.collabPeers.some((p) => p.id === peerId);
+        if (!exists) {
+          return {
+            collabPeers: [
+              ...s.collabPeers,
+              {
+                id: peerId,
+                name,
+                color,
+                isHost: false,
+                joinedAt: now,
+                cursor,
+                selectedTrackId: selectedTrackId ?? null,
+                lastActiveAt: now,
+              },
+            ],
+          };
+        }
+        return {
+          collabPeers: s.collabPeers.map((p) =>
+            p.id === peerId
+              ? {
+                  ...p,
+                  name,
+                  color,
+                  cursor,
+                  selectedTrackId: selectedTrackId ?? p.selectedTrackId,
+                  lastActiveAt: now,
+                }
+              : p,
+          ),
+        };
+      });
+    },
+    onRemoteStateUpdated: ({ senderName, label, delta }) => {
+      const merged = applySnapshotDelta(captureSnapshot(), delta as CollabSnapshotDelta);
+      applySnapshotStateAndSyncEngine(merged, {
+        collabLastActivity: {
+          senderName,
+          label,
+          at: Date.now(),
+        },
+        hasUnsavedChanges: true,
+      });
+    },
+  });
 
   return {
   projectTitle: 'Empty Studio Session',
@@ -527,7 +676,8 @@ export const useDawStore = create<DawState>((set, get) => {
   lowLatencyMode: false,
   monoCheck: false,
   snap: '1/4',
-  zoomPxPerBeat: 34,
+  zoomPxPerBeat: DEFAULT_HORIZONTAL_ZOOM,
+  verticalZoom: DEFAULT_VERTICAL_ZOOM,
   tapTimestamps: [],
   showTempoTrack: false,
 
@@ -620,6 +770,16 @@ export const useDawStore = create<DawState>((set, get) => {
     altKeyScale: 'Major',
   },
   toastMessage: null,
+
+  collabStatus: 'disconnected',
+  collabRoomCode: null,
+  collabInviteUrl: null,
+  collabSelfPeerId: null,
+  collabDisplayName: 'Producer',
+  collabPeers: [],
+  collabMultiplayerView: true,
+  collabError: null,
+  collabLastActivity: null,
 
   bootstrapApp: async () => {
     engineBridge.bindStateProvider(
@@ -1609,8 +1769,85 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   setSnap: (snap) => set({ snap }),
-  setZoom: (pxPerBeat) => set({ zoomPxPerBeat: clamp(pxPerBeat, 16, 88) }),
+  setZoom: (pxPerBeat) => set({ zoomPxPerBeat: clampHorizontalZoom(pxPerBeat) }),
+  setVerticalZoom: (scale) => set({ verticalZoom: clampVerticalZoom(scale) }),
+  resetTimelineZoom: () =>
+    set({
+      zoomPxPerBeat: DEFAULT_HORIZONTAL_ZOOM,
+      verticalZoom: DEFAULT_VERTICAL_ZOOM,
+    }),
   toggleTempoTrack: () => set((s) => ({ showTempoTrack: !s.showTempoTrack })),
+
+  setCollabDisplayName: (name) => {
+    const clean = sanitizeDisplayName(name, 'Producer');
+    set({ collabDisplayName: clean });
+    collabClient.renameSelf(clean);
+  },
+
+  setCollabMultiplayerView: (enabled) => set({ collabMultiplayerView: enabled }),
+
+  createMultiplayerSession: async (displayName) => {
+    const name = sanitizeDisplayName(displayName ?? get().collabDisplayName, 'Host');
+    set({ collabDisplayName: name, collabError: null, collabStatus: 'connecting' });
+    try {
+      const res = await collabClient.createSession(name, captureSnapshot());
+      set({
+        collabRoomCode: res.roomCode,
+        collabInviteUrl: res.inviteUrl,
+        collabMultiplayerView: true,
+        collabError: null,
+      });
+      get().showToast(`Live Session Created: ${res.roomCode}`);
+      return res;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      set({ collabStatus: 'disconnected', collabError: message });
+      throw err;
+    }
+  },
+
+  joinMultiplayerSession: async (roomOrUrl, displayName) => {
+    const name = sanitizeDisplayName(displayName ?? get().collabDisplayName, 'Guest');
+    set({ collabDisplayName: name, collabError: null, collabStatus: 'connecting' });
+    try {
+      const res = await collabClient.joinSession(roomOrUrl, name);
+      set({
+        collabRoomCode: res.roomCode,
+        collabInviteUrl: res.inviteUrl,
+        collabMultiplayerView: true,
+        collabError: null,
+      });
+      get().showToast(`Joined Live Session: ${res.roomCode}`);
+      return res;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      set({ collabStatus: 'disconnected', collabError: message });
+      throw err;
+    }
+  },
+
+  leaveMultiplayerSession: () => {
+    collabClient.leaveSession();
+    set({
+      collabStatus: 'disconnected',
+      collabRoomCode: null,
+      collabInviteUrl: null,
+      collabSelfPeerId: null,
+      collabPeers: [],
+      collabError: null,
+      collabLastActivity: null,
+    });
+    if (typeof window !== 'undefined' && window.location.search.includes('session=')) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('session');
+      window.history.replaceState({}, '', url.toString());
+    }
+    get().showToast('Left multiplayer studio session');
+  },
+
+  sendCollabCursor: (cursor) => {
+    collabClient.sendCursor(cursor, get().selectedTrackId);
+  },
 
   selectTrack: (trackId, opts) => {
     const state = get();

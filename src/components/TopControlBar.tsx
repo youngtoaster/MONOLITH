@@ -34,6 +34,7 @@ import {
   Sun,
   Trash2,
   Undo2,
+  Users,
   VolumeX,
   Youtube,
   Zap,
@@ -77,6 +78,9 @@ export const TopControlBar: React.FC = () => {
   const canRedo = useDawStore((s) => s.canRedo);
   const undoLabel = useDawStore((s) => s.undoLabel);
   const redoLabel = useDawStore((s) => s.redoLabel);
+  const collabStatus = useDawStore((s) => s.collabStatus);
+  const collabPeers = useDawStore((s) => s.collabPeers);
+  const collabRoomCode = useDawStore((s) => s.collabRoomCode);
   const themeMode = useDawStore((s) => s.themeMode);
   const studioTheme = useDawStore((s) => s.studioTheme);
 
@@ -1241,6 +1245,40 @@ export const TopControlBar: React.FC = () => {
                 ? `${selectedRegion.name} (${selectedRegion.durationBeats.toFixed(1)}b)`
                 : 'No clip selected'}
           </span>
+
+          <button
+            type="button"
+            data-testid="multiplayer-status-btn"
+            onClick={() => setAudioSettingsModalOpen(true)}
+            title={
+              collabStatus === 'connected'
+                ? `Live Multiplayer Session ${collabRoomCode ?? ''} (${collabPeers.length} online) — Click to manage or copy invite`
+                : 'Invite Collaborators to Live Multiplayer Session (Studio Settings)'
+            }
+            className={`h-6 px-2.5 rounded-[4px] border flex items-center gap-1.5 text-[10px] font-medium transition-colors whitespace-nowrap ${
+              collabStatus === 'connected'
+                ? 'bg-[#45C486]/15 border-[#45C486]/40 text-[#7CE7B2] hover:bg-[#45C486]/22'
+                : 'hw-well border-white/[0.08] hover:border-[#38B2C4]/45 text-[#C8CDD6] hover:text-white'
+            }`}
+          >
+            <Users className={`w-3 h-3 ${collabStatus === 'connected' ? 'text-[#45C486]' : 'text-[#38B2C4]'}`} />
+            {collabStatus === 'connected' ? (
+              <>
+                <span className="font-mono">Live ({collabPeers.length})</span>
+                <span className="flex items-center -space-x-1 ml-0.5">
+                  {collabPeers.slice(0, 3).map((peer) => (
+                    <span
+                      key={peer.id}
+                      className="w-2 h-2 rounded-full ring-1 ring-[#0F1014]"
+                      style={{ backgroundColor: peer.color }}
+                    />
+                  ))}
+                </span>
+              </>
+            ) : (
+              <span>Invite</span>
+            )}
+          </button>
 
           <button
             type="button"

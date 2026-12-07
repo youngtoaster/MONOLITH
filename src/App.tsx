@@ -8,6 +8,7 @@ import {
   PluginManagerModal,
 } from './components/ExportAndSettingsModals';
 import { InspectorPanel } from './components/InspectorPanel';
+import { MultiplayerOverlay, MultiplayerPresenceBar } from './components/MultiplayerOverlay';
 import { PluginWindowLayer } from './components/PluginWindowLayer';
 import { SaveProjectModal } from './components/SaveProjectModal';
 import { SplashScreen } from './components/SplashScreen';
@@ -15,8 +16,10 @@ import { TopControlBar } from './components/TopControlBar';
 import { UpdateModal } from './components/UpdateModal';
 import { WorkspaceSetupModal } from './components/WorkspaceSetupModal';
 import { FindBpmModal, YouTubeImportModal } from './components/YouTubeImportModal';
+import { collabClient } from './engine/collabClient';
 import { engineBridge } from './engine/tauriBridge';
 import { useDawStore } from './store/useDawStore';
+import { extractRoomCode } from './utils/collabProtocol';
 import { applyThemeToDocument } from './utils/themes';
 
 export function App() {
@@ -34,7 +37,23 @@ export function App() {
 
   useEffect(() => {
     void useDawStore.getState().bootstrapApp();
-    return () => engineBridge.stop();
+    // Auto-join multiplayer session if opened via ?session=CODE invite link
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const rawSession = params.get('session') ?? params.get('room');
+      const validCode = rawSession ? extractRoomCode(rawSession) : null;
+      if (validCode) {
+        const guestName = params.get('name') || 'Guest Producer';
+        void useDawStore.getState().joinMultiplayerSession(validCode, guestName).catch(() => {
+          // Surface invalid/expired session cleanly inside Studio Settings
+          useDawStore.getState().setAudioSettingsModalOpen(true);
+        });
+      }
+    }
+    return () => {
+      engineBridge.stop();
+      collabClient.leaveSession();
+    };
   }, []);
 
   // Studio keyboard shortcuts (Ctrl/Cmd+Z: Undo, Ctrl/Cmd+Shift+Z / Ctrl+Y: Redo, Space: Play/Pause, Enter: Rewind, C: Loop, K: Metronome, R: Record, Esc: Close overlays)
@@ -150,6 +169,9 @@ export function App() {
       {/* 1. Top Control Bar & Hardware LCD Display */}
       <TopControlBar />
 
+      {/* 1b. Active Live Multiplayer Session Ribbon (in-flow, zero panel overlap) */}
+      <MultiplayerPresenceBar />
+
       {/* 2 & 3. Main Horizontal Workspace: Left Contextual Inspector + Central Arrange Timeline */}
       <main className="flex-1 min-h-0 flex overflow-hidden">
         {inspectorOpen && <InspectorPanel />}
@@ -161,6 +183,9 @@ export function App() {
 
       {/* Floating Native DSP Plugin Suite & 3rd-Party VST3/CLAP Windows */}
       <PluginWindowLayer />
+
+      {/* Real-Time Multiplayer Live Cursors & Presence Dock */}
+      <MultiplayerOverlay />
 
       {/* Modals */}
       <WorkspaceSetupModal />

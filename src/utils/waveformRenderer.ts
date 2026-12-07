@@ -17,6 +17,8 @@ export interface WaveformDrawOptions {
   selected?: boolean;
   showDbGrid?: boolean;
   highContrastClip?: boolean;
+  verticalScale?: number;
+  sampleColumns?: number;
   segmentColorAtBeat?: (beatPos: number) => string;
 }
 
@@ -75,6 +77,8 @@ export function drawWaveformEnvelope(opts: WaveformDrawOptions): void {
     selected = false,
     showDbGrid = false,
     highContrastClip = false,
+    verticalScale = 1,
+    sampleColumns,
     segmentColorAtBeat,
   } = opts;
 
@@ -85,7 +89,7 @@ export function drawWaveformEnvelope(opts: WaveformDrawOptions): void {
   const beats = Math.max(0.1, durationBeats);
   const vStart = clamp(viewStartRatio, 0, 0.995);
   const vEnd = clamp(viewEndRatio, vStart + 0.002, 1);
-  const gainLin = clamp(Math.pow(10, clipGainDb / 20), 0.12, 2.5);
+  const gainLin = clamp(Math.pow(10, clipGainDb / 20) * clamp(verticalScale, 0.5, 2.5), 0.12, 3.2);
 
   if (showDbGrid) {
     const dbLevels = [0.5, 0.25]; // -6 dB, -12 dB
@@ -114,7 +118,9 @@ export function drawWaveformEnvelope(opts: WaveformDrawOptions): void {
   const hasFallback = fallbackPeaks && fallbackPeaks.length >= 2;
   if (!hasDetail && !hasFallback) return;
 
-  const targetCount = Math.min(Math.max(48, Math.round(w * 1.5)), 2048);
+  const targetCount = sampleColumns
+    ? Math.min(Math.max(48, Math.round(sampleColumns)), 3072)
+    : Math.min(Math.max(48, Math.round(w * 1.5)), 2048);
   const xs = new Float32Array(targetCount);
   const topY = new Float32Array(targetCount);
   const botY = new Float32Array(targetCount);

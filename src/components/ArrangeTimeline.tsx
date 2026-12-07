@@ -1,6 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Copy,
   FileAudio,
   Layers,
@@ -8,6 +10,7 @@ import {
   Minus,
   Music,
   Plus,
+  RotateCcw,
   Scissors,
   Trash2,
   ZoomIn,
@@ -17,6 +20,19 @@ import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import type { SnapResolution, TimelineRegion, Track } from '../types/daw';
 import { clamp, formatDb, normalizeMarqueeBox, rectsIntersect, snapBeat } from '../utils/dawMath';
+import {
+  DEFAULT_HORIZONTAL_ZOOM,
+  DEFAULT_VERTICAL_ZOOM,
+  MAX_HORIZONTAL_ZOOM,
+  MAX_VERTICAL_ZOOM,
+  MIN_HORIZONTAL_ZOOM,
+  MIN_VERTICAL_ZOOM,
+  computeMidiRegionScaleMetrics,
+  computeScaledTrackHeight,
+  computeWaveformScaleMetrics,
+  horizontalZoomPercent,
+  verticalZoomPercent,
+} from '../utils/timelineZoom';
 import { drawWaveformEnvelope } from '../utils/waveformRenderer';
 import { LedMeterCanvas } from './HardwareControls';
 
@@ -30,6 +46,8 @@ interface RegionCanvasProps {
   region: TimelineRegion;
   widthPx: number;
   heightPx: number;
+  zoomPxPerBeat: number;
+  verticalZoom: number;
   selected: boolean;
 }
 
@@ -37,6 +55,8 @@ const RegionWaveformCanvas: React.FC<RegionCanvasProps> = ({
   region,
   widthPx,
   heightPx,
+  zoomPxPerBeat,
+  verticalZoom,
   selected,
 }) => {
   const ref = useRef<HTMLCanvasElement | null>(null);
@@ -57,6 +77,22 @@ const RegionWaveformCanvas: React.FC<RegionCanvasProps> = ({
     ctx.clearRect(0, 0, w, h);
 
     if (region.kind === 'audio' && region.peaks && region.peaks.length > 0) {
+      const wfMetrics = computeWaveformScaleMetrics(w, h, zoomPxPerBeat, verticalZoom);
+
+      // Zoom-adaptive beat subdivision lines inside audio regions when zoomed in
+      if (wfMetrics.showSubBeatGrid && region.durationBeats > 0) {
+        const beatStep = zoomPxPerBeat >= 80 ? 0.5 : 1;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+        ctx.lineWidth = 1;
+        for (let b = beatStep; b < region.durationBeats; b += beatStep) {
+          const bx = (b / region.durationBeats) * w;
+          ctx.beginPath();
+          ctx.moveTo(bx, 0);
+          ctx.lineTo(bx, h);
+          ctx.stroke();
+        }
+      }
+
       drawWaveformEnvelope({
         ctx,
         width: w,
@@ -68,8 +104,22 @@ const RegionWaveformCanvas: React.FC<RegionCanvasProps> = ({
         baseColor: region.color,
         fallbackPeaks: region.peaks,
         selected,
+        showDbGrid: wfMetrics.showDbGuides,
         highContrastClip: true,
+        verticalScale: wfMetrics.amplitudeScale,
+        sampleColumns: wfMetrics.sampleColumns,
       });
+
+      // Transient markers appear crisply when zoomed in horizontally/vertically
+      if (wfMetrics.showTransientTicks && region.transients && region.transients.length > 0) {
+        ctx.fillStyle = 'rgba(242, 177, 91, 0.75)';
+        for (const trBeat of region.transients) {
+          const tx = (trBeat / Math.max(0.1, region.durationBeats)) * w;
+          if (tx > 2 && tx < w - 2) {
+            ctx.fillRect(tx - 0.5, 0, 1, 5);
+          }
+        }
+      }
 
       // Take folder segment separators if comped
       if (region.takeFolder) {
@@ -136,20 +186,70 @@ const RegionWaveformCanvas: React.FC<RegionCanvasProps> = ({
         ctx.stroke();
       }
     } else if (region.kind === 'midi' && region.midiNotes && region.midiNotes.length > 0) {
-      const pitches = region.midiNotes.map((n) => n.pitch);
-      const minP = Math.min(...pitches) - 2;
-      const maxP = Math.max(...pitches) + 2;
-      const span = Math.max(8, maxP - minP);
+      const midiMetrics = computeMidiRegionScaleMetrics(
+        region.midiNotes,
+        w,
+        h,
+        zoomPxPerBeat,
+        verticalZoom,
+      );
+
+      // Subtle pitch & beat grid when zoomed in vertically/horizontally
+      if (midiMetrics.showPitchGrid) {
+        const rows = Math.min(8, Math.max(3, Math.round(h / 22)));
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.045)';
+        ctx.lineWidth = 1;
+        for (let r = 1; r < rows; r++) {
+          const gy = Math.round((r / rows) * h) + 0.5;
+          ctx.beginPath();
+          ctx.moveTo(0, gy);
+          ctx.lineTo(w, gy);
+          ctx.stroke();
+        }
+      }
+      if (zoomPxPerBeat >= 46 && region.durationBeats > 0) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+        ctx.lineWidth = 1;
+        for (let b = 1; b < region.durationBeats; b += 1) {
+          const bx = Math.round((b / region.durationBeats) * w) + 0.5;
+          ctx.beginPath();
+          ctx.moveTo(bx, 0);
+          ctx.lineTo(bx, h);
+          ctx.stroke();
+        }
+      }
+
+      const usableH = Math.max(8, h - 6);
       for (const note of region.midiNotes) {
         const nx = (note.startBeat / region.durationBeats) * w;
-        const nw = Math.max(2.5, (note.durationBeats / region.durationBeats) * w - 1);
-        const ny = h - ((note.pitch - minP) / span) * (h - 6) - 4;
-        const nh = Math.max(2.5, (h - 8) / span);
-        ctx.fillStyle = selected ? 'rgba(255, 255, 255, 0.94)' : 'rgba(241, 243, 247, 0.82)';
+        const nw = Math.max(
+          midiMetrics.minNoteWidthPx,
+          (note.durationBeats / region.durationBeats) * w - 1,
+        );
+        const normPitch = (note.pitch - midiMetrics.minPitch) / midiMetrics.pitchSpan;
+        const nh = midiMetrics.noteHeightPx;
+        const ny = clamp(h - normPitch * usableH - nh * 0.5 - 3, 2, Math.max(2, h - nh - 2));
+
+        const velNorm = clamp((note.velocity ?? 100) / 127, 0.35, 1);
+        const alpha = midiMetrics.showVelocityShading
+          ? selected
+            ? 0.55 + velNorm * 0.43
+            : 0.42 + velNorm * 0.48
+          : selected
+            ? 0.94
+            : 0.82;
+
+        ctx.fillStyle = `rgba(244, 247, 252, ${alpha.toFixed(2)})`;
         ctx.fillRect(nx, ny, nw, nh);
+
+        if (midiMetrics.showNoteOutlines && nw >= 6 && nh >= 4) {
+          ctx.strokeStyle = selected ? 'rgba(229, 154, 60, 0.72)' : 'rgba(12, 14, 18, 0.55)';
+          ctx.lineWidth = 0.85;
+          ctx.strokeRect(nx + 0.4, ny + 0.4, nw - 0.8, nh - 0.8);
+        }
       }
     }
-  }, [region, widthPx, heightPx, selected]);
+  }, [region, widthPx, heightPx, zoomPxPerBeat, verticalZoom, selected]);
 
   return (
     <canvas
@@ -321,6 +421,7 @@ export const ArrangeTimeline: React.FC = () => {
   const selectedRegionIds = useDawStore((s) => s.selectedRegionIds);
   const snap = useDawStore((s) => s.snap);
   const zoomPxPerBeat = useDawStore((s) => s.zoomPxPerBeat);
+  const verticalZoom = useDawStore((s) => s.verticalZoom);
   const trackHeaderWidthPx = useDawStore((s) => s.trackHeaderWidthPx);
   const totalBars = useDawStore((s) => s.totalBars);
   const timeSigNum = useDawStore((s) => s.timeSigNum);
@@ -336,6 +437,10 @@ export const ArrangeTimeline: React.FC = () => {
   const isRecording = useDawStore((s) => s.isRecording);
   const activeRecordTrackId = useDawStore((s) => s.activeRecordTrackId);
   const activeRecordBeatStart = useDawStore((s) => s.activeRecordBeatStart);
+  const collabStatus = useDawStore((s) => s.collabStatus);
+  const collabSelfPeerId = useDawStore((s) => s.collabSelfPeerId);
+  const collabPeers = useDawStore((s) => s.collabPeers);
+  const collabMultiplayerView = useDawStore((s) => s.collabMultiplayerView);
 
   const selectTrack = useDawStore((s) => s.selectTrack);
   const clearTrackSelection = useDawStore((s) => s.clearTrackSelection);
@@ -344,6 +449,9 @@ export const ArrangeTimeline: React.FC = () => {
   const setSelectedRegions = useDawStore((s) => s.setSelectedRegions);
   const setSnap = useDawStore((s) => s.setSnap);
   const setZoom = useDawStore((s) => s.setZoom);
+  const setVerticalZoom = useDawStore((s) => s.setVerticalZoom);
+  const resetTimelineZoom = useDawStore((s) => s.resetTimelineZoom);
+  const sendCollabCursor = useDawStore((s) => s.sendCollabCursor);
   const setTrackHeaderWidth = useDawStore((s) => s.setTrackHeaderWidth);
   const setBpm = useDawStore((s) => s.setBpm);
   const setTimeSignature = useDawStore((s) => s.setTimeSignature);
@@ -423,6 +531,30 @@ export const ArrangeTimeline: React.FC = () => {
   const totalBeats = totalBars * timeSigNum;
   const timelineWidth = Math.max(920, totalBeats * zoomPxPerBeat);
   const selectedRegion = regions.find((r) => r.id === selectedRegionId) ?? null;
+
+  // Map each arrange track to its vertical offset and zoom-scaled height for layout + multiplayer cursor alignment
+  const trackRowLayout = useMemo(() => {
+    const map = new Map<string, { top: number; height: number; totalRowHeight: number }>();
+    let y = 0;
+    for (const trk of arrangeTracks) {
+      const h = computeScaledTrackHeight(trk.heightPx, verticalZoom);
+      const totalRowHeight = h + (trk.showAutomation ? AUTO_LANE_HEIGHT : 0);
+      map.set(trk.id, { top: y, height: h, totalRowHeight });
+      y += totalRowHeight;
+    }
+    return map;
+  }, [arrangeTracks, verticalZoom]);
+
+  const remoteTimelinePeers = useMemo(() => {
+    if (collabStatus !== 'connected' || !collabMultiplayerView) return [];
+    return collabPeers.filter(
+      (p) =>
+        p.id !== collabSelfPeerId &&
+        p.cursor &&
+        p.cursor.viewArea === 'timeline' &&
+        typeof p.cursor.timelineBeat === 'number',
+    );
+  }, [collabPeers, collabSelfPeerId, collabStatus, collabMultiplayerView]);
 
   // Keep playhead line & ruler cap synced at 60fps and immediately upon zoom change
   useEffect(() => {
@@ -686,7 +818,8 @@ export const ArrangeTimeline: React.FC = () => {
     const d = rowResizeRef.current;
     if (!d) return;
     e.stopPropagation();
-    const nextH = clamp(Math.round(d.startH + (e.clientY - d.startY)), 56, 260);
+    const scaledDelta = (e.clientY - d.startY) / Math.max(0.5, verticalZoom);
+    const nextH = clamp(Math.round(d.startH + scaledDelta), 56, 260);
     updateTrack(d.trackId, { heightPx: nextH });
   };
 
@@ -696,10 +829,47 @@ export const ArrangeTimeline: React.FC = () => {
     rowResizeRef.current = null;
   };
 
-  const scaleAllTrackHeights = (delta: number) => {
-    for (const trk of arrangeTracks) {
-      updateTrack(trk.id, { heightPx: clamp(trk.heightPx + delta, 56, 260) });
+  const handleTimelineWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const step = e.deltaY < 0 ? 6 : -6;
+      setZoom(zoomPxPerBeat + step);
+    } else if (e.altKey) {
+      e.preventDefault();
+      const step = e.deltaY < 0 ? 0.12 : -0.12;
+      setVerticalZoom(verticalZoom + step);
     }
+  };
+
+  const handleTimelinePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (collabStatus !== 'connected') return;
+    const lanesEl = timelineLanesRef.current;
+    if (!lanesEl) return;
+    const lanesRect = lanesEl.getBoundingClientRect();
+    const laneX = e.clientX - lanesRect.left - trackHeaderWidthPx;
+    const laneY = e.clientY - lanesRect.top;
+    if (laneX < 0 || laneY < 0 || laneY > lanesRect.height) return;
+
+    const beat = clamp(laneX / zoomPxPerBeat, 0, totalBeats);
+    let hoveredTrackId: string | null = null;
+    let relY = 0.5;
+    for (const trk of arrangeTracks) {
+      const box = trackRowLayout.get(trk.id);
+      if (box && laneY >= box.top && laneY <= box.top + box.totalRowHeight) {
+        hoveredTrackId = trk.id;
+        relY = clamp((laneY - box.top) / Math.max(1, box.height), 0, 1);
+        break;
+      }
+    }
+
+    sendCollabCursor({
+      viewportX: clamp(e.clientX / Math.max(1, window.innerWidth), 0, 1),
+      viewportY: clamp(e.clientY / Math.max(1, window.innerHeight), 0, 1),
+      viewArea: 'timeline',
+      timelineBeat: beat,
+      trackId: hoveredTrackId,
+      trackRelY: relY,
+    });
   };
 
   const handleLoopEdgeDown = (e: React.PointerEvent, edge: 'start' | 'end') => {
@@ -1017,51 +1187,102 @@ export const ArrangeTimeline: React.FC = () => {
             </select>
           </div>
 
-          <div className="flex items-center gap-1 pl-2.5 border-l border-white/[0.07] shrink-0">
-            <button
-              type="button"
-              aria-label="Zoom out timeline"
-              onClick={() => setZoom(zoomPxPerBeat - 6)}
-              className="w-5 h-5 flex items-center justify-center text-[#858A96] hover:text-white rounded-[4px] hover:bg-white/[0.06] transition-colors"
+          {/* Horizontal & Vertical Zoom Sliders */}
+          <div className="flex items-center gap-2 pl-2.5 border-l border-white/[0.07] shrink-0">
+            <div
+              className="hw-well flex items-center gap-1 rounded-[5px] px-1.5 h-6 border border-white/[0.06]"
+              title="Horizontal Timeline Zoom (Ctrl + Mouse Wheel)"
             >
-              <ZoomOut className="w-3.5 h-3.5" />
-            </button>
-            <input
-              type="range"
-              aria-label="Timeline horizontal zoom"
-              min={16}
-              max={88}
-              value={zoomPxPerBeat}
-              onChange={(e) => setZoom(parseInt(e.target.value, 10))}
-              className="mono-slider w-16"
-            />
-            <button
-              type="button"
-              aria-label="Zoom in timeline"
-              onClick={() => setZoom(zoomPxPerBeat + 6)}
-              className="w-5 h-5 flex items-center justify-center text-[#858A96] hover:text-white rounded-[4px] hover:bg-white/[0.06] transition-colors"
+              <button
+                type="button"
+                aria-label="Zoom out timeline horizontally"
+                onClick={() => setZoom(zoomPxPerBeat - 8)}
+                className="w-4 h-4 flex items-center justify-center text-[#858A96] hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
+              >
+                <ZoomOut className="w-3 h-3" />
+              </button>
+              <input
+                type="range"
+                data-testid="horizontal-zoom-slider"
+                aria-label="Timeline horizontal zoom"
+                min={MIN_HORIZONTAL_ZOOM}
+                max={MAX_HORIZONTAL_ZOOM}
+                step={1}
+                value={zoomPxPerBeat}
+                onChange={(e) => setZoom(parseInt(e.target.value, 10))}
+                onDoubleClick={() => setZoom(DEFAULT_HORIZONTAL_ZOOM)}
+                className="mono-slider w-16"
+              />
+              <button
+                type="button"
+                aria-label="Zoom in timeline horizontally"
+                onClick={() => setZoom(zoomPxPerBeat + 8)}
+                className="w-4 h-4 flex items-center justify-center text-[#858A96] hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
+              >
+                <ZoomIn className="w-3 h-3" />
+              </button>
+              <span
+                data-testid="horizontal-zoom-readout"
+                className="font-mono tabular-nums text-[9px] text-[#8E93A0] w-7 text-right select-none"
+              >
+                {horizontalZoomPercent(zoomPxPerBeat)}%
+              </span>
+            </div>
+
+            <div
+              className="hw-well flex items-center gap-1 rounded-[5px] px-1.5 h-6 border border-white/[0.06]"
+              title="Vertical Track, Waveform & MIDI Zoom (Alt + Mouse Wheel)"
             >
-              <ZoomIn className="w-3.5 h-3.5" />
-            </button>
-            <div className="w-px h-3.5 bg-white/[0.07] mx-0.5" />
-            <button
-              type="button"
-              aria-label="Decrease all track row heights"
-              title="Shorter Track Rows"
-              onClick={() => scaleAllTrackHeights(-14)}
-              className="h-5 px-1 flex items-center justify-center text-[9.5px] font-mono text-[#858A96] hover:text-white rounded-[4px] hover:bg-white/[0.06] transition-colors"
-            >
-              H−
-            </button>
-            <button
-              type="button"
-              aria-label="Increase all track row heights"
-              title="Taller Track Rows"
-              onClick={() => scaleAllTrackHeights(14)}
-              className="h-5 px-1 flex items-center justify-center text-[9.5px] font-mono text-[#858A96] hover:text-white rounded-[4px] hover:bg-white/[0.06] transition-colors"
-            >
-              H+
-            </button>
+              <button
+                type="button"
+                aria-label="Zoom out timeline vertically"
+                onClick={() => setVerticalZoom(verticalZoom - 0.15)}
+                className="w-4 h-4 flex items-center justify-center text-[#858A96] hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
+              >
+                <ChevronsDownUp className="w-3 h-3" />
+              </button>
+              <input
+                type="range"
+                data-testid="vertical-zoom-slider"
+                aria-label="Timeline vertical zoom"
+                min={Math.round(MIN_VERTICAL_ZOOM * 100)}
+                max={Math.round(MAX_VERTICAL_ZOOM * 100)}
+                step={5}
+                value={verticalZoomPercent(verticalZoom)}
+                onChange={(e) => setVerticalZoom(parseInt(e.target.value, 10) / 100)}
+                onDoubleClick={() => setVerticalZoom(DEFAULT_VERTICAL_ZOOM)}
+                className="mono-slider w-16"
+              />
+              <button
+                type="button"
+                aria-label="Zoom in timeline vertically"
+                onClick={() => setVerticalZoom(verticalZoom + 0.15)}
+                className="w-4 h-4 flex items-center justify-center text-[#858A96] hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
+              >
+                <ChevronsUpDown className="w-3 h-3" />
+              </button>
+              <span
+                data-testid="vertical-zoom-readout"
+                className="font-mono tabular-nums text-[9px] text-[#8E93A0] w-7 text-right select-none"
+              >
+                {verticalZoomPercent(verticalZoom)}%
+              </span>
+            </div>
+
+            {(zoomPxPerBeat !== DEFAULT_HORIZONTAL_ZOOM ||
+              Math.abs(verticalZoom - DEFAULT_VERTICAL_ZOOM) > 0.01) && (
+              <button
+                type="button"
+                data-testid="reset-zoom-btn"
+                aria-label="Reset timeline zoom to 100%"
+                title="Reset Horizontal & Vertical Zoom to 100%"
+                onClick={resetTimelineZoom}
+                className="h-6 px-1.5 flex items-center gap-1 rounded-[4px] bg-white/[0.05] hover:bg-white/[0.1] text-[9px] font-mono text-[#B8BECB] hover:text-white transition-colors"
+              >
+                <RotateCcw className="w-2.5 h-2.5 text-[#38B2C4]" />
+                <span>1:1</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -1070,6 +1291,8 @@ export const ArrangeTimeline: React.FC = () => {
       <div
         ref={scrollContainerRef}
         data-testid="tracks-scroll-container"
+        onWheel={handleTimelineWheel}
+        onPointerMove={handleTimelinePointerMove}
         className="flex-1 min-h-0 overflow-auto relative z-0 isolate bg-[#0C0C0E]"
       >
         <div
@@ -1282,6 +1505,50 @@ export const ArrangeTimeline: React.FC = () => {
                   className="absolute border border-[#38B2C4] bg-[#38B2C4]/15 rounded-[3px]"
                 />
               )}
+              {/* Beat & Track-Aligned Remote Collaborator Cursors */}
+              {remoteTimelinePeers.map((peer) => {
+                const cursor = peer.cursor!;
+                const cx = clamp((cursor.timelineBeat ?? 0) * zoomPxPerBeat, 0, timelineWidth);
+                const rowInfo = cursor.trackId ? trackRowLayout.get(cursor.trackId) : undefined;
+                const cy = rowInfo
+                  ? rowInfo.top + (cursor.trackRelY ?? 0.5) * rowInfo.height
+                  : 24;
+                return (
+                  <div
+                    key={peer.id}
+                    data-testid={`remote-timeline-cursor-${peer.id}`}
+                    style={{
+                      transform: `translate3d(${cx.toFixed(1)}px, ${cy.toFixed(1)}px, 0)`,
+                    }}
+                    className="absolute top-0 left-0 pointer-events-none z-40 transition-transform duration-75 ease-out will-change-transform"
+                  >
+                    <svg
+                      width="15"
+                      height="18"
+                      viewBox="0 0 15 18"
+                      fill="none"
+                      className="drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]"
+                    >
+                      <path
+                        d="M1 1L13.5 9.2L7.2 10.4L4.2 16.5L1 1Z"
+                        fill={peer.color}
+                        stroke="#090A0D"
+                        strokeWidth="1.25"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <div
+                      style={{ backgroundColor: peer.color }}
+                      className="ml-3 -mt-1 px-1.5 py-0.5 rounded-[4px] text-[9.5px] font-semibold text-[#08090C] shadow-[0_4px_12px_rgba(0,0,0,0.65)] whitespace-nowrap flex items-center gap-1"
+                    >
+                      <span>{peer.name}</span>
+                      <span className="font-mono text-[8.5px] opacity-80">
+                        B{Math.floor((cursor.timelineBeat ?? 0) / timeSigNum) + 1}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
             {arrangeTracks.map((track) => {
@@ -1293,6 +1560,15 @@ export const ArrangeTimeline: React.FC = () => {
                 track.mute || (anyTrackSolo && !track.solo && !track.soloSafe);
               const busLabel = resolveOutputBusLabel(track.outputBusId);
               const isEditingName = editingTrackId === track.id;
+              const effectiveHeight =
+                trackRowLayout.get(track.id)?.height ??
+                computeScaledTrackHeight(track.heightPx, verticalZoom);
+              const remotePeersOnTrack =
+                collabStatus === 'connected' && collabMultiplayerView
+                  ? collabPeers.filter(
+                      (p) => p.id !== collabSelfPeerId && p.selectedTrackId === track.id,
+                    )
+                  : [];
 
               return (
                 <div
@@ -1331,9 +1607,9 @@ export const ArrangeTimeline: React.FC = () => {
                       onPointerUp={handleColResizeUp}
                       className="absolute right-0 top-0 bottom-0 w-[4px] cursor-ew-resize hover:bg-[#E59A3C]/50 z-30 transition-colors"
                     />
-                    {/* Primary Header Section — EXACTLY track.heightPx */}
+                    {/* Primary Header Section — EXACTLY effectiveHeight (zoom-scaled) */}
                     <div
-                      style={{ height: track.heightPx }}
+                      style={{ height: effectiveHeight }}
                       className="relative px-2.5 py-1.5 flex flex-col justify-between shrink-0 box-border"
                     >
                       {/* Row 1: Color Swatch + Name + Group + Delete */}
@@ -1380,6 +1656,17 @@ export const ArrangeTimeline: React.FC = () => {
                           >
                             G{track.groupId}
                           </span>
+                        )}
+                        {remotePeersOnTrack.length > 0 && (
+                          <div className="flex items-center gap-0.5 shrink-0" title={remotePeersOnTrack.map((p) => p.name).join(', ')}>
+                            {remotePeersOnTrack.slice(0, 3).map((peer) => (
+                              <span
+                                key={peer.id}
+                                className="w-2 h-2 rounded-full ring-1 ring-black/60"
+                                style={{ backgroundColor: peer.color }}
+                              />
+                            ))}
+                          </div>
                         )}
                         <button
                           type="button"
@@ -1676,7 +1963,7 @@ export const ArrangeTimeline: React.FC = () => {
                       ))}
                     </div>
 
-                    {/* Primary Regions Lane — EXACTLY track.heightPx */}
+                    {/* Primary Regions Lane — EXACTLY effectiveHeight (zoom-scaled) */}
                     <div
                       onDoubleClick={(e) => {
                         if (e.target !== e.currentTarget) return;
@@ -1688,7 +1975,7 @@ export const ArrangeTimeline: React.FC = () => {
                         );
                         createRegionOnTrack(track.id, beat);
                       }}
-                      style={{ height: track.heightPx }}
+                      style={{ height: effectiveHeight }}
                       className={`relative w-full shrink-0 transition-opacity ${
                         isDimmedByMuteOrSolo ? 'opacity-40' : 'opacity-100'
                       }`}
@@ -1772,7 +2059,7 @@ export const ArrangeTimeline: React.FC = () => {
                               left,
                               width,
                               top: 4,
-                              height: track.heightPx - 8,
+                              height: effectiveHeight - 8,
                               backgroundColor: `${region.color}20`,
                               borderColor: rSelected ? 'rgba(244, 245, 247, 0.92)' : `${region.color}78`,
                               boxShadow: rSelected
@@ -1813,7 +2100,9 @@ export const ArrangeTimeline: React.FC = () => {
                               <RegionWaveformCanvas
                                 region={region}
                                 widthPx={width - 2}
-                                heightPx={track.heightPx - 29}
+                                heightPx={effectiveHeight - 29}
+                                zoomPxPerBeat={zoomPxPerBeat}
+                                verticalZoom={verticalZoom}
                                 selected={rSelected}
                               />
                             </div>
@@ -1860,7 +2149,7 @@ export const ArrangeTimeline: React.FC = () => {
                       {isRecording && activeRecordTrackId === track.id && track.kind === 'audio' && (
                         <LiveRecordingClipOverlay
                           startBeat={activeRecordBeatStart ?? 0}
-                          heightPx={track.heightPx}
+                          heightPx={effectiveHeight}
                           zoomPxPerBeat={zoomPxPerBeat}
                           trackName={track.name}
                         />
