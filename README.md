@@ -2,7 +2,7 @@
   <img src="./docs/brand/monolith-lockup.png" alt="MONOLITH DAW" width="640" />
 </div>
 
-# MONOLITH DAW `v2.5.0`
+# MONOLITH DAW `v2.6.0`
 
 **MONOLITH** is an offline-first, standalone Windows desktop Digital Audio Workstation built with **Rust** (real-time audio mixing, synthesis, DSP, EBU R128 loudness metering, multi-format decoding & offline bounce), **Tauri v2**, and **React / TypeScript**.
 
@@ -61,7 +61,7 @@ Plus an **EBU R128 (`ebur128`)** metering core powering 60fps real-time binary t
 ### 4. Local Audio Import, Multi-Track Workflow, Resizable Workspace & Export
 - **Offline Audio, Multi-Stem Import, & Real BPM / Key Finder (`Ctrl+I` / Drag-and-Drop)**: Imports single or multiple `.wav` (`hound`), `.mp3`, `.flac`, `.ogg`, `.aac`, and `.m4a` (`symphonia`) vocal stems & beats in parallel, resampled via `rubato` with automatic waveform peaks, onset transients, LUFS, **multi-band comb FFT BPM detection (`65–185 BPM` + parabolic refinement)**, and **8192-pt Krumhansl chromagram Musical Key detection** (automatically analyzed on import and on demand for any selected clip, with one-click Sync BPM / Key in the Inspector **Project Beat Info** panel & opening YouTube links externally in your browser).
 - **Signed PCM Waveform Editor & Timeline Envelopes**: Inspect audio files via real signed positive/negative PCM peak contours with inner RMS energy body fill, interactive `1x–32x` zoom & pan, live playhead tracking, transient markers, equal-power fade curves, and Take Folder swipe comping.
-- **Click-to-Seek Timeline, Marquee Selection, Main-Menu Quick Edit Ribbon & Multi-Track Editing**: Click anywhere along the top ruler, cycle bar, track lanes, or clip waveform bodies to seek; drag across empty arrange lanes to **marquee-select multiple clips** across tracks; use the **Main Menu Quick Edit Strip** (`Undo Ctrl+Z`, `Split`, `Dup`, `Nudge -/+`, `Fade ±`, `Mute`, `Strip Silence`, `Del`, `New Clip`, `Snap`, `Zoom`); and drag any edge to resize individual track row heights, Track Header width, Inspector width, Desk channel strips, Bottom Drawer height, or KeyMatrix key/row sizes.
+- **Click-to-Seek Timeline, Marquee Selection, Main-Menu Quick Edit Ribbon, Command Undo/Redo & Multi-Track Editing**: Click anywhere along the top ruler, cycle bar, track lanes, or clip waveform bodies to seek; drag across empty arrange lanes to **marquee-select multiple clips** across tracks; use the **Main Menu Quick Edit Strip** (`Undo Ctrl+Z`, `Redo Ctrl+Y / Ctrl+Shift+Z`, `Split`, `Dup`, `Nudge -/+`, `Fade ±`, `Mute`, `Strip Silence`, `Del`, `New Clip`, `Snap`, `Zoom`); scale horizontal & vertical zoom smoothly; and drag any edge to resize individual track row heights, Track Header width, Inspector width, Desk channel strips, Bottom Drawer height, or KeyMatrix key/row sizes.
 - **Studio Themes & Light/Dark Appearance**: Switch between **Dark Studio** and **Light Studio** modes (via top menu toggle or **Studio Settings**) and select from 5 console hardware color themes (**Obsidian Amber**, **Cobalt Ice**, **British Console**, **Analog Tape**, **Graphite Pro**).
 - **Branded Launch Splash & Update-Safe Auto-Updater**: Launches with the fluid animated MONOLITH emblem & wordmark splash screen and includes an offline-safe GitHub Releases auto-updater supporting **Update Now & Restart**, **Later**, **Ignore For Now**, and **Never Ask Again**, plus **Check for Updates** and **Disable Auto Updates** controls inside Studio Settings. In-place upgrades and scratch-session recovery strictly preserve all Projects Folder `.mono` bundles, imported audio stems, custom templates, and `%APPDATA%\com.monolith.daw\app_settings.json` settings.
 - **Reference A/B Comparator**: Load any local audio file via Explorer to measure its EBU R128 loudness and toggle loudness-matched **Active Mix (A) vs Reference (B)** in real time.
@@ -73,6 +73,7 @@ Plus an **EBU R128 (`ebur128`)** metering core powering 60fps real-time binary t
   - Optional EBU R128 loudness normalization & true-peak ceiling enforcement.
 
 ### 5. Optional Online Features & VST3/CLAP Discovery
+- **Real-Time Multiplayer Collaboration (Optional Online Session Sync)**: Create or join collaborative WebSocket studio rooms, share session invite links, see live collaborator cursors and presence across the timeline/mixer/inspector (`MultiplayerPresenceBar`), and synchronize session delta updates in real time.
 - **YouTube Beat Importer (Online Only, 100% In-App Pipeline)**: Runs completely inside MONOLITH's Importer menu with **zero CMD or PowerShell windows** — one-click silent in-app installation of `yt-dlp.exe` and `ffmpeg.exe` into `%LOCALAPPDATA%\Monolith\bin`, live **Get Info** video metadata inspection, live streamed download/transcode progress & output logs inside the menu, and automatic conversion into 24-bit/48kHz WAV with BWF/ID3 tags, real peaks, and BPM analysis.
 - **System VST3 / CLAP Scanner**: Recursively indexes `.vst3` & `.clap` bundles installed on Windows (`Common Files\VST3`, `Common Files\CLAP`, `Program Files`, plus user folders). *(Built-in DSP chains execute through Monolith's 11 native Rust processors.)*
 
@@ -93,7 +94,8 @@ Plus an **EBU R128 (`ebur128`)** metering core powering 60fps real-time binary t
 | `Ctrl + O` | Open Projects & Templates Hub |
 | `Ctrl + I` | Import local audio file (`.wav/.mp3/.flac/.ogg/.m4a`) |
 | `Ctrl + T` | Split selected region at playhead |
-| `Ctrl + Z` | Undo last timeline clip edit |
+| `Ctrl + Z` | Undo last edit (Command History) |
+| `Ctrl + Y` / `Ctrl + Shift + Z` | Redo last undone edit |
 | `Esc` | Close active modal or floating plugin window |
 
 ---
