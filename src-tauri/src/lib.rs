@@ -46,9 +46,9 @@ use youtube::importer::{
 };
 
 struct AppState {
-    engine: AudioEngineHandle,
+    engine: std::sync::Arc<AudioEngineHandle>,
     midi: Mutex<MidiEngineManager>,
-    midi_monitor_rx: Mutex<Receiver<MidiMonitorPacket>>,
+    midi_monitor_rx: std::sync::Arc<Mutex<Receiver<MidiMonitorPacket>>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -69,23 +69,26 @@ async fn start_telemetry_stream(
     state: State<'_, AppState>,
     on_frame: Channel<InvokeResponseBody>,
 ) -> Result<(), String> {
-    let running = state.engine.running.clone();
-    let mut ticker = interval(Duration::from_micros(16_667));
-    let mut scratch = vec![0_u8; FRAME_BYTE_SIZE];
-    let mut last = TelemetrySnapshot::default();
+    let engine = state.engine.clone();
+    tokio::spawn(async move {
+        let running = engine.running.clone();
+        let mut ticker = interval(Duration::from_micros(16_667));
+        let mut scratch = vec![0_u8; FRAME_BYTE_SIZE];
+        let mut last = TelemetrySnapshot::default();
 
-    while running.load(Ordering::Relaxed) {
-        ticker.tick().await;
-        if let Ok(mut rx) = state.engine.telemetry_rx.lock() {
-            while let Some(snap) = rx.try_pop() {
-                last = snap;
+        while running.load(Ordering::Relaxed) {
+            ticker.tick().await;
+            if let Ok(mut rx) = engine.telemetry_rx.lock() {
+                while let Some(snap) = rx.try_pop() {
+                    last = snap;
+                }
+            }
+            last.write_into(&mut scratch);
+            if on_frame.send(InvokeResponseBody::Raw(scratch.clone())).is_err() {
+                break;
             }
         }
-        last.write_into(&mut scratch);
-        if on_frame.send(InvokeResponseBody::Raw(scratch.clone())).is_err() {
-            break;
-        }
-    }
+    });
     Ok(())
 }
 
@@ -259,25 +262,27 @@ async fn start_midi_monitor_stream(
     on_event: Channel<MidiMonitorPacket>,
 ) -> Result<(), String> {
     let running = state.engine.running.clone();
-    let mut ticker = interval(Duration::from_millis(8));
-
-    while running.load(Ordering::Relaxed) {
-        ticker.tick().await;
-        let mut batch = Vec::new();
-        if let Ok(rx) = state.midi_monitor_rx.lock() {
-            while let Ok(pkt) = rx.try_recv() {
-                batch.push(pkt);
-                if batch.len() >= 64 {
-                    break;
+    let rx_arc = state.midi_monitor_rx.clone();
+    tokio::spawn(async move {
+        let mut ticker = interval(Duration::from_millis(8));
+        while running.load(Ordering::Relaxed) {
+            ticker.tick().await;
+            let mut batch = Vec::new();
+            if let Ok(rx) = rx_arc.lock() {
+                while let Ok(pkt) = rx.try_recv() {
+                    batch.push(pkt);
+                    if batch.len() >= 64 {
+                        break;
+                    }
+                }
+            }
+            for pkt in batch {
+                if on_event.send(pkt).is_err() {
+                    return;
                 }
             }
         }
-        for pkt in batch {
-            if on_event.send(pkt).is_err() {
-                return Ok(());
-            }
-        }
-    }
+    });
     Ok(())
 }
 
@@ -545,9 +550,9 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(AppState {
-            engine,
+            engine: std::sync::Arc::new(engine),
             midi: Mutex::new(midi_manager),
-            midi_monitor_rx: Mutex::new(ui_midi_rx),
+            midi_monitor_rx: std::sync::Arc::new(Mutex::new(ui_midi_rx)),
         })
         .invoke_handler(tauri::generate_handler![
             start_telemetry_stream,

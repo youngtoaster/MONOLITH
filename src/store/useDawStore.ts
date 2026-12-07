@@ -233,7 +233,7 @@ interface DawState {
   openPluginWindow: (trackId: string, pluginId: string) => void;
   closePluginWindow: (pluginId: string) => void;
   toggleExternalPluginSandbox: (pluginId: string) => void;
-  scanExternalPlugins: (customPath?: string) => void;
+  scanExternalPlugins: (customPath?: string) => Promise<void>;
 
   // Actions — Regions, Vocal Comping & MIDI
   createRegionOnTrack: (trackId: string, preferredStartBeat: number) => void;
@@ -455,52 +455,59 @@ export const useDawStore = create<DawState>((set, get) => ({
       });
     }
 
-    set({ bootStageLabel: 'Connecting WASAPI & MIDI Supervisor...', bootProgressPct: 34 });
-    await engineBridge.start();
-    engineBridge.subscribeMidi((evt) => {
-      get().handleIncomingMidiEvent(evt);
-    });
+    const withStepTimeout = <T>(p: Promise<T>, fallback: T, ms = 5000): Promise<T> =>
+      Promise.race([
+        p.catch(() => fallback),
+        new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
+      ]);
 
-    set({ bootStageLabel: 'Scanning Audio Hardware & Workspace...', bootProgressPct: 58 });
-    await Promise.all([
-      get().refreshHardwareInventory(),
-      get().refreshWorkspaceStatus(),
-      get().refreshYtTools(),
-      get().refreshUpdatePrefs(),
-    ]);
+    try {
+      set({ bootStageLabel: 'Connecting WASAPI & MIDI Supervisor...', bootProgressPct: 34 });
+      await withStepTimeout(engineBridge.start(), undefined, 4000);
+      engineBridge.subscribeMidi((evt) => {
+        get().handleIncomingMidiEvent(evt);
+      });
 
-    if (isTauriRuntime()) {
-      set({ bootStageLabel: 'Scanning VST3 / CLAP & Stock DSP Racks...', bootProgressPct: 80 });
-      await get().scanExternalPlugins();
-      const ws = get().workspace;
-      if (ws?.needs_setup) {
-        set({
-          workspaceModalOpen: true,
-          workspaceModalMode: 'setup',
-          bootStageLabel: 'Studio Ready',
-          bootProgressPct: 100,
-          bootReady: true,
-        });
-      } else if (ws && ws.projects.length > 0 && !get().currentBundleDir) {
-        try {
-          set({ bootStageLabel: `Opening "${ws.projects[0].title}"...`, bootProgressPct: 92 });
-          await get().openProjectBundle(ws.projects[0].bundle_dir);
-        } catch (err) {
-          console.warn('[Monolith] Failed auto-loading latest project:', err);
+      set({ bootStageLabel: 'Scanning Audio Hardware & Workspace...', bootProgressPct: 58 });
+      await Promise.all([
+        withStepTimeout(get().refreshHardwareInventory(), undefined, 4500),
+        withStepTimeout(get().refreshWorkspaceStatus(), undefined, 4500),
+        withStepTimeout(get().refreshYtTools(), undefined, 4000),
+        withStepTimeout(get().refreshUpdatePrefs(), undefined, 3000),
+      ]);
+
+      if (isTauriRuntime()) {
+        set({ bootStageLabel: 'Scanning VST3 / CLAP & Stock DSP Racks...', bootProgressPct: 80 });
+        await withStepTimeout(get().scanExternalPlugins(), undefined, 4500);
+        const ws = get().workspace;
+        if (ws?.needs_setup) {
+          set({
+            workspaceModalOpen: true,
+            workspaceModalMode: 'setup',
+          });
+        } else if (ws && ws.projects.length > 0 && !get().currentBundleDir) {
+          try {
+            set({ bootStageLabel: `Opening "${ws.projects[0].title}"...`, bootProgressPct: 92 });
+            await withStepTimeout(get().openProjectBundle(ws.projects[0].bundle_dir), undefined, 6000);
+          } catch (err) {
+            console.warn('[Monolith] Failed auto-loading latest project:', err);
+            scheduleEngineSync(true);
+          }
+        } else {
           scheduleEngineSync(true);
         }
-        set({ bootStageLabel: 'Studio Ready', bootProgressPct: 100, bootReady: true });
+        // Background non-blocking startup check against GitHub Releases
+        const prefs = get().updatePrefs;
+        if (prefs.auto_check_updates && !prefs.never_ask_updates) {
+          void get().checkForAppUpdates(false);
+        }
       } else {
         scheduleEngineSync(true);
-        set({ bootStageLabel: 'Studio Ready', bootProgressPct: 100, bootReady: true });
       }
-      // Background non-blocking startup check against GitHub Releases
-      const prefs = get().updatePrefs;
-      if (prefs.auto_check_updates && !prefs.never_ask_updates) {
-        void get().checkForAppUpdates(false);
-      }
-    } else {
+    } catch (err) {
+      console.warn('[Monolith] Non-fatal startup bootstrap error:', err);
       scheduleEngineSync(true);
+    } finally {
       set({ bootStageLabel: 'Studio Ready', bootProgressPct: 100, bootReady: true });
     }
   },
@@ -1781,15 +1788,20 @@ export const useDawStore = create<DawState>((set, get) => ({
     }));
   },
 
-  scanExternalPlugins: (customPath) => {
+  scanExternalPlugins: async (customPath) => {
     const trimmed = customPath?.trim();
     const extra = trimmed ? [trimmed] : (get().workspace?.custom_plugin_paths ?? []);
-    void engineBridge.scanExternalPlugins(extra).then((discovered) => {
+    try {
+      const discovered = await engineBridge.scanExternalPlugins(extra);
       const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
       set({ externalPlugins: discovered, lastPluginScanAt: stamp });
       void get().refreshWorkspaceStatus();
-      get().showToast(`Scanned VST3 & CLAP directories — ${discovered.length} installed`);
-    });
+      if (customPath !== undefined) {
+        get().showToast(`Scanned VST3 & CLAP directories — ${discovered.length} installed`);
+      }
+    } catch {
+      // Ignore transient plugin scan errors
+    }
   },
 
   createRegionOnTrack: (trackId, preferredStartBeat) => {

@@ -348,6 +348,12 @@ class NativeEngineBridge {
 
     if (isTauriRuntime()) {
       try {
+        const invokeWithTimeout = <T>(cmd: string, args: Record<string, unknown>, ms = 3500) =>
+          Promise.race([
+            invoke<T>(cmd, args),
+            new Promise<void>((resolve) => setTimeout(resolve, ms)),
+          ]);
+
         const telemetryChannel = new Channel<number[] | Uint8Array | ArrayBuffer>();
         telemetryChannel.onmessage = (rawFrame) => {
           const bytes = rawFrame instanceof Uint8Array ? rawFrame : new Uint8Array(rawFrame);
@@ -368,7 +374,7 @@ class NativeEngineBridge {
           this.playheadObserver?.(this.latestFrame.playheadBeats);
           for (const listener of this.listeners) listener(this.latestFrame);
         };
-        await invoke('start_telemetry_stream', { onFrame: telemetryChannel });
+        await invokeWithTimeout('start_telemetry_stream', { onFrame: telemetryChannel });
 
         const midiChannel = new Channel<RawMidiMonitorPacket>();
         midiChannel.onmessage = (pkt) => {
@@ -389,7 +395,7 @@ class NativeEngineBridge {
           };
           for (const ml of this.midiListeners) ml(mapped);
         };
-        await invoke('start_midi_monitor_stream', { onEvent: midiChannel });
+        await invokeWithTimeout('start_midi_monitor_stream', { onEvent: midiChannel });
         return;
       } catch (err) {
         console.warn('[Monolith] Failed to attach native Tauri streams:', err);
