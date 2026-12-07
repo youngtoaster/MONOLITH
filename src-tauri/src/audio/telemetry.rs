@@ -6,7 +6,7 @@
 //! - [4..8]    u32  version (1)
 //! - [8..16]   f64  playhead_beats
 //! - [16..24]  f64  playhead_seconds
-//! - [24..28]  u32  flags (bit0=playing, bit1=recording, bit2=loop, bit3=mono, bit4=ref_b, bit5=low_latency)
+//! - [24..28]  u32  flags (bit0=playing, bit1=recording, bit2=loop, bit3=mono, bit4=ref_b, bit5=low_latency, bit6=counting_in)
 //! - [28..32]  f32  dsp_cpu_percent
 //! - [32..36]  f32  master_peak_l (dBFS)
 //! - [36..40]  f32  master_peak_r (dBFS)
@@ -23,13 +23,15 @@
 //! - [80..80 + track_count * 20]: per-track (peak_l, peak_r, rms_l, rms_r, gr_db) as 5 x f32
 //! - [720..976]: 64 x f32 FFT spectrum bins (dBFS, -96..0)
 //! - [976..1232]: 32 x (f32 l, f32 r) goniometer vectorscope pairs
+//! - [1232..1248]: count_in_beats_left, count_in_total_beats, input_peak, recorded_seconds (4 x f32)
 
 pub const TELEMETRY_MAGIC: u32 = 0x544C_4E4D;
-pub const TELEMETRY_VERSION: u32 = 1;
+pub const TELEMETRY_VERSION: u32 = 2;
 pub const MAX_TELEMETRY_TRACKS: usize = 32;
 pub const FFT_BIN_COUNT: usize = 64;
 pub const GONIOMETER_POINTS: usize = 32;
-pub const FRAME_BYTE_SIZE: usize = 80 + MAX_TELEMETRY_TRACKS * 20 + FFT_BIN_COUNT * 4 + GONIOMETER_POINTS * 8;
+pub const FRAME_BYTE_SIZE: usize =
+    80 + MAX_TELEMETRY_TRACKS * 20 + FFT_BIN_COUNT * 4 + GONIOMETER_POINTS * 8 + 16;
 
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
@@ -74,6 +76,10 @@ pub struct TelemetrySnapshot {
     pub tracks: [TrackMeterSample; MAX_TELEMETRY_TRACKS],
     pub fft_bins: [f32; FFT_BIN_COUNT],
     pub goniometer: [(f32, f32); GONIOMETER_POINTS],
+    pub count_in_beats_left: f32,
+    pub count_in_total_beats: f32,
+    pub input_peak: f32,
+    pub recorded_seconds: f32,
 }
 
 impl Default for TelemetrySnapshot {
@@ -98,6 +104,10 @@ impl Default for TelemetrySnapshot {
             tracks: [TrackMeterSample::default(); MAX_TELEMETRY_TRACKS],
             fft_bins: [-96.0; FFT_BIN_COUNT],
             goniometer: [(0.0, 0.0); GONIOMETER_POINTS],
+            count_in_beats_left: 0.0,
+            count_in_total_beats: 0.0,
+            input_peak: 0.0,
+            recorded_seconds: 0.0,
         }
     }
 }
@@ -162,5 +172,10 @@ impl TelemetrySnapshot {
             put_f32!(*l);
             put_f32!(*r);
         }
+
+        put_f32!(self.count_in_beats_left);
+        put_f32!(self.count_in_total_beats);
+        put_f32!(self.input_peak);
+        out[cursor..cursor + 4].copy_from_slice(&self.recorded_seconds.to_le_bytes());
     }
 }

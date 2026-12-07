@@ -12,7 +12,7 @@ use rustfft::{num_complex::Complex, Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -152,6 +152,8 @@ pub struct MixSessionSyncPayload {
     pub loop_enabled: bool,
     pub loop_start_beat: f64,
     pub loop_end_beat: f64,
+    #[serde(default)]
+    pub metronome_enabled: Option<bool>,
     pub tracks: Vec<EngineTrackSpec>,
     pub regions: Vec<EngineRegionSpec>,
     pub reference: Option<EngineReferenceSpec>,
@@ -364,6 +366,12 @@ pub struct RtProcessor {
     playing: bool,
     recording: bool,
     count_in_samples_left: u64,
+    count_in_total_beats: f64,
+    recorded_samples: u64,
+    live_input_peak: f32,
+    input_sr: Arc<AtomicU32>,
+    in_last_l: f32,
+    in_last_r: f32,
     loop_enabled: bool,
     loop_start: f64,
     loop_end: f64,
@@ -403,7 +411,6 @@ pub struct RtProcessor {
     fft_smoothed: [f32; FFT_BIN_COUNT],
 
     frame_counter: u32,
-    click_phase: f32,
     count_in_click_pos: u64,
 }
 
@@ -456,6 +463,12 @@ impl RtProcessor {
             playing: false,
             recording: false,
             count_in_samples_left: 0,
+            count_in_total_beats: 0.0,
+            recorded_samples: 0,
+            live_input_peak: 0.0,
+            input_sr: Arc::new(AtomicU32::new(sr)),
+            in_last_l: 0.0,
+            in_last_r: 0.0,
             loop_enabled: false,
             loop_start: 0.0,
             loop_end: 32.0,
@@ -491,9 +504,12 @@ impl RtProcessor {
             fft_scratch: vec![Complex::new(0.0, 0.0); scratch_len],
             fft_smoothed: [-96.0; FFT_BIN_COUNT],
             frame_counter: 0,
-            click_phase: 0.0,
             count_in_click_pos: 0,
         }
+    }
+
+    pub fn input_sr_arc(&self) -> Arc<AtomicU32> {
+        Arc::clone(&self.input_sr)
     }
 
     pub fn set_sample_rate(&mut self, new_sr: u32) {
@@ -535,6 +551,8 @@ impl RtProcessor {
                 self.playing = false;
                 self.recording = false;
                 self.count_in_samples_left = 0;
+                self.count_in_total_beats = 0.0;
+                self.recorded_samples = 0;
                 self.record_tx = None;
                 self.synth.all_notes_off();
             }
@@ -544,7 +562,15 @@ impl RtProcessor {
                 self.synth.all_notes_off();
             }
             EngineCommand::StartRecording { tx, count_in_beats } => {
+                if let Ok(mut guard) = self.input_rx.try_lock() {
+                    if let Some(ref mut rx) = *guard {
+                        while rx.try_pop().is_some() {}
+                    }
+                }
                 self.record_tx = tx;
+                self.recorded_samples = 0;
+                self.live_input_peak = 0.0;
+                self.count_in_total_beats = count_in_beats.max(0.0);
                 if count_in_beats > 0.1 {
                     let secs = count_in_beats * 60.0 / self.bpm;
                     self.count_in_samples_left = (secs * self.sample_rate).round() as u64;
@@ -560,6 +586,8 @@ impl RtProcessor {
             EngineCommand::StopRecording => {
                 self.recording = false;
                 self.count_in_samples_left = 0;
+                self.count_in_total_beats = 0.0;
+                self.recorded_samples = 0;
                 self.record_tx = None;
             }
             EngineCommand::SeekBeats(beats) => {
@@ -663,19 +691,78 @@ impl RtProcessor {
             self.apply_command(cmd);
         }
 
-        // Read live audio input samples from lock-free ring buffer (non-blocking)
+        // Read & sample-rate match live audio input samples from lock-free ring buffer (non-blocking)
         let mut input_len_frames = 0usize;
+        let mut block_in_peak = 0.0_f32;
         if let Ok(mut guard) = self.input_rx.try_lock() {
             if let Some(ref mut rx) = *guard {
-                let want = n * 2;
-                let avail = rx.occupied_len().min(want);
-                let frames_avail = (avail / 2) * 2;
-                for k in 0..frames_avail {
-                    self.input_scratch[k] = rx.try_pop().unwrap_or(0.0);
+                let in_sr = self.input_sr.load(Ordering::Relaxed).max(8_000) as f64;
+                let ratio = (in_sr / self.sample_rate.max(8_000.0)).clamp(0.15, 4.0);
+                let avail_frames = rx.occupied_len() / 2;
+                let max_keep = ((n as f64 * ratio).ceil() as usize * 3).max(n * 3);
+                if avail_frames > max_keep {
+                    let drop_frames = avail_frames - ((n as f64 * ratio).ceil() as usize);
+                    for _ in 0..(drop_frames * 2) {
+                        let _ = rx.try_pop();
+                    }
                 }
-                input_len_frames = frames_avail / 2;
+
+                let avail_now = rx.occupied_len() / 2;
+                let target_in_frames = ((n as f64 * ratio).round() as usize).max(1);
+                let read_frames = avail_now.min(target_in_frames.max(n));
+
+                if read_frames > 0 {
+                    if (ratio - 1.0).abs() < 0.002 && avail_now >= n {
+                        for f in 0..n {
+                            let l = rx.try_pop().unwrap_or(0.0);
+                            let r = rx.try_pop().unwrap_or(l);
+                            self.input_scratch[f * 2] = l;
+                            self.input_scratch[f * 2 + 1] = r;
+                            block_in_peak = block_in_peak.max(l.abs()).max(r.abs());
+                            self.in_last_l = l;
+                            self.in_last_r = r;
+                        }
+                        input_len_frames = n;
+                    } else {
+                        let pop_frames = avail_now.min(target_in_frames);
+                        for k in 0..pop_frames {
+                            let l = rx.try_pop().unwrap_or(0.0);
+                            let r = rx.try_pop().unwrap_or(l);
+                            self.input_scratch[k * 2] = l;
+                            self.input_scratch[k * 2 + 1] = r;
+                        }
+                        if pop_frames > 0 {
+                            // Linearly resample from pop_frames -> n frames in-place from back to front so zero allocs needed
+                            for f in (0..n).rev() {
+                                let src_pos = if pop_frames > 1 && n > 1 {
+                                    (f as f64 / (n - 1) as f64) * (pop_frames - 1) as f64
+                                } else {
+                                    0.0
+                                };
+                                let i0 = (src_pos as usize).min(pop_frames - 1);
+                                let i1 = (i0 + 1).min(pop_frames - 1);
+                                let frac = (src_pos - i0 as f64) as f32;
+                                let l = self.input_scratch[i0 * 2] * (1.0 - frac)
+                                    + self.input_scratch[i1 * 2] * frac;
+                                let r = self.input_scratch[i0 * 2 + 1] * (1.0 - frac)
+                                    + self.input_scratch[i1 * 2 + 1] * frac;
+                                self.input_scratch[f * 2] = l;
+                                self.input_scratch[f * 2 + 1] = r;
+                                block_in_peak = block_in_peak.max(l.abs()).max(r.abs());
+                            }
+                            self.in_last_l = self.input_scratch[(n - 1) * 2];
+                            self.in_last_r = self.input_scratch[(n - 1) * 2 + 1];
+                            input_len_frames = n;
+                        }
+                    }
+                }
             }
         }
+        self.live_input_peak = if block_in_peak > self.live_input_peak {
+            block_in_peak
+        } else {
+            (self.live_input_peak * 0.88).max(block_in_peak)
+        };
 
         // Write live mic/line input to disk recorder when actively recording
         if self.recording && self.count_in_samples_left == 0 {
@@ -684,11 +771,12 @@ impl RtProcessor {
                     let (il, ir) = if f < input_len_frames {
                         (self.input_scratch[f * 2], self.input_scratch[f * 2 + 1])
                     } else {
-                        (0.0, 0.0)
+                        (self.in_last_l * 0.5, self.in_last_r * 0.5)
                     };
                     let _ = rec_tx.try_push(il);
                     let _ = rec_tx.try_push(ir);
                 }
+                self.recorded_samples += n as u64;
             }
         }
 
@@ -951,6 +1039,10 @@ impl RtProcessor {
                 self.master_l[i] += fl;
                 self.master_r[i] += fr;
             }
+            if trk.record_arm && (self.recording || trk.input_monitor || block_in_peak > 1.0e-5) {
+                pk_l = pk_l.max(block_in_peak);
+                pk_r = pk_r.max(block_in_peak);
+            }
             self.track_peak_l[t] = lin_to_db(pk_l);
             self.track_peak_r[t] = lin_to_db(pk_r);
             self.track_rms_l[t] = lin_to_db((sq_l / n.max(1) as f32).sqrt());
@@ -1006,21 +1098,25 @@ impl RtProcessor {
 
         // 8. Metronome click synthesis (count-in OR active playback with metronome enabled)
         if (counting_in || (active_roll && self.metronome)) && !self.ref_b {
-            let spb = samples_per_beat.max(1.0) as u64;
-            let click_len = (self.sample_rate * 0.018) as u64;
+            let spb_f = samples_per_beat.max(1.0);
+            let click_len_f = (self.sample_rate * 0.028).max(32.0);
+            let tsig = (self.time_sig_num as u64).max(1);
             for i in 0..n {
-                let pos = if counting_in {
-                    self.count_in_click_pos + i as u64
+                let pos_f = if counting_in {
+                    (self.count_in_click_pos + i as u64) as f64
                 } else {
-                    self.playhead_samples + i as u64
+                    (self.playhead_samples + i as u64) as f64
                 };
-                let beat_offset = pos % spb;
-                if beat_offset < click_len {
-                    let is_downbeat = (pos / spb) % (self.time_sig_num as u64).max(1) == 0;
-                    let freq = if is_downbeat { 1320.0 } else { 880.0 };
-                    self.click_phase = (self.click_phase + freq / sr_f).fract();
-                    let env = 1.0 - (beat_offset as f32 / click_len as f32);
-                    let click = (self.click_phase * std::f32::consts::TAU).sin() * env * 0.18;
+                let beat_idx = (pos_f / spb_f).floor() as u64;
+                let in_beat_sample = pos_f - (beat_idx as f64 * spb_f);
+                if in_beat_sample < click_len_f {
+                    let is_downbeat = beat_idx % tsig == 0;
+                    let click_t = (in_beat_sample / self.sample_rate) as f32;
+                    let freq = if is_downbeat { 1760.0_f32 } else { 1174.66_f32 };
+                    let env = (-click_t * 145.0).exp();
+                    let click = (click_t * freq * std::f32::consts::TAU).sin()
+                        * env
+                        * if is_downbeat { 0.44 } else { 0.30 };
                     self.master_l[i] += click;
                     self.master_r[i] += click;
                 }
@@ -1127,6 +1223,12 @@ impl RtProcessor {
         if counting_in {
             if self.count_in_samples_left <= n as u64 {
                 self.count_in_samples_left = 0;
+                if let Ok(mut guard) = self.input_rx.try_lock() {
+                    if let Some(ref mut rx) = *guard {
+                        while rx.try_pop().is_some() {}
+                    }
+                }
+                self.recorded_samples = 0;
                 self.recording = self.record_tx.is_some();
             } else {
                 self.count_in_samples_left -= n as u64;
@@ -1199,7 +1301,8 @@ impl RtProcessor {
                     | ((self.loop_enabled as u32) << 2)
                     | ((self.mono_check as u32) << 3)
                     | ((self.ref_b as u32) << 4)
-                    | ((self.low_latency as u32) << 5),
+                    | ((self.low_latency as u32) << 5)
+                    | (((self.count_in_samples_left > 0) as u32) << 6),
                 dsp_cpu_percent: cpu_pct.clamp(0.0, 100.0),
                 master_peak_l: lin_to_db(peak_l),
                 master_peak_r: lin_to_db(peak_r),
@@ -1216,6 +1319,14 @@ impl RtProcessor {
                 tracks: [TrackMeterSample::default(); MAX_TELEMETRY_TRACKS],
                 fft_bins: self.fft_smoothed,
                 goniometer: [(0.0, 0.0); GONIOMETER_POINTS],
+                count_in_beats_left: if self.count_in_samples_left > 0 {
+                    (self.count_in_samples_left as f64 / samples_per_beat.max(1.0)) as f32
+                } else {
+                    0.0
+                },
+                count_in_total_beats: self.count_in_total_beats as f32,
+                input_peak: self.live_input_peak,
+                recorded_seconds: self.recorded_samples as f32 / self.sample_rate.max(1.0) as f32,
             };
 
             for t in 0..track_count {
@@ -1308,6 +1419,10 @@ impl AudioEngineHandle {
             Arc::clone(&input_rx),
             reaper_tx,
         )));
+        let in_sr_slot = rt
+            .lock()
+            .map(|r| r.input_sr_arc())
+            .unwrap_or_else(|_| Arc::new(AtomicU32::new(config.sample_rate.max(44_100))));
 
         let running = Arc::new(AtomicBool::new(true));
         let active_sr = Arc::new(std::sync::atomic::AtomicU32::new(config.sample_rate.max(44_100)));
@@ -1316,11 +1431,12 @@ impl AudioEngineHandle {
 
         let rt_sup = Arc::clone(&rt);
         let in_sup = Arc::clone(&input_rx);
+        let in_sr_sup = Arc::clone(&in_sr_slot);
         let sr_sup = Arc::clone(&active_sr);
         let mut init_cfg = config.clone();
 
         thread::spawn(move || {
-            let mut active_streams = Self::build_streams(&mut init_cfg, &rt_sup, &in_sup);
+            let mut active_streams = Self::build_streams(&mut init_cfg, &rt_sup, &in_sup, &in_sr_sup);
             sr_sup.store(active_streams.active_sample_rate, Ordering::Relaxed);
             let host = cpal::default_host();
             let make_inv = |st: &ActiveStreams, cfg: &AudioDeviceConfig| -> AudioDeviceInventory {
@@ -1348,7 +1464,7 @@ impl AudioEngineHandle {
                 match msg {
                     SupervisorCmd::Configure(mut next_cfg, reply) => {
                         active_streams.shutdown();
-                        active_streams = Self::build_streams(&mut next_cfg, &rt_sup, &in_sup);
+                        active_streams = Self::build_streams(&mut next_cfg, &rt_sup, &in_sup, &in_sr_sup);
                         sr_sup.store(active_streams.active_sample_rate, Ordering::Relaxed);
                         init_cfg = next_cfg;
                         let _ = reply.send(make_inv(&active_streams, &init_cfg));
@@ -1386,44 +1502,84 @@ impl AudioEngineHandle {
         config: &mut AudioDeviceConfig,
         rt: &Arc<Mutex<RtProcessor>>,
         input_rx_slot: &Arc<Mutex<Option<ringbuf::HeapCons<f32>>>>,
+        input_sr_slot: &Arc<AtomicU32>,
     ) -> ActiveStreams {
         let host = cpal::default_host();
 
-        // 1. Setup Input Stream (non-fatal if no mic connected)
-        let in_device = if !config.input_device.is_empty() {
-            host.input_devices()
-                .ok()
-                .and_then(|mut devs| devs.find(|d| d.name().ok().as_deref() == Some(config.input_device.as_str())))
-                .or_else(|| host.default_input_device())
-        } else {
-            host.default_input_device()
-        };
+        // 1. Setup Input Stream across default + fallback Windows input devices & sample formats (F32/I16/I32/U16)
+        let mut in_candidates: Vec<cpal::Device> = Vec::new();
+        if !config.input_device.is_empty() {
+            if let Ok(mut devs) = host.input_devices() {
+                if let Some(d) = devs.find(|d| d.name().ok().as_deref() == Some(config.input_device.as_str())) {
+                    in_candidates.push(d);
+                }
+            }
+        }
+        if let Some(def_in) = host.default_input_device() {
+            let def_name = def_in.name().ok();
+            let already = def_name
+                .as_ref()
+                .map(|n| in_candidates.iter().any(|d| d.name().ok().as_ref() == Some(n)))
+                .unwrap_or(false);
+            if !already {
+                in_candidates.push(def_in);
+            }
+        }
 
         let mut active_input_name = "None".to_string();
         let mut in_stream_opt = None;
-        if let Some(dev) = in_device {
-            if let Ok(name) = dev.name() {
-                active_input_name = name;
-            }
+        'input_search: for dev in in_candidates {
+            let dev_name = dev.name().unwrap_or_else(|_| "Input Device".to_string());
+            let mut cfg_options: Vec<(cpal::StreamConfig, cpal::SampleFormat)> = Vec::new();
             if let Ok(def_cfg) = dev.default_input_config() {
-                let in_ch = def_cfg.channels().max(1) as usize;
+                cfg_options.push((
+                    cpal::StreamConfig {
+                        channels: def_cfg.channels(),
+                        sample_rate: def_cfg.sample_rate(),
+                        buffer_size: cpal::BufferSize::Default,
+                    },
+                    def_cfg.sample_format(),
+                ));
+            }
+            if let Ok(ranges) = dev.supported_input_configs() {
+                for r in ranges {
+                    let sr = cpal::SampleRate(config.sample_rate.clamp(r.min_sample_rate().0, r.max_sample_rate().0));
+                    cfg_options.push((
+                        cpal::StreamConfig {
+                            channels: r.channels(),
+                            sample_rate: sr,
+                            buffer_size: cpal::BufferSize::Default,
+                        },
+                        r.sample_format(),
+                    ));
+                }
+            }
+
+            for (stream_cfg, fmt) in cfg_options {
+                let in_ch = stream_cfg.channels.max(1) as usize;
                 let in_rb = HeapRb::<f32>::new(INPUT_RB_CAPACITY);
                 let (mut in_prod, in_cons) = in_rb.split();
-                if let Ok(mut guard) = input_rx_slot.lock() {
-                    *guard = Some(in_cons);
-                }
-                let stream_cfg = cpal::StreamConfig {
-                    channels: def_cfg.channels(),
-                    sample_rate: def_cfg.sample_rate(),
-                    buffer_size: cpal::BufferSize::Default,
-                };
-                let input_res = match def_cfg.sample_format() {
+                let input_res = match fmt {
                     cpal::SampleFormat::I16 => dev.build_input_stream(
                         &stream_cfg,
                         move |data: &[i16], _| {
                             for frame in data.chunks(in_ch) {
                                 let l = frame[0] as f32 / 32768.0;
                                 let r = if in_ch >= 2 { frame[1] as f32 / 32768.0 } else { l };
+                                let _ = in_prod.try_push(l);
+                                let _ = in_prod.try_push(r);
+                            }
+                        },
+                        |_| {},
+                        None,
+                    ),
+                    cpal::SampleFormat::I32 => dev.build_input_stream(
+                        &stream_cfg,
+                        move |data: &[i32], _| {
+                            const SCALE: f32 = 1.0 / 2_147_483_648.0;
+                            for frame in data.chunks(in_ch) {
+                                let l = frame[0] as f32 * SCALE;
+                                let r = if in_ch >= 2 { frame[1] as f32 * SCALE } else { l };
                                 let _ = in_prod.try_push(l);
                                 let _ = in_prod.try_push(r);
                             }
@@ -1460,7 +1616,13 @@ impl AudioEngineHandle {
                 };
                 if let Ok(stream) = input_res {
                     if stream.play().is_ok() {
+                        if let Ok(mut guard) = input_rx_slot.lock() {
+                            *guard = Some(in_cons);
+                        }
+                        input_sr_slot.store(stream_cfg.sample_rate.0.max(8_000), Ordering::Relaxed);
+                        active_input_name = dev_name;
                         in_stream_opt = Some(stream);
+                        break 'input_search;
                     }
                 }
             }
@@ -1846,6 +2008,10 @@ impl AudioEngineHandle {
             .map(|rf| (rf.active_b, if rf.auto_match { db_to_lin(rf.gain_offset_db) } else { 1.0 }))
             .unwrap_or((false, 1.0));
 
+        if let Some(m) = payload.metronome_enabled {
+            self.send(EngineCommand::SetMetronome(m));
+        }
+
         self.send(EngineCommand::SwapGraph(PreparedGraph {
             bpm: payload.bpm,
             time_sig_num: payload.time_sig_num,
@@ -1863,6 +2029,10 @@ impl AudioEngineHandle {
 
     pub fn get_last_session(&self) -> Option<MixSessionSyncPayload> {
         self.last_session.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub fn get_last_bundle_dir(&self) -> Option<PathBuf> {
+        self.last_bundle_dir.lock().ok().and_then(|g| g.clone())
     }
 
     pub fn get_or_decode_audio(&self, wav_path: &str, bundle_dir: Option<&Path>, target_sr: u32) -> Option<Arc<DecodedAudio>> {

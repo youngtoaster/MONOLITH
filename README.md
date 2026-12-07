@@ -2,7 +2,7 @@
   <img src="./docs/brand/monolith-lockup.png" alt="MONOLITH DAW" width="640" />
 </div>
 
-# MONOLITH DAW `v2.2.0`
+# MONOLITH DAW `v2.3.0`
 
 **MONOLITH** is an offline-first, standalone Windows desktop Digital Audio Workstation built with **Rust** (real-time audio mixing, synthesis, DSP, EBU R128 loudness metering, multi-format decoding & offline bounce), **Tauri v2**, and **React / TypeScript**.
 
@@ -23,13 +23,13 @@ On first launch, MONOLITH guides you through selecting a root **Projects Folder*
 - `Bounces/` — Default folder for finished masters, track stems, and bus stems.
 - `Library/` — Local sample & audio pool directory.
 
-All starter projects, `.mono` saving (`Ctrl+S` — prompts you to name the project on first save), **Save As...** (`Ctrl+Shift+S`), **Save As Copy...** (`Ctrl+Alt+S`), template creation (**Save As Template**), and Explorer links operate completely offline.
+All starter projects, `.mono` saving (`Ctrl+S` — prompts you to name the project on first save), **Save As...** (`Ctrl+Shift+S`), **Save As Copy...** (`Ctrl+Alt+S`), **Import Audio**, **YT Beat**, **Projects**, **Export**, and **Studio Settings** live cleanly inside the portalized **File** menu so navigation never clips behind panels.
 
 ---
 
 ### 2. Real-Time Rust Audio & Synthesis Engine
 - **Windows WASAPI Engine (`cpal`)**: Dedicated Audio Device Supervisor enumerating physical Windows output & input devices, configurable sample rates (`44.1 kHz`, `48 kHz`, `96 kHz`) and buffer sizes (`64`–`1024` samples), zero-latency direct input monitoring toggle, and an automatic virtual clock fallback when no hardware audio output is present.
-- **24-bit WAV Microphone & Line Recording (`hound` + lock-free `ringbuf`)**: Arm any audio track (`R`) and hit Record to capture live 24-bit/48kHz stereo WAV audio straight to the active `.mono` bundle with optional count-in, auto-extracted waveform peaks, onset transients, and multi-pass **Take Folder Swipe Comping**.
+- **24-bit WAV Microphone & Line Recording with Live Real-Time Waveform & Bar Count-In (`hound` + lock-free `ringbuf`)**: Arm any audio track (`R`) and hit Record (supports `F32`, `I16`, `I32`, and `U16` Windows WASAPI input devices with real-time sample-rate adaptation). Includes a crisp **1-Bar Count-In (`1234`)** countdown HUD & accented metronome click (`1760 Hz / 1175 Hz`), live growing recording region displaying incoming vocal waveform bars in real time, and multi-pass **Take Folder Swipe Comping**.
 - **Built-In Multi-Timbral Synthesizer (`SynthBank` — 32 voices)**:
   - **Analog Pad** — Detuned dual PolyBLEP saw oscillators with resonant low-pass envelope filter.
   - **Sub 808 Bass** — Pitch-glide kick punch into soft-saturated sub sine sustain.
@@ -59,7 +59,7 @@ Plus an **EBU R128 (`ebur128`)** metering core powering 60fps real-time binary t
 ---
 
 ### 4. Local Audio Import, Multi-Track Workflow, Resizable Workspace & Export
-- **Offline Audio & Multi-Stem Import (`Ctrl+I` / Drag-and-Drop)**: Imports single or multiple `.wav` (`hound`), `.mp3`, `.flac`, `.ogg`, `.aac`, and `.m4a` (`symphonia` ISOMP4/ALAC/AAC) vocal stems & beats in parallel onto dedicated aligned tracks, resampled via `rubato` with automatic waveform peaks, transients, BPM, and LUFS analysis.
+- **Offline Audio, Multi-Stem Import, & Real BPM / Key Finder (`Ctrl+I` / Drag-and-Drop)**: Imports single or multiple `.wav` (`hound`), `.mp3`, `.flac`, `.ogg`, `.aac`, and `.m4a` (`symphonia`) vocal stems & beats in parallel, resampled via `rubato` with automatic waveform peaks, onset transients, LUFS, **multi-band comb FFT BPM detection (`65–185 BPM` + parabolic refinement)**, and **8192-pt Krumhansl chromagram Musical Key detection** (automatically analyzed on import and on demand for any selected clip, with one-click Sync BPM / Key in the Inspector **Project Beat Info** panel & opening YouTube links externally in your browser).
 - **Click-to-Seek Timeline & Smart Loop**: Click anywhere along the top ruler, cycle bar, track lanes, or clip waveform bodies (or right-click `Play from Here`) to start playback cleanly from any selected beat—both inside and beyond the active loop range.
 - **Multi-Track Selection & Full Row/Column Resizing**: `Ctrl+Click` and `Shift+Click` multi-select tracks across the Arrange Timeline and The Desk Mixer for synchronized fader moves, mutes, solos, record-arming, height scaling, and deletion. Drag any edge to resize individual track row heights, the Track Header column width, Inspector panel width, Desk channel strip width, Bottom Drawer height, or KeyMatrix piano column/row height.
 - **Branded Launch Splash & Update-Safe Auto-Updater**: Launches with the fluid animated MONOLITH emblem & wordmark splash screen and includes an offline-safe GitHub Releases auto-updater supporting **Update Now & Restart**, **Later**, **Ignore For Now**, and **Never Ask Again**, plus **Check for Updates** and **Disable Auto Updates** controls inside Studio Settings. In-place upgrades and scratch-session recovery strictly preserve all Projects Folder `.mono` bundles, imported audio stems, custom templates, and `%APPDATA%\com.monolith.daw\app_settings.json` settings.

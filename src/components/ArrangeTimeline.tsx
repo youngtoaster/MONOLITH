@@ -186,6 +186,156 @@ const RegionWaveformCanvas: React.FC<RegionCanvasProps> = ({
   );
 };
 
+interface LiveRecordingClipOverlayProps {
+  startBeat: number;
+  heightPx: number;
+  zoomPxPerBeat: number;
+  trackName: string;
+}
+
+const LiveRecordingClipOverlay: React.FC<LiveRecordingClipOverlayProps> = ({
+  startBeat,
+  heightPx,
+  zoomPxPerBeat,
+  trackName,
+}) => {
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const badgeRef = useRef<HTMLSpanElement | null>(null);
+  const metaRef = useRef<HTMLSpanElement | null>(null);
+  const peaksRef = useRef<Array<{ beatOffset: number; peak: number }>>([]);
+  const lastSampledBeatRef = useRef<number>(-1);
+
+  useEffect(() => {
+    peaksRef.current = [];
+    lastSampledBeatRef.current = -1;
+
+    const unsub = engineBridge.subscribe((frame) => {
+      const box = boxRef.current;
+      const canvas = canvasRef.current;
+      if (!box || !canvas) return;
+
+      const isCountIn = frame.isCountingIn;
+      const totalCi = Math.max(1, Math.round(frame.countInTotalBeats || 4));
+      const leftCi = Math.max(0, frame.countInBeatsLeft || 0);
+      const currentCiBeat = Math.min(totalCi, Math.max(1, Math.floor(totalCi - leftCi) + 1));
+
+      if (isCountIn) {
+        box.style.width = `${Math.max(168, zoomPxPerBeat * 2.2)}px`;
+        box.style.borderColor = 'rgba(229, 154, 60, 0.9)';
+        box.style.backgroundColor = 'rgba(229, 154, 60, 0.14)';
+        if (badgeRef.current) {
+          badgeRef.current.textContent = `COUNT-IN ${currentCiBeat}/${totalCi}`;
+          badgeRef.current.style.color = '#FCE1B6';
+        }
+        if (metaRef.current) {
+          const inDb = frame.inputPeak > 1e-4 ? `${Math.round(20 * Math.log10(frame.inputPeak))} dB` : 'READY';
+          metaRef.current.textContent = inDb;
+        }
+      } else {
+        const beatOffset = Math.max(0.05, frame.playheadBeats - startBeat);
+        const widthPx = Math.max(96, beatOffset * zoomPxPerBeat);
+        box.style.width = `${widthPx}px`;
+        box.style.borderColor = 'rgba(240, 82, 82, 0.92)';
+        box.style.backgroundColor = 'rgba(214, 69, 80, 0.18)';
+
+        if (beatOffset - lastSampledBeatRef.current >= 0.025 || peaksRef.current.length === 0) {
+          peaksRef.current.push({ beatOffset, peak: Math.max(0.015, Math.min(1, frame.inputPeak)) });
+          if (peaksRef.current.length > 4000) {
+            peaksRef.current = peaksRef.current.filter((_, idx) => idx % 2 === 0);
+          }
+          lastSampledBeatRef.current = beatOffset;
+        }
+
+        if (badgeRef.current) {
+          badgeRef.current.textContent = `REC · ${trackName}`;
+          badgeRef.current.style.color = '#FFE2E5';
+        }
+        if (metaRef.current) {
+          const secs = Math.max(0, frame.recordedSeconds);
+          const inDb = frame.inputPeak > 1e-4 ? `${Math.round(20 * Math.log10(frame.inputPeak))} dB` : 'SILENT';
+          metaRef.current.textContent = `${secs.toFixed(1)}s · ${inDb}`;
+        }
+      }
+
+      const cssW = Math.max(40, Math.round(box.clientWidth - 2));
+      const cssH = Math.max(18, Math.round(heightPx - 28));
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      if (canvas.width !== Math.floor(cssW * dpr) || canvas.height !== Math.floor(cssH * dpr)) {
+        canvas.width = Math.floor(cssW * dpr);
+        canvas.height = Math.floor(cssH * dpr);
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
+
+      const midY = cssH / 2;
+      ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, midY);
+      ctx.lineTo(cssW, midY);
+      ctx.stroke();
+
+      if (isCountIn) {
+        const pipW = Math.max(12, Math.floor((cssW - 16 - (totalCi - 1) * 6) / totalCi));
+        for (let i = 0; i < totalCi; i++) {
+          const active = i + 1 === currentCiBeat;
+          const passed = i + 1 < currentCiBeat;
+          ctx.fillStyle = active
+            ? '#F59E0B'
+            : passed
+              ? 'rgba(229, 154, 60, 0.45)'
+              : 'rgba(255, 255, 255, 0.14)';
+          ctx.fillRect(8 + i * (pipW + 6), Math.max(4, midY - 5), pipW, 10);
+        }
+        return;
+      }
+
+      const pts = peaksRef.current;
+      const spanBeats = Math.max(0.25, frame.playheadBeats - startBeat);
+      ctx.fillStyle = 'rgba(255, 118, 128, 0.92)';
+      const maxAmp = Math.max(3, midY - 2);
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        const x = (p.beatOffset / spanBeats) * cssW;
+        const nextX = i + 1 < pts.length ? (pts[i + 1].beatOffset / spanBeats) * cssW : cssW;
+        const barW = Math.max(1.5, nextX - x - 0.5);
+        const amp = Math.max(1.5, Math.pow(p.peak, 0.65) * maxAmp);
+        ctx.fillRect(x, midY - amp, barW, amp * 2);
+      }
+    });
+    return unsub;
+  }, [startBeat, heightPx, zoomPxPerBeat, trackName]);
+
+  return (
+    <div
+      ref={boxRef}
+      data-testid="live-recording-clip"
+      style={{
+        left: startBeat * zoomPxPerBeat,
+        width: 120,
+        top: 4,
+        height: heightPx - 8,
+      }}
+      className="absolute rounded-[5px] border border-[#F05252] bg-[#D64550]/20 overflow-hidden flex flex-col pointer-events-none z-20 shadow-[0_0_20px_rgba(214,69,80,0.35)]"
+    >
+      <div className="h-[19px] px-2 flex items-center justify-between gap-1.5 bg-[#B92E3A]/90 shrink-0">
+        <span ref={badgeRef} className="text-[9.5px] font-bold tracking-wide text-white truncate">
+          REC · {trackName}
+        </span>
+        <span ref={metaRef} className="font-mono tabular-nums text-[8.5px] text-white/95 shrink-0">
+          0.0s
+        </span>
+      </div>
+      <div className="flex-1 min-h-0 relative bg-[#0B0C0F]/55">
+        <canvas ref={canvasRef} className="block w-full h-full" aria-hidden="true" />
+      </div>
+    </div>
+  );
+};
+
 export const ArrangeTimeline: React.FC = () => {
   const tracks = useDawStore((s) => s.tracks);
   const regions = useDawStore((s) => s.regions);
@@ -206,6 +356,9 @@ export const ArrangeTimeline: React.FC = () => {
   const loopEndBeat = useDawStore((s) => s.loopEndBeat);
   const showTempoTrack = useDawStore((s) => s.showTempoTrack);
   const isPlaying = useDawStore((s) => s.isPlaying);
+  const isRecording = useDawStore((s) => s.isRecording);
+  const activeRecordTrackId = useDawStore((s) => s.activeRecordTrackId);
+  const activeRecordBeatStart = useDawStore((s) => s.activeRecordBeatStart);
 
   const selectTrack = useDawStore((s) => s.selectTrack);
   const clearTrackSelection = useDawStore((s) => s.clearTrackSelection);
@@ -762,7 +915,7 @@ export const ArrangeTimeline: React.FC = () => {
                     className="h-6 px-2.5 flex items-center gap-1 text-[10px] font-medium bg-[#E59A3C]/16 hover:bg-[#E59A3C]/24 rounded-[5px] text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.35)] transition-colors whitespace-nowrap shrink-0"
                   >
                     <Activity className="w-3 h-3" />
-                    <span>Find BPM</span>
+                    <span>Find BPM &amp; Key</span>
                   </button>
                   <label className="hidden xl:flex items-center gap-1.5 text-[9.5px] text-[#8E93A0] ml-1 whitespace-nowrap shrink-0">
                     <span>Gain</span>
@@ -1421,7 +1574,7 @@ export const ArrangeTimeline: React.FC = () => {
                         isDimmedByMuteOrSolo ? 'opacity-40' : 'opacity-100'
                       }`}
                     >
-                      {trackRegions.length === 0 && (
+                      {trackRegions.length === 0 && !(isRecording && activeRecordTrackId === track.id) && (
                         <button
                           type="button"
                           aria-label={
@@ -1577,6 +1730,15 @@ export const ArrangeTimeline: React.FC = () => {
                           </div>
                         );
                       })}
+                      {/* Live Real-Time Vocal / Audio Recording Clip + Count-In Bar Overlay */}
+                      {isRecording && activeRecordTrackId === track.id && track.kind === 'audio' && (
+                        <LiveRecordingClipOverlay
+                          startBeat={activeRecordBeatStart ?? 0}
+                          heightPx={track.heightPx}
+                          zoomPxPerBeat={zoomPxPerBeat}
+                          trackName={track.name}
+                        />
+                      )}
                       {/* Bottom lane resize edge */}
                       <div
                         role="separator"
@@ -1696,7 +1858,7 @@ export const ArrangeTimeline: React.FC = () => {
                   }}
                   className="w-full px-3 py-1.5 text-left text-[#F2B15B] hover:bg-white/[0.07] font-medium transition-colors"
                 >
-                  Find BPM (Rust FFT)...
+                  Find BPM &amp; Key (Rust FFT)...
                 </button>
               )}
               <button

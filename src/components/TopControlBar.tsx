@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChevronDown,
   Circle,
@@ -73,15 +74,21 @@ export const TopControlBar: React.FC = () => {
   const hasUnsavedChanges = useDawStore((s) => s.hasUnsavedChanges);
 
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const [fileMenuPos, setFileMenuPos] = useState<{ left: number; top: number }>({
+    left: 14,
+    top: 56,
+  });
   const [editingBpm, setEditingBpm] = useState(false);
   const [bpmDraft, setBpmDraft] = useState(String(bpm));
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const dropdownRef = useRef<HTMLDivElement | null>(null);
 
   // Direct DOM refs updated from the 60Hz binary DataView channel (zero React re-renders)
   const bbtRef = useRef<HTMLSpanElement | null>(null);
   const tcRef = useRef<HTMLSpanElement | null>(null);
   const cpuRef = useRef<HTMLSpanElement | null>(null);
   const cpuBarRef = useRef<HTMLDivElement | null>(null);
+  const countInHudRef = useRef<HTMLSpanElement | null>(null);
 
   useEffect(() => {
     setBpmDraft(bpm.toFixed(1));
@@ -93,7 +100,36 @@ export const TopControlBar: React.FC = () => {
         bbtRef.current.textContent = beatsToBarBeatTick(frame.playheadBeats, timeSigNum);
       }
       if (tcRef.current) {
-        tcRef.current.textContent = secondsToTimecode(frame.playheadSeconds);
+        if (frame.isCountingIn) {
+          const totalCi = Math.max(1, Math.round(frame.countInTotalBeats || timeSigNum));
+          const curCi = Math.min(totalCi, Math.max(1, Math.floor(totalCi - frame.countInBeatsLeft) + 1));
+          tcRef.current.textContent = `COUNT-IN BEAT ${curCi}/${totalCi}`;
+          tcRef.current.style.color = '#F2B15B';
+        } else {
+          tcRef.current.textContent = secondsToTimecode(frame.playheadSeconds);
+          tcRef.current.style.color = '#757A87';
+        }
+      }
+      if (countInHudRef.current) {
+        if (frame.isCountingIn) {
+          const totalCi = Math.max(1, Math.round(frame.countInTotalBeats || timeSigNum));
+          const curCi = Math.min(totalCi, Math.max(1, Math.floor(totalCi - frame.countInBeatsLeft) + 1));
+          countInHudRef.current.textContent = `COUNT ${curCi}/${totalCi}`;
+          countInHudRef.current.style.display = 'inline-flex';
+          countInHudRef.current.style.borderColor = 'rgba(229, 154, 60, 0.55)';
+          countInHudRef.current.style.color = '#F2B15B';
+          countInHudRef.current.style.backgroundColor = 'rgba(229, 154, 60, 0.14)';
+        } else if (frame.isRecording) {
+          const inDb =
+            frame.inputPeak > 1e-4 ? `${Math.round(20 * Math.log10(frame.inputPeak))} dB` : 'MIC SILENT';
+          countInHudRef.current.textContent = `REC ${frame.recordedSeconds.toFixed(1)}s · ${inDb}`;
+          countInHudRef.current.style.display = 'inline-flex';
+          countInHudRef.current.style.borderColor = 'rgba(240, 82, 82, 0.55)';
+          countInHudRef.current.style.color = '#FCA5A5';
+          countInHudRef.current.style.backgroundColor = 'rgba(214, 69, 80, 0.18)';
+        } else {
+          countInHudRef.current.style.display = 'none';
+        }
       }
       if (cpuRef.current) {
         cpuRef.current.textContent = `${frame.dspCpuPercent.toFixed(1)}%`;
@@ -107,19 +143,36 @@ export const TopControlBar: React.FC = () => {
 
   useEffect(() => {
     if (!fileMenuOpen) return;
-    const onDocClick = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setFileMenuOpen(false);
+    const syncMenuRect = () => {
+      const rect = menuRef.current?.getBoundingClientRect();
+      if (rect) {
+        setFileMenuPos({
+          left: Math.max(8, Math.min(rect.left, window.innerWidth - 300)),
+          top: rect.bottom + 6,
+        });
       }
+    };
+    syncMenuRect();
+    const onDocClick = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        menuRef.current?.contains(target) ||
+        dropdownRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setFileMenuOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setFileMenuOpen(false);
     };
     window.addEventListener('mousedown', onDocClick);
     window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', syncMenuRect);
     return () => {
       window.removeEventListener('mousedown', onDocClick);
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', syncMenuRect);
     };
   }, [fileMenuOpen]);
 
@@ -130,8 +183,8 @@ export const TopControlBar: React.FC = () => {
   };
 
   return (
-    <header className="h-[52px] w-full bg-[#131417] border-b border-white/[0.07] px-3.5 flex items-center justify-between gap-2.5 shrink-0 z-30 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
-      {/* Left Zone: Precision Brand, File Menu, Panel Toggles, Sculpted Transport */}
+    <header className="h-[52px] w-full bg-[#131417] border-b border-white/[0.07] px-3.5 flex items-center justify-between gap-2.5 shrink-0 relative z-40 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
+      {/* Left Zone: Precision Brand, Portalized File Menu, Panel Toggles, Sculpted Transport */}
       <div className="flex items-center gap-2 min-w-0 shrink-0">
         <div className="flex items-center gap-2 pr-3 border-r border-white/[0.07]">
           <img
@@ -146,190 +199,210 @@ export const TopControlBar: React.FC = () => {
           />
         </div>
 
-        {/* File Dropdown Menu */}
+        {/* File Dropdown Menu Trigger (dropdown renders into document.body portal above all layers) */}
         <div className="relative" ref={menuRef}>
           <button
             type="button"
             aria-haspopup="menu"
             aria-expanded={fileMenuOpen}
             onClick={() => setFileMenuOpen((v) => !v)}
-            className="h-7 px-2.5 flex items-center gap-1 text-[11.5px] font-medium text-[#B4B8C4] hover:text-[#F1F2F4] hover:bg-white/[0.05] rounded-[5px] transition-colors whitespace-nowrap shrink-0"
+            className={`h-7 px-2.5 flex items-center gap-1.5 text-[11.5px] font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 ${
+              fileMenuOpen
+                ? 'bg-white/[0.09] text-[#F1F2F4]'
+                : 'text-[#C8CDD6] hover:text-[#F1F2F4] hover:bg-white/[0.06]'
+            }`}
           >
             <span>File</span>
+            {hasUnsavedChanges && (
+              <span className="w-1.5 h-1.5 rounded-full bg-[#E59A3C]" title="Unsaved changes" />
+            )}
             <ChevronDown className="w-3 h-3 text-[#6C707C]" />
           </button>
-          {fileMenuOpen && (
-            <div
-              role="menu"
-              aria-label="File menu"
-              className="absolute left-0 top-full mt-1.5 w-72 bg-[#181A1F]/95 backdrop-blur-md border border-white/[0.1] rounded-[6px] py-1.5 shadow-[0_18px_48px_rgba(0,0,0,0.72)] z-50"
-            >
-              <div className="px-3 py-1.5 border-b border-white/[0.07] text-[10px] font-mono text-[#7E8391] truncate">
-                {projectTitle}.mono
-              </div>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setFileMenuOpen(false);
-                  setWorkspaceModalOpen(true, 'hub');
+          {fileMenuOpen &&
+            typeof document !== 'undefined' &&
+            createPortal(
+              <div
+                ref={dropdownRef}
+                role="menu"
+                aria-label="File menu"
+                style={{
+                  position: 'fixed',
+                  left: fileMenuPos.left,
+                  top: fileMenuPos.top,
+                  maxHeight: 'calc(100vh - 64px)',
                 }}
-                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
+                className="w-72 overflow-y-auto bg-[#181A1F] border border-white/[0.14] rounded-[6px] py-1.5 shadow-[0_24px_64px_rgba(0,0,0,0.88)] z-[9990]"
               >
-                <span className="flex items-center gap-2.5">
-                  <FolderOpen className="w-3.5 h-3.5 text-[#E59A3C]" />
-                  Projects &amp; Templates Hub...
-                </span>
-                <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+O</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setFileMenuOpen(false);
-                  void requestSaveProject();
-                }}
-                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
-              >
-                <span className="flex items-center gap-2.5">
-                  <Save className="w-3.5 h-3.5 text-[#45C486]" />
-                  Save
-                </span>
-                <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+S</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setFileMenuOpen(false);
-                  openSaveModal('save-as');
-                }}
-                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
-              >
-                <span className="flex items-center gap-2.5">
-                  <FilePlus2 className="w-3.5 h-3.5 text-[#38B2C4]" />
-                  Save As...
-                </span>
-                <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+Shift+S</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setFileMenuOpen(false);
-                  openSaveModal('save-copy');
-                }}
-                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
-              >
-                <span className="flex items-center gap-2.5">
-                  <CopyPlus className="w-3.5 h-3.5 text-[#E59A3C]" />
-                  Save As Copy...
-                </span>
-                <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+Alt+S</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setFileMenuOpen(false);
-                  setBundleModalOpen(true);
-                }}
-                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
-              >
-                <FolderArchive className="w-3.5 h-3.5 text-[#8E93A0]" />
-                Import / Export .mono Manifest...
-              </button>
-              <div className="my-1 border-t border-white/[0.07]" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setFileMenuOpen(false);
-                  void importLocalAudioToTrack();
-                }}
-                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
-              >
-                <span className="flex items-center gap-2.5">
-                  <FileAudio className="w-3.5 h-3.5 text-[#38B2C4]" />
-                  Import Local Audio File...
-                </span>
-                <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+I</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setFileMenuOpen(false);
-                  setYoutubeModalOpen(true);
-                }}
-                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
-              >
-                <Youtube className="w-3.5 h-3.5 text-[#E59A3C]" />
-                Import Beat from YouTube (Online)...
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setFileMenuOpen(false);
-                  setExportModalOpen(true);
-                }}
-                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
-              >
-                <Download className="w-3.5 h-3.5 text-[#38B2C4]" />
-                Export / Bounce Mix &amp; Stems...
-              </button>
-              <div className="my-1 border-t border-white/[0.07]" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setFileMenuOpen(false);
-                  setPluginManagerModalOpen(true);
-                }}
-                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
-              >
-                <Plug className="w-3.5 h-3.5 text-[#8E93A0]" />
-                VST3 / CLAP Plugin Host...
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setFileMenuOpen(false);
-                  setAudioSettingsModalOpen(true);
-                }}
-                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
-              >
-                <Settings className="w-3.5 h-3.5 text-[#8E93A0]" />
-                Audio &amp; MIDI Settings (WASAPI)...
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setFileMenuOpen(false);
-                  setWorkspaceModalOpen(true, 'setup');
-                }}
-                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
-              >
-                <FolderOpen className="w-3.5 h-3.5 text-[#8E93A0]" />
-                Change Projects Folder Location...
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setFileMenuOpen(false);
-                  void useDawStore.getState().checkForAppUpdates(true);
-                }}
-                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#69CDDC] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
-              >
-                <RefreshCw className="w-3.5 h-3.5 text-[#38B2C4]" />
-                Check for Updates (GitHub)...
-              </button>
-            </div>
-          )}
+                <div className="px-3 py-1.5 border-b border-white/[0.07] flex items-center justify-between gap-2 text-[10px] font-mono text-[#7E8391]">
+                  <span className="truncate">{projectTitle}.mono</span>
+                  {hasUnsavedChanges && (
+                    <span className="text-[#E59A3C] shrink-0">Unsaved</span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setWorkspaceModalOpen(true, 'hub');
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <FolderOpen className="w-3.5 h-3.5 text-[#E59A3C]" />
+                    Projects &amp; Templates Hub...
+                  </span>
+                  <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+O</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    void requestSaveProject();
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Save className="w-3.5 h-3.5 text-[#45C486]" />
+                    Save
+                  </span>
+                  <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+S</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    openSaveModal('save-as');
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <FilePlus2 className="w-3.5 h-3.5 text-[#38B2C4]" />
+                    Save As...
+                  </span>
+                  <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+Shift+S</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    openSaveModal('save-copy');
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <CopyPlus className="w-3.5 h-3.5 text-[#E59A3C]" />
+                    Save As Copy...
+                  </span>
+                  <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+Alt+S</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setBundleModalOpen(true);
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+                >
+                  <FolderArchive className="w-3.5 h-3.5 text-[#8E93A0]" />
+                  Import / Export .mono Manifest...
+                </button>
+                <div className="my-1 border-t border-white/[0.07]" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    void importLocalAudioToTrack();
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <FileAudio className="w-3.5 h-3.5 text-[#38B2C4]" />
+                    Import Audio (Local WAV/MP3)...
+                  </span>
+                  <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+I</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setYoutubeModalOpen(true);
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+                >
+                  <Youtube className="w-3.5 h-3.5 text-[#E59A3C]" />
+                  YT Beat Importer (Online)...
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setExportModalOpen(true);
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-[11.5px] font-semibold text-[#F2B15B] hover:bg-[#E59A3C]/12 flex items-center gap-2.5 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#E59A3C]" />
+                  Export / Bounce Mix &amp; Stems...
+                </button>
+                <div className="my-1 border-t border-white/[0.07]" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setPluginManagerModalOpen(true);
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+                >
+                  <Plug className="w-3.5 h-3.5 text-[#8E93A0]" />
+                  VST3 / CLAP Plugin Host...
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setAudioSettingsModalOpen(true);
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+                >
+                  <Settings className="w-3.5 h-3.5 text-[#8E93A0]" />
+                  Studio Settings (Audio, MIDI &amp; Updates)...
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setWorkspaceModalOpen(true, 'setup');
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-[#8E93A0]" />
+                  Change Projects Folder Location...
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    void useDawStore.getState().checkForAppUpdates(true);
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#69CDDC] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-[#38B2C4]" />
+                  Check for Updates (GitHub)...
+                </button>
+              </div>,
+              document.body,
+            )}
         </div>
 
         {/* Workspace panel toggles in recessed hardware well */}
@@ -597,8 +670,13 @@ export const TopControlBar: React.FC = () => {
         </div>
       </div>
 
-      {/* Right Zone: Cohesive Monitor Controller + YT Beat + Export */}
+      {/* Right Zone: Live Count-In / Recording HUD + Monitor Controller */}
       <div className="flex items-center gap-2 shrink-0">
+        <span
+          ref={countInHudRef}
+          style={{ display: 'none' }}
+          className="h-7 px-2.5 items-center rounded-[5px] border font-mono tabular-nums text-[10.5px] font-bold tracking-wide whitespace-nowrap shrink-0"
+        />
         <div className="hw-well flex items-center rounded-[6px] p-[2px] gap-[2px]">
           <button
             type="button"
@@ -647,67 +725,6 @@ export const TopControlBar: React.FC = () => {
             {refActiveB ? 'Ref: B' : 'Mix: A'}
           </button>
         </div>
-
-        <button
-          type="button"
-          title="Projects & Templates Hub (Ctrl+O)"
-          onClick={() => setWorkspaceModalOpen(true, 'hub')}
-          className="hw-keycap h-7 px-2.5 flex items-center gap-1.5 text-[11px] font-medium rounded-[5px] border border-white/[0.07] text-[#E8EAEF] active:scale-[0.97] transition-colors whitespace-nowrap shrink-0"
-        >
-          <FolderOpen className="w-3.5 h-3.5 text-[#E59A3C]" />
-          <span>Projects</span>
-          {hasUnsavedChanges && (
-            <span className="w-1.5 h-1.5 rounded-full bg-[#E59A3C]" title="Unsaved changes" />
-          )}
-        </button>
-
-        <button
-          type="button"
-          title="Save Project (Ctrl+S)"
-          onClick={() => void requestSaveProject()}
-          className="hw-keycap h-7 px-2 flex items-center gap-1 text-[11px] font-medium rounded-[5px] border border-white/[0.07] text-[#D8DCE6] hover:text-white active:scale-[0.97] transition-colors whitespace-nowrap shrink-0"
-        >
-          <Save className="w-3.5 h-3.5 text-[#45C486]" />
-          <span className="hidden xl:inline">Save</span>
-        </button>
-
-        <button
-          type="button"
-          title="Import Offline Local Audio File (Ctrl+I)"
-          onClick={() => void importLocalAudioToTrack()}
-          className="hw-keycap h-7 px-2.5 flex items-center gap-1.5 text-[11px] font-medium rounded-[5px] border border-white/[0.07] text-[#E8EAEF] active:scale-[0.97] transition-colors whitespace-nowrap shrink-0"
-        >
-          <FileAudio className="w-3.5 h-3.5 text-[#38B2C4]" />
-          <span className="hidden lg:inline">Import Audio</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setYoutubeModalOpen(true)}
-          className="hw-keycap h-7 px-2.5 flex items-center gap-1.5 text-[11px] font-medium rounded-[5px] border border-white/[0.07] text-[#E8EAEF] active:scale-[0.97] transition-colors whitespace-nowrap shrink-0"
-        >
-          <Youtube className="w-3.5 h-3.5 text-[#E59A3C]" />
-          <span>YT Beat</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setExportModalOpen(true)}
-          className="h-7 px-3 flex items-center gap-1.5 text-[11px] font-semibold rounded-[5px] bg-[#E59A3C] hover:bg-[#EEAA52] active:scale-[0.97] text-[#0C0C0E] shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_1px_3px_rgba(0,0,0,0.45)] transition-colors whitespace-nowrap shrink-0"
-        >
-          <Download className="w-3.5 h-3.5" />
-          <span>Export</span>
-        </button>
-
-        <button
-          type="button"
-          aria-label="Studio Settings"
-          title="Studio Settings (Audio, MIDI & Updates)"
-          onClick={() => setAudioSettingsModalOpen(true)}
-          className="hw-keycap w-7 h-7 flex items-center justify-center rounded-[5px] border border-white/[0.07] text-[#B4B8C4] hover:text-white active:scale-[0.96] transition-colors shrink-0"
-        >
-          <Settings className="w-3.5 h-3.5" />
-        </button>
       </div>
     </header>
   );

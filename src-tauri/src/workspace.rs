@@ -564,6 +564,34 @@ pub fn open_path_in_explorer(target_path: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn open_external_url_in_browser(raw_url: &str) -> Result<(), String> {
+    let url = raw_url.trim();
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Only http:// or https:// URLs can be opened externally.".to_string());
+    }
+    if url.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '<' | '>')) {
+        return Err("URL contains invalid characters.".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", url])
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .map_err(|e| format!("Could not launch system web browser: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| format!("Could not launch system web browser: {e}"))?;
+        Ok(())
+    }
+}
+
 pub fn pick_folder_dialog(title: &str, initial_dir: Option<&str>) -> Option<String> {
     let mut dlg = rfd::FileDialog::new().set_title(title);
     if let Some(dir) = initial_dir {

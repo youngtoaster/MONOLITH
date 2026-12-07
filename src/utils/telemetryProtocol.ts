@@ -7,12 +7,12 @@
 import type { DecodedTelemetryFrame } from '../types/daw';
 
 export const TELEMETRY_MAGIC = 0x544c4e4d; // "MNLT" little-endian
-export const TELEMETRY_VERSION = 1;
+export const TELEMETRY_VERSION = 2;
 export const MAX_TELEMETRY_TRACKS = 32;
 export const FFT_BIN_COUNT = 64;
 export const GONIOMETER_POINTS = 32;
 export const TELEMETRY_FRAME_BYTES =
-  80 + MAX_TELEMETRY_TRACKS * 20 + FFT_BIN_COUNT * 4 + GONIOMETER_POINTS * 8; // 1232 bytes
+  80 + MAX_TELEMETRY_TRACKS * 20 + FFT_BIN_COUNT * 4 + GONIOMETER_POINTS * 8 + 16; // 1248 bytes
 
 export function createEmptyTelemetryFrame(): DecodedTelemetryFrame {
   return {
@@ -24,6 +24,11 @@ export function createEmptyTelemetryFrame(): DecodedTelemetryFrame {
     monoCheck: false,
     refActiveB: false,
     lowLatency: false,
+    isCountingIn: false,
+    countInBeatsLeft: 0,
+    countInTotalBeats: 0,
+    inputPeak: 0,
+    recordedSeconds: 0,
     dspCpuPercent: 2.4,
     masterPeakL: -96,
     masterPeakR: -96,
@@ -70,7 +75,8 @@ export function encodeTelemetryFrame(frame: DecodedTelemetryFrame, buffer: Array
     (frame.loopEnabled ? 4 : 0) |
     (frame.monoCheck ? 8 : 0) |
     (frame.refActiveB ? 16 : 0) |
-    (frame.lowLatency ? 32 : 0);
+    (frame.lowLatency ? 32 : 0) |
+    (frame.isCountingIn ? 64 : 0);
   view.setUint32(o, flags, true);
   o += 4;
   view.setFloat32(o, frame.dspCpuPercent, true);
@@ -124,6 +130,14 @@ export function encodeTelemetryFrame(frame: DecodedTelemetryFrame, buffer: Array
     view.setFloat32(o, frame.goniometer[g] ?? 0, true);
     o += 4;
   }
+
+  view.setFloat32(o, frame.countInBeatsLeft ?? 0, true);
+  o += 4;
+  view.setFloat32(o, frame.countInTotalBeats ?? 0, true);
+  o += 4;
+  view.setFloat32(o, frame.inputPeak ?? 0, true);
+  o += 4;
+  view.setFloat32(o, frame.recordedSeconds ?? 0, true);
 }
 
 /** Decodes an `ArrayBuffer` (from Tauri binary `Channel`) in-place via `DataView`. */
@@ -152,6 +166,7 @@ export function decodeTelemetryFrameInto(
   target.monoCheck = (flags & 8) !== 0;
   target.refActiveB = (flags & 16) !== 0;
   target.lowLatency = (flags & 32) !== 0;
+  target.isCountingIn = (flags & 64) !== 0;
 
   target.dspCpuPercent = view.getFloat32(o, true);
   o += 4;
@@ -203,6 +218,14 @@ export function decodeTelemetryFrameInto(
     target.goniometer[g] = view.getFloat32(o, true);
     o += 4;
   }
+
+  target.countInBeatsLeft = view.getFloat32(o, true);
+  o += 4;
+  target.countInTotalBeats = view.getFloat32(o, true);
+  o += 4;
+  target.inputPeak = view.getFloat32(o, true);
+  o += 4;
+  target.recordedSeconds = view.getFloat32(o, true);
 
   return true;
 }

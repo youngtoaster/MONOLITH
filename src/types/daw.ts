@@ -128,6 +128,9 @@ export interface TimelineRegion {
   peakCachePath?: string;
   bwfOriginSample?: number;
   detectedBpm?: number;
+  detectedKeyRoot?: string;
+  detectedKeyScale?: 'Major' | 'Minor';
+  keyConfidence?: number;
   sourceBeatId?: string;
   peaks?: number[]; // normalized envelope values
   transients?: number[]; // relative beats inside region
@@ -174,6 +177,11 @@ export interface SourceBeatMetadata {
   halfTimeBpm: number;
   doubleTimeBpm: number;
   confidence: number;
+  detectedKeyRoot?: string;
+  detectedKeyScale?: 'Major' | 'Minor';
+  keyConfidence?: number;
+  altKeyRoot?: string;
+  altKeyScale?: string;
   durationSeconds: number;
   wavRelativePath: string;
   sampleRate: number;
@@ -308,6 +316,11 @@ export interface DecodedTelemetryFrame {
   monoCheck: boolean;
   refActiveB: boolean;
   lowLatency: boolean;
+  isCountingIn: boolean;
+  countInBeatsLeft: number;
+  countInTotalBeats: number;
+  inputPeak: number;
+  recordedSeconds: number;
   dspCpuPercent: number;
   masterPeakL: number;
   masterPeakR: number;
@@ -336,6 +349,11 @@ export interface BpmAnalysisModalState {
   selectedMultiplier: 0.5 | 1 | 2;
   confidence: number;
   onsetCount: number;
+  detectedKeyRoot: string;
+  detectedKeyScale: 'Major' | 'Minor';
+  keyConfidence: number;
+  altKeyRoot: string;
+  altKeyScale: string;
 }
 
 export interface ActivePluginWindow {
@@ -398,6 +416,11 @@ export interface ImportedAudioAsset {
   half_time_bpm: number;
   double_time_bpm: number;
   confidence: number;
+  detected_key_root: string;
+  detected_key_scale: string;
+  key_confidence: number;
+  alt_key_root: string;
+  alt_key_scale: string;
   integrated_lufs: number;
   peaks: number[];
   transients: number[];

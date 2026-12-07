@@ -40,10 +40,10 @@ use tokio::time::{interval, Duration};
 use workspace::{
     clear_recovery_session_json, create_project_from_template, delete_workspace_bundle,
     get_workspace_status, initialize_workspace, load_app_settings, load_recovery_session_json,
-    open_path_in_explorer, pick_audio_file_dialog, pick_audio_files_dialog, pick_folder_dialog,
-    pick_mono_bundle_dialog, record_last_opened_bundle, save_app_settings,
-    save_project_as_bundle, save_project_as_template, save_recovery_session_json,
-    WorkspaceBundleSummary, WorkspaceStatus,
+    open_external_url_in_browser, open_path_in_explorer, pick_audio_file_dialog,
+    pick_audio_files_dialog, pick_folder_dialog, pick_mono_bundle_dialog,
+    record_last_opened_bundle, save_app_settings, save_project_as_bundle,
+    save_project_as_template, save_recovery_session_json, WorkspaceBundleSummary, WorkspaceStatus,
 };
 use youtube::importer::{
     fetch_youtube_video_info, get_importer_tool_status,
@@ -293,21 +293,62 @@ async fn start_midi_monitor_stream(
 }
 
 #[tauri::command]
-async fn find_region_bpm(wav_path: String, bundle_dir: Option<String>) -> Result<BpmAnalysisResult, String> {
-    let candidate = PathBuf::from(&wav_path);
-    let abs = if candidate.is_absolute() {
-        candidate
-    } else if let Some(bdir) = bundle_dir {
-        PathBuf::from(bdir).join(wav_path)
-    } else {
-        candidate
-    };
+#[allow(clippy::too_many_arguments)]
+async fn find_region_bpm(
+    state: State<'_, AppState>,
+    wav_path: String,
+    bundle_dir: Option<String>,
+    offset_beats: Option<f64>,
+    duration_beats: Option<f64>,
+    session_bpm: Option<f64>,
+) -> Result<BpmAnalysisResult, String> {
+    let engine = state.engine.clone();
     tokio::task::spawn_blocking(move || {
-        let decoded = decode_audio_file(&abs, 48_000)?;
-        let mono: Vec<f32> = decoded
-            .left
+        let sr = engine.current_sample_rate();
+        let fallback_bdir = engine.get_last_bundle_dir();
+        let explicit_bdir = bundle_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or(fallback_bdir);
+
+        let decoded = if let Some(cached) =
+            engine.get_or_decode_audio(&wav_path, explicit_bdir.as_deref(), sr)
+        {
+            cached
+        } else {
+            let trimmed = wav_path.trim();
+            let candidate = PathBuf::from(trimmed);
+            let abs = if candidate.is_absolute() {
+                candidate
+            } else if let Some(bdir) = explicit_bdir {
+                bdir.join(trimmed.trim_start_matches(['/', '\\']))
+            } else {
+                candidate
+            };
+            std::sync::Arc::new(decode_audio_file(&abs, 48_000)?)
+        };
+
+        let total_frames = decoded.left.len().min(decoded.right.len());
+        let (start_idx, end_idx) = match (offset_beats, duration_beats, session_bpm) {
+            (Some(off_b), Some(dur_b), Some(bpm)) if bpm > 20.0 && dur_b > 0.5 => {
+                let s = ((off_b.max(0.0) * 60.0 / bpm) * decoded.sample_rate as f64).round() as usize;
+                let len = ((dur_b * 60.0 / bpm) * decoded.sample_rate as f64).round() as usize;
+                let s_clamped = s.min(total_frames);
+                let e_clamped = (s_clamped + len).min(total_frames);
+                if e_clamped.saturating_sub(s_clamped) >= decoded.sample_rate as usize * 2 {
+                    (s_clamped, e_clamped)
+                } else {
+                    (0, total_frames)
+                }
+            }
+            _ => (0, total_frames),
+        };
+
+        let mono: Vec<f32> = decoded.left[start_idx..end_idx]
             .iter()
-            .zip(decoded.right.iter())
+            .zip(decoded.right[start_idx..end_idx].iter())
             .map(|(&l, &r)| (l + r) * 0.5)
             .collect();
         Ok(analyze_pcm_bpm(&mono, decoded.sample_rate as f64))
@@ -517,6 +558,11 @@ fn workspace_open_explorer(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    open_external_url_in_browser(&url)
+}
+
+#[tauri::command]
 fn dialog_pick_folder(title: String, initial_dir: Option<String>) -> Option<String> {
     pick_folder_dialog(&title, initial_dir.as_deref())
 }
@@ -673,6 +719,7 @@ pub fn run() {
             workspace_save_as_template,
             workspace_delete_bundle,
             workspace_open_explorer,
+            open_external_url,
             dialog_pick_folder,
             dialog_pick_audio_file,
             dialog_pick_audio_files,

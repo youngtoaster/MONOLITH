@@ -287,6 +287,8 @@ interface DawState {
   openFindBpmForRegion: (regionId: string) => Promise<void>;
   setBpmModalMultiplier: (mult: 0.5 | 1 | 2) => void;
   applyBpmModalToProject: () => void;
+  applyKeyModalToProject: (useAlt?: boolean) => void;
+  applyBpmAndKeyModalToProject: (useAlt?: boolean) => void;
   closeBpmModal: () => void;
 
   // Actions — Modals, Settings, .mono Bundle
@@ -421,6 +423,11 @@ export const useDawStore = create<DawState>((set, get) => ({
     selectedMultiplier: 1,
     confidence: 0,
     onsetCount: 0,
+    detectedKeyRoot: 'C',
+    detectedKeyScale: 'Minor',
+    keyConfidence: 0,
+    altKeyRoot: 'D#',
+    altKeyScale: 'Major',
   },
   toastMessage: null,
 
@@ -915,6 +922,8 @@ export const useDawStore = create<DawState>((set, get) => ({
           preferredStart,
         );
         const idSuffix = `${Date.now().toString(36)}_${i}`;
+        const keyScale: 'Major' | 'Minor' =
+          asset.detected_key_scale === 'Major' ? 'Major' : 'Minor';
         const newRegion: TimelineRegion = {
           id: `reg_imp_${idSuffix}`,
           trackId: destTrack.id,
@@ -934,6 +943,9 @@ export const useDawStore = create<DawState>((set, get) => ({
           wavPath: asset.wav_relative_path,
           peakCachePath: asset.peak_relative_path,
           detectedBpm: asset.detected_bpm,
+          detectedKeyRoot: asset.detected_key_root || 'C',
+          detectedKeyScale: keyScale,
+          keyConfidence: asset.key_confidence ?? 0,
           peaks: asset.peaks,
           transients: asset.transients,
         };
@@ -947,7 +959,7 @@ export const useDawStore = create<DawState>((set, get) => ({
           hasUnsavedChanges: true,
         }));
         importedCount++;
-        lastTitle = asset.title;
+        lastTitle = `${asset.title} · ${asset.detected_key_root || 'C'} ${keyScale}`;
         lastBpm = asset.detected_bpm;
       }
 
@@ -1185,10 +1197,18 @@ export const useDawStore = create<DawState>((set, get) => ({
             get().showToast('Select your Projects Folder before recording audio.');
             return;
           }
-          scheduleEngineSync(true);
+          if (!armedAudio.recordArm) {
+            set((s) => ({
+              tracks: s.tracks.map((t) =>
+                t.id === armedAudio.id ? { ...t, recordArm: true } : t
+              ),
+            }));
+          }
+          await scheduleEngineSync(true);
+          const countInOn = get().countInEnabled;
           const wavRel = await engineBridge.startRecordingTake(
             bundleDir,
-            get().countInEnabled,
+            countInOn,
             get().timeSigNum
           );
           set({
@@ -1198,8 +1218,11 @@ export const useDawStore = create<DawState>((set, get) => ({
             activeRecordBeatStart: startBeat,
             activeRecordWavRel: wavRel,
           });
-          engineBridge.sendTransport('play');
-          get().showToast(`Recording 24-bit WAV on ${armedAudio.name}`);
+          get().showToast(
+            countInOn
+              ? `Count-in (${get().timeSigNum} beats) -> Recording on ${armedAudio.name}`
+              : `Recording 24-bit WAV on ${armedAudio.name}`,
+          );
         } catch (err) {
           get().showToast(`Record start failed: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -1433,11 +1456,15 @@ export const useDawStore = create<DawState>((set, get) => ({
         .filter((t) => !toDelete.has(t.id))
         .map((t, idx) => ({ ...t, index: idx }));
       const remainingRegions = s.regions.filter((r) => !toDelete.has(r.trackId));
+      const remainingSourceBeats = s.sourceBeats.filter((b) =>
+        remainingRegions.some((r) => r.sourceBeatId === b.id),
+      );
       const nextPrimary = remaining[0]?.id ?? 'master';
       const selectedRegValid = remainingRegions.some((r) => r.id === s.selectedRegionId);
       return {
         tracks: remaining,
         regions: remainingRegions,
+        sourceBeats: remainingSourceBeats,
         selectedTrackId: toDelete.has(s.selectedTrackId) ? nextPrimary : s.selectedTrackId,
         selectedTrackIds: [toDelete.has(s.selectedTrackId) ? nextPrimary : s.selectedTrackId],
         selectedRegionId: selectedRegValid ? s.selectedRegionId : remainingRegions[0]?.id ?? null,
@@ -2149,9 +2176,13 @@ export const useDawStore = create<DawState>((set, get) => ({
     if (!target) return;
     set((s) => {
       const remaining = s.regions.filter((r) => r.id !== regionId);
+      const remainingSourceBeats = s.sourceBeats.filter((b) =>
+        remaining.some((r) => r.sourceBeatId === b.id),
+      );
       const nextOnSameTrack = remaining.find((r) => r.trackId === target.trackId);
       return {
         regions: remaining,
+        sourceBeats: remainingSourceBeats,
         selectedRegionId:
           s.selectedRegionId === regionId ? (nextOnSameTrack?.id ?? null) : s.selectedRegionId,
       };
@@ -2486,6 +2517,9 @@ export const useDawStore = create<DawState>((set, get) => ({
       peakCachePath: meta.wavRelativePath.replace(/^audio\//, 'peaks/').replace(/\.wav$/, '.peak'),
       bwfOriginSample: 0,
       detectedBpm: meta.detectedBpm,
+      detectedKeyRoot: meta.detectedKeyRoot || 'C',
+      detectedKeyScale: meta.detectedKeyScale === 'Major' ? 'Major' : 'Minor',
+      keyConfidence: meta.keyConfidence ?? 0,
       sourceBeatId: meta.id,
       peaks,
       transients: transients.map((t) => Math.round(t * durationBeats * 100) / 100),
@@ -2516,7 +2550,18 @@ export const useDawStore = create<DawState>((set, get) => ({
     if (!r || r.kind !== 'audio') return;
     try {
       const analysis = await engineBridge.analyzeRegionBpm(r, get().bpm, get().currentBundleDir);
-      set({
+      set((s) => ({
+        regions: s.regions.map((item) =>
+          item.id === r.id
+            ? {
+                ...item,
+                detectedBpm: analysis.detectedBpm,
+                detectedKeyRoot: analysis.detectedKeyRoot,
+                detectedKeyScale: analysis.detectedKeyScale,
+                keyConfidence: analysis.keyConfidence,
+              }
+            : item
+        ),
         bpmModal: {
           open: true,
           regionId: r.id,
@@ -2526,11 +2571,16 @@ export const useDawStore = create<DawState>((set, get) => ({
           doubleTimeBpm: analysis.doubleTimeBpm,
           selectedMultiplier: 1,
           confidence: analysis.confidence,
-          onsetCount: r.transients?.length ?? 0,
+          onsetCount: analysis.onsetCount || (r.transients?.length ?? 0),
+          detectedKeyRoot: analysis.detectedKeyRoot,
+          detectedKeyScale: analysis.detectedKeyScale,
+          keyConfidence: analysis.keyConfidence,
+          altKeyRoot: analysis.altKeyRoot,
+          altKeyScale: analysis.altKeyScale,
         },
-      });
+      }));
     } catch (err) {
-      get().showToast(`BPM analysis unavailable: ${err instanceof Error ? err.message : String(err)}`);
+      get().showToast(`BPM & Key analysis unavailable: ${err instanceof Error ? err.message : String(err)}`);
     }
   },
 
@@ -2552,6 +2602,45 @@ export const useDawStore = create<DawState>((set, get) => ({
     }));
     engineBridge.sendTransport('bpm', targetBpm);
     get().showToast(`Synced project tempo to ${targetBpm.toFixed(1)} BPM`);
+  },
+
+  applyKeyModalToProject: (useAlt = false) => {
+    const m = get().bpmModal;
+    const root = useAlt ? m.altKeyRoot : m.detectedKeyRoot;
+    const scale: 'Major' | 'Minor' =
+      (useAlt ? m.altKeyScale : m.detectedKeyScale) === 'Major' ? 'Major' : 'Minor';
+    set((s) => ({
+      keyRoot: root,
+      keyScale: scale,
+      bpmModal: { ...s.bpmModal, open: false },
+    }));
+    get().showToast(`Synced project key to ${root} ${scale}`);
+  },
+
+  applyBpmAndKeyModalToProject: (useAlt = false) => {
+    const m = get().bpmModal;
+    const targetBpm =
+      m.selectedMultiplier === 0.5
+        ? m.halfTimeBpm
+        : m.selectedMultiplier === 2
+          ? m.doubleTimeBpm
+          : m.detectedBpm;
+    const root = useAlt ? m.altKeyRoot : m.detectedKeyRoot;
+    const scale: 'Major' | 'Minor' =
+      (useAlt ? m.altKeyScale : m.detectedKeyScale) === 'Major' ? 'Major' : 'Minor';
+    set((s) => ({
+      bpm: targetBpm,
+      keyRoot: root,
+      keyScale: scale,
+      regions: s.regions.map((r) =>
+        r.id === m.regionId
+          ? { ...r, detectedBpm: targetBpm, detectedKeyRoot: root, detectedKeyScale: scale }
+          : r
+      ),
+      bpmModal: { ...s.bpmModal, open: false },
+    }));
+    engineBridge.sendTransport('bpm', targetBpm);
+    get().showToast(`Synced project to ${targetBpm.toFixed(1)} BPM · ${root} ${scale}`);
   },
 
   closeBpmModal: () => set((s) => ({ bpmModal: { ...s.bpmModal, open: false } })),

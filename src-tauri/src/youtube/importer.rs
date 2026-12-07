@@ -72,6 +72,16 @@ pub struct SourceBeatMetadata {
     pub half_time_bpm: f64,
     pub double_time_bpm: f64,
     pub confidence: f64,
+    #[serde(default)]
+    pub detected_key_root: String,
+    #[serde(default)]
+    pub detected_key_scale: String,
+    #[serde(default)]
+    pub key_confidence: f64,
+    #[serde(default)]
+    pub alt_key_root: String,
+    #[serde(default)]
+    pub alt_key_scale: String,
     pub duration_seconds: f64,
     pub wav_relative_path: String,
     pub peak_relative_path: String,
@@ -735,7 +745,13 @@ pub async fn import_beat_from_youtube_with_progress_and_pcm(
         progress,
         "complete",
         100.0,
-        format!("Ready — {:.1} BPM ({:.1}s WAV)", bpm_res.detected_bpm, bpm_res.duration_seconds),
+        format!(
+            "Ready — {:.1} BPM · {} {} ({:.1}s WAV)",
+            bpm_res.detected_bpm,
+            bpm_res.detected_key_root,
+            bpm_res.detected_key_scale,
+            bpm_res.duration_seconds
+        ),
         format!("audio/{stem}.wav · BWF/ID3 tags embedded"),
         Some(preview.clone()),
     );
@@ -749,6 +765,11 @@ pub async fn import_beat_from_youtube_with_progress_and_pcm(
         half_time_bpm: bpm_res.half_time_bpm,
         double_time_bpm: bpm_res.double_time_bpm,
         confidence: bpm_res.confidence,
+        detected_key_root: bpm_res.detected_key_root,
+        detected_key_scale: bpm_res.detected_key_scale,
+        key_confidence: bpm_res.key_confidence,
+        alt_key_root: bpm_res.alt_key_root,
+        alt_key_scale: bpm_res.alt_key_scale,
         duration_seconds: meta.duration.unwrap_or(bpm_res.duration_seconds),
         wav_relative_path: format!("audio/{stem}.wav"),
         peak_relative_path: peak_rel,

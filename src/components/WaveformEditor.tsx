@@ -199,7 +199,7 @@ export const WaveformEditor: React.FC = () => {
             className="h-6 px-2.5 flex items-center gap-1 text-[10px] font-medium bg-[#E59A3C]/16 hover:bg-[#E59A3C]/24 rounded-[4px] text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.35)] transition-colors whitespace-nowrap"
           >
             <Activity className="w-3 h-3" />
-            <span>Find BPM</span>
+            <span>Find BPM &amp; Key</span>
           </button>
         </div>
 

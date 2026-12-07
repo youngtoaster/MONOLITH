@@ -822,6 +822,7 @@ mod tests {
                     loop_enabled: false,
                     loop_start_beat: 0.0,
                     loop_end_beat: 4.0,
+                    metronome_enabled: None,
                     tracks: vec![
                         mk_track("trk_a", 0, "audio", Some(1)),
                         mk_track("master", 1, "master", None),

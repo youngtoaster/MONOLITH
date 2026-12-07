@@ -575,8 +575,15 @@ export const YouTubeImportModal: React.FC = () => {
 export const FindBpmModal: React.FC = () => {
   const bpmModal = useDawStore((s) => s.bpmModal);
   const setMultiplier = useDawStore((s) => s.setBpmModalMultiplier);
-  const apply = useDawStore((s) => s.applyBpmModalToProject);
+  const applyBpm = useDawStore((s) => s.applyBpmModalToProject);
+  const applyKey = useDawStore((s) => s.applyKeyModalToProject);
+  const applyBoth = useDawStore((s) => s.applyBpmAndKeyModalToProject);
   const close = useDawStore((s) => s.closeBpmModal);
+  const [useAltKey, setUseAltKey] = useState(false);
+
+  useEffect(() => {
+    if (bpmModal.open) setUseAltKey(false);
+  }, [bpmModal.open, bpmModal.regionId]);
 
   if (!bpmModal.open) return null;
 
@@ -588,12 +595,12 @@ export const FindBpmModal: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[460px] bg-[#131417] border border-[#2C303A] rounded-lg shadow-2xl overflow-hidden">
+      <div className="w-full max-w-[500px] bg-[#131417] border border-[#2C303A] rounded-lg shadow-2xl overflow-hidden">
         <div className="h-11 px-4 bg-[#181A1F] border-b border-[#252830] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Activity size={14} className="text-[#E59A3C]" />
             <span className="text-[11.5px] font-bold tracking-[0.08em] uppercase text-[#F1F2F4]">
-              Transient BPM Analyzer
+              BPM &amp; Key Finder (Real PCM Analysis)
             </span>
           </div>
           <button
@@ -604,52 +611,110 @@ export const FindBpmModal: React.FC = () => {
           </button>
         </div>
 
-        <div className="p-4 space-y-3.5">
+        <div className="p-4 space-y-4">
           <div>
             <div className="text-[12.5px] font-semibold text-[#F1F2F4] truncate">
               {bpmModal.regionName}
             </div>
             <div className="text-[11px] font-mono text-[#8B91A0] mt-0.5">
-              Confidence: {Math.round(bpmModal.confidence * 100)}% · {bpmModal.onsetCount} detected transients
+              Tempo confidence: {Math.round(bpmModal.confidence * 100)}% · Key confidence:{' '}
+              {Math.round(bpmModal.keyConfidence * 100)}% · {bpmModal.onsetCount} transients
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
-            {candidates.map((c) => {
-              const active = bpmModal.selectedMultiplier === c.mult;
-              return (
-                <button
-                  key={c.mult}
-                  onClick={() => setMultiplier(c.mult)}
-                  className={`py-2 px-2 rounded border flex flex-col items-center transition-colors ${
-                    active
-                      ? 'bg-[#21252F] border-[#E59A3C] text-[#F1F2F4]'
-                      : 'bg-[#0E1014] border-[#262932] text-[#9BA1AF] hover:border-[#373C4A]'
-                  }`}
-                >
-                  <span className="text-[9.5px] uppercase tracking-wide text-[#7E8494]">
-                    {c.label}
-                  </span>
-                  <span className="text-[15px] font-mono font-bold mt-0.5">
-                    {c.bpm.toFixed(1)}
-                  </span>
-                </button>
-              );
-            })}
+          <div className="space-y-1.5">
+            <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#7E8494]">
+              Tempo Candidates (BPM)
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {candidates.map((c) => {
+                const active = bpmModal.selectedMultiplier === c.mult;
+                return (
+                  <button
+                    key={c.mult}
+                    onClick={() => setMultiplier(c.mult)}
+                    className={`py-2 px-2 rounded border flex flex-col items-center transition-colors ${
+                      active
+                        ? 'bg-[#21252F] border-[#E59A3C] text-[#F1F2F4]'
+                        : 'bg-[#0E1014] border-[#262932] text-[#9BA1AF] hover:border-[#373C4A]'
+                    }`}
+                  >
+                    <span className="text-[9.5px] uppercase tracking-wide text-[#7E8494]">
+                      {c.label}
+                    </span>
+                    <span className="text-[15px] font-mono font-bold mt-0.5">
+                      {c.bpm.toFixed(1)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          <div className="flex justify-end gap-2 pt-1">
+          <div className="space-y-1.5">
+            <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#7E8494]">
+              Musical Key (Krumhansl Chromagram)
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setUseAltKey(false)}
+                className={`py-2 px-3 rounded border flex items-center justify-between transition-colors ${
+                  !useAltKey
+                    ? 'bg-[#192329] border-[#38B2C4] text-[#F1F2F4]'
+                    : 'bg-[#0E1014] border-[#262932] text-[#9BA1AF] hover:border-[#373C4A]'
+                }`}
+              >
+                <span className="text-[9.5px] uppercase tracking-wide text-[#7E8494]">
+                  Primary Key
+                </span>
+                <span className="text-[14px] font-mono font-bold text-[#69CDDC]">
+                  {bpmModal.detectedKeyRoot} {bpmModal.detectedKeyScale}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setUseAltKey(true)}
+                className={`py-2 px-3 rounded border flex items-center justify-between transition-colors ${
+                  useAltKey
+                    ? 'bg-[#192329] border-[#38B2C4] text-[#F1F2F4]'
+                    : 'bg-[#0E1014] border-[#262932] text-[#9BA1AF] hover:border-[#373C4A]'
+                }`}
+              >
+                <span className="text-[9.5px] uppercase tracking-wide text-[#7E8494]">
+                  Relative / Alt
+                </span>
+                <span className="text-[13px] font-mono font-semibold text-[#D8DCE6]">
+                  {bpmModal.altKeyRoot} {bpmModal.altKeyScale}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap justify-end gap-2 pt-1">
             <button
               onClick={close}
-              className="h-8 px-3.5 rounded bg-[#1E2129] hover:bg-[#272B35] text-[11.5px] text-[#C8CCD6]"
+              className="h-8 px-3 rounded bg-[#1E2129] hover:bg-[#272B35] text-[11.5px] text-[#C8CCD6]"
             >
               Cancel
             </button>
             <button
-              onClick={apply}
+              onClick={applyBpm}
+              className="h-8 px-3 rounded bg-[#23262F] hover:bg-[#2D313D] border border-[#E59A3C]/45 text-[#F2B15B] text-[11.5px] font-semibold"
+            >
+              Sync Tempo Only
+            </button>
+            <button
+              onClick={() => applyKey(useAltKey)}
+              className="h-8 px-3 rounded bg-[#19262C] hover:bg-[#20313A] border border-[#38B2C4]/45 text-[#69CDDC] text-[11.5px] font-semibold"
+            >
+              Sync Key Only
+            </button>
+            <button
+              onClick={() => applyBoth(useAltKey)}
               className="h-8 px-4 rounded bg-[#E59A3C] hover:bg-[#EEAC54] text-[#0C0C0E] text-[11.5px] font-bold"
             >
-              Sync Project Tempo
+              Sync BPM &amp; Key
             </button>
           </div>
         </div>

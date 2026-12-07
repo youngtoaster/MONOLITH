@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { ExternalLink, Plus, Power, Trash2 } from 'lucide-react';
+import { Activity, Copy, ExternalLink, Plus, Power, Trash2 } from 'lucide-react';
 import { STOCK_PLUGIN_CATALOG, SYNTH_PATCH_CATALOG } from '../data/defaultSession';
+import { engineBridge } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import type { SynthPatch, Track } from '../types/daw';
 import { formatDb, formatPan } from '../utils/dawMath';
@@ -403,8 +404,14 @@ export const InspectorPanel: React.FC = () => {
   const inspectorWidthPx = useDawStore((s) => s.inspectorWidthPx);
   const setInspectorWidth = useDawStore((s) => s.setInspectorWidth);
   const sourceBeats = useDawStore((s) => s.sourceBeats);
+  const regions = useDawStore((s) => s.regions);
+  const selectedRegionId = useDawStore((s) => s.selectedRegionId);
   const bpm = useDawStore((s) => s.bpm);
+  const keyRoot = useDawStore((s) => s.keyRoot);
+  const keyScale = useDawStore((s) => s.keyScale);
   const setBpm = useDawStore((s) => s.setBpm);
+  const setProjectKey = useDawStore((s) => s.setProjectKey);
+  const openFindBpmForRegion = useDawStore((s) => s.openFindBpmForRegion);
   const showToast = useDawStore((s) => s.showToast);
 
   const resizeRef = React.useRef<{ startX: number; startW: number } | null>(null);
@@ -417,7 +424,43 @@ export const InspectorPanel: React.FC = () => {
         tracks.find((t) => t.kind === 'master') ??
         null;
 
-  const activeBeat = sourceBeats[0] ?? null;
+  const selectedRegion = regions.find((r) => r.id === selectedRegionId) ?? null;
+  const activeYoutubeBeat =
+    (selectedRegion?.sourceBeatId
+      ? sourceBeats.find((b) => b.id === selectedRegion.sourceBeatId)
+      : null) ??
+    sourceBeats.find((b) => regions.some((r) => r.sourceBeatId === b.id)) ??
+    null;
+
+  const activeLocalBeatRegion =
+    !activeYoutubeBeat
+      ? (selectedRegion?.kind === 'audio' ? selectedRegion : null) ??
+        regions.find((r) => r.kind === 'audio' && Boolean(r.wavPath)) ??
+        null
+      : null;
+  const linkedBeatRegion = activeYoutubeBeat
+    ? regions.find((r) => r.sourceBeatId === activeYoutubeBeat.id) ?? null
+    : activeLocalBeatRegion;
+
+  const beatTitle = activeYoutubeBeat?.videoTitle ?? activeLocalBeatRegion?.name ?? null;
+  const beatSubtitle = activeYoutubeBeat?.channelName ?? (activeLocalBeatRegion ? 'Local Audio Stem / Beat' : '');
+  const beatBpm =
+    activeYoutubeBeat?.detectedBpm ??
+    activeLocalBeatRegion?.detectedBpm ??
+    bpm;
+  const beatHalfBpm =
+    activeYoutubeBeat?.halfTimeBpm ?? Number((beatBpm * 0.5).toFixed(1));
+  const beatDoubleBpm =
+    activeYoutubeBeat?.doubleTimeBpm ?? Number((beatBpm * 2.0).toFixed(1));
+  const beatKeyRoot =
+    linkedBeatRegion?.detectedKeyRoot ??
+    activeYoutubeBeat?.detectedKeyRoot ??
+    null;
+  const beatKeyScale: 'Major' | 'Minor' | null =
+    linkedBeatRegion?.detectedKeyScale ??
+    activeYoutubeBeat?.detectedKeyScale ??
+    null;
+  const keyMatches = Boolean(beatKeyRoot && beatKeyScale && beatKeyRoot === keyRoot && beatKeyScale === keyScale);
 
   return (
     <aside
@@ -440,48 +483,69 @@ export const InspectorPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* Project Beat Info Card (when a YouTube beat is in sourceBeats[]) */}
-      {activeBeat && (
+      {/* Project Beat Info Card (works for both imported YouTube beats & local audio clips) */}
+      {(activeYoutubeBeat || activeLocalBeatRegion) && beatTitle && (
         <section
           aria-label="Project Beat Info"
           data-testid="inspector-beat-info"
           className="relative z-10 border-t border-white/[0.07] bg-[#101114] p-3 shrink-0"
         >
-          <div className="flex items-center justify-between mb-1">
+          <div className="flex items-center justify-between mb-1 gap-1">
             <span className="text-[10px] font-semibold text-[#D8DCE3]">
               Project Beat Info
             </span>
             <span className="font-mono tabular-nums text-[9px] text-[#E59A3C]">
-              {activeBeat.bitDepth}b · {activeBeat.sampleRate / 1000}kHz WAV
+              {activeYoutubeBeat
+                ? `${activeYoutubeBeat.bitDepth}b · ${activeYoutubeBeat.sampleRate / 1000}kHz WAV`
+                : '24b WAV Audio'}
             </span>
           </div>
-          <p className="text-[10.5px] text-[#F1F2F4] font-medium leading-snug line-clamp-2" title={activeBeat.videoTitle}>
-            {activeBeat.videoTitle}
+          <p className="text-[10.5px] text-[#F1F2F4] font-medium leading-snug line-clamp-2" title={beatTitle}>
+            {beatTitle}
           </p>
-          <div className="flex items-center justify-between text-[9.5px] text-[#858A96] mt-1">
-            <span className="truncate">{activeBeat.channelName}</span>
-            <a
-              href={activeBeat.youtubeUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-0.5 text-[#5CC5D6] hover:text-[#84D8E6] shrink-0 ml-2 transition-colors"
-            >
-              <span>YouTube</span>
-              <ExternalLink className="w-2.5 h-2.5" />
-            </a>
+          <div className="flex items-center justify-between text-[9.5px] text-[#858A96] mt-1 gap-1.5">
+            <span className="truncate">{beatSubtitle}</span>
+            {activeYoutubeBeat?.youtubeUrl && (
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  title="Copy YouTube URL"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(activeYoutubeBeat.youtubeUrl);
+                    showToast('Copied YouTube link to clipboard');
+                  }}
+                  className="p-0.5 rounded text-[#858A96] hover:text-[#F1F2F4] transition-colors"
+                >
+                  <Copy className="w-2.5 h-2.5" />
+                </button>
+                <button
+                  type="button"
+                  title={activeYoutubeBeat.youtubeUrl}
+                  onClick={() => {
+                    void engineBridge.openExternalUrl(activeYoutubeBeat.youtubeUrl).catch((err) => {
+                      showToast(`Could not open URL: ${err instanceof Error ? err.message : String(err)}`);
+                    });
+                  }}
+                  className="inline-flex items-center gap-0.5 text-[#5CC5D6] hover:text-[#84D8E6] transition-colors font-medium"
+                >
+                  <span>YouTube</span>
+                  <ExternalLink className="w-2.5 h-2.5" />
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="mt-2 pt-2 border-t border-white/[0.06] flex items-center justify-between gap-1">
             <span className="font-mono tabular-nums text-[10px] text-[#D2D6DF]">
-              {activeBeat.detectedBpm.toFixed(1)} BPM
+              {beatBpm.toFixed(1)} BPM
             </span>
             <div className="hw-well flex items-center gap-[2px] p-[2px] rounded-[4px]">
               <button
                 type="button"
                 aria-label="Set tempo to half-time of beat"
                 onClick={() => {
-                  setBpm(activeBeat.halfTimeBpm);
-                  showToast(`Synced to half-time ${activeBeat.halfTimeBpm} BPM`);
+                  setBpm(beatHalfBpm);
+                  showToast(`Synced to half-time ${beatHalfBpm} BPM`);
                 }}
                 className="px-1.5 py-0.5 text-[9px] font-mono rounded-[2px] text-[#B4B8C4] hover:text-white hover:bg-white/[0.07] transition-colors"
               >
@@ -491,8 +555,8 @@ export const InspectorPanel: React.FC = () => {
                 type="button"
                 aria-label="Set tempo to double-time of beat"
                 onClick={() => {
-                  setBpm(activeBeat.doubleTimeBpm);
-                  showToast(`Synced to double-time ${activeBeat.doubleTimeBpm} BPM`);
+                  setBpm(beatDoubleBpm);
+                  showToast(`Synced to double-time ${beatDoubleBpm} BPM`);
                 }}
                 className="px-1.5 py-0.5 text-[9px] font-mono rounded-[2px] text-[#B4B8C4] hover:text-white hover:bg-white/[0.07] transition-colors"
               >
@@ -501,23 +565,60 @@ export const InspectorPanel: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  setBpm(activeBeat.detectedBpm);
-                  showToast(`Synced project tempo to ${activeBeat.detectedBpm} BPM`);
+                  setBpm(beatBpm);
+                  showToast(`Synced project tempo to ${beatBpm.toFixed(1)} BPM`);
                 }}
                 className={`px-1.5 py-0.5 text-[9px] font-medium rounded-[2px] transition-colors ${
-                  Math.abs(bpm - activeBeat.detectedBpm) < 0.1
+                  Math.abs(bpm - beatBpm) < 0.1
                     ? 'bg-[#E59A3C]/22 text-[#F2B15B]'
                     : 'text-[#D8DCE3] hover:bg-white/[0.07]'
                 }`}
               >
-                {Math.abs(bpm - activeBeat.detectedBpm) < 0.1 ? 'Synced' : 'Sync'}
+                {Math.abs(bpm - beatBpm) < 0.1 ? 'Synced' : 'Sync'}
               </button>
             </div>
           </div>
 
-          <div className="mt-1.5 text-[8.5px] font-mono text-[#656A76] truncate" title={activeBeat.wavRelativePath}>
-            WAV tags embedded · TBPM {activeBeat.wavTags.tbpm}
+          <div className="mt-1.5 flex items-center justify-between gap-1">
+            <span className="font-mono text-[10px] text-[#69CDDC]">
+              {beatKeyRoot && beatKeyScale ? `Key: ${beatKeyRoot} ${beatKeyScale}` : 'Key: Not analyzed'}
+            </span>
+            <div className="flex items-center gap-1">
+              {beatKeyRoot && beatKeyScale && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProjectKey(beatKeyRoot, beatKeyScale);
+                    showToast(`Synced project key to ${beatKeyRoot} ${beatKeyScale}`);
+                  }}
+                  className={`px-1.5 py-0.5 text-[9px] font-medium rounded-[3px] transition-colors ${
+                    keyMatches
+                      ? 'bg-[#38B2C4]/22 text-[#69CDDC]'
+                      : 'bg-[#1D2129] text-[#D8DCE3] hover:bg-white/[0.1]'
+                  }`}
+                >
+                  {keyMatches ? 'Key Synced' : 'Sync Key'}
+                </button>
+              )}
+              {linkedBeatRegion && (
+                <button
+                  type="button"
+                  title="Analyze BPM & Musical Key from real audio"
+                  onClick={() => void openFindBpmForRegion(linkedBeatRegion.id)}
+                  className="px-1.5 py-0.5 text-[9px] font-medium rounded-[3px] bg-[#20242E] hover:bg-[#2B303E] text-[#F2B15B] inline-flex items-center gap-1 transition-colors"
+                >
+                  <Activity className="w-2.5 h-2.5" />
+                  Analyze
+                </button>
+              )}
+            </div>
           </div>
+
+          {activeYoutubeBeat && (
+            <div className="mt-1.5 text-[8.5px] font-mono text-[#656A76] truncate" title={activeYoutubeBeat.wavRelativePath}>
+              WAV tags embedded · TBPM {activeYoutubeBeat.wavTags.tbpm}
+            </div>
+          )}
         </section>
       )}
 

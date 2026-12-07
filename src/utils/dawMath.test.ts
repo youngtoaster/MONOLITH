@@ -152,13 +152,18 @@ test('ASIO yields lower round-trip latency than WASAPI for identical buffer size
   assert.ok(asio.roundTripMs < 10);
 });
 
-test('binary telemetry DataView encoder and decoder round-trip 1232-byte frames identically', () => {
+test('binary telemetry DataView encoder and decoder round-trip 1248-byte frames identically', () => {
   const src = createEmptyTelemetryFrame();
   src.playheadBeats = 12.75;
   src.playheadSeconds = 5.387;
   src.isPlaying = true;
   src.monoCheck = true;
   src.lowLatency = true;
+  src.isCountingIn = true;
+  src.countInBeatsLeft = 2.5;
+  src.countInTotalBeats = 4;
+  src.inputPeak = 0.625;
+  src.recordedSeconds = 3.25;
   src.dspCpuPercent = 14.5;
   src.masterPeakL = -1.25;
   src.masterPeakR = -1.75;
@@ -173,7 +178,7 @@ test('binary telemetry DataView encoder and decoder round-trip 1232-byte frames 
   src.goniometer[7] = -0.31;
 
   const buf = new ArrayBuffer(TELEMETRY_FRAME_BYTES);
-  assert.equal(buf.byteLength, 1232);
+  assert.equal(buf.byteLength, 1248);
   encodeTelemetryFrame(src, buf);
 
   const dst = createEmptyTelemetryFrame();
@@ -184,6 +189,11 @@ test('binary telemetry DataView encoder and decoder round-trip 1232-byte frames 
   assert.equal(dst.isRecording, false);
   assert.equal(dst.monoCheck, true);
   assert.equal(dst.lowLatency, true);
+  assert.equal(dst.isCountingIn, true);
+  assert.equal(dst.countInBeatsLeft, 2.5);
+  assert.equal(dst.countInTotalBeats, 4);
+  assert.ok(Math.abs(dst.inputPeak - 0.625) < 0.001);
+  assert.equal(dst.recordedSeconds, 3.25);
   assert.ok(Math.abs(dst.masterGrDb - -3.5) < 0.001);
   assert.ok(Math.abs(dst.tracks[2].peakL - -6.5) < 0.001);
   assert.ok(Math.abs(dst.fftBins[10] - -18.5) < 0.001);

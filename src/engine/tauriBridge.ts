@@ -73,6 +73,7 @@ export interface MixSessionSyncPayload {
   loop_enabled: boolean;
   loop_start_beat: number;
   loop_end_beat: number;
+  metronome_enabled: boolean;
   tracks: Array<{
     id: string;
     index: number;
@@ -287,6 +288,7 @@ export function buildSyncPayload(state: SessionEngineSnapshot): MixSessionSyncPa
     loop_enabled: state.loopEnabled,
     loop_start_beat: state.loopStartBeat,
     loop_end_beat: state.loopEndBeat,
+    metronome_enabled: state.metronomeEnabled,
     tracks,
     regions,
     reference:
@@ -718,6 +720,11 @@ class NativeEngineBridge {
       half_time_bpm: number;
       double_time_bpm: number;
       confidence: number;
+      detected_key_root?: string;
+      detected_key_scale?: string;
+      key_confidence?: number;
+      alt_key_root?: string;
+      alt_key_scale?: string;
       duration_seconds: number;
       wav_relative_path: string;
       sample_rate: number;
@@ -728,6 +735,7 @@ class NativeEngineBridge {
       transients?: number[];
     }>('import_youtube_beat', { url: rawUrl, bundleDir, onProgress: ch });
 
+    const normScale = (s?: string): 'Major' | 'Minor' => (s === 'Major' ? 'Major' : 'Minor');
     return {
       id: raw.id,
       youtubeUrl: raw.youtube_url,
@@ -737,6 +745,11 @@ class NativeEngineBridge {
       halfTimeBpm: raw.half_time_bpm,
       doubleTimeBpm: raw.double_time_bpm,
       confidence: raw.confidence,
+      detectedKeyRoot: raw.detected_key_root || 'C',
+      detectedKeyScale: normScale(raw.detected_key_scale),
+      keyConfidence: raw.key_confidence ?? 0,
+      altKeyRoot: raw.alt_key_root || 'D#',
+      altKeyScale: normScale(raw.alt_key_scale),
       durationSeconds: raw.duration_seconds,
       wavRelativePath: raw.wav_relative_path,
       sampleRate: raw.sample_rate,
@@ -763,9 +776,15 @@ class NativeEngineBridge {
     halfTimeBpm: number;
     doubleTimeBpm: number;
     confidence: number;
+    onsetCount: number;
+    detectedKeyRoot: string;
+    detectedKeyScale: 'Major' | 'Minor';
+    keyConfidence: number;
+    altKeyRoot: string;
+    altKeyScale: string;
   }> {
     if (!isTauriRuntime()) {
-      throw new Error('Real PCM transient BPM detection requires the Monolith Desktop engine.');
+      throw new Error('Real PCM transient BPM & Key detection requires the Monolith Desktop engine.');
     }
     if (!region.wavPath) {
       return {
@@ -773,6 +792,12 @@ class NativeEngineBridge {
         halfTimeBpm: Number((sessionBpm / 2).toFixed(1)),
         doubleTimeBpm: Number((sessionBpm * 2).toFixed(1)),
         confidence: 1,
+        onsetCount: region.transients?.length ?? 0,
+        detectedKeyRoot: region.detectedKeyRoot ?? 'C',
+        detectedKeyScale: region.detectedKeyScale ?? 'Minor',
+        keyConfidence: region.keyConfidence ?? 0,
+        altKeyRoot: 'D#',
+        altKeyScale: 'Major',
       };
     }
     const res = await invoke<{
@@ -780,12 +805,31 @@ class NativeEngineBridge {
       half_time_bpm: number;
       double_time_bpm: number;
       confidence: number;
-    }>('find_region_bpm', { wavPath: region.wavPath, bundleDir });
+      onset_peaks_count: number;
+      detected_key_root: string;
+      detected_key_scale: string;
+      key_confidence: number;
+      alt_key_root: string;
+      alt_key_scale: string;
+    }>('find_region_bpm', {
+      wavPath: region.wavPath,
+      bundleDir,
+      offsetBeats: region.offsetBeats ?? 0,
+      durationBeats: region.durationBeats,
+      sessionBpm,
+    });
+    const normScale = (s?: string): 'Major' | 'Minor' => (s === 'Major' ? 'Major' : 'Minor');
     return {
       detectedBpm: res.detected_bpm,
       halfTimeBpm: res.half_time_bpm,
       doubleTimeBpm: res.double_time_bpm,
       confidence: res.confidence,
+      onsetCount: res.onset_peaks_count,
+      detectedKeyRoot: res.detected_key_root || 'C',
+      detectedKeyScale: normScale(res.detected_key_scale),
+      keyConfidence: res.key_confidence ?? 0,
+      altKeyRoot: res.alt_key_root || 'D#',
+      altKeyScale: normScale(res.alt_key_scale),
     };
   }
 
@@ -949,6 +993,16 @@ class NativeEngineBridge {
   async openPathInExplorer(path: string): Promise<void> {
     if (!isTauriRuntime()) return;
     await invoke('workspace_open_explorer', { path });
+  }
+
+  async openExternalUrl(url: string): Promise<void> {
+    const clean = url.trim();
+    if (!clean) return;
+    if (!isTauriRuntime()) {
+      window.open(clean, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    await invoke('open_external_url', { url: clean });
   }
 
   async pickFolder(title: string, initialDir?: string | null): Promise<string | null> {
