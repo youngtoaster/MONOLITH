@@ -423,11 +423,11 @@ impl Vst3Runtime {
             );
             let desired_in_ch = arrangements(DIR_INPUT, raw_in_buses)
                 .first().map_or(0, |arr| arr.count_ones() as usize);
-            let desired_out_ch = arrangements(DIR_OUTPUT, raw_out_buses)
-                .first().map_or(0, |arr| arr.count_ones() as usize);
+            let output_layout = arrangements(DIR_OUTPUT, raw_out_buses).first().copied().unwrap_or(0);
+            let desired_out_ch = output_layout.count_ones() as usize;
             let num_in_buses = usize::from(desired_in_ch > 0);
             let num_out_buses = usize::from(desired_out_ch > 0);
-            if desired_in_ch > 2 || !(1..=2).contains(&desired_out_ch)
+            if desired_in_ch > 2 || !(desired_out_ch == 1 || output_layout == SPEAKER_STEREO || output_layout == 0x37 || output_layout == 0x3f)
                 || (p_vtbl.canProcessSampleSize)(proc_ptr, SAMPLE_32) != K_RESULT_OK
             {
                 com_release(proc_ptr);
@@ -559,7 +559,7 @@ impl Vst3Runtime {
                 offline,
                 param_changes: ParameterChangesObj::new_boxed(),
                 in_scratch: vec![vec![0.0_f32; MAX_BLOCK_FRAMES]; 2],
-                out_scratch: vec![vec![0.0_f32; MAX_BLOCK_FRAMES]; 2],
+                out_scratch: vec![vec![0.0_f32; MAX_BLOCK_FRAMES]; desired_out_ch],
                 pending_edits,
                 _restart_flags: restart_flags,
             };
@@ -703,8 +703,9 @@ impl Vst3Runtime {
             self.in_scratch[0][..n].copy_from_slice(&l[..n]);
             self.in_scratch[1][..n].copy_from_slice(&r[..n]);
         }
-        self.out_scratch[0][..n].fill(0.0);
-        self.out_scratch[1][..n].fill(0.0);
+        for channel in &mut self.out_scratch {
+            channel[..n].fill(0.0);
+        }
 
         if let Ok(mut pending) = self.pending_edits.try_lock() {
             if !pending.is_empty() {
@@ -721,10 +722,10 @@ impl Vst3Runtime {
             self.in_scratch[0].as_mut_ptr(),
             self.in_scratch[1].as_mut_ptr(),
         ];
-        let mut out_ptrs = [
-            self.out_scratch[0].as_mut_ptr(),
-            self.out_scratch[1].as_mut_ptr(),
-        ];
+        let mut out_ptrs = [std::ptr::null_mut(); 6];
+        for (ptr, channel) in out_ptrs.iter_mut().zip(&mut self.out_scratch) {
+            *ptr = channel.as_mut_ptr();
+        }
         let mut in_bus = AudioBusBuffers {
             num_channels: self.in_channels as i32,
             silence_flags: 0,
@@ -783,6 +784,15 @@ impl Vst3Runtime {
                 } else {
                     l[..n].copy_from_slice(&self.out_scratch[0][..n]);
                     r[..n].copy_from_slice(&self.out_scratch[1][..n]);
+                    if self.out_channels >= 5 {
+                        // VST3 5.0/5.1 order: L, R, C, optional LFE, Ls, Rs.
+                        let surround = self.out_channels - 2;
+                        for i in 0..n {
+                            let center = self.out_scratch[2][i];
+                            l[i] += std::f32::consts::FRAC_1_SQRT_2 * (center + self.out_scratch[surround][i]);
+                            r[i] += std::f32::consts::FRAC_1_SQRT_2 * (center + self.out_scratch[surround + 1][i]);
+                        }
+                    }
                 }
             }
         }

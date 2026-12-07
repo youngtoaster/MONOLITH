@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
+import React, { useEffect, useRef, useState } from 'react';
 import { Activity, Copy, ExternalLink, Plus, Power, Trash2 } from 'lucide-react';
 import { STOCK_PLUGIN_CATALOG, SYNTH_PATCH_CATALOG } from '../data/defaultSession';
 import { engineBridge } from '../engine/tauriBridge';
@@ -33,6 +34,24 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
   const setPluginSidechain = useDawStore((s) => s.setPluginSidechain);
   const reorderPlugins = useDawStore((s) => s.reorderPlugins);
   const [showAddMenu, setShowAddMenu] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState({ left: 0, top: 0 });
+  useEffect(() => {
+    if (!showAddMenu) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!menu.current?.contains(event.target as Node) && !trigger.current?.contains(event.target as Node)) setShowAddMenu(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { setShowAddMenu(false); trigger.current?.focus(); }
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [showAddMenu]);
   const [pluginFilter, setPluginFilter] = useState('');
   const [dragIdx, setDragIdx] = useState<number | null>(null);
 
@@ -124,13 +143,19 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
               <button
                 type="button"
                 aria-label={`Add insert plugin to ${track.name}`}
-                onClick={() => setShowAddMenu((v) => !v)}
+                ref={trigger}
+                aria-expanded={showAddMenu}
+                onClick={(event) => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  setPosition({ left: Math.max(4, Math.min(rect.left, window.innerWidth - 340)), top: Math.max(4, Math.min(rect.bottom + 4, window.innerHeight - 292)) });
+                  setShowAddMenu((v) => !v);
+                }}
                 className="w-4 h-4 flex items-center justify-center rounded-[3px] bg-white/[0.06] hover:bg-white/[0.12] text-[#C8CCD6] transition-colors"
               >
                 <Plus className="w-2.5 h-2.5" />
               </button>
-              {showAddMenu && (
-                <div className="absolute left-0 top-full mt-1 w-56 max-h-72 overflow-y-auto bg-[#181A1F]/95 backdrop-blur-md border border-white/[0.12] rounded-[6px] py-1 shadow-[0_14px_36px_rgba(0,0,0,0.75)] z-50">
+              {showAddMenu && createPortal(
+                <div ref={menu} style={position} className="fixed w-[336px] max-w-[96vw] max-h-72 overflow-y-auto bg-[#181A1F]/95 backdrop-blur-md border border-white/[0.12] rounded-[6px] py-1 shadow-[0_14px_36px_rgba(0,0,0,0.75)] z-50">
                   <div className="px-2 py-1 border-b border-white/[0.06]">
                     <input
                       type="text"
@@ -211,7 +236,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                         </button>
                       ))
                   )}
-                </div>
+                </div>, document.body
               )}
             </div>
           )}

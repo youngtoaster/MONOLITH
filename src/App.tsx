@@ -175,6 +175,12 @@ export function App() {
       {/* 2 & 3. Main Horizontal Workspace: Left Contextual Inspector + Central Arrange Timeline */}
       <main className="studio-workspace flex-1 min-h-0 flex overflow-hidden">
         {inspectorOpen && <InspectorPanel />}
+        <button type="button" aria-label={inspectorOpen ? 'Collapse inspector' : 'Expand inspector'}
+          aria-expanded={inspectorOpen} title={inspectorOpen ? 'Collapse inspector' : 'Expand inspector'}
+          onClick={() => useDawStore.getState().setInspectorOpen(!inspectorOpen)}
+          className="shrink-0 w-3 flex items-center justify-center bg-[#161a20] hover:bg-[#28333d] text-[#a7bac3]">
+          {inspectorOpen ? '‹' : '›'}
+        </button>
         <ArrangeTimeline />
       </main>
 
