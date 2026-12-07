@@ -74,9 +74,12 @@ fn decode_wav_fast(path: &Path) -> Result<DecodedAudio, String> {
     let channels = spec.channels.max(1) as usize;
     let sr = spec.sample_rate.max(1);
 
-    let interleaved: Vec<f32> = match spec.sample_format {
-        SampleFormat::Float => reader.samples::<f32>().filter_map(Result::ok).collect(),
-        SampleFormat::Int => {
+    let interleaved: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
+        (SampleFormat::Float, 32) => reader.samples::<f32>().filter_map(Result::ok).collect(),
+        (SampleFormat::Float, _) => {
+            return Err(format!("Unsupported float WAV bit depth {} — trying Symphonia", spec.bits_per_sample));
+        }
+        (SampleFormat::Int, _) => {
             let bits = spec.bits_per_sample.clamp(8, 32);
             let scale = 1.0_f32 / ((1_i64 << (bits - 1)) as f32);
             reader
@@ -88,6 +91,9 @@ fn decode_wav_fast(path: &Path) -> Result<DecodedAudio, String> {
     };
 
     let frames = interleaved.len() / channels;
+    if frames == 0 {
+        return Err("WAV fast-path decoded zero frames — trying Symphonia".to_string());
+    }
     let mut left = Vec::with_capacity(frames);
     let mut right = Vec::with_capacity(frames);
 

@@ -10,6 +10,7 @@ import {
   PanelLeft,
   Play,
   Plug,
+  RefreshCw,
   Repeat,
   Save,
   Settings,
@@ -281,6 +282,18 @@ export const TopControlBar: React.FC = () => {
               >
                 <FolderOpen className="w-3.5 h-3.5 text-[#8E93A0]" />
                 Change Projects Folder Location...
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setFileMenuOpen(false);
+                  void useDawStore.getState().checkForAppUpdates(true);
+                }}
+                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#69CDDC] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-[#38B2C4]" />
+                Check for Updates (GitHub)...
               </button>
             </div>
           )}
@@ -651,6 +664,16 @@ export const TopControlBar: React.FC = () => {
         >
           <Download className="w-3.5 h-3.5" />
           <span>Export</span>
+        </button>
+
+        <button
+          type="button"
+          aria-label="Studio Settings"
+          title="Studio Settings (Audio, MIDI & Updates)"
+          onClick={() => setAudioSettingsModalOpen(true)}
+          className="hw-keycap w-7 h-7 flex items-center justify-center rounded-[5px] border border-white/[0.07] text-[#B4B8C4] hover:text-white active:scale-[0.96] transition-colors shrink-0"
+        >
+          <Settings className="w-3.5 h-3.5" />
         </button>
       </div>
     </header>

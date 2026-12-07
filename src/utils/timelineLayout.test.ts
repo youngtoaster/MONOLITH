@@ -60,3 +60,11 @@ test('resolveSmartSplitBeat splits at playhead when inside region and midpoint w
   assert.equal(resolveSmartSplitBeat(reg, 25), 12);
   assert.equal(resolveSmartSplitBeat({ startBeat: 0, durationBeats: 0.4 }, 0.2), null);
 });
+
+test('importing a long vocal stem at preferredBeat 0 starts at beat 0 on empty track', () => {
+  const longVocalBeats = 320;
+  const start = findNonOverlappingStartBeat([], longVocalBeats, 0);
+  assert.equal(start, 0);
+  const startAtBar5 = findNonOverlappingStartBeat([{ id: 'intro', startBeat: 0, durationBeats: 16 }], longVocalBeats, 0);
+  assert.equal(startAtBar5, 16);
+});

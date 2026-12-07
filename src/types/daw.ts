@@ -420,3 +420,22 @@ export interface ExportResult {
   true_peak_dbtp: number;
   dither_applied: string;
 }
+
+export interface AppUpdateInfo {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_name: string;
+  release_notes: string;
+  release_url: string;
+  published_at: string;
+  installer_url: string | null;
+  installer_name: string | null;
+  installer_size_bytes: number;
+}
+
+export interface AppUpdatePreferences {
+  auto_check_updates: boolean;
+  never_ask_updates: boolean;
+  ignored_update_versions: string[];
+}

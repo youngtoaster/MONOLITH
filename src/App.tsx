@@ -9,7 +9,9 @@ import {
 } from './components/ExportAndSettingsModals';
 import { InspectorPanel } from './components/InspectorPanel';
 import { PluginWindowLayer } from './components/PluginWindowLayer';
+import { SplashScreen } from './components/SplashScreen';
 import { TopControlBar } from './components/TopControlBar';
+import { UpdateModal } from './components/UpdateModal';
 import { WorkspaceSetupModal } from './components/WorkspaceSetupModal';
 import { FindBpmModal, YouTubeImportModal } from './components/YouTubeImportModal';
 import { engineBridge } from './engine/tauriBridge';
@@ -56,7 +58,9 @@ export function App() {
       }
 
       if (e.key === 'Escape') {
-        if (st.workspaceModalOpen && st.workspace?.projects_root) {
+        if (st.updateModalOpen && !st.updatingNow) {
+          st.deferUpdateLater();
+        } else if (st.workspaceModalOpen && st.workspace?.projects_root) {
           st.setWorkspaceModalOpen(false);
         } else if (st.youtubeModalOpen) st.setYoutubeModalOpen(false);
         else if (st.exportModalOpen) st.setExportModalOpen(false);
@@ -124,6 +128,8 @@ export function App() {
       <AudioSettingsModal />
       <PluginManagerModal />
       <MonoBundleModal />
+      <UpdateModal />
+      <SplashScreen />
 
       {/* Transient Studio Feedback Banner */}
       {toastMessage && (

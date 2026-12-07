@@ -14,12 +14,22 @@ use crate::audio::decode::{compute_peaks_and_transients, write_stereo_wav_24};
 use crate::audio::engine::AudioDeviceConfig;
 use crate::project::bundle::{load_mono_bundle, save_mono_bundle, write_peak_cache};
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppPersistedSettings {
     pub projects_root: Option<String>,
     pub recent_bundles: Vec<String>,
     pub audio_config: AudioDeviceConfig,
     pub custom_plugin_paths: Vec<String>,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub never_ask_updates: bool,
+    #[serde(default)]
+    pub ignored_update_versions: Vec<String>,
 }
 
 impl Default for AppPersistedSettings {
@@ -29,6 +39,9 @@ impl Default for AppPersistedSettings {
             recent_bundles: Vec::new(),
             audio_config: AudioDeviceConfig::default(),
             custom_plugin_paths: Vec::new(),
+            auto_check_updates: true,
+            never_ask_updates: false,
+            ignored_update_versions: Vec::new(),
         }
     }
 }
@@ -366,6 +379,17 @@ pub fn pick_audio_file_dialog(title: &str) -> Option<String> {
         .add_filter("Audio Files", &["wav", "mp3", "flac", "ogg", "m4a", "aac"])
         .pick_file()
         .map(|p| p.to_string_lossy().to_string())
+}
+
+pub fn pick_audio_files_dialog(title: &str) -> Vec<String> {
+    rfd::FileDialog::new()
+        .set_title(title)
+        .add_filter("Audio Files", &["wav", "mp3", "flac", "ogg", "m4a", "aac"])
+        .pick_files()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect()
 }
 
 pub fn pick_mono_bundle_dialog(initial_dir: Option<&str>) -> Option<String> {

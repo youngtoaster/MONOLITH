@@ -399,10 +399,15 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
 export const InspectorPanel: React.FC = () => {
   const tracks = useDawStore((s) => s.tracks);
   const selectedTrackId = useDawStore((s) => s.selectedTrackId);
+  const selectedTrackIds = useDawStore((s) => s.selectedTrackIds);
+  const inspectorWidthPx = useDawStore((s) => s.inspectorWidthPx);
+  const setInspectorWidth = useDawStore((s) => s.setInspectorWidth);
   const sourceBeats = useDawStore((s) => s.sourceBeats);
   const bpm = useDawStore((s) => s.bpm);
   const setBpm = useDawStore((s) => s.setBpm);
   const showToast = useDawStore((s) => s.showToast);
+
+  const resizeRef = React.useRef<{ startX: number; startW: number } | null>(null);
 
   const selectedTrack = tracks.find((t) => t.id === selectedTrackId) ?? tracks[0];
   const destTrack =
@@ -417,8 +422,16 @@ export const InspectorPanel: React.FC = () => {
   return (
     <aside
       aria-label="Contextual Track Inspector"
-      className="w-[244px] bg-[#131417] border-r border-white/[0.07] flex flex-col shrink-0 overflow-hidden"
+      data-testid="inspector-panel"
+      style={{ width: inspectorWidthPx }}
+      className="relative bg-[#131417] border-r border-white/[0.07] flex flex-col shrink-0 overflow-hidden"
     >
+      {selectedTrackIds.length > 1 && (
+        <div className="px-2.5 py-1 bg-[#181B22] border-b border-white/[0.06] flex items-center justify-between text-[9.5px] font-mono text-[#69CDDC] shrink-0">
+          <span>Multi-Select Active</span>
+          <span>{selectedTrackIds.length} Tracks</span>
+        </div>
+      )}
       {/* Dual Channel Strip View */}
       <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
         <div className="flex w-full min-h-full items-stretch">
@@ -507,6 +520,28 @@ export const InspectorPanel: React.FC = () => {
           </div>
         </section>
       )}
+
+      {/* Drag-to-Resize Column Splitter */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize inspector panel column"
+        title="Drag horizontally to resize Inspector column width"
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          resizeRef.current = { startX: e.clientX, startW: inspectorWidthPx };
+        }}
+        onPointerMove={(e) => {
+          if (!resizeRef.current) return;
+          setInspectorWidth(resizeRef.current.startW + (e.clientX - resizeRef.current.startX));
+        }}
+        onPointerUp={() => {
+          resizeRef.current = null;
+        }}
+        className="absolute right-0 top-0 bottom-0 w-[5px] cursor-ew-resize hover:bg-[#E59A3C]/50 transition-colors z-30"
+      />
     </aside>
   );
 };

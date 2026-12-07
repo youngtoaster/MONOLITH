@@ -13,6 +13,8 @@ import {
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import type {
   ActivePluginWindow,
+  AppUpdateInfo,
+  AppUpdatePreferences,
   AudioDeviceSettings,
   AutomationMode,
   BpmAnalysisModalState,
@@ -81,11 +83,28 @@ interface DawState {
 
   // Selection & navigation
   selectedTrackId: string;
+  selectedTrackIds: string[];
   selectedRegionId: string | null;
   activeEditorTab: EditorTab;
   drawerOpen: boolean;
   drawerHeightPx: number;
   inspectorOpen: boolean;
+  inspectorWidthPx: number;
+  trackHeaderWidthPx: number;
+  mixerStripWidthPx: number;
+
+  // Startup splash & GitHub auto-updater
+  bootReady: boolean;
+  bootStageLabel: string;
+  bootProgressPct: number;
+  updateModalOpen: boolean;
+  updateInfo: AppUpdateInfo | null;
+  updatePrefs: AppUpdatePreferences;
+  checkingUpdates: boolean;
+  updatingNow: boolean;
+  updateProgressPct: number;
+  updateStatusText: string;
+  updateError: string | null;
 
   // Entities
   tracks: Track[];
@@ -152,17 +171,39 @@ interface DawState {
   refreshHardwareInventory: () => Promise<void>;
   refreshYtTools: () => Promise<void>;
   installYtTools: () => Promise<void>;
-  importLocalAudioToTrack: (trackId?: string, startBeat?: number) => Promise<void>;
+  importLocalAudioToTrack: (
+    trackId?: string,
+    startBeat?: number,
+    explicitPaths?: string[],
+  ) => Promise<void>;
   pickAndLoadReferenceTrack: () => Promise<void>;
   setTrackSynthPatch: (trackId: string, synthPatch: SynthPatch) => void;
 
   // Actions — Layout & Selection
-  selectTrack: (trackId: string) => void;
+  selectTrack: (
+    trackId: string,
+    opts?: { toggle?: boolean; range?: boolean },
+  ) => void;
+  clearTrackSelection: () => void;
+  deleteSelectedTracks: () => void;
   selectRegion: (regionId: string | null) => void;
   setActiveEditorTab: (tab: EditorTab) => void;
   setDrawerOpen: (open: boolean) => void;
   setDrawerHeight: (px: number) => void;
   setInspectorOpen: (open: boolean) => void;
+  setInspectorWidth: (px: number) => void;
+  setTrackHeaderWidth: (px: number) => void;
+  setMixerStripWidth: (px: number) => void;
+
+  // Actions — GitHub Auto-Updater
+  setUpdateModalOpen: (open: boolean) => void;
+  refreshUpdatePrefs: () => Promise<void>;
+  checkForAppUpdates: (manual?: boolean) => Promise<void>;
+  installAvailableUpdate: () => Promise<void>;
+  deferUpdateLater: () => void;
+  ignoreUpdateForNow: () => Promise<void>;
+  neverAskForUpdatesAgain: () => Promise<void>;
+  setAutoCheckUpdates: (enabled: boolean) => Promise<void>;
 
   // Actions — Tracks & Mixer
   addTrack: (kind: Exclude<TrackKind, 'master'>) => void;
@@ -290,11 +331,31 @@ export const useDawStore = create<DawState>((set, get) => ({
   showTempoTrack: false,
 
   selectedTrackId: 'trk_drums',
+  selectedTrackIds: ['trk_drums'],
   selectedRegionId: 'reg_drums_1',
   activeEditorTab: 'desk',
   drawerOpen: true,
   drawerHeightPx: 366,
   inspectorOpen: true,
+  inspectorWidthPx: 244,
+  trackHeaderWidthPx: 244,
+  mixerStripWidthPx: 118,
+
+  bootReady: false,
+  bootStageLabel: 'Initializing Real-Time Audio Engine...',
+  bootProgressPct: 14,
+  updateModalOpen: false,
+  updateInfo: null,
+  updatePrefs: {
+    auto_check_updates: true,
+    never_ask_updates: false,
+    ignored_update_versions: [],
+  },
+  checkingUpdates: false,
+  updatingNow: false,
+  updateProgressPct: 0,
+  updateStatusText: '',
+  updateError: null,
 
   tracks: createInitialTracks(),
   regions: createInitialRegions(),
@@ -394,34 +455,53 @@ export const useDawStore = create<DawState>((set, get) => ({
       });
     }
 
+    set({ bootStageLabel: 'Connecting WASAPI & MIDI Supervisor...', bootProgressPct: 34 });
     await engineBridge.start();
     engineBridge.subscribeMidi((evt) => {
       get().handleIncomingMidiEvent(evt);
     });
 
+    set({ bootStageLabel: 'Scanning Audio Hardware & Workspace...', bootProgressPct: 58 });
     await Promise.all([
       get().refreshHardwareInventory(),
       get().refreshWorkspaceStatus(),
       get().refreshYtTools(),
+      get().refreshUpdatePrefs(),
     ]);
 
     if (isTauriRuntime()) {
+      set({ bootStageLabel: 'Scanning VST3 / CLAP & Stock DSP Racks...', bootProgressPct: 80 });
       await get().scanExternalPlugins();
       const ws = get().workspace;
       if (ws?.needs_setup) {
-        set({ workspaceModalOpen: true, workspaceModalMode: 'setup' });
+        set({
+          workspaceModalOpen: true,
+          workspaceModalMode: 'setup',
+          bootStageLabel: 'Studio Ready',
+          bootProgressPct: 100,
+          bootReady: true,
+        });
       } else if (ws && ws.projects.length > 0 && !get().currentBundleDir) {
         try {
+          set({ bootStageLabel: `Opening "${ws.projects[0].title}"...`, bootProgressPct: 92 });
           await get().openProjectBundle(ws.projects[0].bundle_dir);
         } catch (err) {
           console.warn('[Monolith] Failed auto-loading latest project:', err);
           scheduleEngineSync(true);
         }
+        set({ bootStageLabel: 'Studio Ready', bootProgressPct: 100, bootReady: true });
       } else {
         scheduleEngineSync(true);
+        set({ bootStageLabel: 'Studio Ready', bootProgressPct: 100, bootReady: true });
+      }
+      // Background non-blocking startup check against GitHub Releases
+      const prefs = get().updatePrefs;
+      if (prefs.auto_check_updates && !prefs.never_ask_updates) {
+        void get().checkForAppUpdates(false);
       }
     } else {
       scheduleEngineSync(true);
+      set({ bootStageLabel: 'Studio Ready', bootProgressPct: 100, bootReady: true });
     }
   },
 
@@ -564,110 +644,170 @@ export const useDawStore = create<DawState>((set, get) => ({
     get().showToast('Installed yt-dlp + ffmpeg into Monolith local bin');
   },
 
-  importLocalAudioToTrack: async (trackId, startBeat = 0) => {
+  importLocalAudioToTrack: async (trackId, startBeat = 0, explicitPaths) => {
     if (!isTauriRuntime()) {
-      get().showToast('Local WAV/MP3/FLAC import runs in Monolith Desktop.');
+      get().showToast('Local WAV/MP3/FLAC/M4A import runs in Monolith Desktop.');
       return;
     }
-    const filePath = await engineBridge.pickAudioFile('Import Audio Clip / Beat / Stem');
-    if (!filePath) return;
 
-    let bundleDir = get().currentBundleDir;
-    if (!bundleDir) {
-      const ws = get().workspace ?? (await engineBridge.getWorkspaceStatus());
-      if (!ws.projects_root) {
-        set({ workspaceModalOpen: true, workspaceModalMode: 'setup' });
-        get().showToast('Set your Projects Folder first so imported audio stays organized.');
-        return;
+    const pickedPaths = explicitPaths?.length
+      ? explicitPaths
+      : await engineBridge.pickAudioFiles('Import Audio Clips / Vocal Stems / Beats');
+    if (!pickedPaths || pickedPaths.length === 0) return;
+
+    try {
+      let bundleDir = get().currentBundleDir;
+      if (!bundleDir) {
+        const ws = get().workspace ?? (await engineBridge.getWorkspaceStatus());
+        if (!ws.projects_root) {
+          set({ workspaceModalOpen: true, workspaceModalMode: 'setup' });
+          get().showToast('Set your Projects Folder first so imported audio stays organized.');
+          return;
+        }
+        const created = await engineBridge.createProject(
+          null,
+          get().projectTitle || 'Untitled Session',
+        );
+        bundleDir = created.bundle_dir;
+        set({ currentBundleDir: bundleDir });
       }
-      const created = await engineBridge.createProject(null, get().projectTitle || 'Untitled Session');
-      bundleDir = created.bundle_dir;
-      set({ currentBundleDir: bundleDir });
-    }
 
-    const asset = await engineBridge.importLocalAudio(filePath, bundleDir);
-    const state = get();
-    const targetTrack =
-      (trackId ? state.tracks.find((t) => t.id === trackId && t.kind === 'audio') : null) ??
-      state.tracks.find((t) => t.id === state.selectedTrackId && t.kind === 'audio') ??
-      state.tracks.find((t) => t.kind === 'audio');
+      const preferredStart = Math.max(0, startBeat);
+      let importedCount = 0;
+      let lastTitle = '';
+      let lastBpm = get().bpm;
 
-    const beatDuration = Math.max(1, (asset.duration_seconds * state.bpm) / 60);
-    const idSuffix = Date.now().toString(36);
-    const ensureTrack = targetTrack ?? (() => {
-      const newTrackId = `trk_audio_${idSuffix}`;
-      const newTrack: Track = {
-        id: newTrackId,
-        index: state.tracks.length,
-        name: asset.title.slice(0, 24),
-        kind: 'audio',
-        color: TRACK_COLOR_PALETTE[state.tracks.length % TRACK_COLOR_PALETTE.length],
-        inputSource: 'Imported File',
-        outputBusId: 'master',
-        trimDb: 0,
-        faderDb: -2,
-        pan: 0,
-        mute: false,
-        solo: false,
-        soloSafe: false,
-        recordArm: false,
-        inputMonitor: false,
-        phaseInvert: false,
-        groupId: null,
-        synthPatch: 'analog-pad',
-        automationMode: 'Read',
-        automationLanes: [],
-        showAutomation: false,
-        inserts: [createStockPlugin('sculpt-eq')],
-        sends: [],
-        heightPx: 92,
-      };
-      set((s) => {
-        const master = s.tracks.find((t) => t.kind === 'master');
-        const others = s.tracks.filter((t) => t.kind !== 'master');
-        const rebuilt = [...others, newTrack, ...(master ? [master] : [])].map((t, idx) => ({
-          ...t,
-          index: idx,
+      for (let i = 0; i < pickedPaths.length; i++) {
+        const filePath = pickedPaths[i];
+        const asset = await engineBridge.importLocalAudio(filePath, bundleDir);
+        const state = get();
+        const beatDuration = Math.max(1, (asset.duration_seconds * state.bpm) / 60);
+
+        const hasOverlapOn = (tid: string, atBeat: number) =>
+          state.regions.some(
+            (r) =>
+              r.trackId === tid &&
+              atBeat < r.startBeat + r.durationBeats - 0.01 &&
+              atBeat + beatDuration > r.startBeat + 0.01,
+          );
+
+        const explicitTrack =
+          i === 0 && trackId
+            ? state.tracks.find((t) => t.id === trackId && t.kind === 'audio')
+            : null;
+        const selectedAudio =
+          !trackId && i === 0
+            ? state.tracks.find((t) => t.id === state.selectedTrackId && t.kind === 'audio')
+            : null;
+        const emptyAudio = state.tracks.find(
+          (t) =>
+            t.kind === 'audio' &&
+            !state.regions.some((r) => r.trackId === t.id),
+        );
+
+        let destTrack = explicitTrack ?? null;
+        if (!destTrack && selectedAudio && !hasOverlapOn(selectedAudio.id, preferredStart)) {
+          destTrack = selectedAudio;
+        } else if (!destTrack && i === 0 && emptyAudio) {
+          destTrack = emptyAudio;
+        }
+
+        if (!destTrack) {
+          const newTrackId = `trk_audio_${Date.now().toString(36)}_${i}`;
+          const newTrack: Track = {
+            id: newTrackId,
+            index: state.tracks.length,
+            name: asset.title.slice(0, 24),
+            kind: 'audio',
+            color: TRACK_COLOR_PALETTE[(state.tracks.length + i) % TRACK_COLOR_PALETTE.length],
+            inputSource: 'Imported Stem',
+            outputBusId: 'master',
+            trimDb: 0,
+            faderDb: -1.5,
+            pan: 0,
+            mute: false,
+            solo: false,
+            soloSafe: false,
+            recordArm: false,
+            inputMonitor: false,
+            phaseInvert: false,
+            groupId: null,
+            synthPatch: 'analog-pad',
+            automationMode: 'Read',
+            automationLanes: [],
+            showAutomation: false,
+            inserts: [createStockPlugin('sculpt-eq')],
+            sends: [],
+            heightPx: 92,
+          };
+          set((s) => {
+            const master = s.tracks.find((t) => t.kind === 'master');
+            const others = s.tracks.filter((t) => t.kind !== 'master');
+            const rebuilt = [...others, newTrack, ...(master ? [master] : [])].map((t, idx) => ({
+              ...t,
+              index: idx,
+            }));
+            return { tracks: rebuilt };
+          });
+          destTrack = newTrack;
+        }
+
+        const existingOnTrack = get().regions.filter((r) => r.trackId === destTrack!.id);
+        const safeStart = findNonOverlappingStartBeat(
+          existingOnTrack,
+          beatDuration,
+          preferredStart,
+        );
+        const idSuffix = `${Date.now().toString(36)}_${i}`;
+        const newRegion: TimelineRegion = {
+          id: `reg_imp_${idSuffix}`,
+          trackId: destTrack.id,
+          name: asset.title,
+          kind: 'audio',
+          startBeat: safeStart,
+          durationBeats: beatDuration,
+          offsetBeats: 0,
+          clipGainDb: 0,
+          fadeInBeats: 0,
+          fadeOutBeats: 0,
+          fadeInCurve: 0,
+          fadeOutCurve: 0,
+          crossfadeOutBeats: 0,
+          color: destTrack.color,
+          muted: false,
+          wavPath: asset.wav_relative_path,
+          peakCachePath: asset.peak_relative_path,
+          detectedBpm: asset.detected_bpm,
+          peaks: asset.peaks,
+          transients: asset.transients,
+        };
+
+        set((s) => ({
+          regions: [...s.regions, newRegion],
+          selectedTrackId: destTrack!.id,
+          selectedTrackIds: [destTrack!.id],
+          selectedRegionId: newRegion.id,
+          totalBars: Math.max(s.totalBars, Math.ceil((safeStart + beatDuration) / s.timeSigNum) + 2),
+          hasUnsavedChanges: true,
         }));
-        return { tracks: rebuilt };
-      });
-      return newTrack;
-    })();
+        importedCount++;
+        lastTitle = asset.title;
+        lastBpm = asset.detected_bpm;
+      }
 
-    const existingOnTrack = get().regions.filter((r) => r.trackId === ensureTrack.id);
-    const safeStart = findNonOverlappingStartBeat(existingOnTrack, startBeat, beatDuration);
-    const newRegion: TimelineRegion = {
-      id: `reg_imp_${idSuffix}`,
-      trackId: ensureTrack.id,
-      name: asset.title,
-      kind: 'audio',
-      startBeat: safeStart,
-      durationBeats: beatDuration,
-      offsetBeats: 0,
-      clipGainDb: 0,
-      fadeInBeats: 0,
-      fadeOutBeats: 0,
-      fadeInCurve: 0,
-      fadeOutCurve: 0,
-      crossfadeOutBeats: 0,
-      color: ensureTrack.color,
-      muted: false,
-      wavPath: asset.wav_relative_path,
-      peakCachePath: asset.peak_relative_path,
-      detectedBpm: asset.detected_bpm,
-      peaks: asset.peaks,
-      transients: asset.transients,
-    };
-
-    set((s) => ({
-      regions: [...s.regions, newRegion],
-      selectedTrackId: ensureTrack.id,
-      selectedRegionId: newRegion.id,
-      totalBars: Math.max(s.totalBars, Math.ceil((safeStart + beatDuration) / 4) + 2),
-      hasUnsavedChanges: true,
-    }));
-    scheduleEngineSync(true);
-    get().showToast(`Imported "${asset.title}" (${asset.detected_bpm.toFixed(1)} BPM)`);
+      if (importedCount > 0) {
+        scheduleEngineSync(true);
+        get().showToast(
+          importedCount === 1
+            ? `Imported "${lastTitle}" (${lastBpm.toFixed(1)} BPM)`
+            : `Imported ${importedCount} audio stems at Bar ${Math.floor(preferredStart / get().timeSigNum) + 1}`,
+        );
+      }
+    } catch (err) {
+      get().showToast(
+        `Audio import failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   },
 
   pickAndLoadReferenceTrack: async () => {
@@ -1064,28 +1204,101 @@ export const useDawStore = create<DawState>((set, get) => ({
   setZoom: (pxPerBeat) => set({ zoomPxPerBeat: clamp(pxPerBeat, 16, 88) }),
   toggleTempoTrack: () => set((s) => ({ showTempoTrack: !s.showTempoTrack })),
 
-  selectTrack: (trackId) => {
+  selectTrack: (trackId, opts) => {
     const state = get();
     const track = state.tracks.find((t) => t.id === trackId);
-    const firstRegion = state.regions.find((r) => r.trackId === trackId);
+    if (!track) return;
+
+    let nextSelectedIds: string[] = [trackId];
+    let nextPrimary = trackId;
+
+    if (opts?.range) {
+      const selectable = state.tracks.filter((t) =>
+        track.kind === 'master' ? true : t.kind !== 'master',
+      );
+      const anchorIdx = selectable.findIndex((t) => t.id === state.selectedTrackId);
+      const targetIdx = selectable.findIndex((t) => t.id === trackId);
+      if (anchorIdx >= 0 && targetIdx >= 0) {
+        const lo = Math.min(anchorIdx, targetIdx);
+        const hi = Math.max(anchorIdx, targetIdx);
+        nextSelectedIds = selectable.slice(lo, hi + 1).map((t) => t.id);
+      }
+      nextPrimary = trackId;
+    } else if (opts?.toggle) {
+      const exists = state.selectedTrackIds.includes(trackId);
+      if (exists) {
+        const filtered = state.selectedTrackIds.filter((id) => id !== trackId);
+        if (filtered.length > 0) {
+          nextSelectedIds = filtered;
+          nextPrimary = filtered[filtered.length - 1];
+        } else {
+          nextSelectedIds = [trackId];
+          nextPrimary = trackId;
+        }
+      } else {
+        nextSelectedIds = [...state.selectedTrackIds, trackId];
+        nextPrimary = trackId;
+      }
+    }
+
+    const primaryTrack = state.tracks.find((t) => t.id === nextPrimary) ?? track;
+    const firstRegion = state.regions.find((r) => r.trackId === nextPrimary);
     const nextRouting =
-      track && track.kind === 'midi'
-        ? { ...state.midiRouting, activeTrackId: track.id }
+      primaryTrack.kind === 'midi'
+        ? { ...state.midiRouting, activeTrackId: primaryTrack.id }
         : state.midiRouting;
     set((s) => ({
-      selectedTrackId: trackId,
+      selectedTrackId: nextPrimary,
+      selectedTrackIds: nextSelectedIds,
       selectedRegionId: firstRegion ? firstRegion.id : s.selectedRegionId,
       midiRouting: nextRouting,
     }));
-    if (track && track.kind === 'midi') {
+    if (primaryTrack.kind === 'midi') {
       void engineBridge.setMidiRouting({
-        activeTrackIndex: track.index,
+        activeTrackIndex: primaryTrack.index,
         channelFilter: nextRouting.channelFilter,
         transposeSemitones: nextRouting.transposeSemitones,
         velocityBias: nextRouting.velocityBias,
         midiThru: nextRouting.midiThru,
       });
     }
+  },
+
+  clearTrackSelection: () =>
+    set((s) => ({
+      selectedTrackIds: [s.selectedTrackId],
+    })),
+
+  deleteSelectedTracks: () => {
+    const state = get();
+    const toDelete = new Set(state.selectedTrackIds.filter((id) => id !== 'master'));
+    if (toDelete.size === 0) return;
+
+    const arrangeRemaining = state.tracks.filter(
+      (t) => (t.kind === 'audio' || t.kind === 'midi') && !toDelete.has(t.id),
+    );
+    if (arrangeRemaining.length === 0) {
+      state.showToast('At least one Audio or MIDI track must remain in the session');
+      return;
+    }
+
+    set((s) => {
+      const remaining = s.tracks
+        .filter((t) => !toDelete.has(t.id))
+        .map((t, idx) => ({ ...t, index: idx }));
+      const remainingRegions = s.regions.filter((r) => !toDelete.has(r.trackId));
+      const nextPrimary = remaining[0]?.id ?? 'master';
+      const selectedRegValid = remainingRegions.some((r) => r.id === s.selectedRegionId);
+      return {
+        tracks: remaining,
+        regions: remainingRegions,
+        selectedTrackId: toDelete.has(s.selectedTrackId) ? nextPrimary : s.selectedTrackId,
+        selectedTrackIds: [toDelete.has(s.selectedTrackId) ? nextPrimary : s.selectedTrackId],
+        selectedRegionId: selectedRegValid ? s.selectedRegionId : remainingRegions[0]?.id ?? null,
+        openPluginWindows: s.openPluginWindows.filter((w) => !toDelete.has(w.trackId)),
+      };
+    });
+    state.showToast(`Removed ${toDelete.size} selected track${toDelete.size > 1 ? 's' : ''}`);
   },
 
   selectRegion: (regionId) => {
@@ -1100,9 +1313,13 @@ export const useDawStore = create<DawState>((set, get) => ({
       track && track.kind === 'midi'
         ? { ...state.midiRouting, activeTrackId: track.id }
         : state.midiRouting;
+    const nextTrackId = r ? r.trackId : state.selectedTrackId;
     set({
       selectedRegionId: regionId,
-      selectedTrackId: r ? r.trackId : state.selectedTrackId,
+      selectedTrackId: nextTrackId,
+      selectedTrackIds: state.selectedTrackIds.includes(nextTrackId)
+        ? state.selectedTrackIds
+        : [nextTrackId],
       midiRouting: nextRouting,
     });
     if (track && track.kind === 'midi') {
@@ -1118,8 +1335,11 @@ export const useDawStore = create<DawState>((set, get) => ({
 
   setActiveEditorTab: (tab) => set({ activeEditorTab: tab, drawerOpen: true }),
   setDrawerOpen: (open) => set({ drawerOpen: open }),
-  setDrawerHeight: (px) => set({ drawerHeightPx: clamp(px, 220, 520) }),
+  setDrawerHeight: (px) => set({ drawerHeightPx: clamp(px, 160, 640) }),
   setInspectorOpen: (open) => set({ inspectorOpen: open }),
+  setInspectorWidth: (px) => set({ inspectorWidthPx: clamp(px, 196, 440) }),
+  setTrackHeaderWidth: (px) => set({ trackHeaderWidthPx: clamp(px, 180, 440) }),
+  setMixerStripWidth: (px) => set({ mixerStripWidthPx: clamp(px, 96, 200) }),
 
   addTrack: (kind) => {
     const state = get();
@@ -1174,6 +1394,7 @@ export const useDawStore = create<DawState>((set, get) => ({
     set((s) => ({
       tracks: nextTracks,
       selectedTrackId: id,
+      selectedTrackIds: [id],
       ...(openDesk ? { activeEditorTab: 'desk' as const, drawerOpen: true } : {}),
       ...(kind === 'midi' ? { midiRouting: { ...s.midiRouting, activeTrackId: id } } : {}),
     }));
@@ -1212,10 +1433,13 @@ export const useDawStore = create<DawState>((set, get) => ({
         .map((t, idx) => ({ ...t, index: idx }));
       const remainingRegions = s.regions.filter((r) => r.trackId !== trackId);
       const selectedStillValid = remainingRegions.some((r) => r.id === s.selectedRegionId);
+      const nextSel = s.selectedTrackId === trackId ? remaining[0]?.id ?? 'master' : s.selectedTrackId;
+      const nextSelIds = s.selectedTrackIds.filter((id) => id !== trackId);
       return {
         tracks: remaining,
         regions: remainingRegions,
-        selectedTrackId: s.selectedTrackId === trackId ? remaining[0]?.id ?? 'master' : s.selectedTrackId,
+        selectedTrackId: nextSel,
+        selectedTrackIds: nextSelIds.length > 0 ? nextSelIds : [nextSel],
         selectedRegionId: selectedStillValid ? s.selectedRegionId : remainingRegions[0]?.id ?? null,
         openPluginWindows: s.openPluginWindows.filter((w) => w.trackId !== trackId),
       };
@@ -1225,8 +1449,13 @@ export const useDawStore = create<DawState>((set, get) => ({
 
   updateTrack: (trackId, patch) => {
     set((s) => {
+      const applyBatch =
+        patch.name === undefined &&
+        s.selectedTrackIds.length > 1 &&
+        s.selectedTrackIds.includes(trackId);
+      const batchSet = applyBatch ? new Set(s.selectedTrackIds) : null;
       const nextTracks = s.tracks.map((t) => {
-        if (t.id !== trackId) return t;
+        if (t.id !== trackId && !(batchSet && batchSet.has(t.id) && t.kind !== 'master')) return t;
         const updated = { ...t, ...patch };
         engineBridge.sendTrackChannel(updated);
         return updated;
@@ -1237,9 +1466,14 @@ export const useDawStore = create<DawState>((set, get) => ({
 
   setTrackFaderLinked: (trackId, faderDb) => {
     const clean = clamp(Math.round(faderDb * 10) / 10, -72, 6);
-    const target = get().tracks.find((t) => t.id === trackId);
+    const state = get();
+    const target = state.tracks.find((t) => t.id === trackId);
     if (!target) return;
     const delta = clean - target.faderDb;
+    const multiBatch =
+      state.selectedTrackIds.length > 1 && state.selectedTrackIds.includes(trackId)
+        ? new Set(state.selectedTrackIds)
+        : null;
     set((s) => ({
       tracks: s.tracks.map((t) => {
         if (t.id === trackId) {
@@ -1247,8 +1481,14 @@ export const useDawStore = create<DawState>((set, get) => ({
           engineBridge.sendTrackChannel(updated);
           return updated;
         }
-        if (target.groupId && t.groupId === target.groupId && t.kind === target.kind) {
-          const updated = { ...t, faderDb: clamp(Math.round((t.faderDb + delta) * 10) / 10, -72, 6) };
+        if (
+          (multiBatch && multiBatch.has(t.id) && t.kind !== 'master') ||
+          (target.groupId && t.groupId === target.groupId && t.kind === target.kind)
+        ) {
+          const updated = {
+            ...t,
+            faderDb: clamp(Math.round((t.faderDb + delta) * 10) / 10, -72, 6),
+          };
           engineBridge.sendTrackChannel(updated);
           return updated;
         }
@@ -1258,12 +1498,21 @@ export const useDawStore = create<DawState>((set, get) => ({
   },
 
   toggleTrackMuteLinked: (trackId) => {
-    const target = get().tracks.find((t) => t.id === trackId);
+    const state = get();
+    const target = state.tracks.find((t) => t.id === trackId);
     if (!target) return;
     const nextMute = !target.mute;
+    const multiBatch =
+      state.selectedTrackIds.length > 1 && state.selectedTrackIds.includes(trackId)
+        ? new Set(state.selectedTrackIds)
+        : null;
     set((s) => ({
       tracks: s.tracks.map((t) => {
-        if (t.id === trackId || (target.groupId && t.groupId === target.groupId)) {
+        if (
+          t.id === trackId ||
+          (multiBatch && multiBatch.has(t.id) && t.kind !== 'master') ||
+          (target.groupId && t.groupId === target.groupId)
+        ) {
           const updated = { ...t, mute: nextMute };
           engineBridge.sendTrackChannel(updated);
           return updated;
@@ -1274,12 +1523,22 @@ export const useDawStore = create<DawState>((set, get) => ({
   },
 
   toggleTrackSolo: (trackId) => {
+    const state = get();
+    const target = state.tracks.find((t) => t.id === trackId);
+    if (!target) return;
+    const nextSolo = !target.solo;
+    const multiBatch =
+      state.selectedTrackIds.length > 1 && state.selectedTrackIds.includes(trackId)
+        ? new Set(state.selectedTrackIds)
+        : null;
     set((s) => ({
       tracks: s.tracks.map((t) => {
-        if (t.id !== trackId) return t;
-        const updated = { ...t, solo: !t.solo };
-        engineBridge.sendTrackChannel(updated);
-        return updated;
+        if (t.id === trackId || (multiBatch && multiBatch.has(t.id) && t.kind !== 'master')) {
+          const updated = { ...t, solo: nextSolo };
+          engineBridge.sendTrackChannel(updated);
+          return updated;
+        }
+        return t;
       }),
     }));
   },
@@ -1537,6 +1796,10 @@ export const useDawStore = create<DawState>((set, get) => ({
     const state = get();
     const track = state.tracks.find((t) => t.id === trackId);
     if (!track || (track.kind !== 'audio' && track.kind !== 'midi')) return;
+    if (track.kind === 'audio' && isTauriRuntime()) {
+      void get().importLocalAudioToTrack(trackId, Math.max(0, preferredStartBeat));
+      return;
+    }
     const siblings = state.regions.filter((r) => r.trackId === trackId);
     const defaultDur = track.kind === 'midi' ? 8 : 8;
     const startBeat = findNonOverlappingStartBeat(siblings, defaultDur, Math.max(0, preferredStartBeat));
@@ -2238,6 +2501,7 @@ export const useDawStore = create<DawState>((set, get) => ({
       sourceBeats: b.sourceBeats ?? [],
       referenceTrack: b.referenceTrack ?? DEFAULT_REFERENCE_TRACK,
       selectedTrackId: b.tracks[0]?.id ?? 'master',
+      selectedTrackIds: [b.tracks[0]?.id ?? 'master'],
       selectedRegionId: b.regions[0]?.id ?? null,
     });
     engineBridge.sendTransport('bpm', b.session.bpm);
@@ -2256,6 +2520,138 @@ export const useDawStore = create<DawState>((set, get) => ({
   clearToast: () => {
     if (toastTimer) clearTimeout(toastTimer);
     set({ toastMessage: null });
+  },
+
+  setUpdateModalOpen: (open) => set({ updateModalOpen: open }),
+
+  refreshUpdatePrefs: async () => {
+    try {
+      const prefs = await engineBridge.getUpdateSettings();
+      set({ updatePrefs: prefs });
+    } catch {
+      // Ignore if running in browser preview
+    }
+  },
+
+  checkForAppUpdates: async (manual = false) => {
+    if (!isTauriRuntime()) {
+      if (manual) get().showToast('GitHub Auto-Updater requires the installed Windows desktop app.');
+      return;
+    }
+    set({ checkingUpdates: true, updateError: null });
+    try {
+      const [info, prefs] = await Promise.all([
+        engineBridge.checkForUpdates(manual),
+        engineBridge.getUpdateSettings(),
+      ]);
+      set({
+        updateInfo: info,
+        updatePrefs: prefs,
+        checkingUpdates: false,
+      });
+
+      if (!manual) {
+        const isIgnored = prefs.ignored_update_versions.includes(info.latest_version);
+        if (prefs.auto_check_updates && !prefs.never_ask_updates && !isIgnored && info.update_available) {
+          set({ updateModalOpen: true });
+        }
+        return;
+      }
+
+      if (info.update_available) {
+        set({ updateModalOpen: true });
+      } else {
+        get().showToast(`MONOLITH ${info.current_version} is up to date`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ checkingUpdates: false, updateError: msg });
+      if (manual) {
+        get().showToast(`Update check failed: ${msg}`);
+      }
+    }
+  },
+
+  installAvailableUpdate: async () => {
+    const info = get().updateInfo;
+    if (!info?.installer_url) {
+      get().showToast('No Windows installer asset found on this release.');
+      return;
+    }
+    set({
+      updatingNow: true,
+      updateProgressPct: 2,
+      updateStatusText: 'Starting download from GitHub Releases...',
+      updateError: null,
+    });
+    try {
+      if (get().hasUnsavedChanges && get().currentBundleDir) {
+        await get().saveCurrentProject(true);
+      }
+      await engineBridge.downloadAndInstallUpdate(
+        info.installer_url,
+        info.installer_name ?? `Monolith-Setup-${info.latest_version}.exe`,
+        info.installer_size_bytes ?? 0,
+        (pct, status) => {
+          set({ updateProgressPct: pct, updateStatusText: status });
+        },
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({
+        updatingNow: false,
+        updateProgressPct: 0,
+        updateStatusText: '',
+        updateError: msg,
+      });
+      get().showToast(`Update installation failed: ${msg}`);
+    }
+  },
+
+  deferUpdateLater: () => {
+    set({ updateModalOpen: false });
+  },
+
+  ignoreUpdateForNow: async () => {
+    const latest = get().updateInfo?.latest_version;
+    set({ updateModalOpen: false });
+    if (latest && isTauriRuntime()) {
+      try {
+        const prefs = await engineBridge.dismissUpdateVersion(latest);
+        set({ updatePrefs: prefs });
+      } catch {
+        // Ignore persistence error cleanly
+      }
+    }
+    if (latest) {
+      get().showToast(`Ignored v${latest} — you can check anytime in Settings`);
+    }
+  },
+
+  neverAskForUpdatesAgain: async () => {
+    set({ updateModalOpen: false });
+    if (isTauriRuntime()) {
+      try {
+        const prefs = await engineBridge.setUpdateSettings({
+          auto_check_updates: false,
+          never_ask_updates: true,
+        });
+        set({ updatePrefs: prefs });
+      } catch {
+        // Ignore persistence error cleanly
+      }
+    }
+    get().showToast('Automatic update checks disabled (re-enable anytime in Settings)');
+  },
+
+  setAutoCheckUpdates: async (enabled) => {
+    const prefs = await engineBridge.setUpdateSettings({
+      auto_check_updates: enabled,
+      never_ask_updates: !enabled,
+      ignored_update_versions: enabled ? [] : undefined,
+    });
+    set({ updatePrefs: prefs });
+    get().showToast(enabled ? 'Automatic update checks enabled' : 'Automatic update checks disabled');
   },
 }));
 

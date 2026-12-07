@@ -1120,11 +1120,15 @@ impl RtProcessor {
                 self.count_in_click_pos += n as u64;
             }
         } else if self.playing {
+            let prev_samples = self.playhead_samples;
             self.playhead_samples += n as u64;
             if self.loop_enabled {
                 let end_samples = (self.loop_end * 60.0 / self.bpm * self.sample_rate) as u64;
                 let start_samples = (self.loop_start * 60.0 / self.bpm * self.sample_rate) as u64;
-                if end_samples > start_samples && self.playhead_samples >= end_samples {
+                if end_samples > start_samples
+                    && prev_samples < end_samples
+                    && self.playhead_samples >= end_samples
+                {
                     self.playhead_samples = start_samples;
                     self.last_beat = self.loop_start;
                     self.synth.all_notes_off();
@@ -1603,11 +1607,15 @@ impl AudioEngineHandle {
     }
 
     fn resolve_and_decode(&self, wav_path: &str, bundle_dir: Option<&Path>, target_sr: u32) -> Option<Arc<DecodedAudio>> {
-        let candidate = PathBuf::from(wav_path);
-        let abs = if candidate.is_absolute() {
+        let trimmed = wav_path.trim();
+        let candidate = PathBuf::from(trimmed);
+        let is_drive_or_unc = trimmed.starts_with("\\\\")
+            || (trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':');
+        let abs = if candidate.is_absolute() || is_drive_or_unc {
             candidate
         } else if let Some(bdir) = bundle_dir {
-            bdir.join(wav_path)
+            let rel = trimmed.trim_start_matches(['/', '\\']);
+            bdir.join(rel)
         } else {
             return None;
         };
@@ -1811,5 +1819,252 @@ impl AudioEngineHandle {
             peaks,
             transients,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dsp::plugins::{EqBandConfig, StockPluginKind};
+    use hound::{SampleFormat, WavSpec, WavWriter};
+
+    fn make_slot(id: &str, kind: StockPluginKind) -> PluginSlotConfig {
+        PluginSlotConfig {
+            id: id.to_string(),
+            kind,
+            bypass: false,
+            mode: ProcessingMode::Stereo,
+            sidechain_track_index: None,
+            params: HashMap::new(),
+            eq_bands: if matches!(kind, StockPluginKind::SculptEq | StockPluginKind::LinearEq) {
+                vec![EqBandConfig {
+                    id: 1,
+                    enabled: true,
+                    band_type: "hp".to_string(),
+                    freq: 85.0,
+                    gain: 0.0,
+                    q: 0.71,
+                    routing: "Stereo".to_string(),
+                }]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    #[test]
+    fn vocal_stem_plays_through_vox_chain_and_seek_past_loop_end_preserves_position() {
+        let tmp = std::env::temp_dir().join(format!(
+            "monolith_vox_test_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(1)
+        ));
+        std::fs::create_dir_all(&tmp).expect("create temp dir");
+        let wav_path = tmp.join("mono_vocal_44k.wav");
+
+        // Write a real 1.5s mono 44.1kHz 16-bit vocal-band sine WAV stem
+        let spec = WavSpec {
+            channels: 1,
+            sample_rate: 44_100,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        };
+        {
+            let mut w = WavWriter::create(&wav_path, spec).expect("wav writer");
+            for i in 0..66_150 {
+                let t = i as f32 / 44_100.0;
+                let s = ((t * 261.63 * std::f32::consts::TAU).sin() * 0.45 * 32760.0) as i16;
+                w.write_sample(s).expect("sample write");
+            }
+            w.finalize().expect("finalize wav");
+        }
+
+        let decoded = Arc::new(decode_audio_file(&wav_path, 48_000).expect("decode mono 44.1k wav"));
+        assert!(!decoded.left.is_empty());
+
+        let (_cmd_tx, cmd_rx) = bounded::<EngineCommand>(64);
+        let (_midi_tx, midi_rx) = bounded::<RoutedMidiEvent>(64);
+        let telemetry_rb = HeapRb::<TelemetrySnapshot>::new(16);
+        let (telemetry_tx, _telemetry_rx) = telemetry_rb.split();
+        let input_rx = Arc::new(Mutex::new(None));
+        let (reaper_tx, _reaper_rx) = bounded::<PreparedGraph>(8);
+
+        let mut rt = RtProcessor::new(48_000, 1024, cmd_rx, midi_rx, telemetry_tx, input_rx, reaper_tx);
+
+        // Build Vocal + Bus + FX + Master routing matching Vocal + Beat Session
+        let graph = PreparedGraph {
+            bpm: 120.0,
+            time_sig_num: 4,
+            loop_enabled: true,
+            loop_start_beat: 0.0,
+            loop_end_beat: 16.0,
+            tracks: vec![
+                PreparedTrack {
+                    kind: TrackKindRt::Audio,
+                    trim_lin: 1.0,
+                    fader_lin: 1.0,
+                    pan: 0.0,
+                    mute: false,
+                    solo: false,
+                    solo_safe: false,
+                    record_arm: false,
+                    input_monitor: false,
+                    phase: 1.0,
+                    output_bus_index: Some(1),
+                    group_id: Some("A".to_string()),
+                    vca_target_group: None,
+                    synth_patch: SynthPatch::AnalogPad,
+                    automation_enabled: true,
+                    automation_points: vec![
+                        EngineAutoPoint { beat: 0.0, value: 0.78 },
+                        EngineAutoPoint { beat: 16.0, value: 0.78 },
+                    ],
+                    sends: vec![EngineSendSpec {
+                        target_bus_index: 2,
+                        level_db: -12.0,
+                        pre_fader: false,
+                        enabled: true,
+                    }],
+                    inserts: vec![
+                        make_slot("vt", StockPluginKind::VocalTune),
+                        make_slot("eq", StockPluginKind::SculptEq),
+                        make_slot("ds", StockPluginKind::DeEsser),
+                        make_slot("gc", StockPluginKind::GlueComp),
+                    ],
+                },
+                PreparedTrack {
+                    kind: TrackKindRt::Aux,
+                    trim_lin: 1.0,
+                    fader_lin: 1.0,
+                    pan: 0.0,
+                    mute: false,
+                    solo: false,
+                    solo_safe: true,
+                    record_arm: false,
+                    input_monitor: false,
+                    phase: 1.0,
+                    output_bus_index: None,
+                    group_id: None,
+                    vca_target_group: None,
+                    synth_patch: SynthPatch::AnalogPad,
+                    automation_enabled: false,
+                    automation_points: Vec::new(),
+                    sends: Vec::new(),
+                    inserts: Vec::new(),
+                },
+                PreparedTrack {
+                    kind: TrackKindRt::Aux,
+                    trim_lin: 1.0,
+                    fader_lin: 0.5,
+                    pan: 0.0,
+                    mute: false,
+                    solo: false,
+                    solo_safe: true,
+                    record_arm: false,
+                    input_monitor: false,
+                    phase: 1.0,
+                    output_bus_index: None,
+                    group_id: None,
+                    vca_target_group: None,
+                    synth_patch: SynthPatch::AnalogPad,
+                    automation_enabled: false,
+                    automation_points: Vec::new(),
+                    sends: Vec::new(),
+                    inserts: vec![make_slot("rvb", StockPluginKind::HorizonReverb)],
+                },
+                PreparedTrack {
+                    kind: TrackKindRt::Master,
+                    trim_lin: 1.0,
+                    fader_lin: 1.0,
+                    pan: 0.0,
+                    mute: false,
+                    solo: false,
+                    solo_safe: true,
+                    record_arm: false,
+                    input_monitor: false,
+                    phase: 1.0,
+                    output_bus_index: None,
+                    group_id: None,
+                    vca_target_group: None,
+                    synth_patch: SynthPatch::AnalogPad,
+                    automation_enabled: false,
+                    automation_points: Vec::new(),
+                    sends: Vec::new(),
+                    inserts: vec![make_slot("lim", StockPluginKind::ClampLimiter)],
+                },
+            ],
+            regions: vec![
+                PreparedRegion {
+                    id: "vox_0".to_string(),
+                    track_index: 0,
+                    is_midi: false,
+                    start_beat: 0.0,
+                    duration_beats: 4.0,
+                    offset_beats: 0.0,
+                    clip_gain_lin: 1.0,
+                    fade_in_beats: 0.0,
+                    fade_out_beats: 0.0,
+                    muted: false,
+                    audio: Some(Arc::clone(&decoded)),
+                    active_gates: Vec::new(),
+                    take_segments: Vec::new(),
+                    midi_notes: Vec::new(),
+                },
+                PreparedRegion {
+                    id: "vox_past_loop".to_string(),
+                    track_index: 0,
+                    is_midi: false,
+                    start_beat: 20.0,
+                    duration_beats: 4.0,
+                    offset_beats: 0.0,
+                    clip_gain_lin: 1.0,
+                    fade_in_beats: 0.0,
+                    fade_out_beats: 0.0,
+                    muted: false,
+                    audio: Some(decoded),
+                    active_gates: Vec::new(),
+                    take_segments: Vec::new(),
+                    midi_notes: Vec::new(),
+                },
+            ],
+            ref_audio: None,
+            ref_active_b: false,
+            ref_match_lin: 1.0,
+        };
+
+        rt.apply_command(EngineCommand::SwapGraph(graph));
+        rt.apply_command(EngineCommand::Play);
+
+        let mut out = vec![0.0_f32; 512 * 2];
+        let mut max_amp = 0.0_f32;
+        for _ in 0..8 {
+            rt.process_interleaved(&mut out, 2, true);
+            for &v in &out {
+                assert!(v.is_finite());
+                max_amp = max_amp.max(v.abs());
+            }
+        }
+        assert!(max_amp > 0.02, "expected non-silent vocal stem output at beat 0, got peak {max_amp}");
+
+        // Seek past loop_end (16.0) to beat 20.5 and verify playback continues there without snapping to 0
+        rt.apply_command(EngineCommand::SeekBeats(20.5));
+        let mut past_peak = 0.0_f32;
+        for _ in 0..8 {
+            rt.process_interleaved(&mut out, 2, true);
+            for &v in &out {
+                past_peak = past_peak.max(v.abs());
+            }
+        }
+        let current_beat = (rt.playhead_samples as f64 / rt.sample_rate) * rt.bpm / 60.0;
+        assert!(
+            current_beat >= 20.5,
+            "playhead snapped back instead of staying near 20.5+ (got {current_beat})"
+        );
+        assert!(
+            past_peak > 0.02,
+            "expected vocal stem output at beat 20.5, got peak {past_peak}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

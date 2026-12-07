@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { GripVertical, Plus, Power, Shield, Trash2 } from 'lucide-react';
 import { STOCK_PLUGIN_CATALOG } from '../data/defaultSession';
 import { useDawStore } from '../store/useDawStore';
@@ -11,6 +11,9 @@ type DeskFilter = 'all' | 'tracks' | 'aux' | 'vca';
 export const DeskMixer: React.FC = () => {
   const tracks = useDawStore((s) => s.tracks);
   const selectedTrackId = useDawStore((s) => s.selectedTrackId);
+  const selectedTrackIds = useDawStore((s) => s.selectedTrackIds);
+  const mixerStripWidthPx = useDawStore((s) => s.mixerStripWidthPx);
+  const setMixerStripWidth = useDawStore((s) => s.setMixerStripWidth);
   const selectTrack = useDawStore((s) => s.selectTrack);
   const updateTrack = useDawStore((s) => s.updateTrack);
   const setTrackFaderLinked = useDawStore((s) => s.setTrackFaderLinked);
@@ -27,6 +30,7 @@ export const DeskMixer: React.FC = () => {
   const [filter, setFilter] = useState<DeskFilter>('all');
   const [addMenuTrackId, setAddMenuTrackId] = useState<string | null>(null);
   const [dragState, setDragState] = useState<{ trackId: string; index: number } | null>(null);
+  const stripResizeRef = useRef<{ startX: number; startW: number } | null>(null);
 
   const masterTrack = tracks.find((t) => t.kind === 'master');
   const auxTracks = tracks.filter((t) => t.kind === 'aux');
@@ -39,23 +43,34 @@ export const DeskMixer: React.FC = () => {
   });
 
   const renderStrip = (track: Track, pinnedMaster = false) => {
-    const isSelected = track.id === selectedTrackId;
+    const isPrimary = track.id === selectedTrackId;
+    const isSelected = selectedTrackIds.includes(track.id);
     const isVca = track.kind === 'vca';
 
     return (
       <div
         key={track.id}
-        onClick={() => selectTrack(track.id)}
-        className={`h-full flex flex-col shrink-0 border-r border-white/[0.06] select-none transition-colors overflow-hidden ${
+        onClick={(e) =>
+          selectTrack(track.id, {
+            toggle: e.ctrlKey || e.metaKey,
+            range: e.shiftKey,
+          })
+        }
+        style={{
+          width: pinnedMaster ? Math.max(126, mixerStripWidthPx + 14) : mixerStripWidthPx,
+        }}
+        className={`relative h-full flex flex-col shrink-0 border-r border-white/[0.06] select-none transition-colors overflow-hidden ${
           pinnedMaster
-            ? 'w-[132px] bg-[#111216] border-l border-white/[0.11] border-r-0 shadow-[-8px_0_20px_rgba(0,0,0,0.35)]'
-            : 'w-[118px]'
+            ? 'bg-[#111216] border-l border-white/[0.11] border-r-0 shadow-[-8px_0_20px_rgba(0,0,0,0.35)]'
+            : ''
         } ${
-          isSelected && !pinnedMaster
-            ? 'bg-[#1A1C22]'
-            : pinnedMaster
-              ? ''
-              : 'bg-[#131418] hover:bg-[#16181D]'
+          isPrimary && !pinnedMaster
+            ? 'bg-[#1D2028] shadow-[inset_0_2px_0_#E59A3C]'
+            : isSelected && !pinnedMaster
+              ? 'bg-[#181B22] shadow-[inset_0_2px_0_#38B2C4]'
+              : pinnedMaster
+                ? ''
+                : 'bg-[#131418] hover:bg-[#16181D]'
         }`}
       >
         {/* Top strip identifier + color bar */}
@@ -397,6 +412,31 @@ export const DeskMixer: React.FC = () => {
         >
           {track.name}
         </div>
+        {!pinnedMaster && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={`Resize channel strip column width`}
+            title="Drag horizontally to resize mixer channel strip width"
+            onClick={(e) => e.stopPropagation()}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.stopPropagation();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              stripResizeRef.current = { startX: e.clientX, startW: mixerStripWidthPx };
+            }}
+            onPointerMove={(e) => {
+              if (!stripResizeRef.current) return;
+              setMixerStripWidth(
+                stripResizeRef.current.startW + (e.clientX - stripResizeRef.current.startX),
+              );
+            }}
+            onPointerUp={() => {
+              stripResizeRef.current = null;
+            }}
+            className="absolute right-0 top-0 bottom-0 w-[4px] cursor-ew-resize hover:bg-[#E59A3C]/50 transition-colors z-20"
+          />
+        )}
       </div>
     );
   };
@@ -429,7 +469,19 @@ export const DeskMixer: React.FC = () => {
           ))}
         </div>
         <div className="flex items-center gap-2 text-[10px] text-[#787D8A]">
-          <span className="hidden md:inline">Drag inserts to reorder · Double-click faders for 0.0 dB</span>
+          <label className="hidden lg:flex items-center gap-1.5 text-[9.5px] text-[#8E93A0]">
+            <span>Strip W</span>
+            <input
+              type="range"
+              aria-label="Mixer channel strip width"
+              min={96}
+              max={200}
+              value={mixerStripWidthPx}
+              onChange={(e) => setMixerStripWidth(parseInt(e.target.value, 10))}
+              className="mono-slider w-14"
+            />
+          </label>
+          <span className="hidden md:inline">Ctrl/Shift+Click multi-selects channels</span>
           <button
             type="button"
             onClick={() => addTrack('aux')}

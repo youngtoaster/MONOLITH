@@ -1,6 +1,6 @@
 [package]
 name = "monolith-daw"
-version = "2.0.2"
+version = "2.1.0"
 description = "Monolith — Standalone desktop Digital Audio Workstation for Windows with real-time Rust audio & DSP engine"
 edition = "2021"
 rust-version = "1.79"
@@ -32,7 +32,7 @@ crossbeam-channel = "0.5"
 rubato = "0.16"
 
 # Codecs, Export & Disk Streaming
-symphonia = { version = "0.5", features = ["mp3", "flac", "ogg", "aac", "wav", "pcm"] }
+symphonia = { version = "0.5", features = ["mp3", "flac", "ogg", "aac", "wav", "pcm", "isomp4", "alac"] }
 hound = "3.5"
 flacenc = "0.5"
 

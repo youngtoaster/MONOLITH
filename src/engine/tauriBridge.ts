@@ -1,5 +1,7 @@
 import { invoke, Channel } from '@tauri-apps/api/core';
 import {
+  AppUpdateInfo,
+  AppUpdatePreferences,
   AudioDeviceInventory,
   AudioDeviceSettings,
   DecodedTelemetryFrame,
@@ -300,6 +302,8 @@ class NativeEngineBridge {
   private lastTickMs = 0;
   private stateProvider: (() => SessionEngineSnapshot) | null = null;
   private playheadObserver: ((beats: number) => void) | null = null;
+  private pendingSeekBeat: number | null = null;
+  private pendingSeekUntilMs = 0;
 
   bindStateProvider(
     provider: NonNullable<NativeEngineBridge['stateProvider']>,
@@ -325,8 +329,17 @@ class NativeEngineBridge {
   }
 
   setPlayheadBeats(beats: number): void {
-    this.latestFrame = { ...this.latestFrame, playheadBeats: Math.max(0, beats) };
-    void this.invokeSafe('transport_command', { action: 'seek', value: Math.max(0, beats) });
+    const clamped = Math.max(0, beats);
+    const bpm = this.stateProvider?.().bpm ?? 120;
+    this.pendingSeekBeat = clamped;
+    this.pendingSeekUntilMs = performance.now() + 200;
+    this.latestFrame = {
+      ...this.latestFrame,
+      playheadBeats: clamped,
+      playheadSeconds: (clamped * 60) / Math.max(30, bpm),
+    };
+    for (const listener of this.listeners) listener(this.latestFrame);
+    void this.invokeSafe('transport_command', { action: 'seek', value: clamped });
   }
 
   async start(): Promise<void> {
@@ -339,6 +352,19 @@ class NativeEngineBridge {
         telemetryChannel.onmessage = (rawFrame) => {
           const bytes = rawFrame instanceof Uint8Array ? rawFrame : new Uint8Array(rawFrame);
           decodeTelemetryFrameInto(bytes, this.latestFrame);
+          if (this.pendingSeekBeat !== null) {
+            const now = performance.now();
+            if (
+              now < this.pendingSeekUntilMs &&
+              Math.abs(this.latestFrame.playheadBeats - this.pendingSeekBeat) > 0.25
+            ) {
+              const bpm = this.stateProvider?.().bpm ?? 120;
+              this.latestFrame.playheadBeats = this.pendingSeekBeat;
+              this.latestFrame.playheadSeconds = (this.pendingSeekBeat * 60) / Math.max(30, bpm);
+            } else {
+              this.pendingSeekBeat = null;
+            }
+          }
           this.playheadObserver?.(this.latestFrame.playheadBeats);
           for (const listener of this.listeners) listener(this.latestFrame);
         };
@@ -862,10 +888,72 @@ class NativeEngineBridge {
     return invoke<string | null>('dialog_pick_audio_file', { title });
   }
 
+  async pickAudioFiles(title: string): Promise<string[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<string[]>('dialog_pick_audio_files', { title });
+  }
+
   async pickMonoBundle(initialDir?: string | null): Promise<string | null> {
     if (!isTauriRuntime()) return null;
     return invoke<string | null>('dialog_pick_mono_bundle', {
       initialDir: initialDir ?? null,
+    });
+  }
+
+  async getUpdateSettings(): Promise<AppUpdatePreferences> {
+    if (!isTauriRuntime()) {
+      return { auto_check_updates: true, never_ask_updates: false, ignored_update_versions: [] };
+    }
+    return invoke<AppUpdatePreferences>('get_update_settings');
+  }
+
+  async setUpdateSettings(prefs: Partial<AppUpdatePreferences>): Promise<AppUpdatePreferences> {
+    if (!isTauriRuntime()) {
+      return {
+        auto_check_updates: prefs.auto_check_updates ?? true,
+        never_ask_updates: prefs.never_ask_updates ?? false,
+        ignored_update_versions: prefs.ignored_update_versions ?? [],
+      };
+    }
+    return invoke<AppUpdatePreferences>('set_update_settings', {
+      autoCheckUpdates: prefs.auto_check_updates ?? null,
+      neverAskUpdates: prefs.never_ask_updates ?? null,
+      clearIgnored: prefs.ignored_update_versions && prefs.ignored_update_versions.length === 0 ? true : null,
+    });
+  }
+
+  async dismissUpdateVersion(version: string): Promise<AppUpdatePreferences> {
+    if (!isTauriRuntime()) {
+      return { auto_check_updates: true, never_ask_updates: false, ignored_update_versions: [version] };
+    }
+    return invoke<AppUpdatePreferences>('dismiss_update_version', { version });
+  }
+
+  async checkForUpdates(force = false): Promise<AppUpdateInfo> {
+    if (!isTauriRuntime()) {
+      throw new Error('Checking GitHub Releases requires the Monolith Desktop app.');
+    }
+    return invoke<AppUpdateInfo>('check_for_updates', { force });
+  }
+
+  async downloadAndInstallUpdate(
+    installerUrl: string,
+    installerName: string,
+    expectedSizeBytes = 0,
+    onProgress?: (pct: number, status: string) => void
+  ): Promise<void> {
+    if (!isTauriRuntime()) {
+      throw new Error('Auto-update installation requires the Monolith Desktop app.');
+    }
+    const ch = new Channel<{ stage: string; percent: number; message: string }>();
+    ch.onmessage = (evt) => {
+      onProgress?.(evt.percent, evt.message);
+    };
+    await invoke('download_and_install_update', {
+      installerUrl,
+      installerName,
+      expectedSizeBytes,
+      onProgress: ch,
     });
   }
 

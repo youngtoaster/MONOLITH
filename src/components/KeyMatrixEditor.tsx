@@ -24,8 +24,6 @@ import {
 const MIN_PITCH = 45; // A2
 const MAX_PITCH = 78; // F#5
 const PITCH_ROWS = Array.from({ length: MAX_PITCH - MIN_PITCH + 1 }, (_, i) => MAX_PITCH - i);
-const ROW_HEIGHT = 12;
-const KEY_WIDTH = 52;
 const VEL_LANE_CANVAS_H = 74;
 
 type VelocityToolMode = 'pencil' | 'ramp' | 'stem';
@@ -61,6 +59,10 @@ export const KeyMatrixEditor: React.FC = () => {
   const [velTool, setVelTool] = useState<VelocityToolMode>('pencil');
   const [rampShape, setRampShape] = useState<VelocityCurveShape>('linear');
   const [hoverVel, setHoverVel] = useState<number | null>(null);
+  const [keyWidth, setKeyWidth] = useState(52);
+  const [rowHeight, setRowHeight] = useState(12);
+  const [pxPerBeat, setPxPerBeat] = useState(38);
+  const keyResizeRef = useRef<{ startX: number; startW: number } | null>(null);
 
   const gridScrollRef = useRef<HTMLDivElement | null>(null);
   const velScrollRef = useRef<HTMLDivElement | null>(null);
@@ -78,9 +80,8 @@ export const KeyMatrixEditor: React.FC = () => {
 
   const notes = useMemo(() => region?.midiNotes ?? [], [region?.midiNotes]);
   const totalBeats = Math.max(8, region?.durationBeats ?? 16);
-  const pxPerBeat = 38;
   const gridWidth = Math.max(840, totalBeats * pxPerBeat);
-  const gridHeight = PITCH_ROWS.length * ROW_HEIGHT;
+  const gridHeight = PITCH_ROWS.length * rowHeight;
   const activeMidiPorts = midiInputs.filter((p) => p.enabled).length;
   const activeMidiTrack =
     midiTracks.find((t) => t.id === midiRouting.activeTrackId) ?? midiTracks[0] ?? null;
@@ -284,7 +285,7 @@ export const KeyMatrixEditor: React.FC = () => {
     const y = e.clientY - rect.top;
     const rawBeat = x / pxPerBeat;
     const snapped = Math.floor(rawBeat / gridBeats) * gridBeats;
-    const rowIdx = clamp(Math.floor(y / ROW_HEIGHT), 0, PITCH_ROWS.length - 1);
+    const rowIdx = clamp(Math.floor(y / rowHeight), 0, PITCH_ROWS.length - 1);
     const pitch = PITCH_ROWS[rowIdx];
 
     addMidiNote(region.id, {
@@ -542,6 +543,41 @@ export const KeyMatrixEditor: React.FC = () => {
           >
             Panic
           </button>
+
+          <div className="hw-well flex items-center p-[2px] gap-[1px] rounded-[4px]">
+            <button
+              type="button"
+              title="Smaller KeyMatrix rows"
+              onClick={() => setRowHeight((v) => clamp(v - 2, 10, 26))}
+              className="h-5 px-1.5 text-[9px] font-mono text-[#8E93A0] hover:text-white rounded-[2px]"
+            >
+              H−
+            </button>
+            <button
+              type="button"
+              title="Taller KeyMatrix rows"
+              onClick={() => setRowHeight((v) => clamp(v + 2, 10, 26))}
+              className="h-5 px-1.5 text-[9px] font-mono text-[#8E93A0] hover:text-white rounded-[2px]"
+            >
+              H+
+            </button>
+            <button
+              type="button"
+              title="Zoom out MIDI grid"
+              onClick={() => setPxPerBeat((v) => clamp(v - 6, 22, 84))}
+              className="h-5 px-1.5 text-[9px] font-mono text-[#8E93A0] hover:text-white rounded-[2px]"
+            >
+              W−
+            </button>
+            <button
+              type="button"
+              title="Zoom in MIDI grid"
+              onClick={() => setPxPerBeat((v) => clamp(v + 6, 22, 84))}
+              className="h-5 px-1.5 text-[9px] font-mono text-[#8E93A0] hover:text-white rounded-[2px]"
+            >
+              W+
+            </button>
+          </div>
         </div>
       </div>
 
@@ -554,8 +590,8 @@ export const KeyMatrixEditor: React.FC = () => {
         <div className="flex shrink-0">
           {/* Sticky Interactive Vertical Keyboard */}
           <div
-            className="sticky left-0 z-10 bg-[#141519] border-r border-white/[0.08] shrink-0 select-none"
-            style={{ width: KEY_WIDTH, height: gridHeight }}
+            className="sticky left-0 z-10 bg-[#141519] border-r border-white/[0.08] shrink-0 select-none relative"
+            style={{ width: keyWidth, height: gridHeight }}
           >
             {PITCH_ROWS.map((pitch) => {
               const name = midiPitchToName(pitch);
@@ -573,7 +609,7 @@ export const KeyMatrixEditor: React.FC = () => {
                   onPointerLeave={() => {
                     if (isLivePressed) triggerVirtualMidiNote(pitch, 0, false);
                   }}
-                  style={{ height: ROW_HEIGHT }}
+                  style={{ height: rowHeight }}
                   className={`w-full px-1 flex items-center justify-end border-b border-white/[0.04] font-mono text-[7.5px] leading-none transition-colors ${
                     isLivePressed
                       ? 'bg-[#E59A3C] text-[#0C0C0E] font-semibold'
@@ -586,6 +622,25 @@ export const KeyMatrixEditor: React.FC = () => {
                 </button>
               );
             })}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize piano keys column width"
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                keyResizeRef.current = { startX: e.clientX, startW: keyWidth };
+              }}
+              onPointerMove={(e) => {
+                if (!keyResizeRef.current) return;
+                setKeyWidth(clamp(keyResizeRef.current.startW + (e.clientX - keyResizeRef.current.startX), 42, 120));
+              }}
+              onPointerUp={() => {
+                keyResizeRef.current = null;
+              }}
+              className="absolute right-0 top-0 bottom-0 w-[4px] cursor-ew-resize hover:bg-[#E59A3C]/55 transition-colors z-20"
+            />
           </div>
 
           {/* Note Grid */}
@@ -601,7 +656,7 @@ export const KeyMatrixEditor: React.FC = () => {
               return (
                 <div
                   key={pitch}
-                  style={{ top: idx * ROW_HEIGHT, height: ROW_HEIGHT }}
+                  style={{ top: idx * rowHeight, height: rowHeight }}
                   className={`absolute left-0 right-0 border-b border-white/[0.03] ${
                     scaleHighlight && inScale
                       ? 'bg-[#121419]'
@@ -667,7 +722,7 @@ export const KeyMatrixEditor: React.FC = () => {
                         0,
                         Math.max(0, totalBeats - 0.125)
                       );
-                      const deltaRows = Math.round(dy / ROW_HEIGHT);
+                      const deltaRows = Math.round(dy / rowHeight);
                       const nextPitch = clamp(origPitch - deltaRows, MIN_PITCH, MAX_PITCH);
                       updateMidiNote(region.id, note.id, {
                         startBeat: snappedBeat,
@@ -702,9 +757,9 @@ export const KeyMatrixEditor: React.FC = () => {
                   }}
                   style={{
                     left: note.startBeat * pxPerBeat + 0.5,
-                    top: rowIdx * ROW_HEIGHT + 1,
+                    top: rowIdx * rowHeight + 1,
                     width: noteWidthPx,
-                    height: ROW_HEIGHT - 2,
+                    height: rowHeight - 2,
                     backgroundColor: fillHex,
                     opacity: isSelected ? 1 : 0.72 + (note.velocity / 127) * 0.28,
                   }}
@@ -880,7 +935,7 @@ export const KeyMatrixEditor: React.FC = () => {
         <div className="flex shrink-0" style={{ height: VEL_LANE_CANVAS_H }}>
           <div
             className="border-r border-white/[0.07] bg-[#111216] px-1.5 py-1 flex flex-col justify-between items-end font-mono tabular-nums text-[7.5px] text-[#7A7F8C] shrink-0 select-none"
-            style={{ width: KEY_WIDTH }}
+            style={{ width: keyWidth }}
           >
             <span className="text-[#E59A3C]">127</span>
             <span>96</span>

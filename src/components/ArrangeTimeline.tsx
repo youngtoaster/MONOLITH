@@ -13,17 +13,17 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { engineBridge } from '../engine/tauriBridge';
+import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import type { SnapResolution, TimelineRegion, Track } from '../types/daw';
 import { clamp, formatDb, snapBeat } from '../utils/dawMath';
 import { LedMeterCanvas } from './HardwareControls';
 
 const SNAP_OPTIONS: SnapResolution[] = ['Bar', '1/2', '1/4', '1/8', '1/16', 'Off'];
-const TRACK_HEADER_WIDTH = 244;
 const RULER_HEIGHT = 34;
 const TEMPO_ROW_HEIGHT = 30;
 const AUTO_LANE_HEIGHT = 36;
+const AUDIO_DROP_EXTS = new Set(['wav', 'mp3', 'flac', 'ogg', 'm4a', 'aac']);
 
 interface RegionCanvasProps {
   region: TimelineRegion;
@@ -190,9 +190,11 @@ export const ArrangeTimeline: React.FC = () => {
   const tracks = useDawStore((s) => s.tracks);
   const regions = useDawStore((s) => s.regions);
   const selectedTrackId = useDawStore((s) => s.selectedTrackId);
+  const selectedTrackIds = useDawStore((s) => s.selectedTrackIds);
   const selectedRegionId = useDawStore((s) => s.selectedRegionId);
   const snap = useDawStore((s) => s.snap);
   const zoomPxPerBeat = useDawStore((s) => s.zoomPxPerBeat);
+  const trackHeaderWidthPx = useDawStore((s) => s.trackHeaderWidthPx);
   const totalBars = useDawStore((s) => s.totalBars);
   const timeSigNum = useDawStore((s) => s.timeSigNum);
   const timeSigDen = useDawStore((s) => s.timeSigDen);
@@ -203,11 +205,15 @@ export const ArrangeTimeline: React.FC = () => {
   const loopStartBeat = useDawStore((s) => s.loopStartBeat);
   const loopEndBeat = useDawStore((s) => s.loopEndBeat);
   const showTempoTrack = useDawStore((s) => s.showTempoTrack);
+  const isPlaying = useDawStore((s) => s.isPlaying);
 
   const selectTrack = useDawStore((s) => s.selectTrack);
+  const clearTrackSelection = useDawStore((s) => s.clearTrackSelection);
+  const deleteSelectedTracks = useDawStore((s) => s.deleteSelectedTracks);
   const selectRegion = useDawStore((s) => s.selectRegion);
   const setSnap = useDawStore((s) => s.setSnap);
   const setZoom = useDawStore((s) => s.setZoom);
+  const setTrackHeaderWidth = useDawStore((s) => s.setTrackHeaderWidth);
   const setBpm = useDawStore((s) => s.setBpm);
   const setTimeSignature = useDawStore((s) => s.setTimeSignature);
   const toggleTempoTrack = useDawStore((s) => s.toggleTempoTrack);
@@ -221,8 +227,10 @@ export const ArrangeTimeline: React.FC = () => {
   const upsertAutomationPoint = useDawStore((s) => s.upsertAutomationPoint);
   const removeAutomationPoint = useDawStore((s) => s.removeAutomationPoint);
   const seekToBeat = useDawStore((s) => s.seekToBeat);
+  const togglePlay = useDawStore((s) => s.togglePlay);
   const setLoopRange = useDawStore((s) => s.setLoopRange);
   const createRegionOnTrack = useDawStore((s) => s.createRegionOnTrack);
+  const importLocalAudioToTrack = useDawStore((s) => s.importLocalAudioToTrack);
   const moveRegion = useDawStore((s) => s.moveRegion);
   const trimRegionEdge = useDawStore((s) => s.trimRegionEdge);
   const updateRegion = useDawStore((s) => s.updateRegion);
@@ -235,13 +243,21 @@ export const ArrangeTimeline: React.FC = () => {
   const [addTrackOpen, setAddTrackOpen] = useState(false);
   const [editingTrackId, setEditingTrackId] = useState<string | null>(null);
   const [editingTrackName, setEditingTrackName] = useState('');
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; regionId: string } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    regionId: string;
+    clickBeat: number;
+  } | null>(null);
 
   const addMenuRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<{
     mode: 'move' | 'trim-right' | 'trim-left' | 'fade-in' | 'fade-out';
     regionId: string;
     startX: number;
+    startY: number;
+    moved: boolean;
+    seekEligible: boolean;
     origStart: number;
     origDur: number;
     origFade: number;
@@ -251,6 +267,10 @@ export const ArrangeTimeline: React.FC = () => {
   const loopDragRef = useRef<{ edge: 'start' | 'end'; startX: number; origStart: number; origEnd: number } | null>(
     null,
   );
+  const rulerScrubRef = useRef<DOMRect | null>(null);
+  const colResizeRef = useRef<{ startX: number; startW: number } | null>(null);
+  const rowResizeRef = useRef<{ trackId: string; startY: number; startH: number } | null>(null);
+  const laneDownRef = useRef<{ trackId: string; x: number; y: number } | null>(null);
 
   const playheadLineRef = useRef<HTMLDivElement | null>(null);
   const rulerPlayheadCapRef = useRef<HTMLDivElement | null>(null);
@@ -311,6 +331,38 @@ export const ArrangeTimeline: React.FC = () => {
     };
   }, [contextMenu]);
 
+  // Native Tauri OS file drag-and-drop for vocal stems & beats
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | null = null;
+    let mounted = true;
+    void import('@tauri-apps/api/webview')
+      .then(({ getCurrentWebview }) =>
+        getCurrentWebview().onDragDropEvent((ev) => {
+          if (!mounted || ev.payload.type !== 'drop') return;
+          const audioPaths = ev.payload.paths.filter((p) => {
+            const ext = p.split('.').pop()?.toLowerCase() ?? '';
+            return AUDIO_DROP_EXTS.has(ext);
+          });
+          if (audioPaths.length > 0) {
+            const beat = Math.max(0, engineBridge.getLatestFrame().playheadBeats);
+            void useDawStore.getState().importLocalAudioToTrack(undefined, beat, audioPaths);
+          }
+        }),
+      )
+      .then((fn) => {
+        if (mounted) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {
+        // Ignore if webview drag listener unsupported in environment
+      });
+    return () => {
+      mounted = false;
+      unlisten?.();
+    };
+  }, []);
+
   const resolveOutputBusLabel = (outputBusId: string): string => {
     if (outputBusId === 'master') return 'St Out';
     const bus = tracks.find((t) => t.id === outputBusId);
@@ -348,11 +400,18 @@ export const ArrangeTimeline: React.FC = () => {
     if (e.button !== 0) return;
     e.stopPropagation();
     selectRegion(region.id);
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const relY = e.clientY - rect.top;
+    // Clicking waveform body below the 19px clip title bar (or Alt+Click) seeks playhead cleanly on release if not dragged
+    const seekEligible = mode === 'move' && (relY >= 19 || e.altKey);
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     dragStateRef.current = {
       mode,
       regionId: region.id,
       startX: e.clientX,
+      startY: e.clientY,
+      moved: false,
+      seekEligible,
       origStart: region.startBeat,
       origDur: region.durationBeats,
       origFade: mode === 'fade-in' ? region.fadeInBeats : region.fadeOutBeats,
@@ -362,6 +421,10 @@ export const ArrangeTimeline: React.FC = () => {
   const handleRegionPointerMove = (e: React.PointerEvent) => {
     const d = dragStateRef.current;
     if (!d) return;
+    if (!d.moved && Math.hypot(e.clientX - d.startX, e.clientY - d.startY) >= 4) {
+      d.moved = true;
+    }
+    if (!d.moved && d.mode === 'move') return;
     const deltaBeats = (e.clientX - d.startX) / zoomPxPerBeat;
     if (d.mode === 'move') {
       const next = snapBeat(Math.max(0, d.origStart + deltaBeats), snap, timeSigNum);
@@ -385,15 +448,86 @@ export const ArrangeTimeline: React.FC = () => {
     }
   };
 
-  const handleRegionPointerUp = () => {
+  const handleRegionPointerUp = (e: React.PointerEvent, region: TimelineRegion) => {
+    const d = dragStateRef.current;
     dragStateRef.current = null;
+    if (!d || d.moved || !d.seekEligible) return;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const localX = clamp(e.clientX - rect.left, 0, rect.width);
+    const beat = snapBeat(region.startBeat + localX / zoomPxPerBeat, snap, timeSigNum);
+    seekToBeat(beat);
   };
 
-  const handleRulerSeek = (e: React.MouseEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = clamp(e.clientX - rect.left, 0, timelineWidth);
+  const seekFromClientX = (rect: DOMRect, clientX: number) => {
+    const x = clamp(clientX - rect.left, 0, timelineWidth);
     const beat = snapBeat(x / zoomPxPerBeat, snap, timeSigNum);
     seekToBeat(beat);
+  };
+
+  const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    rulerScrubRef.current = rect;
+    seekFromClientX(rect, e.clientX);
+  };
+
+  const handleRulerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!rulerScrubRef.current) return;
+    seekFromClientX(rulerScrubRef.current, e.clientX);
+  };
+
+  const handleRulerPointerUp = () => {
+    rulerScrubRef.current = null;
+  };
+
+  const handleColResizeDown = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    colResizeRef.current = { startX: e.clientX, startW: trackHeaderWidthPx };
+  };
+
+  const handleColResizeMove = (e: React.PointerEvent) => {
+    const d = colResizeRef.current;
+    if (!d) return;
+    e.stopPropagation();
+    setTrackHeaderWidth(d.startW + (e.clientX - d.startX));
+  };
+
+  const handleColResizeUp = (e: React.PointerEvent) => {
+    if (!colResizeRef.current) return;
+    e.stopPropagation();
+    colResizeRef.current = null;
+  };
+
+  const handleRowResizeDown = (e: React.PointerEvent, track: Track) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    rowResizeRef.current = { trackId: track.id, startY: e.clientY, startH: track.heightPx };
+  };
+
+  const handleRowResizeMove = (e: React.PointerEvent) => {
+    const d = rowResizeRef.current;
+    if (!d) return;
+    e.stopPropagation();
+    const nextH = clamp(Math.round(d.startH + (e.clientY - d.startY)), 56, 260);
+    updateTrack(d.trackId, { heightPx: nextH });
+  };
+
+  const handleRowResizeUp = (e: React.PointerEvent) => {
+    if (!rowResizeRef.current) return;
+    e.stopPropagation();
+    rowResizeRef.current = null;
+  };
+
+  const scaleAllTrackHeights = (delta: number) => {
+    for (const trk of arrangeTracks) {
+      updateTrack(trk.id, { heightPx: clamp(trk.heightPx + delta, 56, 260) });
+    }
   };
 
   const handleLoopEdgeDown = (e: React.PointerEvent, edge: 'start' | 'end') => {
@@ -538,6 +672,49 @@ export const ArrangeTimeline: React.FC = () => {
             Global Tempo
           </button>
 
+          {selectedTrackIds.length > 1 && (
+            <div
+              data-testid="multi-track-toolbar"
+              className="hw-well flex items-center gap-1 rounded-[5px] px-1.5 py-[2px] border border-[#38B2C4]/35 shrink-0"
+            >
+              <span className="font-mono text-[9.5px] text-[#69CDDC] px-1 whitespace-nowrap">
+                {selectedTrackIds.length} Selected
+              </span>
+              <button
+                type="button"
+                title="Mute / Unmute all selected tracks"
+                onClick={() => toggleTrackMuteLinked(selectedTrackId)}
+                className="h-5 px-1.5 rounded-[3px] text-[9.5px] font-semibold text-[#C8CCD6] hover:bg-[#38B2C4]/22 hover:text-[#69CDDC] transition-colors"
+              >
+                M
+              </button>
+              <button
+                type="button"
+                title="Solo / Unsolo all selected tracks"
+                onClick={() => toggleTrackSolo(selectedTrackId)}
+                className="h-5 px-1.5 rounded-[3px] text-[9.5px] font-semibold text-[#C8CCD6] hover:bg-[#E59A3C]/22 hover:text-[#F5C075] transition-colors"
+              >
+                S
+              </button>
+              <button
+                type="button"
+                title="Delete selected tracks"
+                onClick={() => deleteSelectedTracks()}
+                className="h-5 px-1.5 rounded-[3px] text-[9.5px] text-[#8E93A0] hover:bg-[#D64550]/20 hover:text-[#F06C76] transition-colors"
+              >
+                Del
+              </button>
+              <button
+                type="button"
+                title="Clear multi-track selection"
+                onClick={() => clearTrackSelection()}
+                className="h-5 px-1.5 rounded-[3px] text-[9px] text-[#7A7F8C] hover:text-white transition-colors"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+
           <div className="w-px h-4 bg-white/[0.07] shrink-0" />
 
           {/* Selected Region Actions grouped in sculpted recessed trough */}
@@ -673,6 +850,25 @@ export const ArrangeTimeline: React.FC = () => {
             >
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
+            <div className="w-px h-3.5 bg-white/[0.07] mx-0.5" />
+            <button
+              type="button"
+              aria-label="Decrease all track row heights"
+              title="Shorter Track Rows"
+              onClick={() => scaleAllTrackHeights(-14)}
+              className="h-5 px-1 flex items-center justify-center text-[9.5px] font-mono text-[#858A96] hover:text-white rounded-[4px] hover:bg-white/[0.06] transition-colors"
+            >
+              H−
+            </button>
+            <button
+              type="button"
+              aria-label="Increase all track row heights"
+              title="Taller Track Rows"
+              onClick={() => scaleAllTrackHeights(14)}
+              className="h-5 px-1 flex items-center justify-center text-[9.5px] font-mono text-[#858A96] hover:text-white rounded-[4px] hover:bg-white/[0.06] transition-colors"
+            >
+              H+
+            </button>
           </div>
         </div>
       </div>
@@ -685,42 +881,54 @@ export const ArrangeTimeline: React.FC = () => {
       >
         <div
           className="relative flex flex-col"
-          style={{ width: TRACK_HEADER_WIDTH + timelineWidth }}
+          style={{ width: trackHeaderWidthPx + timelineWidth }}
         >
           {/* ROW 0: Sticky Ruler Row (z-30; corner z-40 strictly above everything inside scroll) */}
           <div
             className="sticky top-0 z-30 flex shrink-0"
             style={{ height: RULER_HEIGHT }}
           >
-            {/* Top-Left Corner Header */}
+            {/* Top-Left Corner Header with Resizable Right Splitter */}
             <div
               data-testid="tracks-corner-header"
-              style={{ width: TRACK_HEADER_WIDTH }}
-              className="sticky left-0 z-40 shrink-0 bg-[#121316] border-b border-r border-white/[0.07] px-3 flex items-center justify-between"
+              style={{ width: trackHeaderWidthPx }}
+              className="sticky left-0 z-40 shrink-0 bg-[#121316] border-b border-r border-white/[0.07] px-3 flex items-center justify-between relative"
             >
-              <span className="text-[10.5px] font-semibold text-[#C8CCD6]">
+              <span className="text-[10.5px] font-semibold text-[#C8CCD6] truncate">
                 Tracks ({arrangeTracks.length})
               </span>
-              <span className="font-mono text-[9.5px] text-[#7A7F8C] tabular-nums">
+              <span className="font-mono text-[9.5px] text-[#7A7F8C] tabular-nums shrink-0 pr-1">
                 {keyRoot} {keyScale}
               </span>
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize track header column"
+                title="Drag to resize Track Header column width"
+                onPointerDown={handleColResizeDown}
+                onPointerMove={handleColResizeMove}
+                onPointerUp={handleColResizeUp}
+                className="absolute right-0 top-0 bottom-0 w-[5px] cursor-ew-resize hover:bg-[#E59A3C]/55 transition-colors"
+              />
             </div>
 
             {/* Right Ruler + Loop Cycle Strip */}
             <div
               data-testid="timeline-ruler"
-              onClick={handleRulerSeek}
+              onPointerDown={handleRulerPointerDown}
+              onPointerMove={handleRulerPointerMove}
+              onPointerUp={handleRulerPointerUp}
               style={{ width: timelineWidth }}
               className="relative z-20 shrink-0 bg-[#0F1013] border-b border-white/[0.07] cursor-pointer select-none overflow-hidden"
             >
               {/* Cycle Loop Region Bar with Resizable Start/End Handles */}
               <div
                 data-testid="loop-cycle-bar"
-                onClick={(e) => {
+                onDoubleClick={(e) => {
                   e.stopPropagation();
                   setLoopRange(loopStartBeat, loopEndBeat === 32 ? 16 : 32);
                 }}
-                title="Loop Cycle Region (click to toggle 4/8 bars, drag edges to resize)"
+                title="Loop Cycle Region (click to position playhead, double-click to toggle 4/8 bars, drag edges to resize)"
                 className={`absolute top-0 h-[11px] border-b transition-colors ${
                   loopEnabled
                     ? 'bg-[#E59A3C]/32 border-[#E59A3C]'
@@ -791,7 +999,7 @@ export const ArrangeTimeline: React.FC = () => {
               style={{ top: RULER_HEIGHT, height: TEMPO_ROW_HEIGHT }}
             >
               <div
-                style={{ width: TRACK_HEADER_WIDTH }}
+                style={{ width: trackHeaderWidthPx }}
                 className="sticky left-0 z-40 shrink-0 bg-[#111215] border-b border-r border-white/[0.07] px-3 flex items-center justify-between text-[9.5px]"
               >
                 <span className="text-[#E59A3C] font-medium">Tempo / Sig</span>
@@ -861,7 +1069,7 @@ export const ArrangeTimeline: React.FC = () => {
           <div className="relative flex flex-col" data-testid="timeline-lanes">
             <div
               className="absolute top-0 bottom-0 right-0 pointer-events-none overflow-hidden z-10"
-              style={{ left: TRACK_HEADER_WIDTH }}
+              style={{ left: trackHeaderWidthPx }}
             >
               <div
                 ref={playheadLineRef}
@@ -873,7 +1081,8 @@ export const ArrangeTimeline: React.FC = () => {
 
             {arrangeTracks.map((track) => {
               const trackRegions = regions.filter((r) => r.trackId === track.id);
-              const isSelected = track.id === selectedTrackId;
+              const isPrimary = track.id === selectedTrackId;
+              const isSelected = selectedTrackIds.includes(track.id);
               const lane = track.automationLanes[0];
               const isDimmedByMuteOrSolo =
                 track.mute || (anyTrackSolo && !track.solo && !track.soloSafe);
@@ -889,18 +1098,38 @@ export const ArrangeTimeline: React.FC = () => {
                   {/* STICKY LEFT TRACK HEADER (z-20, exact 2-part height matching right lane) */}
                   <div
                     data-testid={`track-header-${track.id}`}
-                    onClick={() => selectTrack(track.id)}
-                    style={{ width: TRACK_HEADER_WIDTH }}
-                    className={`sticky left-0 z-20 shrink-0 border-b border-r border-white/[0.07] flex flex-col cursor-pointer transition-colors ${
-                      isSelected
-                        ? 'bg-[#1B1D23] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]'
-                        : 'bg-[#131418] hover:bg-[#17191E]'
+                    data-selected={isSelected ? 'true' : 'false'}
+                    onClick={(e) =>
+                      selectTrack(track.id, {
+                        toggle: e.ctrlKey || e.metaKey,
+                        range: e.shiftKey,
+                      })
+                    }
+                    title="Click to select · Ctrl+Click to multi-select · Shift+Click for range"
+                    style={{ width: trackHeaderWidthPx }}
+                    className={`sticky left-0 z-20 shrink-0 border-b border-r border-white/[0.07] flex flex-col cursor-pointer transition-colors relative ${
+                      isPrimary
+                        ? 'bg-[#1D2028] shadow-[inset_2px_0_0_#E59A3C,inset_0_1px_0_rgba(255,255,255,0.05)]'
+                        : isSelected
+                          ? 'bg-[#181B22] shadow-[inset_2px_0_0_#38B2C4,inset_0_1px_0_rgba(255,255,255,0.04)]'
+                          : 'bg-[#131418] hover:bg-[#17191E]'
                     }`}
                   >
+                    {/* Right Column Resize Splitter */}
+                    <div
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label={`Resize column on ${track.name}`}
+                      onClick={(e) => e.stopPropagation()}
+                      onPointerDown={handleColResizeDown}
+                      onPointerMove={handleColResizeMove}
+                      onPointerUp={handleColResizeUp}
+                      className="absolute right-0 top-0 bottom-0 w-[4px] cursor-ew-resize hover:bg-[#E59A3C]/50 z-30 transition-colors"
+                    />
                     {/* Primary Header Section — EXACTLY track.heightPx */}
                     <div
                       style={{ height: track.heightPx }}
-                      className="px-2.5 py-1.5 flex flex-col justify-between shrink-0 box-border"
+                      className="relative px-2.5 py-1.5 flex flex-col justify-between shrink-0 box-border"
                     >
                       {/* Row 1: Color Swatch + Name + Group + Delete */}
                       <div className="flex items-center gap-1.5 min-w-0 h-[18px]">
@@ -1073,7 +1302,7 @@ export const ArrangeTimeline: React.FC = () => {
                       <div className="flex items-center justify-between gap-2 h-[14px]">
                         <LedMeterCanvas
                           trackIndex={track.index}
-                          width={136}
+                          width={Math.max(52, trackHeaderWidthPx - 108)}
                           height={7}
                           orientation="horizontal"
                         />
@@ -1084,6 +1313,19 @@ export const ArrangeTimeline: React.FC = () => {
                           {busLabel}
                         </span>
                       </div>
+
+                      {/* Bottom Row Height Drag Handle */}
+                      <div
+                        role="separator"
+                        aria-orientation="horizontal"
+                        aria-label={`Resize height of ${track.name}`}
+                        title="Drag vertically to resize track row height"
+                        onClick={(e) => e.stopPropagation()}
+                        onPointerDown={(e) => handleRowResizeDown(e, track)}
+                        onPointerMove={handleRowResizeMove}
+                        onPointerUp={handleRowResizeUp}
+                        className="absolute left-0 right-0 bottom-0 h-[5px] cursor-ns-resize hover:bg-[#E59A3C]/55 transition-colors z-30"
+                      />
                     </div>
 
                     {/* Automation Header Section — EXACTLY AUTO_LANE_HEIGHT (36px), aligned 1:1 with right automation lane */}
@@ -1119,10 +1361,34 @@ export const ArrangeTimeline: React.FC = () => {
                   {/* RIGHT TIMELINE LANE (z-0, exact 2-part height matching left header) */}
                   <div
                     data-testid={`track-lane-${track.id}`}
-                    onClick={() => selectTrack(track.id)}
+                    onPointerDown={(e) => {
+                      if (e.button !== 0) return;
+                      laneDownRef.current = { trackId: track.id, x: e.clientX, y: e.clientY };
+                    }}
+                    onPointerUp={(e) => {
+                      const d = laneDownRef.current;
+                      laneDownRef.current = null;
+                      if (!d || d.trackId !== track.id) return;
+                      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) >= 5) return;
+                      if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                        selectTrack(track.id, {
+                          toggle: e.ctrlKey || e.metaKey,
+                          range: e.shiftKey,
+                        });
+                        return;
+                      }
+                      selectTrack(track.id);
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const clickBeat = snapBeat(
+                        clamp((e.clientX - rect.left) / zoomPxPerBeat, 0, totalBeats),
+                        snap,
+                        timeSigNum,
+                      );
+                      seekToBeat(clickBeat);
+                    }}
                     style={{ width: timelineWidth }}
                     className={`relative z-0 shrink-0 border-b border-white/[0.05] flex flex-col transition-colors ${
-                      isSelected ? 'bg-[#111317]' : 'bg-[#0C0C0E]'
+                      isSelected ? 'bg-[#12151B]' : 'bg-[#0C0C0E]'
                     }`}
                   >
                     {/* Subtle Vertical Bar Grid Lines */}
@@ -1158,15 +1424,27 @@ export const ArrangeTimeline: React.FC = () => {
                       {trackRegions.length === 0 && (
                         <button
                           type="button"
-                          aria-label={`Add clip on ${track.name}`}
+                          aria-label={
+                            track.kind === 'audio'
+                              ? `Import audio stem on ${track.name}`
+                              : `Add clip on ${track.name}`
+                          }
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onPointerUp={(e) => e.stopPropagation()}
                           onClick={(e) => {
                             e.stopPropagation();
-                            createRegionOnTrack(track.id, 0);
+                            if (track.kind === 'audio') {
+                              void importLocalAudioToTrack(track.id, 0);
+                            } else {
+                              createRegionOnTrack(track.id, 0);
+                            }
                           }}
                           className="absolute left-3 top-1/2 -translate-y-1/2 h-6 px-2.5 flex items-center gap-1 rounded-[5px] border border-dashed border-white/[0.12] bg-[#141519]/80 hover:border-[#E59A3C]/50 hover:text-[#F2B15B] text-[10px] text-[#7A7F8C] transition-colors"
                         >
                           <Plus className="w-3 h-3" />
-                          <span>Add {track.kind === 'midi' ? 'MIDI Pattern' : 'Audio Clip'}</span>
+                          <span>
+                            {track.kind === 'midi' ? 'Add MIDI Pattern' : 'Import Audio Stem / Clip...'}
+                          </span>
                         </button>
                       )}
 
@@ -1185,7 +1463,7 @@ export const ArrangeTimeline: React.FC = () => {
                             aria-label={`${region.kind === 'audio' ? 'Audio' : 'MIDI'} region ${region.name}`}
                             onPointerDown={(e) => handleRegionPointerDown(e, region, 'move')}
                             onPointerMove={handleRegionPointerMove}
-                            onPointerUp={handleRegionPointerUp}
+                            onPointerUp={(e) => handleRegionPointerUp(e, region)}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') {
                                 selectRegion(region.id);
@@ -1203,7 +1481,13 @@ export const ArrangeTimeline: React.FC = () => {
                             onContextMenu={(e) => {
                               e.preventDefault();
                               selectRegion(region.id);
-                              setContextMenu({ x: e.clientX, y: e.clientY, regionId: region.id });
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const clickBeat = snapBeat(
+                                region.startBeat + clamp(e.clientX - rect.left, 0, rect.width) / zoomPxPerBeat,
+                                snap,
+                                timeSigNum,
+                              );
+                              setContextMenu({ x: e.clientX, y: e.clientY, regionId: region.id, clickBeat });
                             }}
                             style={{
                               left,
@@ -1261,14 +1545,14 @@ export const ArrangeTimeline: React.FC = () => {
                                 <div
                                   onPointerDown={(e) => handleRegionPointerDown(e, region, 'fade-in')}
                                   onPointerMove={handleRegionPointerMove}
-                                  onPointerUp={handleRegionPointerUp}
+                                  onPointerUp={(e) => handleRegionPointerUp(e, region)}
                                   title="Drag horizontally to adjust fade-in"
                                   className="absolute left-0 top-[19px] w-2.5 h-2.5 cursor-ew-resize hover:bg-[#E59A3C]/70 transition-colors"
                                 />
                                 <div
                                   onPointerDown={(e) => handleRegionPointerDown(e, region, 'fade-out')}
                                   onPointerMove={handleRegionPointerMove}
-                                  onPointerUp={handleRegionPointerUp}
+                                  onPointerUp={(e) => handleRegionPointerUp(e, region)}
                                   title="Drag horizontally to adjust fade-out"
                                   className="absolute right-0 top-[19px] w-2.5 h-2.5 cursor-ew-resize hover:bg-[#E59A3C]/70 transition-colors"
                                 />
@@ -1279,20 +1563,30 @@ export const ArrangeTimeline: React.FC = () => {
                             <div
                               onPointerDown={(e) => handleRegionPointerDown(e, region, 'trim-left')}
                               onPointerMove={handleRegionPointerMove}
-                              onPointerUp={handleRegionPointerUp}
+                              onPointerUp={(e) => handleRegionPointerUp(e, region)}
                               title="Drag to trim region start"
                               className="absolute left-0 bottom-0 top-[30px] w-1.5 cursor-ew-resize hover:bg-white/35 transition-colors"
                             />
                             <div
                               onPointerDown={(e) => handleRegionPointerDown(e, region, 'trim-right')}
                               onPointerMove={handleRegionPointerMove}
-                              onPointerUp={handleRegionPointerUp}
+                              onPointerUp={(e) => handleRegionPointerUp(e, region)}
                               title="Drag to trim region end"
                               className="absolute right-0 bottom-0 top-[30px] w-1.5 cursor-ew-resize hover:bg-white/35 transition-colors"
                             />
                           </div>
                         );
                       })}
+                      {/* Bottom lane resize edge */}
+                      <div
+                        role="separator"
+                        aria-orientation="horizontal"
+                        aria-label={`Resize lane height of ${track.name}`}
+                        onPointerDown={(e) => handleRowResizeDown(e, track)}
+                        onPointerMove={handleRowResizeMove}
+                        onPointerUp={handleRowResizeUp}
+                        className="absolute left-0 right-0 bottom-0 h-[4px] cursor-ns-resize hover:bg-[#E59A3C]/35 transition-colors z-10"
+                      />
                     </div>
 
                     {/* Interactive Volume Automation Lane — EXACTLY AUTO_LANE_HEIGHT (36px) */}
@@ -1365,6 +1659,33 @@ export const ArrangeTimeline: React.FC = () => {
               <div className="px-3 py-1.5 text-[9.5px] font-mono text-[#7E8391] border-b border-white/[0.07] truncate">
                 {reg.name}
               </div>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const beat = contextMenu.clickBeat;
+                  setContextMenu(null);
+                  seekToBeat(beat);
+                  if (!isPlaying) togglePlay();
+                }}
+                className="w-full px-3 py-1.5 text-left text-[#69CDDC] hover:bg-white/[0.07] font-medium transition-colors"
+              >
+                Play from Here (Bar {Math.floor(contextMenu.clickBeat / timeSigNum) + 1})
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const beat = reg.startBeat;
+                  setContextMenu(null);
+                  seekToBeat(beat);
+                  if (!isPlaying) togglePlay();
+                }}
+                className="w-full px-3 py-1.5 text-left text-[#ECEEF2] hover:bg-white/[0.07] transition-colors"
+              >
+                Play from Clip Start
+              </button>
+              <div className="my-1 border-t border-white/[0.07]" />
               {reg.kind === 'audio' && (
                 <button
                   type="button"

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BellOff,
   CheckCircle2,
   Cpu,
   Download,
@@ -14,6 +15,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import pkg from '../../package.json';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import type { DitherMode, ExportFormat, ExportResult, ExportScope } from '../types/daw';
@@ -342,12 +344,23 @@ export const AudioSettingsModal: React.FC = () => {
   const update = useDawStore((s) => s.updateAudioSettings);
   const toggleMidi = useDawStore((s) => s.toggleMidiInputPort);
   const refreshHardware = useDawStore((s) => s.refreshHardwareInventory);
+  const updatePrefs = useDawStore((s) => s.updatePrefs);
+  const updateInfo = useDawStore((s) => s.updateInfo);
+  const checkingUpdates = useDawStore((s) => s.checkingUpdates);
+  const checkForAppUpdates = useDawStore((s) => s.checkForAppUpdates);
+  const setAutoCheckUpdates = useDawStore((s) => s.setAutoCheckUpdates);
 
   useEffect(() => {
-    if (open) void refreshHardware();
+    if (open) {
+      void refreshHardware();
+      void useDawStore.getState().refreshUpdatePrefs();
+    }
   }, [open, refreshHardware]);
 
   if (!open) return null;
+
+  const autoUpdatesEnabled =
+    updatePrefs.auto_check_updates && !updatePrefs.never_ask_updates;
 
   const latency = computeLatencyMs(
     settings.sampleRate,
@@ -368,7 +381,7 @@ export const AudioSettingsModal: React.FC = () => {
           <div className="flex items-center gap-2.5">
             <Sliders size={15} className="text-[#38B2C4]" />
             <span className="text-[12px] font-bold tracking-[0.08em] uppercase text-[#F1F2F4]">
-              Audio &amp; Hardware MIDI I/O
+              Studio Settings — Audio, MIDI &amp; Updates
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -538,6 +551,59 @@ export const AudioSettingsModal: React.FC = () => {
                 ))}
               </div>
             )}
+          </div>
+
+          {/* Software Updates & GitHub Releases */}
+          <div className="pt-3 border-t border-[#242730] space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0]">
+                Software Updates (GitHub Releases)
+              </div>
+              <span className="font-mono text-[10px] text-[#38B2C4]">
+                Installed v{updateInfo?.current_version ?? pkg.version}
+              </span>
+            </div>
+
+            <div className="px-3 py-2.5 rounded bg-[#0E1014] border border-[#252830] flex flex-wrap items-center justify-between gap-2.5">
+              <div className="min-w-0">
+                <div className="text-[11.5px] font-medium text-[#ECEEF2]">
+                  {updateInfo?.update_available
+                    ? `Update Available: v${updateInfo.latest_version}`
+                    : autoUpdatesEnabled
+                      ? 'Automatic update checks on startup enabled'
+                      : 'Automatic update checks disabled'}
+                </div>
+                <div className="text-[10px] font-mono text-[#7C8292]">
+                  {updatePrefs.ignored_update_versions.length > 0
+                    ? `Ignored versions: ${updatePrefs.ignored_update_versions.join(', ')}`
+                    : 'Offline-first: checks GitHub only when enabled or triggered manually'}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void setAutoCheckUpdates(!autoUpdatesEnabled)}
+                  className={`h-8 px-3 rounded border text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
+                    autoUpdatesEnabled
+                      ? 'bg-[#1D2029] hover:bg-[#282B36] border-[#343948] text-[#D8DCE6] hover:text-[#F47F88]'
+                      : 'bg-[#38B2C4]/18 hover:bg-[#38B2C4]/28 border-[#38B2C4]/40 text-[#69CDDC]'
+                  }`}
+                >
+                  <BellOff size={12} />
+                  <span>{autoUpdatesEnabled ? 'Disable Auto Updates' : 'Enable Auto Updates'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={checkingUpdates}
+                  onClick={() => void checkForAppUpdates(true)}
+                  className="h-8 px-3 rounded bg-[#E59A3C] hover:bg-[#EEAA52] disabled:opacity-50 text-[#0C0C0E] text-[11px] font-semibold flex items-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.25)] transition-colors"
+                >
+                  <RefreshCw size={12} className={checkingUpdates ? 'animate-spin' : ''} />
+                  <span>{checkingUpdates ? 'Checking...' : 'Check for Updates'}</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>

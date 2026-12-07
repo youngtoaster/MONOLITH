@@ -3,6 +3,7 @@ pub mod dsp;
 pub mod midi;
 pub mod plugins;
 pub mod project;
+pub mod updater;
 pub mod workspace;
 pub mod youtube;
 
@@ -21,6 +22,10 @@ use midi::io::{MidiEngineManager, MidiPortInfo};
 use midi::router::{MidiRouter, MidiRoutingConfig};
 use plugins::host::{scan_system_plugins, DiscoveredPlugin};
 use project::bundle::{load_mono_bundle, save_mono_bundle};
+use updater::{
+    check_github_latest_release, download_and_install_github_update, AppUpdateInfo,
+    AppUpdatePreferences, UpdateProgressEvent,
+};
 use ringbuf::traits::Consumer;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -32,8 +37,8 @@ use tokio::time::{interval, Duration};
 use workspace::{
     create_project_from_template, delete_workspace_bundle, get_workspace_status,
     initialize_workspace, load_app_settings, open_path_in_explorer, pick_audio_file_dialog,
-    pick_folder_dialog, pick_mono_bundle_dialog, save_app_settings, save_project_as_template,
-    WorkspaceBundleSummary, WorkspaceStatus,
+    pick_audio_files_dialog, pick_folder_dialog, pick_mono_bundle_dialog, save_app_settings,
+    save_project_as_template, WorkspaceBundleSummary, WorkspaceStatus,
 };
 use youtube::importer::{
     get_importer_tool_status, import_beat_from_youtube, install_importer_tools, ImporterToolStatus,
@@ -439,6 +444,11 @@ fn dialog_pick_audio_file(title: String) -> Option<String> {
 }
 
 #[tauri::command]
+fn dialog_pick_audio_files(title: String) -> Vec<String> {
+    pick_audio_files_dialog(&title)
+}
+
+#[tauri::command]
 fn dialog_pick_mono_bundle(initial_dir: Option<String>) -> Option<String> {
     pick_mono_bundle_dialog(initial_dir.as_deref())
 }
@@ -449,6 +459,79 @@ async fn export_bounce(
     request: ExportRequest,
 ) -> Result<ExportResult, String> {
     render_and_export(&state.engine, request)
+}
+
+#[tauri::command]
+fn get_update_settings() -> AppUpdatePreferences {
+    let settings = load_app_settings();
+    AppUpdatePreferences {
+        auto_check_updates: settings.auto_check_updates,
+        never_ask_updates: settings.never_ask_updates,
+        ignored_update_versions: settings.ignored_update_versions,
+    }
+}
+
+#[tauri::command]
+fn set_update_settings(
+    auto_check_updates: Option<bool>,
+    never_ask_updates: Option<bool>,
+    clear_ignored: Option<bool>,
+) -> Result<AppUpdatePreferences, String> {
+    let mut settings = load_app_settings();
+    if let Some(v) = auto_check_updates {
+        settings.auto_check_updates = v;
+    }
+    if let Some(v) = never_ask_updates {
+        settings.never_ask_updates = v;
+    }
+    if clear_ignored == Some(true) {
+        settings.ignored_update_versions.clear();
+    }
+    save_app_settings(&settings)?;
+    Ok(AppUpdatePreferences {
+        auto_check_updates: settings.auto_check_updates,
+        never_ask_updates: settings.never_ask_updates,
+        ignored_update_versions: settings.ignored_update_versions,
+    })
+}
+
+#[tauri::command]
+fn dismiss_update_version(version: String) -> Result<AppUpdatePreferences, String> {
+    let mut settings = load_app_settings();
+    let clean = version.trim().trim_start_matches(['v', 'V']).to_string();
+    if !clean.is_empty() && !settings.ignored_update_versions.contains(&clean) {
+        settings.ignored_update_versions.push(clean);
+    }
+    save_app_settings(&settings)?;
+    Ok(AppUpdatePreferences {
+        auto_check_updates: settings.auto_check_updates,
+        never_ask_updates: settings.never_ask_updates,
+        ignored_update_versions: settings.ignored_update_versions,
+    })
+}
+
+#[tauri::command]
+async fn check_for_updates(force: bool) -> Result<AppUpdateInfo, String> {
+    let _ = force;
+    check_github_latest_release().await
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    app: tauri::AppHandle,
+    installer_url: String,
+    installer_name: String,
+    expected_size_bytes: Option<u64>,
+    on_progress: Channel<UpdateProgressEvent>,
+) -> Result<(), String> {
+    download_and_install_github_update(
+        app,
+        installer_url,
+        installer_name,
+        expected_size_bytes.unwrap_or(0),
+        on_progress,
+    )
+    .await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -504,8 +587,14 @@ pub fn run() {
             workspace_open_explorer,
             dialog_pick_folder,
             dialog_pick_audio_file,
+            dialog_pick_audio_files,
             dialog_pick_mono_bundle,
             export_bounce,
+            get_update_settings,
+            set_update_settings,
+            dismiss_update_version,
+            check_for_updates,
+            download_and_install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Monolith DAW");
