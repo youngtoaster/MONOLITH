@@ -9,10 +9,13 @@ import {
   FolderOpen,
   HardDrive,
   Headphones,
+  Moon,
+  Palette,
   Plug,
   RefreshCw,
   Save,
   Sliders,
+  Sun,
   Upload,
 } from 'lucide-react';
 import pkg from '../../package.json';
@@ -20,6 +23,7 @@ import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import type { DitherMode, ExportFormat, ExportResult, ExportScope } from '../types/daw';
 import { computeLatencyMs } from '../utils/dawMath';
+import { STUDIO_THEMES } from '../utils/themes';
 import { StudioModalShell } from './StudioModalShell';
 
 export const ExportBounceModal: React.FC = () => {
@@ -342,6 +346,10 @@ export const AudioSettingsModal: React.FC = () => {
   const checkingUpdates = useDawStore((s) => s.checkingUpdates);
   const checkForAppUpdates = useDawStore((s) => s.checkForAppUpdates);
   const setAutoCheckUpdates = useDawStore((s) => s.setAutoCheckUpdates);
+  const themeMode = useDawStore((s) => s.themeMode);
+  const studioTheme = useDawStore((s) => s.studioTheme);
+  const setThemeMode = useDawStore((s) => s.setThemeMode);
+  const setStudioTheme = useDawStore((s) => s.setStudioTheme);
 
   useEffect(() => {
     if (open) {
@@ -536,6 +544,90 @@ export const AudioSettingsModal: React.FC = () => {
                 ))}
               </div>
             )}
+          </div>
+
+          {/* Appearance Mode (Light / Dark) & Studio Themes */}
+          <div className="pt-3 border-t border-[#242730] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0] flex items-center gap-1.5">
+                <Palette size={12} className="text-[#E59A3C]" />
+                <span>Appearance &amp; Studio Theme</span>
+              </div>
+
+              <div
+                role="group"
+                aria-label="Color Mode"
+                className="hw-well p-1 rounded-[7px] border border-white/[0.08] flex items-center gap-1"
+              >
+                <button
+                  type="button"
+                  aria-pressed={themeMode === 'dark'}
+                  onClick={() => setThemeMode('dark')}
+                  className={`h-7 px-3 rounded-[5px] text-[11px] font-semibold flex items-center gap-1.5 transition-colors ${
+                    themeMode === 'dark'
+                      ? 'bg-[#222632] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.09)]'
+                      : 'text-[#8B93A4] hover:text-white'
+                  }`}
+                >
+                  <Moon size={12} className="text-[#38B2C4]" />
+                  <span>Dark Mode</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={themeMode === 'light'}
+                  onClick={() => setThemeMode('light')}
+                  className={`h-7 px-3 rounded-[5px] text-[11px] font-semibold flex items-center gap-1.5 transition-colors ${
+                    themeMode === 'light'
+                      ? 'bg-[#E59A3C] text-[#08090E] shadow-[inset_0_1px_0_rgba(255,255,255,0.3)]'
+                      : 'text-[#8B93A4] hover:text-white'
+                  }`}
+                >
+                  <Sun size={12} />
+                  <span>Light Mode</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {STUDIO_THEMES.map((t) => {
+                const active = studioTheme === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setStudioTheme(t.id)}
+                    className={`p-2.5 rounded-[8px] border text-left flex items-center gap-2.5 transition-all ${
+                      active
+                        ? 'bg-[#1D212A] border-[#E59A3C] shadow-[0_0_0_1px_rgba(229,154,60,0.22)]'
+                        : 'hw-well border-white/[0.07] hover:border-white/[0.18]'
+                    }`}
+                  >
+                    <div className="flex flex-col gap-1 shrink-0">
+                      <span
+                        className="w-3.5 h-3.5 rounded-full border border-black/30"
+                        style={{ backgroundColor: t.accentPrimary }}
+                      />
+                      <span
+                        className="w-3.5 h-3.5 rounded-full border border-black/30"
+                        style={{ backgroundColor: t.accentSecondary }}
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[11.5px] font-semibold text-[#F1F2F4] truncate flex items-center gap-1.5">
+                        <span>{t.name}</span>
+                        {active && (
+                          <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-[#E59A3C]/20 text-[#F2B15B]">
+                            Active
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-[#8B93A4] truncate mt-0.5">{t.tagline}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Software Updates & GitHub Releases */}

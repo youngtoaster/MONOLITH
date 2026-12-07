@@ -78,7 +78,7 @@ export const StudioModalShell: React.FC<StudioModalShellProps> = ({
         {/* Top precision anodized accent hairline */}
         <div
           aria-hidden="true"
-          className={`h-[2px] w-full bg-gradient-to-r ${ACCENT_LINE[accent]} shrink-0`}
+          className={`h-[2px] w-full bg-gradient-to-r ${ACCENT_LINE[accent]} theme-accent-bar opacity-90 shrink-0`}
         />
 
         {/* Header Strip */}

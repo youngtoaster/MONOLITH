@@ -287,6 +287,7 @@ const LiveRecordingClipOverlay: React.FC<LiveRecordingClipOverlayProps> = ({
   return (
     <div
       ref={boxRef}
+      data-keep-dark="true"
       data-testid="live-recording-clip"
       style={{
         left: startBeat * zoomPxPerBeat,
@@ -1727,6 +1728,7 @@ export const ArrangeTimeline: React.FC = () => {
                         return (
                           <div
                             key={region.id}
+                            data-keep-dark="true"
                             data-testid={`region-${region.id}`}
                             data-region-id={region.id}
                             data-start-beat={region.startBeat}

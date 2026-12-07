@@ -92,28 +92,29 @@ export function faderNormToDb(norm: number): number {
   return Math.round((ratio * 72 - 72) * 10) / 10;
 }
 
-export function snapBeat(beat: number, resolution: SnapResolution, beatsPerBar = 4): number {
-  const safe = Math.max(0, beat);
-  let step = 0;
+export function snapToStepBeats(resolution: SnapResolution, beatsPerBar = 4): number {
   switch (resolution) {
     case 'Bar':
-      step = beatsPerBar;
-      break;
+      return Math.max(1, beatsPerBar);
     case '1/2':
-      step = 2;
-      break;
+      return 2;
     case '1/4':
-      step = 1;
-      break;
+      return 1;
     case '1/8':
-      step = 0.5;
-      break;
+      return 0.5;
     case '1/16':
-      step = 0.25;
-      break;
+      return 0.25;
     case 'Off':
-      return Math.round(safe * 1000) / 1000;
+      return 0.25;
   }
+}
+
+export function snapBeat(beat: number, resolution: SnapResolution, beatsPerBar = 4): number {
+  const safe = Math.max(0, beat);
+  if (resolution === 'Off') {
+    return Math.round(safe * 1000) / 1000;
+  }
+  const step = snapToStepBeats(resolution, beatsPerBar);
   return Math.round(safe / step) * step;
 }
 

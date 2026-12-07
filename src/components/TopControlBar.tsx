@@ -1,32 +1,50 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Activity,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Circle,
+  Copy,
   CopyPlus,
   Download,
   FileAudio,
   FilePlus2,
   FolderArchive,
   FolderOpen,
+  Magnet,
+  Moon,
+  Palette,
   PanelBottom,
   PanelLeft,
   Play,
   Plug,
+  Plus,
   RefreshCw,
   Repeat,
   Save,
+  Scissors,
   Settings,
   SkipBack,
+  SlidersHorizontal,
   Square,
+  Sun,
+  Trash2,
+  Undo2,
+  VolumeX,
   Youtube,
   Zap,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import brandEmblem from '../assets/brand/monolith-emblem.png';
 import brandWordmark from '../assets/brand/monolith-wordmark.png';
 import { engineBridge } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
+import type { SnapResolution } from '../types/daw';
 import { NOTE_NAMES, beatsToBarBeatTick, secondsToTimecode } from '../utils/dawMath';
+import { getStudioThemeSpec } from '../utils/themes';
 
 export const TopControlBar: React.FC = () => {
   const projectTitle = useDawStore((s) => s.projectTitle);
@@ -45,6 +63,16 @@ export const TopControlBar: React.FC = () => {
   const refActiveB = useDawStore((s) => s.referenceTrack.activeB);
   const inspectorOpen = useDawStore((s) => s.inspectorOpen);
   const drawerOpen = useDawStore((s) => s.drawerOpen);
+  const tracks = useDawStore((s) => s.tracks);
+  const regions = useDawStore((s) => s.regions);
+  const selectedTrackId = useDawStore((s) => s.selectedTrackId);
+  const selectedRegionId = useDawStore((s) => s.selectedRegionId);
+  const selectedRegionIds = useDawStore((s) => s.selectedRegionIds);
+  const snap = useDawStore((s) => s.snap);
+  const zoomPxPerBeat = useDawStore((s) => s.zoomPxPerBeat);
+  const timelineUndoStack = useDawStore((s) => s.timelineUndoStack);
+  const themeMode = useDawStore((s) => s.themeMode);
+  const studioTheme = useDawStore((s) => s.studioTheme);
 
   const togglePlay = useDawStore((s) => s.togglePlay);
   const stop = useDawStore((s) => s.stop);
@@ -72,6 +100,18 @@ export const TopControlBar: React.FC = () => {
   const openSaveModal = useDawStore((s) => s.openSaveModal);
   const importLocalAudioToTrack = useDawStore((s) => s.importLocalAudioToTrack);
   const hasUnsavedChanges = useDawStore((s) => s.hasUnsavedChanges);
+  const splitRegionAtBeat = useDawStore((s) => s.splitRegionAtBeat);
+  const duplicateSelectedRegions = useDawStore((s) => s.duplicateSelectedRegions);
+  const deleteSelectedRegions = useDawStore((s) => s.deleteSelectedRegions);
+  const nudgeSelectedRegions = useDawStore((s) => s.nudgeSelectedRegions);
+  const toggleQuickFadeSelected = useDawStore((s) => s.toggleQuickFadeSelected);
+  const toggleMuteSelectedRegions = useDawStore((s) => s.toggleMuteSelectedRegions);
+  const applyStripSilence = useDawStore((s) => s.applyStripSilence);
+  const undoTimeline = useDawStore((s) => s.undoTimeline);
+  const createRegionOnTrack = useDawStore((s) => s.createRegionOnTrack);
+  const setSnap = useDawStore((s) => s.setSnap);
+  const setZoom = useDawStore((s) => s.setZoom);
+  const toggleThemeMode = useDawStore((s) => s.toggleThemeMode);
 
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [fileMenuPos, setFileMenuPos] = useState<{ left: number; top: number }>({
@@ -182,8 +222,18 @@ export const TopControlBar: React.FC = () => {
     setEditingBpm(false);
   };
 
+  const selectedRegion = regions.find((r) => r.id === selectedRegionId) ?? null;
+  const activeSelectionCount =
+    selectedRegionIds.length > 0 ? selectedRegionIds.length : selectedRegion ? 1 : 0;
+  const selectedTrack = tracks.find((t) => t.id === selectedTrackId) ?? null;
+  const canCreateClip =
+    selectedTrack !== null && (selectedTrack.kind === 'audio' || selectedTrack.kind === 'midi');
+  const activeThemeSpec = getStudioThemeSpec(studioTheme);
+
   return (
-    <header className="h-[52px] w-full bg-[#131417] border-b border-white/[0.07] px-3.5 flex items-center justify-between gap-2.5 shrink-0 relative z-40 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
+    <header className="w-full bg-[#131417] border-b border-white/[0.08] flex flex-col shrink-0 relative z-40 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
+      {/* Row 1: Brand, File/Save Menu, Transport & Hardware LCD */}
+      <div className="h-[46px] px-3.5 flex items-center justify-between gap-2.5">
       {/* Left Zone: Precision Brand, Portalized File Menu, Panel Toggles, Sculpted Transport */}
       <div className="flex items-center gap-2 min-w-0 shrink-0">
         <div className="flex items-center gap-2 pr-3 border-r border-white/[0.07]">
@@ -777,6 +827,218 @@ export const TopControlBar: React.FC = () => {
             }`}
           >
             {refActiveB ? 'Ref: B' : 'Mix: A'}
+          </button>
+        </div>
+
+        <button
+          type="button"
+          aria-label={themeMode === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+          title={`Toggle Light / Dark Mode (currently ${themeMode === 'dark' ? 'Dark' : 'Light'})`}
+          onClick={toggleThemeMode}
+          className="hw-keycap w-7 h-7 flex items-center justify-center rounded-[5px] border border-white/[0.08] text-[#D8DCE6] hover:text-white active:scale-[0.95] transition-colors shrink-0"
+        >
+          {themeMode === 'dark' ? (
+            <Sun className="w-3.5 h-3.5 text-[#E59A3C]" />
+          ) : (
+            <Moon className="w-3.5 h-3.5 text-[#3B82F6]" />
+          )}
+        </button>
+      </div>
+      </div>
+
+      {/* Row 2: Main Menu Timeline Quick-Edit Ribbon */}
+      <div
+        data-testid="main-menu-quick-edit"
+        className="h-[34px] px-3.5 bg-[#0F1014] border-t border-white/[0.06] flex items-center justify-between gap-2 overflow-x-auto"
+      >
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            aria-label="Undo Timeline Edit"
+            title="Undo last timeline clip edit (Ctrl+Z)"
+            disabled={timelineUndoStack.length === 0}
+            onClick={undoTimeline}
+            className="hw-keycap h-6 px-2 flex items-center gap-1 rounded-[4px] border border-white/[0.07] text-[10px] font-medium text-[#D5DAE4] hover:text-white disabled:opacity-35 transition-colors whitespace-nowrap"
+          >
+            <Undo2 className="w-3 h-3 text-[#38B2C4]" />
+            <span>Undo</span>
+          </button>
+
+          <div className="hw-well flex items-center rounded-[5px] p-[2px] gap-[2px]">
+            <button
+              type="button"
+              aria-label="Quick Split Clip at Playhead"
+              title="Split selected clip at playhead (Ctrl+T)"
+              disabled={!selectedRegion}
+              onClick={() =>
+                selectedRegion &&
+                splitRegionAtBeat(selectedRegion.id, engineBridge.getLatestFrame().playheadBeats)
+              }
+              className="h-5 px-2 flex items-center gap-1 rounded-[3px] text-[10px] font-medium text-[#DCE0EA] hover:bg-white/[0.08] hover:text-white disabled:opacity-35 transition-colors whitespace-nowrap"
+            >
+              <Scissors className="w-3 h-3 text-[#E59A3C]" />
+              <span>Split</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Quick Duplicate Selected Clips"
+              title="Duplicate selected clip(s)"
+              disabled={activeSelectionCount === 0}
+              onClick={duplicateSelectedRegions}
+              className="h-5 px-2 flex items-center gap-1 rounded-[3px] text-[10px] font-medium text-[#DCE0EA] hover:bg-white/[0.08] hover:text-white disabled:opacity-35 transition-colors whitespace-nowrap"
+            >
+              <Copy className="w-3 h-3 text-[#38B2C4]" />
+              <span>Dup</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Nudge Clips Left"
+              title={`Nudge selected clip(s) earlier by ${snap}`}
+              disabled={activeSelectionCount === 0}
+              onClick={() => nudgeSelectedRegions(-1)}
+              className="h-5 px-1.5 flex items-center gap-0.5 rounded-[3px] text-[10px] font-mono text-[#C8CCD6] hover:bg-white/[0.08] hover:text-white disabled:opacity-35 transition-colors whitespace-nowrap"
+            >
+              <ChevronLeft className="w-3 h-3" />
+              <span>Nudge</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Nudge Clips Right"
+              title={`Nudge selected clip(s) later by ${snap}`}
+              disabled={activeSelectionCount === 0}
+              onClick={() => nudgeSelectedRegions(1)}
+              className="h-5 px-1.5 flex items-center gap-0.5 rounded-[3px] text-[10px] font-mono text-[#C8CCD6] hover:bg-white/[0.08] hover:text-white disabled:opacity-35 transition-colors whitespace-nowrap"
+            >
+              <span>Nudge</span>
+              <ChevronRight className="w-3 h-3" />
+            </button>
+
+            <button
+              type="button"
+              aria-label="Toggle Quick Fades"
+              title="Toggle 0.25b equal-power fade-in & fade-out on selected audio clip(s)"
+              disabled={activeSelectionCount === 0}
+              onClick={toggleQuickFadeSelected}
+              className="h-5 px-2 flex items-center gap-1 rounded-[3px] text-[10px] font-medium text-[#C8CCD6] hover:bg-white/[0.08] hover:text-white disabled:opacity-35 transition-colors whitespace-nowrap"
+            >
+              <Activity className="w-3 h-3 text-[#E59A3C]" />
+              <span>Fade</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Mute Selected Clips"
+              title="Toggle Mute on selected clip(s)"
+              disabled={activeSelectionCount === 0}
+              onClick={toggleMuteSelectedRegions}
+              className="h-5 px-2 flex items-center gap-1 rounded-[3px] text-[10px] font-medium text-[#C8CCD6] hover:bg-white/[0.08] hover:text-white disabled:opacity-35 transition-colors whitespace-nowrap"
+            >
+              <VolumeX className="w-3 h-3 text-[#F2B15B]" />
+              <span>Mute</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Quick Strip Silence"
+              title="Strip Silence gate (-32 dB) on active audio clip"
+              disabled={!selectedRegion || selectedRegion.kind !== 'audio'}
+              onClick={() => selectedRegion && applyStripSilence(selectedRegion.id, -32)}
+              className="h-5 px-2 flex items-center gap-1 rounded-[3px] text-[10px] font-medium text-[#C8CCD6] hover:bg-white/[0.08] hover:text-white disabled:opacity-35 transition-colors whitespace-nowrap"
+            >
+              <SlidersHorizontal className="w-3 h-3 text-[#38B2C4]" />
+              <span>Strip Silence</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Delete Selected Clips"
+              title="Delete selected clip(s) (Del)"
+              disabled={activeSelectionCount === 0}
+              onClick={deleteSelectedRegions}
+              className="h-5 px-2 flex items-center gap-1 rounded-[3px] text-[10px] font-medium text-[#F47F88] hover:bg-[#D64550]/20 disabled:opacity-35 transition-colors whitespace-nowrap"
+            >
+              <Trash2 className="w-3 h-3" />
+              <span>Del</span>
+            </button>
+          </div>
+
+          <div className="hw-well flex items-center rounded-[5px] p-[2px] gap-1">
+            <button
+              type="button"
+              aria-label="Create Clip at Playhead"
+              title="Create new Audio/MIDI clip at current playhead on selected track"
+              disabled={!canCreateClip}
+              onClick={() =>
+                selectedTrack &&
+                createRegionOnTrack(selectedTrack.id, engineBridge.getLatestFrame().playheadBeats)
+              }
+              className="h-5 px-2 flex items-center gap-1 rounded-[3px] text-[10px] font-medium text-[#7CE7B2] hover:bg-[#45C486]/15 disabled:opacity-35 transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-3 h-3" />
+              <span>New Clip</span>
+            </button>
+
+            <div className="w-px h-3.5 bg-white/[0.07]" />
+
+            <label className="flex items-center gap-1 px-1 text-[10px] text-[#8E93A0]">
+              <Magnet className={`w-2.5 h-2.5 ${snap === 'Off' ? 'text-[#5C6270]' : 'text-[#E59A3C]'}`} />
+              <select
+                aria-label="Quick Edit Snap Grid"
+                value={snap}
+                onChange={(e) => setSnap(e.target.value as SnapResolution)}
+                className="bg-transparent font-mono text-[10px] text-[#E8EAEF] cursor-pointer focus:bg-[#16181D]"
+              >
+                {(['Bar', '1/2', '1/4', '1/8', '1/16', 'Off'] as SnapResolution[]).map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div className="w-px h-3.5 bg-white/[0.07]" />
+
+            <button
+              type="button"
+              aria-label="Quick Zoom Out"
+              title="Zoom out timeline"
+              onClick={() => setZoom(zoomPxPerBeat - 6)}
+              className="w-5 h-5 flex items-center justify-center rounded-[3px] text-[#9BA1AF] hover:text-white hover:bg-white/[0.07]"
+            >
+              <ZoomOut className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              aria-label="Quick Zoom In"
+              title="Zoom in timeline"
+              onClick={() => setZoom(zoomPxPerBeat + 6)}
+              className="w-5 h-5 flex items-center justify-center rounded-[3px] text-[#9BA1AF] hover:text-white hover:bg-white/[0.07]"
+            >
+              <ZoomIn className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="hidden md:inline font-mono text-[10px] text-[#8E93A0] truncate max-w-[200px]">
+            {activeSelectionCount > 1
+              ? `${activeSelectionCount} clips selected`
+              : selectedRegion
+                ? `${selectedRegion.name} (${selectedRegion.durationBeats.toFixed(1)}b)`
+                : 'No clip selected'}
+          </span>
+
+          <button
+            type="button"
+            onClick={() => setAudioSettingsModalOpen(true)}
+            title="Open Studio Settings to customize Theme & Appearance"
+            className="hw-well h-6 px-2.5 rounded-[4px] border border-white/[0.08] hover:border-white/[0.18] flex items-center gap-1.5 text-[10px] font-medium text-[#D5DAE4] hover:text-white transition-colors whitespace-nowrap"
+          >
+            <Palette className="w-3 h-3 theme-accent-badge" />
+            <span>{activeThemeSpec.name}</span>
           </button>
         </div>
       </div>

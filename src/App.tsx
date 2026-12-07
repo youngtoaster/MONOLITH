@@ -17,13 +17,20 @@ import { WorkspaceSetupModal } from './components/WorkspaceSetupModal';
 import { FindBpmModal, YouTubeImportModal } from './components/YouTubeImportModal';
 import { engineBridge } from './engine/tauriBridge';
 import { useDawStore } from './store/useDawStore';
+import { applyThemeToDocument } from './utils/themes';
 
 export function App() {
   const inspectorOpen = useDawStore((s) => s.inspectorOpen);
   const isPlaying = useDawStore((s) => s.isPlaying);
   const isRecording = useDawStore((s) => s.isRecording);
+  const themeMode = useDawStore((s) => s.themeMode);
+  const studioTheme = useDawStore((s) => s.studioTheme);
   const toastMessage = useDawStore((s) => s.toastMessage);
   const clearToast = useDawStore((s) => s.clearToast);
+
+  useEffect(() => {
+    applyThemeToDocument(themeMode, studioTheme);
+  }, [themeMode, studioTheme]);
 
   useEffect(() => {
     void useDawStore.getState().bootstrapApp();
@@ -61,6 +68,11 @@ export function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'i') {
         e.preventDefault();
         void st.importLocalAudioToTrack();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !isFormEl) {
+        e.preventDefault();
+        st.undoTimeline();
         return;
       }
 
@@ -112,7 +124,7 @@ export function App() {
   return (
     <div
       data-transport-state={isRecording ? 'recording' : isPlaying ? 'playing' : 'stopped'}
-      className="h-screen w-screen overflow-hidden flex flex-col bg-[#0C0C0E] text-[#F1F2F4]"
+      className="monolith-shell h-screen w-screen overflow-hidden flex flex-col bg-[#0C0C0E] text-[#F1F2F4]"
     >
       {/* 1. Top Control Bar & Hardware LCD Display */}
       <TopControlBar />

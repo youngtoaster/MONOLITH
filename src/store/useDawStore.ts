@@ -49,7 +49,16 @@ import {
   computeStripSilenceSegments,
   generateDeterministicPeaks,
   parseMonoProjectBundle,
+  snapToStepBeats,
 } from '../utils/dawMath';
+import {
+  type StudioThemeId,
+  type ThemeMode,
+  applyThemeToDocument,
+  getStudioThemeSpec,
+  loadSavedThemePrefs,
+  saveThemePrefs,
+} from '../utils/themes';
 import { applyVelocityPreset } from '../utils/midiVelocity';
 import {
   findNonOverlappingStartBeat,
@@ -88,6 +97,9 @@ interface DawState {
   selectedTrackIds: string[];
   selectedRegionId: string | null;
   selectedRegionIds: string[];
+  timelineUndoStack: TimelineRegion[][];
+  themeMode: ThemeMode;
+  studioTheme: StudioThemeId;
   activeEditorTab: EditorTab;
   drawerOpen: boolean;
   drawerHeightPx: number;
@@ -208,6 +220,13 @@ interface DawState {
   moveSelectedRegions: (moves: Array<{ regionId: string; startBeat: number }>) => void;
   duplicateSelectedRegions: () => void;
   deleteSelectedRegions: () => void;
+  nudgeSelectedRegions: (direction: -1 | 1) => void;
+  toggleQuickFadeSelected: () => void;
+  toggleMuteSelectedRegions: () => void;
+  undoTimeline: () => void;
+  setThemeMode: (mode: ThemeMode) => void;
+  toggleThemeMode: () => void;
+  setStudioTheme: (themeId: StudioThemeId) => void;
   setActiveEditorTab: (tab: EditorTab) => void;
   setDrawerOpen: (open: boolean) => void;
   setDrawerHeight: (px: number) => void;
@@ -331,6 +350,8 @@ function scheduleEngineSync(immediate = false): Promise<void> {
   });
 }
 
+const INITIAL_THEME_PREFS = loadSavedThemePrefs();
+
 export const useDawStore = create<DawState>((set, get) => ({
   projectTitle: 'Empty Studio Session',
   bpm: 140.0,
@@ -358,6 +379,9 @@ export const useDawStore = create<DawState>((set, get) => ({
   selectedTrackIds: ['trk_drums'],
   selectedRegionId: 'reg_drums_1',
   selectedRegionIds: ['reg_drums_1'],
+  timelineUndoStack: [],
+  themeMode: INITIAL_THEME_PREFS.mode,
+  studioTheme: INITIAL_THEME_PREFS.themeId,
   activeEditorTab: 'desk',
   drawerOpen: true,
   drawerHeightPx: 366,
@@ -2189,13 +2213,15 @@ export const useDawStore = create<DawState>((set, get) => ({
   },
 
   splitRegionAtBeat: (regionId, splitBeat) => {
-    const target = get().regions.find((r) => r.id === regionId);
+    const state = get();
+    const target = state.regions.find((r) => r.id === regionId);
     if (!target) return;
     const effectiveSplit = resolveSmartSplitBeat(target, splitBeat, 0.25);
     if (effectiveSplit === null) {
       get().showToast('Region is too short to split');
       return;
     }
+    const prevSnapshot = state.regions;
     const rel = Math.round((effectiveSplit - target.startBeat) * 100) / 100;
     const splitFrac = rel / target.durationBeats;
     const leftPeaks = target.peaks ? target.peaks.slice(0, Math.max(4, Math.floor(target.peaks.length * splitFrac))) : undefined;
@@ -2230,6 +2256,7 @@ export const useDawStore = create<DawState>((set, get) => ({
     };
 
     set((s) => ({
+      timelineUndoStack: [...s.timelineUndoStack.slice(-24), prevSnapshot],
       regions: s.regions.flatMap((r) => (r.id === regionId ? [left, right] : [r])),
       selectedRegionId: rightId,
       selectedRegionIds: [rightId],
@@ -2241,6 +2268,7 @@ export const useDawStore = create<DawState>((set, get) => ({
     const state = get();
     const target = state.regions.find((r) => r.id === regionId);
     if (!target) return;
+    const prevSnapshot = state.regions;
     const siblings = state.regions.filter((r) => r.trackId === target.trackId);
     const preferredStart = target.startBeat + target.durationBeats;
     const cleanStart = findNonOverlappingStartBeat(siblings, target.durationBeats, preferredStart);
@@ -2257,6 +2285,7 @@ export const useDawStore = create<DawState>((set, get) => ({
       midiNotes: target.midiNotes?.map((n) => ({ ...n, id: `${n.id}_c_${Math.random().toString(36).slice(2, 6)}` })),
     };
     set((s) => ({
+      timelineUndoStack: [...s.timelineUndoStack.slice(-24), prevSnapshot],
       regions: [...s.regions, copy],
       selectedRegionId: copyId,
       selectedRegionIds: [copyId],
@@ -2275,6 +2304,7 @@ export const useDawStore = create<DawState>((set, get) => ({
       state.duplicateRegion(targets[0].id);
       return;
     }
+    const prevSnapshot = state.regions;
     const maxEnd = Math.max(...targets.map((r) => r.startBeat + r.durationBeats));
     const minStart = Math.min(...targets.map((r) => r.startBeat));
     const groupOffset = Math.max(1, maxEnd - minStart);
@@ -2297,6 +2327,7 @@ export const useDawStore = create<DawState>((set, get) => ({
     });
     const newIds = copies.map((c) => c.id);
     set((s) => ({
+      timelineUndoStack: [...s.timelineUndoStack.slice(-24), prevSnapshot],
       regions: [...s.regions, ...copies],
       selectedRegionId: newIds[0] ?? s.selectedRegionId,
       selectedRegionIds: newIds,
@@ -2309,6 +2340,7 @@ export const useDawStore = create<DawState>((set, get) => ({
     const state = get();
     const target = state.regions.find((r) => r.id === regionId);
     if (!target) return;
+    const prevSnapshot = state.regions;
     set((s) => {
       const remaining = s.regions.filter((r) => r.id !== regionId);
       const remainingSourceBeats = s.sourceBeats.filter((b) =>
@@ -2319,6 +2351,7 @@ export const useDawStore = create<DawState>((set, get) => ({
         s.selectedRegionId === regionId ? (nextOnSameTrack?.id ?? null) : s.selectedRegionId;
       const nextSelIds = s.selectedRegionIds.filter((id) => id !== regionId);
       return {
+        timelineUndoStack: [...s.timelineUndoStack.slice(-24), prevSnapshot],
         regions: remaining,
         sourceBeats: remainingSourceBeats,
         selectedRegionId: nextSelReg,
@@ -2336,6 +2369,7 @@ export const useDawStore = create<DawState>((set, get) => ({
       state.deleteRegion([...selSet][0]);
       return;
     }
+    const prevSnapshot = state.regions;
     set((s) => {
       const remaining = s.regions.filter((r) => !selSet.has(r.id));
       const remainingSourceBeats = s.sourceBeats.filter((b) =>
@@ -2343,6 +2377,7 @@ export const useDawStore = create<DawState>((set, get) => ({
       );
       const nextSel = remaining[0]?.id ?? null;
       return {
+        timelineUndoStack: [...s.timelineUndoStack.slice(-24), prevSnapshot],
         regions: remaining,
         sourceBeats: remainingSourceBeats,
         selectedRegionId: nextSel,
@@ -2350,6 +2385,125 @@ export const useDawStore = create<DawState>((set, get) => ({
       };
     });
     state.showToast(`Deleted ${selSet.size} selected clips`);
+  },
+
+  nudgeSelectedRegions: (direction) => {
+    const state = get();
+    const activeIds =
+      state.selectedRegionIds.length > 0
+        ? state.selectedRegionIds
+        : state.selectedRegionId
+          ? [state.selectedRegionId]
+          : [];
+    if (activeIds.length === 0) return;
+    const step = snapToStepBeats(state.snap, state.timeSigNum) * direction;
+    const prevSnapshot = state.regions;
+    const idSet = new Set(activeIds);
+    const moves = state.regions
+      .filter((r) => idSet.has(r.id))
+      .map((r) => ({ regionId: r.id, startBeat: Math.max(0, r.startBeat + step) }));
+    set((s) => ({
+      timelineUndoStack: [...s.timelineUndoStack.slice(-24), prevSnapshot],
+    }));
+    get().moveSelectedRegions(moves);
+  },
+
+  toggleQuickFadeSelected: () => {
+    const state = get();
+    const activeIds =
+      state.selectedRegionIds.length > 0
+        ? state.selectedRegionIds
+        : state.selectedRegionId
+          ? [state.selectedRegionId]
+          : [];
+    const idSet = new Set(activeIds);
+    const audioTargets = state.regions.filter((r) => idSet.has(r.id) && r.kind === 'audio');
+    if (audioTargets.length === 0) {
+      state.showToast('Select an audio clip to apply quick fades');
+      return;
+    }
+    const clearFades = audioTargets.some((r) => r.fadeInBeats > 0 || r.fadeOutBeats > 0);
+    const fadeVal = clearFades ? 0 : 0.25;
+    const prevSnapshot = state.regions;
+    set((s) => ({
+      timelineUndoStack: [...s.timelineUndoStack.slice(-24), prevSnapshot],
+      regions: s.regions.map((r) =>
+        idSet.has(r.id) && r.kind === 'audio'
+          ? {
+              ...r,
+              fadeInBeats: Math.min(fadeVal, r.durationBeats * 0.4),
+              fadeOutBeats: Math.min(fadeVal, r.durationBeats * 0.4),
+            }
+          : r,
+      ),
+    }));
+    state.showToast(clearFades ? 'Cleared clip fades' : 'Applied 0.25b quick fades');
+  },
+
+  toggleMuteSelectedRegions: () => {
+    const state = get();
+    const activeIds =
+      state.selectedRegionIds.length > 0
+        ? state.selectedRegionIds
+        : state.selectedRegionId
+          ? [state.selectedRegionId]
+          : [];
+    if (activeIds.length === 0) return;
+    const idSet = new Set(activeIds);
+    const targets = state.regions.filter((r) => idSet.has(r.id));
+    if (targets.length === 0) return;
+    const nextMuted = !targets.every((r) => r.muted);
+    const prevSnapshot = state.regions;
+    set((s) => ({
+      timelineUndoStack: [...s.timelineUndoStack.slice(-24), prevSnapshot],
+      regions: s.regions.map((r) => (idSet.has(r.id) ? { ...r, muted: nextMuted } : r)),
+    }));
+    state.showToast(nextMuted ? `Muted ${targets.length} clip(s)` : `Unmuted ${targets.length} clip(s)`);
+  },
+
+  undoTimeline: () => {
+    const state = get();
+    if (state.timelineUndoStack.length === 0) return;
+    const prevRegions = state.timelineUndoStack[state.timelineUndoStack.length - 1];
+    const nextStack = state.timelineUndoStack.slice(0, -1);
+    const validSelected = state.selectedRegionIds.filter((id) =>
+      prevRegions.some((r) => r.id === id),
+    );
+    const fallbackSel = prevRegions[0]?.id ?? null;
+    set({
+      regions: prevRegions,
+      timelineUndoStack: nextStack,
+      selectedRegionIds:
+        validSelected.length > 0 ? validSelected : fallbackSel ? [fallbackSel] : [],
+      selectedRegionId:
+        validSelected[0] ??
+        (prevRegions.some((r) => r.id === state.selectedRegionId)
+          ? state.selectedRegionId
+          : fallbackSel),
+    });
+    state.showToast('Undid timeline edit');
+  },
+
+  setThemeMode: (mode) => {
+    const themeId = get().studioTheme;
+    saveThemePrefs(mode, themeId);
+    applyThemeToDocument(mode, themeId);
+    set({ themeMode: mode });
+    get().showToast(mode === 'light' ? 'Light Studio mode enabled' : 'Dark Studio mode enabled');
+  },
+
+  toggleThemeMode: () => {
+    const next = get().themeMode === 'dark' ? 'light' : 'dark';
+    get().setThemeMode(next);
+  },
+
+  setStudioTheme: (themeId) => {
+    const mode = get().themeMode;
+    saveThemePrefs(mode, themeId);
+    applyThemeToDocument(mode, themeId);
+    set({ studioTheme: themeId });
+    const spec = getStudioThemeSpec(themeId);
+    get().showToast(`Theme: ${spec.name}`);
   },
 
   applyStripSilence: (regionId, thresholdDb) => {

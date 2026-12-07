@@ -22,8 +22,10 @@ import {
   rectsIntersect,
   secondsToTimecode,
   snapBeat,
+  snapToStepBeats,
   validateYouTubeUrl,
 } from './dawMath';
+import { STUDIO_THEMES, getStudioThemeSpec } from './themes';
 import {
   TELEMETRY_FRAME_BYTES,
   createEmptyTelemetryFrame,
@@ -248,4 +250,15 @@ test('marquee bounding box normalization and intersection checks', () => {
   assert.equal(rectsIntersect(box, { left: 100, top: 50, right: 160, bottom: 90 }), true);
   assert.equal(rectsIntersect(box, { left: 120, top: 50, right: 160, bottom: 90 }), false);
   assert.equal(rectsIntersect(box, { left: 0, top: 0, right: 30, bottom: 15 }), false);
+});
+
+test('snapToStepBeats and studio themes metadata resolve consistently', () => {
+  assert.equal(snapToStepBeats('Bar', 3), 3);
+  assert.equal(snapToStepBeats('1/2', 4), 2);
+  assert.equal(snapToStepBeats('1/4', 4), 1);
+  assert.equal(snapToStepBeats('1/8', 4), 0.5);
+  assert.equal(snapToStepBeats('1/16', 4), 0.25);
+  assert.equal(snapToStepBeats('Off', 4), 0.25);
+  assert.equal(STUDIO_THEMES.length, 5);
+  assert.equal(getStudioThemeSpec('cobalt-ice').accentPrimary, '#3B82F6');
 });

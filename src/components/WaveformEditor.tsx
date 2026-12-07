@@ -462,7 +462,10 @@ export const WaveformEditor: React.FC = () => {
               </div>
             </div>
           </div>
-          <div className={region.takeFolder ? 'h-[82px]' : 'h-[220px]'}>
+          <div
+            data-keep-dark="true"
+            className={`${region.takeFolder ? 'h-[82px]' : 'h-[220px]'} bg-[#07080A]`}
+          >
             <canvas
               ref={mainCanvasRef}
               title="Click to seek inside clip · Scroll wheel with Ctrl/Shift to zoom"

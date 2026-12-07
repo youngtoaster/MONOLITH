@@ -159,6 +159,7 @@ export const SplashScreen: React.FC = () => {
 
   return (
     <div
+      data-keep-dark="true"
       role="status"
       aria-label="Starting MONOLITH DAW"
       onClick={handleDismissClick}

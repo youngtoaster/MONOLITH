@@ -1,5 +1,13 @@
 @import "tailwindcss";
 
+:root {
+  --mono-accent: #E59A3C;
+  --mono-accent-hover: #EEAA54;
+  --mono-accent-2: #38B2C4;
+  --mono-accent-rgb: 229, 154, 60;
+  --mono-accent2-rgb: 56, 178, 196;
+}
+
 @theme {
   --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -54,7 +62,7 @@
   select:focus-visible,
   input:focus-visible,
   a:focus-visible {
-    outline: 1.5px solid #E59A3C;
+    outline: 1.5px solid var(--mono-accent, #E59A3C);
     outline-offset: 1px;
   }
 }
@@ -111,7 +119,7 @@ input[type="range"].mono-slider::-webkit-slider-thumb {
 }
 
 input[type="range"].mono-slider:hover::-webkit-slider-thumb {
-  background: linear-gradient(180deg, #F5B869 0%, #E59A3C 100%);
+  background: linear-gradient(180deg, var(--mono-accent-hover, #F5B869) 0%, var(--mono-accent, #E59A3C) 100%);
   transform: scale(1.06);
 }
 
@@ -151,16 +159,16 @@ input[type="range"].mono-slider:hover::-webkit-slider-thumb {
   background: linear-gradient(180deg, #1A1B20 0%, #131417 100%);
 }
 
-/* Sculpted machined studio fader caps */
+/* Studio Theme Accent & Hardware Fader Overrides */
 .hardware-fader-cap {
   background: linear-gradient(
     180deg,
     #525660 0%,
     #353841 14%,
     #22242A 44%,
-    #E59A3C 47%,
-    #F3B25C 50%,
-    #E59A3C 53%,
+    var(--mono-accent, #E59A3C) 47%,
+    var(--mono-accent-hover, #F3B25C) 50%,
+    var(--mono-accent, #E59A3C) 53%,
     #22242A 56%,
     #2E3139 84%,
     #16181D 100%
@@ -178,9 +186,9 @@ input[type="range"].mono-slider:hover::-webkit-slider-thumb {
     #525660 0%,
     #353841 14%,
     #22242A 44%,
-    #38B2C4 47%,
+    var(--mono-accent-2, #38B2C4) 47%,
     #6AD2E1 50%,
-    #38B2C4 53%,
+    var(--mono-accent-2, #38B2C4) 53%,
     #22242A 56%,
     #2E3139 84%,
     #16181D 100%
@@ -190,6 +198,107 @@ input[type="range"].mono-slider:hover::-webkit-slider-thumb {
     0 1px 2px rgba(0, 0, 0, 0.85),
     inset 0 1px 0 rgba(255, 255, 255, 0.18),
     inset 0 -1px 0 rgba(0, 0, 0, 0.5);
+}
+
+.theme-accent-bar {
+  background: linear-gradient(90deg, var(--mono-accent, #E59A3C), var(--mono-accent-2, #38B2C4));
+}
+
+.theme-accent-badge {
+  color: var(--mono-accent, #E59A3C);
+}
+
+/* ============================================================================
+   STUDIO DAYLIGHT / LIGHT MODE CHASSIS (Anodized Brushed Silver-Aluminum)
+   ============================================================================ */
+:root[data-theme-mode="light"] html,
+:root[data-theme-mode="light"] body,
+:root[data-theme-mode="light"] #root {
+  background-color: #E4E8F0;
+  color: #0B0E14;
+}
+
+:root[data-theme-mode="light"] * {
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+:root[data-theme-mode="light"] ::-webkit-scrollbar-track {
+  background: #DDE2EB;
+}
+
+:root[data-theme-mode="light"] ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.24);
+}
+
+:root[data-theme-mode="light"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.38);
+}
+
+:root[data-theme-mode="light"] .hw-well {
+  background: #DCE1EB;
+  box-shadow:
+    inset 0 1px 3px rgba(15, 23, 42, 0.15),
+    0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+:root[data-theme-mode="light"] .hw-keycap {
+  background: linear-gradient(180deg, #FFFFFF 0%, #EDF0F6 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 1px 2px rgba(15, 23, 42, 0.15);
+}
+
+:root[data-theme-mode="light"] .hw-keycap:hover {
+  background: linear-gradient(180deg, #FFFFFF 0%, #E3E7F0 100%);
+}
+
+:root[data-theme-mode="light"] .hw-keycap-pressed {
+  background: #D5DBE6;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.2);
+}
+
+:root[data-theme-mode="light"] .hardware-surface {
+  background: linear-gradient(180deg, #FFFFFF 0%, #EFF2F8 100%);
+}
+
+:root[data-theme-mode="light"] input[type="range"].mono-slider::-webkit-slider-runnable-track {
+  background: rgba(15, 23, 42, 0.2);
+  box-shadow: inset 0 1px 1px rgba(15, 23, 42, 0.22);
+}
+
+:root[data-theme-mode="light"] .monolith-shell {
+  background-color: #E4E8F0 !important;
+  color: #0B0E14 !important;
+}
+
+/* Light-mode support for chassis panels & portalized menus */
+:root[data-theme-mode="light"] :is(.monolith-shell, [role="menu"]) :is(header, aside, nav, footer, section, article, div, main):not([data-keep-dark="true"] *):not([data-keep-dark="true"]):not(.hardware-lcd):not(.hardware-lcd *)[class*="bg-[#0"],
+:root[data-theme-mode="light"] [role="menu"] {
+  background-color: #E8ECF3;
+}
+
+:root[data-theme-mode="light"] [role="menu"] {
+  background-color: #F8FAFC !important;
+  background-image: none !important;
+  border-color: rgba(15, 23, 42, 0.16) !important;
+  color: #0B0E14 !important;
+}
+
+:root[data-theme-mode="light"] :is(.monolith-shell, [role="menu"]) :is(header, aside, nav, footer, section, article, div, main, button, select, input):not([data-keep-dark="true"] *):not([data-keep-dark="true"]):not(.hardware-lcd):not(.hardware-lcd *):is([class*="bg-[#10"], [class*="bg-[#11"], [class*="bg-[#12"], [class*="bg-[#13"], [class*="bg-[#14"], [class*="bg-[#15"], [class*="bg-[#16"], [class*="bg-[#18"], [class*="bg-[#19"], [class*="bg-[#1A"], [class*="bg-[#1B"], [class*="bg-[#1C"], [class*="bg-[#1D"], [class*="bg-[#1E"], [class*="bg-[#20"], [class*="bg-[#21"], [class*="bg-[#22"], [class*="bg-[#23"]) {
+  background-color: #F6F8FC;
+  background-image: none;
+}
+
+:root[data-theme-mode="light"] :is(.monolith-shell, [role="menu"]) :not([data-keep-dark="true"] *):not([data-keep-dark="true"]):not(.hardware-lcd):not(.hardware-lcd *):is([class*="text-[#F"], [class*="text-[#E"], [class*="text-[#D"], [class*="text-[#C"], [class*="text-[#B"]) {
+  color: #0B0E14;
+}
+
+:root[data-theme-mode="light"] :is(.monolith-shell, [role="menu"]) :not([data-keep-dark="true"] *):not([data-keep-dark="true"]):not(.hardware-lcd):not(.hardware-lcd *):is([class*="text-[#9"], [class*="text-[#8"], [class*="text-[#7"], [class*="text-[#6"], [class*="text-[#5"]) {
+  color: #465063;
+}
+
+:root[data-theme-mode="light"] :is(.monolith-shell, [role="menu"]) [class*="border-white/"] {
+  border-color: rgba(15, 23, 42, 0.14);
 }
 
 @keyframes monolith-chassis-enter {
