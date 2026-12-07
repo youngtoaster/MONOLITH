@@ -219,7 +219,6 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                           p.name.toLowerCase().includes(pluginFilter.toLowerCase()) ||
                           p.vendor.toLowerCase().includes(pluginFilter.toLowerCase()),
                       )
-                      .slice(0, 40)
                       .map((pl) => (
                         <button
                           key={pl.id}

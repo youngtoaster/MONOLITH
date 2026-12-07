@@ -2673,7 +2673,7 @@ export const useDawStore = create<DawState>((set, get) => {
         get().showToast(`Scanned VST3 & CLAP directories — ${discovered.length} installed`);
       }
     } catch {
-      // Ignore transient plugin scan errors
+      if (customPath !== undefined) get().showToast('Could not scan or save the plug-in folders. Check folder access and try again.');
     }
   },
 

@@ -503,8 +503,9 @@ async fn import_youtube_beat(
 }
 
 #[tauri::command]
-fn scan_plugins(extra_paths: Vec<String>) -> Vec<DiscoveredPlugin> {
+fn scan_plugins(extra_paths: Vec<String>) -> Result<Vec<DiscoveredPlugin>, String> {
     let mut settings = load_app_settings();
+    let previous_count = settings.custom_plugin_paths.len();
     if !extra_paths.is_empty() {
         for p in &extra_paths {
             let clean = p.trim().to_string();
@@ -512,9 +513,11 @@ fn scan_plugins(extra_paths: Vec<String>) -> Vec<DiscoveredPlugin> {
                 settings.custom_plugin_paths.push(clean);
             }
         }
-        let _ = save_app_settings(&settings);
+        if settings.custom_plugin_paths.len() != previous_count {
+            save_app_settings(&settings)?;
+        }
     }
-    scan_system_plugins(&settings.custom_plugin_paths)
+    Ok(scan_system_plugins(&settings.custom_plugin_paths))
 }
 
 #[tauri::command]

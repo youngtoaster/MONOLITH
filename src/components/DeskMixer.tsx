@@ -283,7 +283,6 @@ export const DeskMixer: React.FC = () => {
                       p.name.toLowerCase().includes(menuQuery.toLowerCase()) ||
                       p.vendor.toLowerCase().includes(menuQuery.toLowerCase()),
                   )
-                  .slice(0, 30)
                   .map((pl) => (
                     <button
                       key={pl.id}
