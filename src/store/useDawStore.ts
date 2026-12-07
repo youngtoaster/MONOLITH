@@ -859,42 +859,11 @@ export const useDawStore = create<DawState>((set, get) => {
       if (isTauriRuntime()) {
         set({ bootStageLabel: 'Scanning VST3 / CLAP & Stock DSP Racks...', bootProgressPct: 80 });
         await withStepTimeout(get().scanExternalPlugins(), undefined, 4500);
-        const ws = get().workspace;
-        if (ws?.needs_setup) {
-          set({
-            workspaceModalOpen: true,
-            workspaceModalMode: 'setup',
-          });
-          // Restore scratch recovery session if one was preserved before an update/restart
-          const recovery = await withStepTimeout(engineBridge.loadRecoverySession(), null, 2500);
-          if (recovery) {
-            get().importMonoBundleJson(recovery);
-          }
-          await withStepTimeout(scheduleEngineSync(true), undefined, 3000);
-        } else if (ws && !get().currentBundleDir) {
-          const targetBundle =
-            ws.last_opened_bundle ?? (ws.projects.length > 0 ? ws.projects[0].bundle_dir : null);
-          const recovery = await withStepTimeout(engineBridge.loadRecoverySession(), null, 2500);
-          if (recovery && !targetBundle) {
-            set({ bootStageLabel: 'Restoring Scratch Session...', bootProgressPct: 92 });
-            get().importMonoBundleJson(recovery);
-            await withStepTimeout(scheduleEngineSync(true), undefined, 4000);
-          } else if (targetBundle) {
-            const label =
-              ws.projects.find((p) => p.bundle_dir === targetBundle)?.title ?? 'Last Session';
-            try {
-              set({ bootStageLabel: `Opening "${label}"...`, bootProgressPct: 92 });
-              await withStepTimeout(get().openProjectBundle(targetBundle), undefined, 6000);
-            } catch (err) {
-              console.warn('[Monolith] Failed auto-loading latest project:', err);
-              scheduleEngineSync(true);
-            }
-          } else {
-            scheduleEngineSync(true);
-          }
-        } else {
-          scheduleEngineSync(true);
-        }
+        set({
+          workspaceModalOpen: true,
+          workspaceModalMode: get().workspace?.needs_setup ? 'setup' : 'hub',
+        });
+        await scheduleEngineSync(true);
         // Background non-blocking startup check against GitHub Releases
         const prefs = get().updatePrefs;
         if (prefs.auto_check_updates && !prefs.never_ask_updates) {
@@ -2447,9 +2416,9 @@ export const useDawStore = create<DawState>((set, get) => {
     withHistory(`Insert ${plugin.name}`, () => {
       set((s) => ({
         tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, inserts: [...t.inserts, inst] } : t)),
-        openPluginWindows: [...s.openPluginWindows.slice(-1), { trackId, pluginId: inst.id }],
       }));
     });
+    get().openPluginWindow(trackId, inst.id);
     get().showToast(`Inserted ${plugin.vendor} · ${plugin.name} (${plugin.format})`);
   },
 
@@ -2656,6 +2625,14 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   openPluginWindow: (trackId, pluginId) => {
+    const plugin = get().tracks.find(track => track.id === trackId)?.inserts.find(slot => slot.id === pluginId);
+    if (!plugin) return;
+    if (plugin.kind === 'external') {
+      void engineBridge.openExternalPluginEditor(pluginId, plugin).catch(error =>
+        get().showToast(`Could not open ${plugin.name}: ${String(error)}`)
+      );
+      return;
+    }
     set((s) => {
       const exists = s.openPluginWindows.some((w) => w.pluginId === pluginId);
       if (exists) {

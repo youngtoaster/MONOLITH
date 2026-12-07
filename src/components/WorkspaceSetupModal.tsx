@@ -71,13 +71,24 @@ export const WorkspaceSetupModal: React.FC = () => {
   useEffect(() => {
     if (!open || !workspace) return;
     setFolderInput(workspace.projects_root ?? workspace.suggested_default);
-    if (workspace.templates.length > 0 && !selectedTemplateDir) {
-      setSelectedTemplateDir(workspace.templates[0].bundle_dir);
-    }
     setErrorMsg(null);
     setConfirmDeleteDir(null);
-  }, [open, workspace, selectedTemplateDir]);
+  }, [open, workspace]);
 
+  const [page, setPage] = useState<'home' | 'library'>('home');
+  const [recovery, setRecovery] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setPage('home');
+    setRecovery(null);
+    if (isTauriRuntime() && !currentBundleDir) {
+      void engineBridge.loadRecoverySession().then(value => {
+        if (active) setRecovery(value);
+      }).catch(() => {});
+    }
+    return () => { active = false; };
+  }, [open, currentBundleDir]);
   const projects = workspace?.projects ?? [];
   const templates = workspace?.templates ?? [];
 
@@ -161,11 +172,11 @@ export const WorkspaceSetupModal: React.FC = () => {
     }
   };
 
-  const handleOpenBundle = async (item: WorkspaceBundleSummary) => {
+  const openPath = async (path: string) => {
     setBusy(true);
     setErrorMsg(null);
     try {
-      await openProjectBundle(item.bundle_dir);
+      await openProjectBundle(path);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -225,7 +236,7 @@ export const WorkspaceSetupModal: React.FC = () => {
           <img src={brandWordmark} alt="MONOLITH" className="h-3 w-auto object-contain" />
           <span className="h-3.5 w-px bg-white/[0.12]" />
           <span className="text-[#D4DAE4] tracking-[0.06em]">
-            {isSetupView ? 'Workspace Vault Setup' : 'Projects & Templates Hub'}
+            {isSetupView ? 'Projects folder' : page === 'home' ? 'Open a project' : 'Project library'}
           </span>
         </span>
       }
@@ -382,7 +393,33 @@ export const WorkspaceSetupModal: React.FC = () => {
             </button>
           </div>
         </div>
-      ) : (
+      ) : page === 'home' ? (
+          <div className="overflow-y-auto p-6 space-y-6">
+            <section className="p-6 rounded-xl border border-white/10 studio-panel-bar">
+              <h2 className="text-lg font-semibold mb-4">Start a session</h2>
+              <label className="block mb-2" htmlFor="project-launch-name">New project name</label>
+              <form className="flex gap-2" onSubmit={event => { event.preventDefault(); void handleCreateProject(null); }}>
+                <input id="project-launch-name" value={newProjectName} onChange={e => setNewProjectName(e.target.value)}
+                  className="hw-well rounded-md px-3 flex-1 min-w-0" />
+                <button disabled={busy || !newProjectName.trim()} className="studio-plugin-editor px-5 py-3 rounded-md font-bold">New Project</button>
+              </form>
+            </section>
+            <section className="grid gap-2">
+              <h2 className="text-base font-semibold">Continue working</h2>
+              {workspace?.last_opened_bundle && <button disabled={busy} className="hw-keycap rounded-md p-4 text-left" onClick={() => void openPath(workspace.last_opened_bundle!)}>
+                <strong>Resume last project</strong><span className="block mt-1 opacity-75 break-all">{workspace.last_opened_bundle}</span>
+              </button>}
+              {recovery && <button className="hw-keycap rounded-md p-3 text-left" onClick={() => {
+                const result = useDawStore.getState().importMonoBundleJson(recovery);
+                if (result.ok) setOpen(false); else setErrorMsg(result.error ?? 'Could not recover session');
+              }}>Restore unsaved session</button>}
+              {projects.filter(item => item.bundle_dir !== workspace?.last_opened_bundle).slice(0, 5).map(item =>
+                <button key={item.bundle_dir} disabled={busy} className="hw-well rounded-md p-3 text-left" onClick={() => void openPath(item.bundle_dir)}>{item.title}</button>
+              )}
+              <button className="hw-keycap rounded-md p-3 text-left" onClick={() => setPage('library')}>Browse all projects and templates →</button>
+            </section>
+          </div>
+        ) : (
         <div className="flex-1 min-h-0 flex flex-col md:flex-row">
           {/* LEFT WORKSTATION RAIL */}
           <aside className="w-full md:w-[300px] shrink-0 bg-[#0D0F13] border-b md:border-b-0 md:border-r border-white/[0.08] p-4 flex flex-col justify-between gap-4 overflow-y-auto">
@@ -390,7 +427,7 @@ export const WorkspaceSetupModal: React.FC = () => {
               {/* Navigation Views */}
               <div className="space-y-1">
                 <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-[0.1em] text-[#7E8699]">
-                  Session Library
+                  <button onClick={() => setPage('home')}>← Project menu</button>
                 </div>
                 {(
                   [
@@ -778,7 +815,7 @@ export const WorkspaceSetupModal: React.FC = () => {
                                   <button
                                     type="button"
                                     disabled={busy}
-                                    onClick={() => void handleOpenBundle(item)}
+                                    onClick={() => void openPath(item.bundle_dir)}
                                     className={`h-7 px-3.5 rounded-[6px] text-[11px] font-bold transition-colors disabled:opacity-45 ${
                                       isCurrent
                                         ? 'bg-[#1E2C33] border border-[#38B2C4]/55 text-[#8AE4F2]'

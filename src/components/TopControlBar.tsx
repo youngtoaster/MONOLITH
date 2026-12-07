@@ -318,7 +318,7 @@ export const TopControlBar: React.FC = () => {
                   : 'text-[#C8CDD6] hover:text-[#F1F2F4] hover:bg-white/[0.06]'
               }`}
             >
-              <span>File</span>
+              <span>Project</span>
               {hasUnsavedChanges && (
                 <span className="w-1.5 h-1.5 rounded-full bg-[#E59A3C]" title="Unsaved changes" />
               )}
@@ -364,7 +364,7 @@ export const TopControlBar: React.FC = () => {
                 >
                   <span className="flex items-center gap-2.5">
                     <FolderOpen className="w-3.5 h-3.5 text-[#E59A3C]" />
-                    Projects &amp; Templates Hub...
+                    Open Project Menu…
                   </span>
                   <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-[#9BA3B4]">
                     Ctrl+O
