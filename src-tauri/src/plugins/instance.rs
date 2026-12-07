@@ -9,9 +9,10 @@ use super::clap_ffi::{
     CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE,
 };
 use super::host::{
-    dll_with_exit, dll_with_init, probe_module_direct, win_free_library, win_get_proc,
-    win_load_library_isolated, PluginFormat,
+    dll_with_exit, dll_with_init, probe_module_direct, PluginFormat,
 };
+#[cfg(target_os = "windows")]
+use super::host::{win_free_library, win_get_proc, win_load_library_isolated};
 use super::vst3_ffi::{
     com_add_ref, com_query_interface, com_release, hex_to_uid, utf16_buf_to_string,
     AudioBusBuffers, BusInfo, ComponentHandlerObj, HostApplicationObj, IAudioProcessorVtbl,
@@ -33,7 +34,6 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 const MAX_BLOCK_FRAMES: usize = 4096;
-const MAX_AUDIO_BUSES: usize = 4;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ExternalParamInfo {
@@ -57,6 +57,12 @@ pub struct ExternalPluginSpec {
     pub state_chunk_b64: String,
     #[serde(default)]
     pub param_overrides: HashMap<u32, f64>,
+}
+
+impl ExternalPluginSpec {
+    pub fn same_plugin(&self, other: &Self) -> bool {
+        self.uid == other.uid && self.path == other.path && self.format == other.format
+    }
 }
 
 // =========================================================================
@@ -287,7 +293,6 @@ struct Vst3Runtime {
     param_changes: Box<ParameterChangesObj>,
     in_scratch: Vec<Vec<f32>>,
     out_scratch: Vec<Vec<f32>>,
-    aux_zero_buf: Vec<f32>,
     pending_edits: Arc<Mutex<Vec<(ParamID, f64)>>>,
     _restart_flags: Arc<AtomicI32>,
 }
@@ -392,74 +397,43 @@ impl Vst3Runtime {
             let raw_in_buses = (c_vtbl.getBusCount)(comp_ptr, MEDIA_AUDIO, DIR_INPUT).max(0) as usize;
             let raw_out_buses =
                 (c_vtbl.getBusCount)(comp_ptr, MEDIA_AUDIO, DIR_OUTPUT).max(0) as usize;
-            let num_in_buses = raw_in_buses.min(MAX_AUDIO_BUSES);
-            let num_out_buses = raw_out_buses.min(MAX_AUDIO_BUSES);
-
-            let mut in_bus_info = BusInfo::default();
-            let mut desired_in_ch = 2usize;
-            if num_in_buses > 0
-                && (c_vtbl.getBusInfo)(comp_ptr, MEDIA_AUDIO, DIR_INPUT, 0, &mut in_bus_info)
-                    == K_RESULT_OK
-                && in_bus_info.channel_count == 1
-            {
-                desired_in_ch = 1;
-            }
-
-            let mut out_bus_info = BusInfo::default();
-            let mut desired_out_ch = 2usize;
-            if num_out_buses > 0
-                && (c_vtbl.getBusInfo)(comp_ptr, MEDIA_AUDIO, DIR_OUTPUT, 0, &mut out_bus_info)
-                    == K_RESULT_OK
-                && out_bus_info.channel_count == 1
-            {
-                desired_out_ch = 1;
-            }
-
+            // Negotiate the main I/O and retain the plugin's auxiliary arrangements.
+            // Only bus zero is activated, so trailing inactive buses need no process buffers.
             let p_vtbl = &*(*(proc_ptr as *mut *const IAudioProcessorVtbl));
-            let mut in_arr = [SPEAKER_STEREO; MAX_AUDIO_BUSES];
-            let mut out_arr = [SPEAKER_STEREO; MAX_AUDIO_BUSES];
-            if desired_in_ch == 1 {
-                in_arr[0] = SPEAKER_MONO;
-            }
-            if desired_out_ch == 1 {
-                out_arr[0] = SPEAKER_MONO;
-            }
+            let arrangements = |direction, count| {
+                (0..count)
+                    .map(|index: usize| {
+                        let mut arrangement = 0;
+                        if (p_vtbl.getBusArrangement)(proc_ptr, direction, index as i32, &mut arrangement)
+                            != K_RESULT_OK
+                        {
+                            let mut info = BusInfo::default();
+                            let _ = (c_vtbl.getBusInfo)(comp_ptr, MEDIA_AUDIO, direction, index as i32, &mut info);
+                            arrangement = if info.channel_count == 1 { SPEAKER_MONO } else { SPEAKER_STEREO };
+                        }
+                        arrangement
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mut in_arr = arrangements(DIR_INPUT, raw_in_buses);
+            let mut out_arr = arrangements(DIR_OUTPUT, raw_out_buses);
             let _ = (p_vtbl.setBusArrangements)(
-                proc_ptr,
-                if num_in_buses > 0 {
-                    in_arr.as_mut_ptr()
-                } else {
-                    std::ptr::null_mut()
-                },
-                num_in_buses as i32,
-                if num_out_buses > 0 {
-                    out_arr.as_mut_ptr()
-                } else {
-                    std::ptr::null_mut()
-                },
-                num_out_buses as i32,
+                proc_ptr, in_arr.as_mut_ptr(), raw_in_buses as i32,
+                out_arr.as_mut_ptr(), raw_out_buses as i32,
             );
-
-            // Re-read negotiated speaker arrangement on main buses (important for Waves mono/stereo)
-            let mut neg_in: u64 = if desired_in_ch == 1 {
-                SPEAKER_MONO
-            } else {
-                SPEAKER_STEREO
-            };
-            if num_in_buses > 0
-                && (p_vtbl.getBusArrangement)(proc_ptr, DIR_INPUT, 0, &mut neg_in) == K_RESULT_OK
+            let desired_in_ch = arrangements(DIR_INPUT, raw_in_buses)
+                .first().map_or(0, |arr| arr.count_ones() as usize);
+            let desired_out_ch = arrangements(DIR_OUTPUT, raw_out_buses)
+                .first().map_or(0, |arr| arr.count_ones() as usize);
+            let num_in_buses = usize::from(desired_in_ch > 0);
+            let num_out_buses = usize::from(desired_out_ch > 0);
+            if desired_in_ch > 2 || !(1..=2).contains(&desired_out_ch)
+                || (p_vtbl.canProcessSampleSize)(proc_ptr, SAMPLE_32) != K_RESULT_OK
             {
-                desired_in_ch = (neg_in.count_ones() as usize).clamp(1, 2);
-            }
-            let mut neg_out: u64 = if desired_out_ch == 1 {
-                SPEAKER_MONO
-            } else {
-                SPEAKER_STEREO
-            };
-            if num_out_buses > 0
-                && (p_vtbl.getBusArrangement)(proc_ptr, DIR_OUTPUT, 0, &mut neg_out) == K_RESULT_OK
-            {
-                desired_out_ch = (neg_out.count_ones() as usize).clamp(1, 2);
+                com_release(proc_ptr);
+                let _ = (c_vtbl.terminate)(comp_ptr);
+                com_release(comp_ptr);
+                return Err(format!("'{}' requires an unsupported audio layout or sample format", spec.name));
             }
 
             for b in 0..raw_in_buses {
@@ -495,8 +469,18 @@ impl Vst3Runtime {
                 max_samples_per_block: MAX_BLOCK_FRAMES as i32,
                 sample_rate: sample_rate.max(22050.0),
             };
-            let _ = (p_vtbl.setupProcessing)(proc_ptr, &mut setup);
-            let _ = (c_vtbl.setActive)(comp_ptr, 1);
+            let setup_result = (p_vtbl.setupProcessing)(proc_ptr, &mut setup);
+            let active_result = if setup_result == K_RESULT_OK {
+                (c_vtbl.setActive)(comp_ptr, 1)
+            } else {
+                setup_result
+            };
+            if active_result != K_RESULT_OK {
+                com_release(proc_ptr);
+                let _ = (c_vtbl.terminate)(comp_ptr);
+                com_release(comp_ptr);
+                return Err(format!("'{}' rejected audio setup (0x{:08X})", spec.name, active_result as u32));
+            }
             let _ = (p_vtbl.setProcessing)(proc_ptr, 1);
 
             // Acquire or create IEditController
@@ -576,7 +560,6 @@ impl Vst3Runtime {
                 param_changes: ParameterChangesObj::new_boxed(),
                 in_scratch: vec![vec![0.0_f32; MAX_BLOCK_FRAMES]; 2],
                 out_scratch: vec![vec![0.0_f32; MAX_BLOCK_FRAMES]; 2],
-                aux_zero_buf: vec![0.0_f32; MAX_BLOCK_FRAMES],
                 pending_edits,
                 _restart_flags: restart_flags,
             };
@@ -620,7 +603,6 @@ impl Vst3Runtime {
                 (*stream).cursor = 0;
                 let e_vtbl = &*(*(self.controller as *mut *const IEditControllerVtbl));
                 let _ = (e_vtbl.setComponentState)(self.controller, stream as *mut c_void);
-                let _ = (e_vtbl.setState)(self.controller, stream as *mut c_void);
             }
             com_release(stream as *mut c_void);
         }
@@ -630,8 +612,8 @@ impl Vst3Runtime {
         unsafe {
             let stream = MemoryStreamObj::new_raw(Vec::new());
             let c_vtbl = &*(*(self.component as *mut *const IComponentVtbl));
-            let _ = (c_vtbl.getState)(self.component, stream as *mut c_void);
-            let out = (*stream).data.clone();
+            let result = (c_vtbl.getState)(self.component, stream as *mut c_void);
+            let out = if result == K_RESULT_OK { (*stream).data.clone() } else { Vec::new() };
             com_release(stream as *mut c_void);
             out
         }
@@ -723,7 +705,6 @@ impl Vst3Runtime {
         }
         self.out_scratch[0][..n].fill(0.0);
         self.out_scratch[1][..n].fill(0.0);
-        self.aux_zero_buf[..n].fill(0.0);
 
         if let Ok(mut pending) = self.pending_edits.try_lock() {
             if !pending.is_empty() {
@@ -744,33 +725,19 @@ impl Vst3Runtime {
             self.out_scratch[0].as_mut_ptr(),
             self.out_scratch[1].as_mut_ptr(),
         ];
-        let mut aux_ptrs = [self.aux_zero_buf.as_mut_ptr(), self.aux_zero_buf.as_mut_ptr()];
-
-        let mut in_buses = [AudioBusBuffers::default(); MAX_AUDIO_BUSES];
-        for (b, bus) in in_buses.iter_mut().take(self.num_in_buses).enumerate() {
-            if b == 0 {
-                bus.num_channels = self.in_channels as i32;
-                bus.channel_buffers_32 = in_ptrs.as_mut_ptr();
-            } else {
-                bus.num_channels = 2;
-                bus.silence_flags = 0x3;
-                bus.channel_buffers_32 = aux_ptrs.as_mut_ptr();
-            }
-        }
-
-        let mut out_buses = [AudioBusBuffers::default(); MAX_AUDIO_BUSES];
-        for (b, bus) in out_buses.iter_mut().take(self.num_out_buses).enumerate() {
-            if b == 0 {
-                bus.num_channels = self.out_channels as i32;
-                bus.channel_buffers_32 = out_ptrs.as_mut_ptr();
-            } else {
-                bus.num_channels = 2;
-                bus.channel_buffers_32 = aux_ptrs.as_mut_ptr();
-            }
-        }
+        let mut in_bus = AudioBusBuffers {
+            num_channels: self.in_channels as i32,
+            silence_flags: 0,
+            channel_buffers_32: in_ptrs.as_mut_ptr(),
+        };
+        let mut out_bus = AudioBusBuffers {
+            num_channels: self.out_channels as i32,
+            silence_flags: 0,
+            channel_buffers_32: out_ptrs.as_mut_ptr(),
+        };
 
         let mut ctx = ProcessContext {
-            state: (1 << 10) | (1 << 11), // kTempoValid | kTimeSigValid
+            state: (1 << 10) | (1 << 13), // kTempoValid | kTimeSigValid
             sample_rate: self.sample_rate,
             tempo: bpm.clamp(30.0, 300.0),
             time_sig_numerator: 4,
@@ -789,12 +756,12 @@ impl Vst3Runtime {
             num_inputs: self.num_in_buses as i32,
             num_outputs: self.num_out_buses as i32,
             inputs: if self.num_in_buses > 0 {
-                in_buses.as_mut_ptr()
+                &mut in_bus
             } else {
                 std::ptr::null_mut()
             },
             outputs: if self.num_out_buses > 0 {
-                out_buses.as_mut_ptr()
+                &mut out_bus
             } else {
                 std::ptr::null_mut()
             },
@@ -1251,6 +1218,22 @@ pub struct HostedExternalPlugin {
 }
 
 impl HostedExternalPlugin {
+    fn snapshot_into(&self, spec: &mut ExternalPluginSpec) {
+        if !self.spec.same_plugin(spec) {
+            return;
+        }
+        let state = self.get_state_chunk_b64();
+        if !state.is_empty() {
+            spec.state_chunk_b64 = state;
+            spec.param_overrides.clear();
+        }
+        spec.param_overrides.extend(
+            self.list_parameters().into_iter()
+                .filter(|parameter| !parameter.read_only && parameter.value_normalized.is_finite())
+                .map(|parameter| (parameter.id, parameter.value_normalized)),
+        );
+    }
+
     pub fn instantiate(
         spec: ExternalPluginSpec,
         sample_rate: f64,
@@ -1409,6 +1392,7 @@ enum GuiTargetHandles {
 // =========================================================================
 
 struct RegistryEntry {
+    sample_rate: f64,
     instance: Arc<HostedExternalPlugin>,
 }
 
@@ -1442,26 +1426,36 @@ pub fn acquire_slot_instance(
     slot_id: &str,
     spec: &ExternalPluginSpec,
     sample_rate: f64,
-) -> Option<Arc<HostedExternalPlugin>> {
+) -> Result<Arc<HostedExternalPlugin>, String> {
     let reg = registry();
-    if let Ok(guard) = reg.slots.lock() {
-        if let Some(existing) = guard.get(slot_id) {
-            if existing.instance.spec.uid == spec.uid && existing.instance.spec.path == spec.path {
-                return Some(existing.instance.clone());
+    let previous = {
+        let slots = reg.slots.lock().map_err(|_| "Plugin registry is unavailable")?;
+        if let Some(entry) = slots.get(slot_id) {
+            if entry.instance.spec.same_plugin(spec) && entry.sample_rate == sample_rate {
+                return Ok(entry.instance.clone());
             }
         }
+        slots.get(slot_id).map(|entry| entry.instance.clone())
+    };
+    let mut spec = spec.clone();
+    if let Some(previous) = &previous {
+        previous.snapshot_into(&mut spec);
     }
-
-    let created = Arc::new(HostedExternalPlugin::instantiate(spec.clone(), sample_rate, false).ok()?);
-    if let Ok(mut guard) = reg.slots.lock() {
-        guard.insert(
-            slot_id.to_string(),
-            RegistryEntry {
-                instance: created.clone(),
-            },
-        );
+    let created = Arc::new(HostedExternalPlugin::instantiate(spec, sample_rate, false)?);
+    let mut slots = reg.slots.lock().map_err(|_| "Plugin registry is unavailable")?;
+    if let Some(entry) = slots.get(slot_id) {
+        if entry.instance.spec.same_plugin(&created.spec) && entry.sample_rate == sample_rate {
+            return Ok(entry.instance.clone());
+        }
+        close_external_plugin_editor(slot_id);
     }
-    Some(created)
+    let replaced = slots.insert(slot_id.to_string(), RegistryEntry {
+        sample_rate,
+        instance: created.clone(),
+    });
+    drop(slots);
+    drop(replaced);
+    Ok(created)
 }
 
 pub fn retain_live_slots(active_slot_ids: &[String]) {
@@ -1494,14 +1488,13 @@ pub fn get_live_slot_instance(slot_id: &str) -> Option<Arc<HostedExternalPlugin>
 pub fn list_slot_parameters(
     slot_id: &str,
     fallback_spec: Option<ExternalPluginSpec>,
+    sample_rate: f64,
 ) -> Result<Vec<ExternalParamInfo>, String> {
     if let Some(inst) = get_live_slot_instance(slot_id) {
         return Ok(inst.list_parameters());
     }
     if let Some(spec) = fallback_spec {
-        if let Some(inst) = acquire_slot_instance(slot_id, &spec, 48000.0) {
-            return Ok(inst.list_parameters());
-        }
+        return Ok(acquire_slot_instance(slot_id, &spec, sample_rate)?.list_parameters());
     }
     Err("Plugin slot is not loaded in audio engine".to_string())
 }
@@ -1511,6 +1504,13 @@ pub fn set_slot_parameter(slot_id: &str, param_id: u32, normalized: f64) -> Resu
         .ok_or_else(|| "Plugin slot is not active in audio engine".to_string())?;
     inst.set_parameter(param_id, normalized);
     Ok(())
+}
+
+/// Copy live state into a fresh offline instance without reapplying stale project values.
+pub fn refresh_offline_spec(slot_id: &str, spec: &mut ExternalPluginSpec) {
+    if let Some(inst) = get_live_slot_instance(slot_id) {
+        inst.snapshot_into(spec);
+    }
 }
 
 pub fn get_slot_state_b64(slot_id: &str) -> Result<String, String> {
@@ -1529,10 +1529,11 @@ pub fn open_external_plugin_editor(
     slot_id: &str,
     title: &str,
     fallback_spec: Option<ExternalPluginSpec>,
+    sample_rate: f64,
 ) -> Result<(), String> {
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (slot_id, title, fallback_spec);
+        let _ = (slot_id, title, fallback_spec, sample_rate);
         return Err("Native plugin GUI hosting is only available on Windows".to_string());
     }
     #[cfg(target_os = "windows")]
@@ -1540,8 +1541,7 @@ pub fn open_external_plugin_editor(
         let plugin = if let Some(inst) = get_live_slot_instance(slot_id) {
             inst
         } else if let Some(spec) = fallback_spec {
-            acquire_slot_instance(slot_id, &spec, 48000.0)
-                .ok_or_else(|| "Could not load external plugin binary".to_string())?
+            acquire_slot_instance(slot_id, &spec, sample_rate)?
         } else {
             return Err("Plugin slot is not active yet — press Play or insert onto a track".to_string());
         };

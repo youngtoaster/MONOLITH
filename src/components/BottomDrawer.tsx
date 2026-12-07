@@ -28,7 +28,7 @@ export const BottomDrawer: React.FC = () => {
     <section
       aria-label="Multi-Editor Drawer"
       style={{ height: drawerOpen ? drawerHeightPx : 34 }}
-      className="w-full bg-[#131417] border-t border-white/[0.08] flex flex-col shrink-0 z-20"
+      className="studio-drawer w-full border-t border-white/[0.08] flex flex-col shrink-0 z-20"
     >
       {/* Precision Drag-to-Resize Handle */}
       {drawerOpen && (
@@ -56,7 +56,7 @@ export const BottomDrawer: React.FC = () => {
       )}
 
       {/* Sleek Underline Tab Bar */}
-      <div className="h-[32px] bg-[#131417] border-b border-white/[0.06] px-3 flex items-center justify-between shrink-0">
+      <div className="studio-panel-bar h-[36px] border-b border-white/[0.06] px-3 flex items-center justify-between shrink-0">
         <div role="tablist" aria-label="Editor views" className="flex items-stretch gap-1 h-full">
           {TABS.map((tab) => {
             const Icon = tab.icon;

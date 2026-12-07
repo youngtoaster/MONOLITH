@@ -518,12 +518,22 @@ fn scan_plugins(extra_paths: Vec<String>) -> Vec<DiscoveredPlugin> {
 }
 
 #[tauri::command]
+fn snapshot_external_plugin(
+    slot_id: String,
+    mut spec: plugins::instance::ExternalPluginSpec,
+) -> plugins::instance::ExternalPluginSpec {
+    plugins::instance::refresh_offline_spec(&slot_id, &mut spec);
+    spec
+}
+
+#[tauri::command]
 fn open_external_plugin_editor(
+    state: State<'_, AppState>,
     slot_id: String,
     name: String,
     spec: Option<plugins::instance::ExternalPluginSpec>,
 ) -> Result<(), String> {
-    plugins::instance::open_external_plugin_editor(&slot_id, &name, spec)
+    plugins::instance::open_external_plugin_editor(&slot_id, &name, spec, state.engine.current_sample_rate() as f64)
 }
 
 #[tauri::command]
@@ -533,10 +543,11 @@ fn close_external_plugin_editor_cmd(slot_id: String) {
 
 #[tauri::command]
 fn get_external_plugin_params(
+    state: State<'_, AppState>,
     slot_id: String,
     spec: Option<plugins::instance::ExternalPluginSpec>,
 ) -> Result<Vec<plugins::instance::ExternalParamInfo>, String> {
-    plugins::instance::list_slot_parameters(&slot_id, spec)
+    plugins::instance::list_slot_parameters(&slot_id, spec, state.engine.current_sample_rate() as f64)
 }
 
 #[tauri::command]
@@ -828,6 +839,7 @@ pub fn run() {
             fetch_youtube_info,
             import_youtube_beat,
             scan_plugins,
+            snapshot_external_plugin,
             open_external_plugin_editor,
             close_external_plugin_editor_cmd,
             get_external_plugin_params,

@@ -944,10 +944,10 @@ export const ArrangeTimeline: React.FC = () => {
   return (
     <section
       aria-label="Arrange Timeline"
-      className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#0C0C0E] overflow-hidden"
+      className="studio-arrange flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
     >
       {/* Arrange Sub-Toolbar (overflow-visible & z-40 strictly above isolated scroll container) */}
-      <div className="h-[38px] bg-[#131417] border-b border-white/[0.07] px-3 flex items-center justify-between gap-2 shrink-0 relative z-40">
+      <div className="studio-panel-bar h-[42px] border-b border-white/[0.07] px-3 flex items-center justify-between gap-2 shrink-0 relative z-40">
         <div className="flex items-center gap-2 min-w-0">
           {/* Add Track Dropdown */}
           <div ref={addMenuRef} className="relative shrink-0">

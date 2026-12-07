@@ -133,11 +133,21 @@ fn sanitize_filename(name: &str) -> String {
 }
 
 pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Result<ExportResult, String> {
-    let session = req
+    let mut session = req
         .session
         .clone()
         .or_else(|| engine.get_last_session())
         .ok_or_else(|| "No active session synced to render.".to_string())?;
+
+    for track in &mut session.tracks {
+        for insert in &mut track.inserts {
+            if !insert.bypass {
+                if let Some(spec) = &mut insert.external {
+                    crate::plugins::instance::refresh_offline_spec(&insert.id, spec);
+                }
+            }
+        }
+    }
 
     let sr = req.sample_rate.clamp(44_100, 96_000);
     let bundle_dir = session.bundle_dir.as_deref().map(PathBuf::from);
@@ -239,6 +249,16 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
             r
         })
         .collect();
+
+    for (rack, track) in track_racks.iter().zip(&tracks) {
+        if let Some(id) = rack.unavailable_external_insert() {
+            let name = track.inserts.iter()
+                .find(|insert| insert.id == id)
+                .and_then(|insert| insert.external.as_ref())
+                .map_or(id, |spec| spec.name.as_str());
+            return Err(format!("Could not load '{name}' for export at {sr} Hz. Check the insert or bypass it before exporting."));
+        }
+    }
 
     let mut synth = SynthBank::new();
     let any_solo = tracks

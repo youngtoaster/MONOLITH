@@ -73,7 +73,7 @@ export const StudioModalShell: React.FC<StudioModalShellProps> = ({
       className={`fixed inset-0 ${zIndexClass} bg-[#050608]/82 backdrop-blur-md flex items-center justify-center p-4 sm:p-6`}
     >
       <div
-        className={`relative w-full ${maxWidthClass} ${heightClass} rounded-[12px] bg-gradient-to-b from-[#161920] via-[#13151B] to-[#101116] border border-white/[0.11] shadow-[0_32px_90px_rgba(0,0,0,0.88),inset_0_1px_0_rgba(255,255,255,0.08)] overflow-hidden flex flex-col`}
+        className={`relative w-full ${maxWidthClass} ${heightClass} studio-dialog rounded-[12px] border border-white/[0.11] shadow-[0_32px_90px_rgba(0,0,0,0.88),inset_0_1px_0_rgba(255,255,255,0.08)] overflow-hidden flex flex-col`}
       >
         {/* Top precision anodized accent hairline */}
         <div
@@ -82,7 +82,7 @@ export const StudioModalShell: React.FC<StudioModalShellProps> = ({
         />
 
         {/* Header Strip */}
-        <header className="px-6 py-3.5 bg-gradient-to-b from-[#1B1E26]/90 to-[#14171D]/90 border-b border-white/[0.08] flex items-center justify-between gap-4 shrink-0">
+        <header className="studio-panel-bar px-6 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             {icon && (
               <div className="w-8 h-8 rounded-[7px] hw-well border border-white/[0.08] flex items-center justify-center shrink-0">

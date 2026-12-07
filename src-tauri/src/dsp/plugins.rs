@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::plugins::instance::{acquire_slot_instance, ExternalPluginSpec, HostedExternalPlugin};
+use crate::plugins::instance::{get_live_slot_instance, ExternalPluginSpec, HostedExternalPlugin};
 
 pub const MAX_INSERTS_PER_TRACK: usize = 8;
 
@@ -1099,7 +1099,7 @@ impl ExternalSlotProcessor {
         let Some(spec) = cfg.external.as_ref() else {
             return;
         };
-        if self.instance.is_some() && self.uid == spec.uid && self.path == spec.path {
+        if self.offline && self.instance.is_some() && self.uid == spec.uid && self.path == spec.path {
             return;
         }
         self.uid = spec.uid.clone();
@@ -1109,7 +1109,7 @@ impl ExternalSlotProcessor {
                 .ok()
                 .map(Arc::new)
         } else {
-            acquire_slot_instance(&cfg.id, spec, sr as f64)
+            get_live_slot_instance(&cfg.id).filter(|instance| instance.spec.same_plugin(spec))
         };
     }
 
@@ -1352,6 +1352,15 @@ impl TrackDspRack {
                     .push(PluginSlotRuntime::from_config(sr, cfg, bpm, self.offline));
             }
         }
+    }
+
+    pub fn unavailable_external_insert(&self) -> Option<&str> {
+        self.slots.iter().find_map(|slot| match &slot.engine {
+            PluginEngine::External(external) if !slot.bypass && external.instance.is_none() => {
+                Some(slot.id.as_str())
+            }
+            _ => None,
+        })
     }
 
     pub fn sync_bpm(&mut self, bpm: f64) {

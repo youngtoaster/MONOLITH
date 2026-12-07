@@ -33,7 +33,7 @@ pub const PROCESS_OFFLINE: i32 = 2;
 
 pub const SAMPLE_32: i32 = 0;
 pub const SPEAKER_STEREO: SpeakerArrangement = 0x3; // kSpeakerL | kSpeakerR
-pub const SPEAKER_MONO: SpeakerArrangement = 0x1; // kSpeakerM
+pub const SPEAKER_MONO: SpeakerArrangement = 1 << 19; // kSpeakerM
 
 /// VST3 `INLINE_UID` with `COM_COMPATIBLE = 1` byte ordering on Windows.
 pub const fn vst3_uid(l1: u32, l2: u32, l3: u32, l4: u32) -> TUID {
@@ -456,7 +456,7 @@ impl Default for ParameterInfo {
 
 pub const PARAM_FLAG_CAN_AUTOMATE: i32 = 1 << 0;
 pub const PARAM_FLAG_IS_READ_ONLY: i32 = 1 << 1;
-pub const PARAM_FLAG_IS_BYPASS: i32 = 1 << 4;
+pub const PARAM_FLAG_IS_BYPASS: i32 = 1 << 16;
 
 #[repr(C)]
 pub struct IEditControllerVtbl {

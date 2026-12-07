@@ -286,9 +286,9 @@ export const TopControlBar: React.FC = () => {
   const activeThemeSpec = getStudioThemeSpec(studioTheme);
 
   return (
-    <header className="w-full bg-[#131417] border-b border-white/[0.08] flex flex-col shrink-0 relative z-40 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
+    <header className="studio-transport w-full border-b border-white/[0.08] flex flex-col shrink-0 relative z-40 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
       {/* Row 1: Brand, File/Save Menu, Transport & Hardware LCD */}
-      <div className="h-[46px] px-3.5 flex items-center justify-between gap-2.5">
+      <div className="studio-transport-row h-[52px] px-4 flex items-center justify-between gap-2.5">
       {/* Left Zone: Precision Brand, Portalized File Menu, Panel Toggles, Sculpted Transport */}
       <div className="flex items-center gap-2 min-w-0 shrink-0">
         <div className="flex items-center gap-2 pr-3 border-r border-white/[0.07]">

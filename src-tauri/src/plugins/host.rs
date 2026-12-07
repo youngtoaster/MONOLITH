@@ -558,59 +558,48 @@ pub fn probe_module_direct(path: &Path) -> Result<Vec<DiscoveredPlugin>, String>
 }
 
 fn probe_module_isolated(path: &Path) -> Vec<DiscoveredPlugin> {
-    // Isolate 3rd-party DLL probing via child invocation of the same executable (`--probe-plugin`)
-    // when available in desktop runtime so misbehaving binaries cannot terminate the DAW UI.
-    if let Ok(exe) = std::env::current_exe() {
-        let exe_name = exe
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let running_under_test = exe_name.contains("deps") || exe.to_string_lossy().contains("\\deps\\");
-        if !running_under_test {
-            if let Ok(mut child) = Command::new(&exe)
-                .arg("--probe-plugin")
-                .arg(path)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-            {
-                let deadline = std::time::Instant::now() + Duration::from_secs(18);
-                loop {
-                    match child.try_wait() {
-                        Ok(Some(status)) => {
-                            if status.success() {
-                                if let Some(mut out) = child.stdout.take() {
-                                    let mut raw = String::new();
-                                    use std::io::Read;
-                                    if out.read_to_string(&mut raw).is_ok() {
-                                        if let Ok(list) =
-                                            serde_json::from_str::<Vec<DiscoveredPlugin>>(&raw)
-                                        {
-                                            return list;
-                                        }
-                                    }
-                                }
-                            }
-                            break;
-                        }
-                        Ok(None) => {
-                            if std::time::Instant::now() >= deadline {
-                                let _ = child.kill();
-                                let _ = child.wait();
-                                break;
-                            }
-                            std::thread::sleep(Duration::from_millis(20));
-                        }
-                        Err(_) => break,
-                    }
-                }
+    // Drain the pipe while the worker runs. A WaveShell can emit hundreds of classes.
+    let Ok(exe) = std::env::current_exe() else {
+        return Vec::new();
+    };
+    let Ok(mut child) = Command::new(exe)
+        .arg("--probe-plugin")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return Vec::new();
+    };
+    let mut stdout = child.stdout.take().expect("piped plugin probe stdout");
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut raw = Vec::new();
+        let result = stdout.read_to_end(&mut raw).map(|_| raw);
+        let _ = send.send(result);
+    });
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(18);
+    while std::time::Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => {
+                return receive
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .ok()
+                    .and_then(Result::ok)
+                    .and_then(|raw| serde_json::from_slice(&raw).ok())
+                    .unwrap_or_default();
             }
+            Ok(Some(_)) => return Vec::new(),
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => break,
         }
     }
-
-    // Direct fallback (used in unit tests or if child probe failed).
-    probe_module_direct(path).unwrap_or_default()
+    let _ = child.kill();
+    let _ = child.wait();
+    Vec::new()
 }
 
 /// Discovers raw `.vst3` / `.clap` binary entry files in a directory, resolving `.vst3` bundles properly.

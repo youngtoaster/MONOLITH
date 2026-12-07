@@ -537,7 +537,7 @@ export const InspectorPanel: React.FC = () => {
       aria-label="Contextual Track Inspector"
       data-testid="inspector-panel"
       style={{ width: inspectorWidthPx }}
-      className="relative bg-[#131417] border-r border-white/[0.07] flex flex-col shrink-0 overflow-hidden"
+      className="studio-inspector relative border-r border-white/[0.07] flex flex-col shrink-0 overflow-hidden"
     >
       {selectedTrackIds.length > 1 && (
         <div className="px-2.5 py-1 bg-[#181B22] border-b border-white/[0.06] flex items-center justify-between text-[9.5px] font-mono text-[#69CDDC] shrink-0">

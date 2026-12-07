@@ -2,7 +2,7 @@
   <img src="./docs/brand/monolith-lockup.png" alt="MONOLITH DAW" width="640" />
 </div>
 
-# MONOLITH DAW `v2.7.0`
+# MONOLITH DAW `v2.8.0`
 
 **MONOLITH** is an offline-first, standalone Windows desktop Digital Audio Workstation built with **Rust** (real-time audio mixing, synthesis, DSP, EBU R128 loudness metering, multi-format decoding & offline bounce), **Tauri v2**, and **React / TypeScript**.
 
@@ -73,11 +73,17 @@ Plus an **EBU R128 (`ebur128`)** metering core powering 60fps real-time binary t
   - Optional EBU R128 loudness normalization & true-peak ceiling enforcement.
 
 ### 5. Native 3rd-Party VST3 / CLAP & Waves Shell Host + Optional Online Features
-- **3rd-Party VST3, Waves `WaveShell`, & CLAP Plugin Engine**: Scans Windows plugin folders (`Common Files\VST3`, `Common Files\CLAP`, user VST3/CLAP, plus custom directories) in isolated `--probe-plugin` worker processes with persistent scan caching (`plugin_cache.json`). Expands multi-plugin shell wrappers (including Waves `WaveShell1-VST3`) into individual selectable plugins (`uid`, vendor, category), processes live real-time WASAPI audio AND offline bounces through loaded plugins (`IAudioProcessor` / `clap_plugin`) with Wet/Dry Mix, Output Trim, and Stereo/Dual-Mono/M-S routing, opens genuine Win32 `IPlugView` / `clap.gui` **Native GUI** windows, exposes an interactive real-time **Parameter Matrix** inside MONOLITH, and snapshots full binary preset chunks (`getState`/`setState`) into `.mono` bundles.
+- **3rd-Party VST3, Waves `WaveShell`, & CLAP Plugin Engine**: Scans Windows plugin folders (`Common Files\VST3`, `Common Files\CLAP`, user VST3/CLAP, plus custom directories) in isolated `--probe-plugin` worker processes with persistent scan caching (`plugin_cache.json`). Expands multi-plugin shell wrappers (including Waves `WaveShell1-VST3`) into individual selectable plugins (`uid`, vendor, category), processes live real-time WASAPI audio AND offline bounces through loaded plugins (`IAudioProcessor` / `clap_plugin`) with Wet/Dry Mix, Output Trim, and Stereo/Dual-Mono/M-S routing, opens genuine Win32 `IPlugView` / `clap.gui` **Open Plugin Editor** windows, exposes an interactive real-time **Parameter Matrix** inside MONOLITH, and snapshots full binary preset chunks (`getState`/`setState`) into `.mono` bundles.
 - **Real-Time Multiplayer Collaboration (Optional Online Session Sync)**: Create or join collaborative WebSocket studio rooms, share session invite links, see live collaborator cursors and presence across the timeline/mixer/inspector (`MultiplayerPresenceBar`), and synchronize session delta updates in real time.
 - **YouTube Beat Importer (Online Only, 100% In-App Pipeline)**: Runs completely inside MONOLITH's Importer menu with **zero CMD or PowerShell windows** — one-click silent in-app installation of `yt-dlp.exe` and `ffmpeg.exe` into `%LOCALAPPDATA%\Monolith\bin`, live **Get Info** video metadata inspection, live streamed download/transcode progress & output logs inside the menu, and automatic conversion into 24-bit/48kHz WAV with BWF/ID3 tags, real peaks, and BPM analysis.
 
 ---
+
+### Verify a Waves effect on Windows
+
+1. In Waves Central, install and activate a 64-bit Waves effect. In MONOLITH's Plugin Manager, rescan and confirm the individual effect appears under Waves.
+2. Import a WAV clip, add the effect to its track, and choose **Open Plugin Editor**. Play the clip and change an obvious setting in the Waves editor, such as a low-pass cutoff. Toggle host bypass to compare the sound.
+3. Export a float WAV with the insert enabled, then export again with it bypassed. Compare the same segment in both files with loudness normalization disabled. Save and reopen the project and verify the setting is restored.
 
 ## Keyboard Shortcuts
 

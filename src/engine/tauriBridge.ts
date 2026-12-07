@@ -14,6 +14,7 @@ import {
   ImportedAudioAsset,
   ImporterToolStatus,
   MidiMonitorEvent,
+  MonoProjectBundle,
   ProcessingMode,
   RecordedTakeResult,
   ReferenceAudioResult,
@@ -685,6 +686,28 @@ class NativeEngineBridge {
       state_chunk_b64: ins.stateChunkB64 ?? '',
       param_overrides: ins.externalParams ?? {},
     };
+  }
+
+  async snapshotProjectPlugins(bundle: MonoProjectBundle): Promise<MonoProjectBundle> {
+    if (!isTauriRuntime()) return bundle;
+    const tracks = await Promise.all(bundle.tracks.map(async (track) => ({
+      ...track,
+      inserts: await Promise.all(track.inserts.map(async (insert) => {
+        if (insert.kind !== 'external') return insert;
+        const spec = this.buildExternalSpec(insert);
+        if (!spec) return insert;
+        const snapshot = await invoke<typeof spec>('snapshot_external_plugin', {
+          slotId: insert.id,
+          spec,
+        });
+        return {
+          ...insert,
+          stateChunkB64: snapshot.state_chunk_b64,
+          externalParams: snapshot.param_overrides,
+        };
+      })),
+    })));
+    return { ...bundle, tracks };
   }
 
   async openExternalPluginEditor(

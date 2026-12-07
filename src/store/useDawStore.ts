@@ -1028,7 +1028,8 @@ export const useDawStore = create<DawState>((set, get) => {
         projectNamedByUser: false,
       });
     }
-    const bundleJson = JSON.stringify(get().exportMonoBundleJson(), null, 2);
+    const bundle = await engineBridge.snapshotProjectPlugins(get().exportMonoBundleJson());
+    const bundleJson = JSON.stringify(bundle, null, 2);
     await engineBridge.saveProjectBundle(bundleDir, bundleJson);
     set({ hasUnsavedChanges: false });
     await get().refreshWorkspaceStatus();
@@ -1070,7 +1071,8 @@ export const useDawStore = create<DawState>((set, get) => {
     const currentDir = get().currentBundleDir;
     const consumeScratch =
       !isCopy && Boolean(get().scratchBundleDir && get().scratchBundleDir === currentDir);
-    const bundleJson = JSON.stringify(get().exportMonoBundleJson(cleanName), null, 2);
+    const bundle = await engineBridge.snapshotProjectPlugins(get().exportMonoBundleJson(cleanName));
+    const bundleJson = JSON.stringify(bundle, null, 2);
 
     const saved = await engineBridge.saveProjectAs({
       sourceBundleDir: currentDir,
@@ -2427,7 +2429,7 @@ export const useDawStore = create<DawState>((set, get) => {
 
   addExternalPlugin: (trackId, plugin) => {
     const inst: PluginInstance = {
-      id: `ext_${plugin.id}_${Date.now()}`,
+      id: `ext_${crypto.randomUUID()}`,
       kind: 'external',
       name: plugin.name,
       vendor: plugin.vendor,

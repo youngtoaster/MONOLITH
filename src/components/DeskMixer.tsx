@@ -496,7 +496,7 @@ export const DeskMixer: React.FC = () => {
   };
 
   return (
-    <div className="h-full flex flex-col bg-[#0C0C0E] overflow-hidden" data-testid="desk-mixer">
+    <div className="studio-mixer h-full flex flex-col overflow-hidden" data-testid="desk-mixer">
       {/* Mixer Filter Bar */}
       <div className="h-[30px] bg-[#111216] border-b border-white/[0.06] px-3 flex items-center justify-between shrink-0">
         <div className="hw-well flex items-center p-[2px] gap-[2px] rounded-[5px]">

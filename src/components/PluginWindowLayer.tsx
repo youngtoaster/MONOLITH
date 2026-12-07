@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ExternalLink, Power, RefreshCw, Save, Shield, Sliders, X } from 'lucide-react';
+import { ExternalLink, Power, RefreshCw, Save, Sliders, X } from 'lucide-react';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import type { EqBand, ExternalPluginParamInfo, PluginInstance, ProcessingMode } from '../types/daw';
@@ -282,7 +282,7 @@ const ExternalPluginPanel: React.FC<ExternalPluginPanelProps> = ({ trackId, plug
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="bg-[#0F1014] border border-white/[0.07] rounded-[6px] p-3 text-[11px] text-[#C8CDD6] flex flex-col gap-2">
+      <div className="studio-plugin-card border rounded-lg p-3 text-[11px] text-[#C8CDD6] flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="font-semibold text-[#F4F5F7] truncate">
@@ -295,10 +295,10 @@ const ExternalPluginPanel: React.FC<ExternalPluginPanelProps> = ({ trackId, plug
               type="button"
               onClick={() => void handleOpenNativeGui()}
               disabled={openingGui || !isTauriRuntime()}
-              className="h-7 px-2.5 rounded-[5px] bg-[#E59A3C] hover:bg-[#EEAA54] text-[#08090E] text-[10.5px] font-bold flex items-center gap-1.5 disabled:opacity-40 transition-colors"
+              className="studio-plugin-editor h-8 px-3 rounded-md text-[11px] font-bold flex items-center gap-1.5 disabled:opacity-40 transition-colors"
             >
               <ExternalLink className="w-3 h-3" />
-              {openingGui ? 'Opening...' : 'Native GUI'}
+              {openingGui ? 'Opening…' : 'Open Plugin Editor'}
             </button>
             <button
               type="button"
@@ -313,11 +313,9 @@ const ExternalPluginPanel: React.FC<ExternalPluginPanelProps> = ({ trackId, plug
           </div>
         </div>
         <div className="flex items-center justify-between text-[9.5px] text-[#848A98]">
-          <span className="inline-flex items-center gap-1 text-[#34B37E] font-mono">
-            <Shield className="w-3 h-3" /> Live Real-Time + Offline Host
-          </span>
+          <span role="status">{!isTauriRuntime() ? 'Windows desktop app required' : loading ? 'Connecting to plugin…' : error ? 'Plugin unavailable' : 'Plugin connected'}</span>
           <span className="font-mono">
-            {plugin.stateChunkB64 ? `Preset Chunk: ${plugin.stateChunkB64.length} chars` : 'Default Init Patch'}
+            {plugin.stateChunkB64 ? 'Preset snapshot saved' : ''}
           </span>
         </div>
       </div>
@@ -359,7 +357,7 @@ const ExternalPluginPanel: React.FC<ExternalPluginPanelProps> = ({ trackId, plug
           <div className="text-[10px] text-[#787E8C] py-4 text-center">
             {loading
               ? 'Loading plugin parameter table...'
-              : 'Click "Native GUI" to edit controls inside the plugin window or press Sync after playback starts.'}
+              : 'Open the plugin editor to use the vendor controls.'}
           </div>
         ) : (
           <div className="max-h-48 overflow-y-auto pr-1 grid grid-cols-2 gap-2">
