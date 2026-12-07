@@ -27,6 +27,16 @@ pub struct DecodedAudio {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaveformDetail {
+    pub min_peaks: Vec<f32>,
+    pub max_peaks: Vec<f32>,
+    pub rms_peaks: Vec<f32>,
+    pub sample_rate: u32,
+    pub duration_seconds: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ImportedAudioAsset {
     pub title: String,
     pub wav_relative_path: String,
@@ -316,6 +326,93 @@ pub fn compute_peaks_and_transients(
     (peaks, transients)
 }
 
+/// Extracts signed `(min, max)` envelope + stereo RMS energy across a frame slice `[start_idx..end_idx]`.
+/// When zoomed deeper than `len` samples, samples individual audio frames so sub-millisecond cycles stay continuous.
+pub fn extract_waveform_detail(
+    left: &[f32],
+    right: &[f32],
+    start_idx: usize,
+    end_idx: usize,
+    sample_rate: u32,
+    buckets: usize,
+) -> WaveformDetail {
+    let total = left.len().min(right.len());
+    let s_bound = start_idx.min(total);
+    let e_bound = end_idx.min(total);
+    let slice_len = e_bound.saturating_sub(s_bound);
+    let count = buckets.clamp(32, 4096);
+    let sr = sample_rate.max(8000);
+
+    if slice_len == 0 {
+        return WaveformDetail {
+            min_peaks: vec![0.0; count],
+            max_peaks: vec![0.0; count],
+            rms_peaks: vec![0.0; count],
+            sample_rate: sr,
+            duration_seconds: 0.0,
+        };
+    }
+
+    let mut min_peaks = Vec::with_capacity(count);
+    let mut max_peaks = Vec::with_capacity(count);
+    let mut rms_peaks = Vec::with_capacity(count);
+    let l_slice = &left[s_bound..e_bound];
+    let r_slice = &right[s_bound..e_bound];
+
+    if slice_len <= count {
+        // Sub-sample oscilloscope interpolation when zoomed inside short hits
+        let max_f = (slice_len.saturating_sub(1)) as f64;
+        let denom = (count.saturating_sub(1)).max(1) as f64;
+        for i in 0..count {
+            let pos = (i as f64 / denom) * max_f;
+            let idx0 = (pos.floor() as usize).min(slice_len - 1);
+            let idx1 = (idx0 + 1).min(slice_len - 1);
+            let frac = (pos - idx0 as f64) as f32;
+            let l_val = l_slice[idx0] * (1.0 - frac) + l_slice[idx1] * frac;
+            let r_val = r_slice[idx0] * (1.0 - frac) + r_slice[idx1] * frac;
+            let dom = if l_val.abs() >= r_val.abs() { l_val } else { r_val }.clamp(-1.0, 1.0);
+            let rms = ((l_val * l_val + r_val * r_val) * 0.5).sqrt().clamp(0.0, 1.0);
+            min_peaks.push(dom.min(0.0));
+            max_peaks.push(dom.max(0.0));
+            rms_peaks.push(rms);
+        }
+    } else {
+        let step = slice_len as f64 / count as f64;
+        for i in 0..count {
+            let s = (i as f64 * step) as usize;
+            let e = (((i + 1) as f64 * step) as usize).max(s + 1).min(slice_len);
+            let mut min_v = 0.0_f32;
+            let mut max_v = 0.0_f32;
+            let mut sum_sq = 0.0_f64;
+            for idx in s..e {
+                let l = l_slice[idx];
+                let r = r_slice[idx];
+                let dom = if l.abs() >= r.abs() { l } else { r };
+                if dom < min_v {
+                    min_v = dom;
+                }
+                if dom > max_v {
+                    max_v = dom;
+                }
+                sum_sq += ((l * l + r * r) * 0.5) as f64;
+            }
+            let n = (e - s).max(1) as f64;
+            let rms = (sum_sq / n).sqrt() as f32;
+            min_peaks.push(min_v.clamp(-1.0, 0.0));
+            max_peaks.push(max_v.clamp(0.0, 1.0));
+            rms_peaks.push(rms.clamp(0.0, 1.0));
+        }
+    }
+
+    WaveformDetail {
+        min_peaks,
+        max_peaks,
+        rms_peaks,
+        sample_rate: sr,
+        duration_seconds: slice_len as f64 / sr as f64,
+    }
+}
+
 pub fn measure_audio_lufs(left: &[f32], right: &[f32], sample_rate: u32) -> f64 {
     let len = left.len().min(right.len());
     if len < 256 {
@@ -423,7 +520,7 @@ pub fn import_audio_to_bundle_with_pcm(
 
     write_stereo_wav_24(&wav_abs, &decoded.left, &decoded.right, decoded.sample_rate)?;
 
-    let (peaks, transients) = compute_peaks_and_transients(&decoded.left, &decoded.right, 260);
+    let (peaks, transients) = compute_peaks_and_transients(&decoded.left, &decoded.right, 512);
     let peak_pairs: Vec<(f32, f32)> = peaks.iter().map(|&p| (-p, p)).collect();
     let _ = write_peak_cache(&peak_abs, &peak_pairs);
 
@@ -457,4 +554,42 @@ pub fn import_audio_to_bundle_with_pcm(
         transients,
     };
     Ok((asset, decoded))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waveform_detail_preserves_signed_lobes_and_rms() {
+        let sr = 48_000;
+        let len = 4800;
+        let mut left = Vec::with_capacity(len);
+        let mut right = Vec::with_capacity(len);
+        for i in 0..len {
+            let phase = (i as f32 / sr as f32) * std::f32::consts::TAU * 220.0;
+            // Asymmetric wave (+0.8 / -0.4) to verify positive and negative envelopes are distinct
+            let sample = if phase.sin() >= 0.0 {
+                phase.sin() * 0.8
+            } else {
+                phase.sin() * 0.4
+            };
+            left.push(sample);
+            right.push(sample);
+        }
+
+        let detail = extract_waveform_detail(&left, &right, 0, len, sr, 128);
+        assert_eq!(detail.min_peaks.len(), 128);
+        assert_eq!(detail.max_peaks.len(), 128);
+        assert_eq!(detail.rms_peaks.len(), 128);
+        let peak_pos = detail.max_peaks.iter().copied().fold(0.0_f32, f32::max);
+        let peak_neg = detail.min_peaks.iter().copied().fold(0.0_f32, f32::min);
+        assert!(peak_pos > 0.7 && peak_neg < -0.35 && peak_neg > -0.5);
+        assert!(detail.rms_peaks.iter().all(|&r| r <= peak_pos + 0.01));
+
+        // Sub-sample zoomed slice (length < requested buckets)
+        let zoomed = extract_waveform_detail(&left, &right, 100, 140, sr, 256);
+        assert_eq!(zoomed.max_peaks.len(), 256);
+        assert!((zoomed.duration_seconds - 40.0 / sr as f64).abs() < 1e-6);
+    }
 }

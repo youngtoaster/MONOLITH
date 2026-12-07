@@ -2,7 +2,7 @@
   <img src="./docs/brand/monolith-lockup.png" alt="MONOLITH DAW" width="640" />
 </div>
 
-# MONOLITH DAW `v2.3.1`
+# MONOLITH DAW `v2.4.0`
 
 **MONOLITH** is an offline-first, standalone Windows desktop Digital Audio Workstation built with **Rust** (real-time audio mixing, synthesis, DSP, EBU R128 loudness metering, multi-format decoding & offline bounce), **Tauri v2**, and **React / TypeScript**.
 
@@ -12,8 +12,8 @@ Every transport control, MIDI instrument, WASAPI audio stream, insert processor,
 
 ## Core Architecture & Features
 
-### 1. First-Launch Projects Folder & `.mono` Workspace
-On first launch, MONOLITH guides you through selecting a root **Projects Folder** (stored persistently in `%APPDATA%\com.monolith.daw\app_settings.json` and defaulting to `%USERPROFILE%\Documents\Monolith Projects`). Inside that root, MONOLITH organizes:
+### 1. First-Launch Projects Vault, Hub & `.mono` Workspace
+On first launch, MONOLITH guides you through selecting a root **Projects Folder** (stored persistently in `%APPDATA%\com.monolith.daw\app_settings.json` and defaulting to `%USERPROFILE%\Documents\Monolith Projects`). Inside the **Projects & Templates Hub**, filter/search across saved projects and templates, launch new sessions from templates, reveal bundles in Explorer, or snapshot active sessions. Inside that root, MONOLITH organizes:
 - `Projects/` — Portable `<SessionName>.mono` project bundles (`project.json`, `audio/*.wav`, `peaks/*.peak`).
 - `Templates/` — Reusable starter templates, pre-populated on setup with **4 offline templates**:
   1. **Empty Studio** — Clean multi-track setup with Lead Vocal (Sculpt EQ + De-Esser + GlueComp), FX Bus, Sub 808 MIDI, Analog Pad MIDI, Drum Kit MIDI, and Master Bus.
@@ -36,7 +36,7 @@ All starter projects, `.mono` saving (`Ctrl+S` — prompts you to name the proje
   - **Glass Keys** — FM bell-harmonic electric keys.
   - **Poly Pluck** — Snappy damped sawtooth/triangle pluck.
   - **Studio Drum Kit** — Pitch-enveloped kick, resonant snare/clap bursts, closed/open noise hats, and pitched toms mapped to GM Drum notes (`36` Kick, `38` Snare, `39` Clap, `42` Closed Hat, `46` Open Hat).
-- **Hardware & Virtual MIDI (`midir`)**: Real-time Windows MIDI port enumeration, hot-plug refresh, channel filtering, transpose, velocity bias, sustain pedal tracking, Panic (`All Notes Off`), plus interactive **KeyMatrix Piano Roll** with click-to-insert, note drag-move, right-edge note duration resize, velocity curve tools (pencil, ramp, presets), quantize, and humanize.
+- **Hardware & Virtual MIDI (`midir`)**: Real-time Windows MIDI port enumeration, hot-plug refresh, channel filtering, transpose, velocity bias, sustain pedal tracking, Panic (`All Notes Off`), plus interactive **KeyMatrix Piano Roll** with click-to-insert, **marquee drag-box selection** (multi-note move, transpose, batch delete, and velocity curve shaping), note drag-move, right-edge note duration resize, velocity curve tools (pencil, ramp, presets), quantize, and humanize.
 
 ---
 
@@ -54,14 +54,14 @@ All 11 built-in inserts process real-time audio and offline exports in 32-bit fl
 10. **Clamp Limiter** — Lookahead brickwall peak ceiling limiter (`-3.0 dBTP` to `0.0 dBTP`).
 11. **VocalTune** — Chromatic / scale-snapped pitch detector and formant-preserving pitch shifter.
 
-Plus an **EBU R128 (`ebur128`)** metering core powering 60fps real-time binary telemetry (`1,232`-byte frames): Momentary/Short-Term/Integrated LUFS, LRA, True Peak `dBTP`, Phase Correlation, 32-point Stereo Goniometer, and 64-bin `rustfft` Spectrum Analyzer.
+Plus an **EBU R128 (`ebur128`)** metering core powering 60fps real-time binary telemetry (`1,248`-byte frames): Momentary/Short-Term/Integrated LUFS, LRA, True Peak `dBTP`, Phase Correlation, 32-point Stereo Goniometer, and 64-bin `rustfft` Spectrum Analyzer.
 
 ---
 
 ### 4. Local Audio Import, Multi-Track Workflow, Resizable Workspace & Export
 - **Offline Audio, Multi-Stem Import, & Real BPM / Key Finder (`Ctrl+I` / Drag-and-Drop)**: Imports single or multiple `.wav` (`hound`), `.mp3`, `.flac`, `.ogg`, `.aac`, and `.m4a` (`symphonia`) vocal stems & beats in parallel, resampled via `rubato` with automatic waveform peaks, onset transients, LUFS, **multi-band comb FFT BPM detection (`65–185 BPM` + parabolic refinement)**, and **8192-pt Krumhansl chromagram Musical Key detection** (automatically analyzed on import and on demand for any selected clip, with one-click Sync BPM / Key in the Inspector **Project Beat Info** panel & opening YouTube links externally in your browser).
-- **Click-to-Seek Timeline & Smart Loop**: Click anywhere along the top ruler, cycle bar, track lanes, or clip waveform bodies (or right-click `Play from Here`) to start playback cleanly from any selected beat—both inside and beyond the active loop range.
-- **Multi-Track Selection & Full Row/Column Resizing**: `Ctrl+Click` and `Shift+Click` multi-select tracks across the Arrange Timeline and The Desk Mixer for synchronized fader moves, mutes, solos, record-arming, height scaling, and deletion. Drag any edge to resize individual track row heights, the Track Header column width, Inspector panel width, Desk channel strip width, Bottom Drawer height, or KeyMatrix piano column/row height.
+- **Signed PCM Waveform Editor & Timeline Envelopes**: Inspect audio files via real signed positive/negative PCM peak contours with inner RMS energy body fill, interactive `1x–32x` zoom & pan, live playhead tracking, transient markers, equal-power fade curves, and Take Folder swipe comping.
+- **Click-to-Seek Timeline, Marquee Selection & Multi-Track Editing**: Click anywhere along the top ruler, cycle bar, track lanes, or clip waveform bodies to seek; drag across empty arrange lanes to **marquee-select multiple clips** across tracks for synchronized move, duplicate (`Dup`), or batch deletion (`Del`); `Ctrl+Click` / `Shift+Click` to toggle individual tracks or clips; and drag any edge to resize individual track row heights, Track Header width, Inspector width, Desk channel strips, Bottom Drawer height, or KeyMatrix key/row sizes.
 - **Branded Launch Splash & Update-Safe Auto-Updater**: Launches with the fluid animated MONOLITH emblem & wordmark splash screen and includes an offline-safe GitHub Releases auto-updater supporting **Update Now & Restart**, **Later**, **Ignore For Now**, and **Never Ask Again**, plus **Check for Updates** and **Disable Auto Updates** controls inside Studio Settings. In-place upgrades and scratch-session recovery strictly preserve all Projects Folder `.mono` bundles, imported audio stems, custom templates, and `%APPDATA%\com.monolith.daw\app_settings.json` settings.
 - **Reference A/B Comparator**: Load any local audio file via Explorer to measure its EBU R128 loudness and toggle loudness-matched **Active Mix (A) vs Reference (B)** in real time.
 - **Strip Silence**: Computes threshold gate intervals from region peaks and applies real audio gating on playback & export.

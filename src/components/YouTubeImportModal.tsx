@@ -13,12 +13,13 @@ import {
   Terminal,
   User,
   Wifi,
-  X,
   Youtube,
 } from 'lucide-react';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import type { SourceBeatMetadata, YouTubeTaskProgress, YouTubeVideoInfo } from '../types/daw';
+import { buildWaveformSvgPath } from '../utils/waveformRenderer';
+import { StudioModalShell } from './StudioModalShell';
 
 interface LogEntry {
   id: number;
@@ -213,64 +214,63 @@ export const YouTubeImportModal: React.FC = () => {
 
   const toolsReady = Boolean(ytTools?.yt_dlp_found && ytTools?.ffmpeg_found);
   const busy = status === 'installing' || status === 'checking-info' || status === 'fetching';
-  const resultPeaks = result?.peaks && result.peaks.length > 0 ? result.peaks.slice(0, 72) : [];
+  const resultPeaks = result?.peaks && result.peaks.length > 0 ? result.peaks : [];
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[680px] max-h-[90vh] bg-[#131417] border border-[#2C303A] rounded-lg shadow-2xl overflow-hidden flex flex-col">
-        {/* Header */}
-        <div className="h-12 px-5 bg-[#181A1F] border-b border-[#252830] flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            {tab === 'local' ? (
-              <FileAudio size={15} className="text-[#38B2C4]" />
-            ) : (
-              <Youtube size={15} className="text-[#E59A3C]" />
-            )}
-            <span className="text-[12px] font-bold tracking-[0.08em] uppercase text-[#F1F2F4]">
-              Audio &amp; Beat Importer
-            </span>
-          </div>
-          <button
-            onClick={() => setOpen(false)}
-            className="w-7 h-7 rounded flex items-center justify-center text-[#8B91A0] hover:text-[#F1F2F4] hover:bg-[#23262E]"
-          >
-            <X size={15} />
-          </button>
-        </div>
+    <StudioModalShell
+      open={open}
+      onClose={() => setOpen(false)}
+      closeDisabled={busy}
+      maxWidthClass="max-w-[700px]"
+      heightClass="max-h-[90vh]"
+      ariaLabel="Audio & Beat Importer"
+      accent={tab === 'local' ? 'cyan' : 'amber'}
+      icon={
+        tab === 'local' ? (
+          <FileAudio size={15} className="text-[#38B2C4]" />
+        ) : (
+          <Youtube size={15} className="text-[#E59A3C]" />
+        )
+      }
+      title="Audio & Beat Importer"
+      subtitle="Decode offline stems or import & analyze YouTube beats directly inside MONOLITH"
+      bodyClassName="flex-1 min-h-0 flex flex-col overflow-hidden text-[12px]"
+    >
+      {/* Mode Tabs */}
+      <div className="px-6 pt-3 border-b border-white/[0.08] bg-[#101217] flex gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            setTab('local');
+            setErrorMsg(null);
+          }}
+          className={`px-3.5 py-2.5 text-[11.5px] font-semibold border-b-2 transition-colors flex items-center gap-2 ${
+            tab === 'local'
+              ? 'border-[#38B2C4] text-white'
+              : 'border-transparent text-[#8B93A4] hover:text-[#D5DCE6]'
+          }`}
+        >
+          <FolderOpen size={13} className="text-[#38B2C4]" />
+          <span>Local Audio File (100% Offline)</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setTab('youtube');
+            setErrorMsg(null);
+          }}
+          className={`px-3.5 py-2.5 text-[11.5px] font-semibold border-b-2 transition-colors flex items-center gap-2 ${
+            tab === 'youtube'
+              ? 'border-[#E59A3C] text-white'
+              : 'border-transparent text-[#8B93A4] hover:text-[#D5DCE6]'
+          }`}
+        >
+          <Wifi size={13} className="text-[#E59A3C]" />
+          <span>YouTube URL (Online)</span>
+        </button>
+      </div>
 
-        {/* Mode Tabs */}
-        <div className="px-5 pt-3.5 border-b border-[#242730] bg-[#14161A] flex gap-2">
-          <button
-            onClick={() => {
-              setTab('local');
-              setErrorMsg(null);
-            }}
-            className={`px-3.5 py-2 text-[11.5px] font-semibold border-b-2 transition-colors flex items-center gap-1.5 ${
-              tab === 'local'
-                ? 'border-[#38B2C4] text-[#F1F2F4]'
-                : 'border-transparent text-[#858B99] hover:text-[#C8CDD8]'
-            }`}
-          >
-            <FolderOpen size={13} className="text-[#38B2C4]" />
-            Local Audio File (100% Offline)
-          </button>
-          <button
-            onClick={() => {
-              setTab('youtube');
-              setErrorMsg(null);
-            }}
-            className={`px-3.5 py-2 text-[11.5px] font-semibold border-b-2 transition-colors flex items-center gap-1.5 ${
-              tab === 'youtube'
-                ? 'border-[#E59A3C] text-[#F1F2F4]'
-                : 'border-transparent text-[#858B99] hover:text-[#C8CDD8]'
-            }`}
-          >
-            <Wifi size={13} className="text-[#E59A3C]" />
-            YouTube URL (Online)
-          </button>
-        </div>
-
-        <div className="p-5 space-y-4 overflow-y-auto">
+      <div className="p-6 space-y-4 overflow-y-auto flex-1 min-h-0">
           {errorMsg && (
             <div className="px-3 py-2.5 rounded bg-[#E04F5F]/12 border border-[#E04F5F]/40 text-[#F48B96] text-[12px]">
               {errorMsg}
@@ -516,14 +516,16 @@ export const YouTubeImportModal: React.FC = () => {
                   </div>
 
                   {resultPeaks.length > 0 && (
-                    <div className="h-9 px-2 rounded bg-[#0B0D11] border border-[#232630] flex items-center gap-[2px]">
-                      {resultPeaks.map((amp, idx) => (
-                        <div
-                          key={idx}
-                          className="flex-1 bg-[#E59A3C]/85 rounded-xs"
-                          style={{ height: `${Math.max(10, Math.round(amp * 100))}%` }}
+                    <div className="h-12 px-2.5 py-1 rounded-[7px] hw-well border border-white/[0.07]">
+                      <svg viewBox="0 0 360 36" preserveAspectRatio="none" className="w-full h-full">
+                        <path
+                          d={buildWaveformSvgPath(resultPeaks, 360, 36)}
+                          fill="#E59A3C"
+                          fillOpacity={0.34}
+                          stroke="#F2B15B"
+                          strokeWidth={0.9}
                         />
-                      ))}
+                      </svg>
                     </div>
                   )}
 
@@ -567,8 +569,7 @@ export const YouTubeImportModal: React.FC = () => {
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </StudioModalShell>
   );
 };
 
@@ -594,131 +595,127 @@ export const FindBpmModal: React.FC = () => {
   ];
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[500px] bg-[#131417] border border-[#2C303A] rounded-lg shadow-2xl overflow-hidden">
-        <div className="h-11 px-4 bg-[#181A1F] border-b border-[#252830] flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Activity size={14} className="text-[#E59A3C]" />
-            <span className="text-[11.5px] font-bold tracking-[0.08em] uppercase text-[#F1F2F4]">
-              BPM &amp; Key Finder (Real PCM Analysis)
-            </span>
-          </div>
+    <StudioModalShell
+      open={bpmModal.open}
+      onClose={close}
+      maxWidthClass="max-w-[520px]"
+      ariaLabel="BPM & Key Finder"
+      accent="amber"
+      icon={<Activity size={15} className="text-[#E59A3C]" />}
+      title="BPM & Key Finder"
+      subtitle="Real PCM onset envelope & Krumhansl chromagram key analysis"
+      footer={
+        <>
           <button
+            type="button"
             onClick={close}
-            className="w-6 h-6 rounded flex items-center justify-center text-[#8B91A0] hover:text-[#F1F2F4]"
+            className="h-8 px-3.5 rounded-[6px] hw-keycap border border-white/[0.08] text-[11.5px] font-medium text-[#D5DCE6] hover:text-white"
           >
-            <X size={14} />
+            Cancel
           </button>
-        </div>
-
-        <div className="p-4 space-y-4">
-          <div>
-            <div className="text-[12.5px] font-semibold text-[#F1F2F4] truncate">
-              {bpmModal.regionName}
-            </div>
-            <div className="text-[11px] font-mono text-[#8B91A0] mt-0.5">
-              Tempo confidence: {Math.round(bpmModal.confidence * 100)}% · Key confidence:{' '}
-              {Math.round(bpmModal.keyConfidence * 100)}% · {bpmModal.onsetCount} transients
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#7E8494]">
-              Tempo Candidates (BPM)
-            </div>
-            <div className="grid grid-cols-3 gap-2">
-              {candidates.map((c) => {
-                const active = bpmModal.selectedMultiplier === c.mult;
-                return (
-                  <button
-                    key={c.mult}
-                    onClick={() => setMultiplier(c.mult)}
-                    className={`py-2 px-2 rounded border flex flex-col items-center transition-colors ${
-                      active
-                        ? 'bg-[#21252F] border-[#E59A3C] text-[#F1F2F4]'
-                        : 'bg-[#0E1014] border-[#262932] text-[#9BA1AF] hover:border-[#373C4A]'
-                    }`}
-                  >
-                    <span className="text-[9.5px] uppercase tracking-wide text-[#7E8494]">
-                      {c.label}
-                    </span>
-                    <span className="text-[15px] font-mono font-bold mt-0.5">
-                      {c.bpm.toFixed(1)}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#7E8494]">
-              Musical Key (Krumhansl Chromagram)
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setUseAltKey(false)}
-                className={`py-2 px-3 rounded border flex items-center justify-between transition-colors ${
-                  !useAltKey
-                    ? 'bg-[#192329] border-[#38B2C4] text-[#F1F2F4]'
-                    : 'bg-[#0E1014] border-[#262932] text-[#9BA1AF] hover:border-[#373C4A]'
-                }`}
-              >
-                <span className="text-[9.5px] uppercase tracking-wide text-[#7E8494]">
-                  Primary Key
-                </span>
-                <span className="text-[14px] font-mono font-bold text-[#69CDDC]">
-                  {bpmModal.detectedKeyRoot} {bpmModal.detectedKeyScale}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setUseAltKey(true)}
-                className={`py-2 px-3 rounded border flex items-center justify-between transition-colors ${
-                  useAltKey
-                    ? 'bg-[#192329] border-[#38B2C4] text-[#F1F2F4]'
-                    : 'bg-[#0E1014] border-[#262932] text-[#9BA1AF] hover:border-[#373C4A]'
-                }`}
-              >
-                <span className="text-[9.5px] uppercase tracking-wide text-[#7E8494]">
-                  Relative / Alt
-                </span>
-                <span className="text-[13px] font-mono font-semibold text-[#D8DCE6]">
-                  {bpmModal.altKeyRoot} {bpmModal.altKeyScale}
-                </span>
-              </button>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap justify-end gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={close}
-              className="h-8 px-3 rounded bg-[#1E2129] hover:bg-[#272B35] text-[11.5px] text-[#C8CCD6]"
-            >
-              Cancel
-            </button>
-            <button
+              type="button"
               onClick={applyBpm}
-              className="h-8 px-3 rounded bg-[#23262F] hover:bg-[#2D313D] border border-[#E59A3C]/45 text-[#F2B15B] text-[11.5px] font-semibold"
+              className="h-8 px-3 rounded-[6px] hw-well border border-[#E59A3C]/45 hover:border-[#E59A3C] text-[#F2B15B] text-[11px] font-semibold"
             >
-              Sync Tempo Only
+              Sync Tempo
             </button>
             <button
+              type="button"
               onClick={() => applyKey(useAltKey)}
-              className="h-8 px-3 rounded bg-[#19262C] hover:bg-[#20313A] border border-[#38B2C4]/45 text-[#69CDDC] text-[11.5px] font-semibold"
+              className="h-8 px-3 rounded-[6px] hw-well border border-[#38B2C4]/45 hover:border-[#38B2C4] text-[#69CDDC] text-[11px] font-semibold"
             >
-              Sync Key Only
+              Sync Key
             </button>
             <button
+              type="button"
               onClick={() => applyBoth(useAltKey)}
-              className="h-8 px-4 rounded bg-[#E59A3C] hover:bg-[#EEAC54] text-[#0C0C0E] text-[11.5px] font-bold"
+              className="h-8 px-4 rounded-[6px] bg-[#E59A3C] hover:bg-[#EEAC54] text-[#08090E] text-[11.5px] font-bold shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]"
             >
               Sync BPM &amp; Key
             </button>
           </div>
+        </>
+      }
+    >
+      <div>
+        <div className="text-[13.5px] font-semibold text-[#F4F6FA] truncate">
+          {bpmModal.regionName}
+        </div>
+        <div className="text-[11px] font-mono text-[#8E96A8] mt-0.5">
+          Tempo confidence {Math.round(bpmModal.confidence * 100)}% · Key confidence{' '}
+          {Math.round(bpmModal.keyConfidence * 100)}% · {bpmModal.onsetCount} transients
         </div>
       </div>
-    </div>
+
+      <div className="space-y-2">
+        <div className="text-[10px] font-bold uppercase tracking-[0.09em] text-[#8E96A8]">
+          Tempo Candidates (BPM)
+        </div>
+        <div className="grid grid-cols-3 gap-2.5">
+          {candidates.map((c) => {
+            const active = bpmModal.selectedMultiplier === c.mult;
+            return (
+              <button
+                key={c.mult}
+                type="button"
+                onClick={() => setMultiplier(c.mult)}
+                className={`py-2.5 px-2 rounded-[8px] border flex flex-col items-center transition-colors ${
+                  active
+                    ? 'bg-[#201A12] border-[#E59A3C] text-white'
+                    : 'hw-well border-white/[0.08] text-[#A0A8B8] hover:border-white/[0.18]'
+                }`}
+              >
+                <span className="text-[9.5px] uppercase tracking-wide text-[#8890A2]">
+                  {c.label}
+                </span>
+                <span className="text-[16px] font-mono font-bold mt-0.5 tabular-nums text-[#F4F6FA]">
+                  {c.bpm.toFixed(1)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        <div className="text-[10px] font-bold uppercase tracking-[0.09em] text-[#8E96A8]">
+          Detected Musical Key
+        </div>
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => setUseAltKey(false)}
+            className={`py-2.5 px-3.5 rounded-[8px] border flex items-center justify-between transition-colors ${
+              !useAltKey
+                ? 'bg-[#122027] border-[#38B2C4] text-white'
+                : 'hw-well border-white/[0.08] text-[#A0A8B8] hover:border-white/[0.18]'
+            }`}
+          >
+            <span className="text-[9.5px] uppercase tracking-wide text-[#8890A2]">Primary</span>
+            <span className="text-[14px] font-mono font-bold text-[#69CDDC]">
+              {bpmModal.detectedKeyRoot} {bpmModal.detectedKeyScale}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setUseAltKey(true)}
+            className={`py-2.5 px-3.5 rounded-[8px] border flex items-center justify-between transition-colors ${
+              useAltKey
+                ? 'bg-[#122027] border-[#38B2C4] text-white'
+                : 'hw-well border-white/[0.08] text-[#A0A8B8] hover:border-white/[0.18]'
+            }`}
+          >
+            <span className="text-[9.5px] uppercase tracking-wide text-[#8890A2]">
+              Relative / Alt
+            </span>
+            <span className="text-[13.5px] font-mono font-semibold text-[#E0E5EE]">
+              {bpmModal.altKeyRoot} {bpmModal.altKeyScale}
+            </span>
+          </button>
+        </div>
+      </div>
+    </StudioModalShell>
   );
 };

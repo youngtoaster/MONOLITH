@@ -1,12 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Activity, Layers, Scissors, SlidersHorizontal } from 'lucide-react';
+import { Activity, Layers, RotateCcw, Scissors, SlidersHorizontal, ZoomIn, ZoomOut } from 'lucide-react';
 import { engineBridge } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
+import type { RegionWaveformDetail } from '../types/daw';
 import { clamp, computeStripSilenceSegments, formatDb } from '../utils/dawMath';
+import { buildWaveformSvgPath, drawWaveformEnvelope } from '../utils/waveformRenderer';
 
 export const WaveformEditor: React.FC = () => {
   const regions = useDawStore((s) => s.regions);
   const selectedRegionId = useDawStore((s) => s.selectedRegionId);
+  const bpm = useDawStore((s) => s.bpm);
+  const currentBundleDir = useDawStore((s) => s.currentBundleDir);
   const selectRegion = useDawStore((s) => s.selectRegion);
   const updateRegion = useDawStore((s) => s.updateRegion);
   const applyStripSilence = useDawStore((s) => s.applyStripSilence);
@@ -24,8 +28,20 @@ export const WaveformEditor: React.FC = () => {
   const [showTransients, setShowTransients] = useState(true);
   const [stripThresh, setStripThresh] = useState(region?.stripSilenceThresholdDb ?? -32);
   const [previewSilence, setPreviewSilence] = useState(false);
+  const [waveZoom, setWaveZoom] = useState(1);
+  const [viewCenter, setViewCenter] = useState(0.5);
+  const [waveDetail, setWaveDetail] = useState<RegionWaveformDetail | null>(null);
+  const [livePlayheadBeat, setLivePlayheadBeat] = useState(() =>
+    engineBridge.getLatestFrame().playheadBeats
+  );
   const swipeRef = useRef<{ takeId: string; startBeat: number } | null>(null);
   const mainCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const viewSpan = 1 / clamp(waveZoom, 1, 32);
+  const halfSpan = viewSpan / 2;
+  const clampedCenter = clamp(viewCenter, halfSpan, 1 - halfSpan);
+  const viewStart = clamp(clampedCenter - halfSpan, 0, 1 - viewSpan);
+  const viewEnd = clamp(viewStart + viewSpan, viewSpan, 1);
 
   useEffect(() => {
     if (region?.stripSilenceThresholdDb !== undefined) {
@@ -33,49 +49,112 @@ export const WaveformEditor: React.FC = () => {
     }
   }, [region?.id, region?.stripSilenceThresholdDb]);
 
+  // Reset zoom window when switching to a different audio clip
+  useEffect(() => {
+    setWaveZoom(1);
+    setViewCenter(0.5);
+    setWaveDetail(null);
+  }, [region?.id]);
+
+  // Keep live playhead synced cleanly during playback/scrubbing
+  useEffect(() => {
+    setLivePlayheadBeat(engineBridge.getLatestFrame().playheadBeats);
+    return engineBridge.subscribe((frame) => {
+      setLivePlayheadBeat(frame.playheadBeats);
+    });
+  }, []);
+
+  // Fetch high-resolution signed PCM min/max/RMS envelope from Rust audio cache
+  useEffect(() => {
+    if (!region) {
+      setWaveDetail(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void engineBridge
+        .getRegionWaveform(region, bpm, currentBundleDir, 1800, viewStart, viewEnd)
+        .then((detail) => {
+          if (!cancelled) setWaveDetail(detail);
+        })
+        .catch(() => {
+          if (!cancelled) setWaveDetail(null);
+        });
+    }, waveZoom === 1 ? 0 : 45);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    region?.id,
+    region?.wavPath,
+    region?.offsetBeats,
+    region?.durationBeats,
+    bpm,
+    currentBundleDir,
+    viewStart,
+    viewEnd,
+    waveZoom,
+  ]);
+
   useEffect(() => {
     const canvas = mainCanvasRef.current;
-    if (!canvas || !region || !region.peaks) return;
+    if (!canvas || !region) return;
+    if (!waveDetail && (!region.peaks || region.peaks.length === 0)) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     const w = canvas.clientWidth || 900;
-    const h = canvas.clientHeight || 110;
+    const h = canvas.clientHeight || 160;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    ctx.fillStyle = '#08090B';
+    ctx.fillStyle = '#07080A';
     ctx.fillRect(0, 0, w, h);
 
-    // Beat grid lines
-    const beats = Math.max(1, region.durationBeats);
-    for (let b = 0; b <= Math.ceil(beats); b++) {
-      const x = (b / beats) * w;
-      ctx.strokeStyle = b % 4 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.03)';
+    // Beat grid lines mapped to the visible zoom window
+    const beats = Math.max(0.25, region.durationBeats);
+    const beatMin = viewStart * beats;
+    const beatMax = viewEnd * beats;
+    const gridStep = viewSpan <= 0.16 ? 0.25 : viewSpan <= 0.45 ? 0.5 : 1;
+    const firstBeat = Math.floor(beatMin / gridStep) * gridStep;
+
+    for (let b = firstBeat; b <= beatMax + 0.0001; b += gridStep) {
+      const ratio = (b - beatMin) / Math.max(0.001, beatMax - beatMin);
+      if (ratio < 0 || ratio > 1) continue;
+      const x = ratio * w;
+      const isBar = Math.abs(b % 4) < 0.001;
+      const isWholeBeat = Math.abs(b % 1) < 0.001;
+      ctx.strokeStyle = isBar
+        ? 'rgba(255,255,255,0.11)'
+        : isWholeBeat
+          ? 'rgba(255,255,255,0.05)'
+          : 'rgba(255,255,255,0.024)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, h);
       ctx.stroke();
+
+      if (isWholeBeat) {
+        ctx.fillStyle = isBar ? 'rgba(229, 232, 238, 0.45)' : 'rgba(140, 148, 164, 0.35)';
+        ctx.font = '10px ui-monospace, monospace';
+        ctx.fillText(`${Math.round(b) + 1}`, x + 3, 11);
+      }
     }
 
-    // Center zero-axis
     const midY = h / 2;
-    ctx.strokeStyle = 'rgba(255,255,255,0.1)';
-    ctx.beginPath();
-    ctx.moveTo(0, midY);
-    ctx.lineTo(w, midY);
-    ctx.stroke();
 
     // Strip silence threshold preview bands
     if (previewSilence) {
       const threshLin = Math.pow(10, stripThresh / 20);
-      const ty = threshLin * (h * 0.44);
+      const ty = threshLin * (h * 0.45);
       ctx.fillStyle = 'rgba(229, 154, 60, 0.09)';
       ctx.fillRect(0, midY - ty, w, ty * 2);
-      ctx.strokeStyle = 'rgba(229, 154, 60, 0.6)';
+      ctx.strokeStyle = 'rgba(229, 154, 60, 0.65)';
       ctx.setLineDash([4, 3]);
       ctx.beginPath();
       ctx.moveTo(0, midY - ty);
@@ -86,69 +165,99 @@ export const WaveformEditor: React.FC = () => {
       ctx.setLineDash([]);
     }
 
-    // Main composite waveform peaks
-    const peaks = region.peaks;
-    const gainLin = clamp(Math.pow(10, region.clipGainDb / 20), 0.15, 2.5);
-    const step = w / peaks.length;
-
-    for (let i = 0; i < peaks.length; i++) {
-      const beatPos = (i / peaks.length) * beats;
-      let fade = 1;
-      if (region.fadeInBeats > 0 && beatPos < region.fadeInBeats) {
-        fade *= beatPos / region.fadeInBeats;
-      }
-      if (region.fadeOutBeats > 0 && beatPos > beats - region.fadeOutBeats) {
-        fade *= (beats - beatPos) / region.fadeOutBeats;
-      }
-      const amp = clamp(peaks[i] * gainLin * fade, 0.01, 1) * (h * 0.44);
-      const segColor = region.takeFolder
-        ? (() => {
+    // Continuous asymmetric signed audio waveform + RMS inner core
+    drawWaveformEnvelope({
+      ctx,
+      width: w,
+      height: h,
+      durationBeats: beats,
+      clipGainDb: region.clipGainDb,
+      fadeInBeats: region.fadeInBeats,
+      fadeOutBeats: region.fadeOutBeats,
+      baseColor: region.color,
+      detail: waveDetail,
+      fallbackPeaks: region.peaks,
+      viewStartRatio: viewStart,
+      viewEndRatio: viewEnd,
+      selected: true,
+      showDbGrid: true,
+      segmentColorAtBeat: region.takeFolder
+        ? (beatPos) => {
             const seg = region.takeFolder!.segments.find(
-              (s) => beatPos >= s.startBeat && beatPos <= s.endBeat,
+              (s) => beatPos >= s.startBeat && beatPos <= s.endBeat
             );
             return region.takeFolder!.takes.find((t) => t.id === seg?.takeId)?.color ?? region.color;
-          })()
-        : region.color;
+          }
+        : undefined,
+    });
 
-      ctx.fillStyle = segColor;
-      ctx.fillRect(i * step, midY - amp, Math.max(1.2, step - 0.5), Math.max(1.5, amp * 2));
-    }
-
-    // Transient detection markers
+    // Transient detection markers mapped to visible window
     if (showTransients && region.transients) {
-      ctx.strokeStyle = 'rgba(241, 242, 244, 0.25)';
+      ctx.strokeStyle = 'rgba(241, 242, 244, 0.28)';
       ctx.lineWidth = 1;
       for (const tb of region.transients) {
-        const tx = (tb / beats) * w;
+        const beatPos = tb <= 1 && beats > 1.5 ? tb * beats : tb;
+        if (beatPos < beatMin || beatPos > beatMax) continue;
+        const tx = ((beatPos - beatMin) / Math.max(0.001, beatMax - beatMin)) * w;
         ctx.beginPath();
         ctx.moveTo(tx, 0);
-        ctx.lineTo(tx, 10);
+        ctx.lineTo(tx, h);
         ctx.stroke();
         ctx.fillStyle = '#38B2C4';
-        ctx.fillRect(tx - 1.5, 0, 3, 4);
+        ctx.fillRect(tx - 2, 0, 4, 4);
       }
     }
 
-    // Fade curves
-    if (region.fadeInBeats > 0) {
-      const fw = Math.min(w * 0.4, (region.fadeInBeats / beats) * w);
+    // Fade curves mapped to visible window
+    if (region.fadeInBeats > 0 && region.fadeInBeats > beatMin) {
+      const fwEnd = clamp((region.fadeInBeats - beatMin) / (beatMax - beatMin), 0, 1) * w;
       ctx.strokeStyle = '#E59A3C';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(0, h);
-      ctx.quadraticCurveTo(fw * 0.35, h * 0.15, fw, 0);
+      ctx.quadraticCurveTo(fwEnd * 0.35, h * 0.15, fwEnd, 0);
       ctx.stroke();
     }
-    if (region.fadeOutBeats > 0) {
-      const fw = Math.min(w * 0.4, (region.fadeOutBeats / beats) * w);
+    if (region.fadeOutBeats > 0 && beats - region.fadeOutBeats < beatMax) {
+      const fadeStartBeat = beats - region.fadeOutBeats;
+      const fxStart = clamp((fadeStartBeat - beatMin) / (beatMax - beatMin), 0, 1) * w;
       ctx.strokeStyle = '#E59A3C';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.moveTo(w - fw, 0);
-      ctx.quadraticCurveTo(w - fw * 0.35, h * 0.15, w, h);
+      ctx.moveTo(fxStart, 0);
+      ctx.quadraticCurveTo(fxStart + (w - fxStart) * 0.65, h * 0.15, w, h);
       ctx.stroke();
     }
-  }, [region, showTransients, previewSilence, stripThresh]);
+
+    // Live transport playhead tracker across the inspected waveform
+    const relBeat = livePlayheadBeat - region.startBeat;
+    if (relBeat >= beatMin && relBeat <= beatMax) {
+      const px = ((relBeat - beatMin) / Math.max(0.001, beatMax - beatMin)) * w;
+      ctx.strokeStyle = '#F5B056';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, h);
+      ctx.stroke();
+      ctx.fillStyle = '#F5B056';
+      ctx.beginPath();
+      ctx.moveTo(px - 4, 0);
+      ctx.lineTo(px + 4, 0);
+      ctx.lineTo(px, 6);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }, [
+    region,
+    waveDetail,
+    showTransients,
+    previewSilence,
+    stripThresh,
+    viewStart,
+    viewEnd,
+    viewSpan,
+    livePlayheadBeat,
+  ]);
 
   if (!region) {
     return (
@@ -287,23 +396,102 @@ export const WaveformEditor: React.FC = () => {
       {/* Main Composite Waveform + Optional Take Folder (Swipe-to-Comp) */}
       <div className="flex-1 min-h-0 flex flex-col overflow-y-auto p-2.5 gap-2">
         {/* Composite Master Lane */}
-        <div className="border border-white/[0.07] rounded-[6px] overflow-hidden bg-[#08090B] shrink-0">
-          <div className="h-[22px] px-2.5 bg-[#141519] border-b border-white/[0.06] flex items-center justify-between text-[9.5px]">
-            <span className="font-medium text-[#ECEEF2]">
-              {region.takeFolder ? `Active Composite — ${region.takeFolder.activeCompName}` : region.name}
-            </span>
-            <span className="font-mono tabular-nums text-[#7A7F8C]">
-              Slip Offset {region.offsetBeats.toFixed(2)} b · {region.wavPath ?? '48kHz / 24-bit WAV'}
-            </span>
+        <div className="border border-white/[0.07] rounded-[6px] overflow-hidden bg-[#07080A] shrink-0">
+          <div className="h-[26px] px-2.5 bg-[#141519] border-b border-white/[0.06] flex items-center justify-between gap-2 text-[10px]">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-medium text-[#ECEEF2] truncate">
+                {region.takeFolder ? `Active Composite — ${region.takeFolder.activeCompName}` : region.name}
+              </span>
+              {waveDetail && (
+                <span className="font-mono text-[9.5px] text-[#38B2C4] shrink-0">
+                  {Math.round(waveDetail.sampleRate / 1000)}kHz Signed PCM
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="font-mono tabular-nums text-[#7A7F8C] hidden sm:inline">
+                Slip {region.offsetBeats.toFixed(2)} b
+              </span>
+              {waveZoom > 1 && (
+                <input
+                  type="range"
+                  aria-label="Waveform pan position"
+                  min={halfSpan}
+                  max={1 - halfSpan}
+                  step={0.002}
+                  value={clampedCenter}
+                  onChange={(e) => setViewCenter(parseFloat(e.target.value))}
+                  className="mono-slider w-24"
+                />
+              )}
+              <div className="flex items-center gap-1 hw-well px-1.5 py-0.5 rounded-[4px] border border-white/[0.07]">
+                <button
+                  type="button"
+                  title="Zoom out waveform"
+                  onClick={() => setWaveZoom((z) => clamp(z / 1.5, 1, 32))}
+                  disabled={waveZoom <= 1}
+                  className="p-0.5 text-[#8E93A0] hover:text-white disabled:opacity-35"
+                >
+                  <ZoomOut className="w-3 h-3" />
+                </button>
+                <span className="font-mono tabular-nums text-[9.5px] text-[#E5E7EE] w-8 text-center">
+                  {waveZoom.toFixed(waveZoom >= 10 ? 0 : 1)}x
+                </span>
+                <button
+                  type="button"
+                  title="Zoom in waveform"
+                  onClick={() => setWaveZoom((z) => clamp(z * 1.5, 1, 32))}
+                  disabled={waveZoom >= 32}
+                  className="p-0.5 text-[#8E93A0] hover:text-white disabled:opacity-35"
+                >
+                  <ZoomIn className="w-3 h-3" />
+                </button>
+                {waveZoom > 1 && (
+                  <button
+                    type="button"
+                    title="Reset zoom to fit clip"
+                    onClick={() => {
+                      setWaveZoom(1);
+                      setViewCenter(0.5);
+                    }}
+                    className="p-0.5 text-[#38B2C4] hover:text-white ml-0.5"
+                  >
+                    <RotateCcw className="w-2.5 h-2.5" />
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
-          <div className={region.takeFolder ? 'h-[64px]' : 'h-[210px]'}>
+          <div className={region.takeFolder ? 'h-[82px]' : 'h-[220px]'}>
             <canvas
               ref={mainCanvasRef}
-              title="Click to seek playhead inside region"
+              title="Click to seek inside clip · Scroll wheel with Ctrl/Shift to zoom"
+              onWheel={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const pointerNorm = clamp((e.clientX - rect.left) / rect.width, 0, 1);
+                const anchorRatio = viewStart + pointerNorm * viewSpan;
+                if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && waveZoom > 1) {
+                  e.preventDefault();
+                  const deltaPan = (e.deltaX / rect.width) * viewSpan;
+                  setViewCenter(clamp(clampedCenter + deltaPan, halfSpan, 1 - halfSpan));
+                } else if (Math.abs(e.deltaY) > 0) {
+                  e.preventDefault();
+                  const nextZoom = clamp(
+                    e.deltaY < 0 ? waveZoom * 1.35 : waveZoom / 1.35,
+                    1,
+                    32
+                  );
+                  const nextSpan = 1 / nextZoom;
+                  const nextCenter = anchorRatio - (pointerNorm - 0.5) * nextSpan;
+                  setWaveZoom(nextZoom);
+                  setViewCenter(clamp(nextCenter, nextSpan / 2, 1 - nextSpan / 2));
+                }
+              }}
               onClick={(e) => {
                 const rect = e.currentTarget.getBoundingClientRect();
                 const ratio = clamp((e.clientX - rect.left) / rect.width, 0, 1);
-                engineBridge.setPlayheadBeats(region.startBeat + ratio * region.durationBeats);
+                const clipRatio = viewStart + ratio * viewSpan;
+                engineBridge.setPlayheadBeats(region.startBeat + clipRatio * region.durationBeats);
               }}
               className="w-full h-full block cursor-pointer"
             />
@@ -401,17 +589,14 @@ export const WaveformEditor: React.FC = () => {
                       }}
                       className="flex-1 relative bg-[#090A0C] cursor-crosshair overflow-hidden"
                     >
-                      <svg viewBox="0 0 220 32" preserveAspectRatio="none" className="w-full h-full opacity-45">
-                        {take.peaks.map((p, idx) => (
-                          <rect
-                            key={idx}
-                            x={idx}
-                            y={16 - p * 14}
-                            width={0.75}
-                            height={Math.max(1, p * 28)}
-                            fill={take.color}
-                          />
-                        ))}
+                      <svg viewBox="0 0 220 32" preserveAspectRatio="none" className="w-full h-full opacity-55">
+                        <path
+                          d={buildWaveformSvgPath(take.peaks, 220, 32)}
+                          fill={take.color}
+                          fillOpacity={0.38}
+                          stroke={take.color}
+                          strokeWidth={0.65}
+                        />
                       </svg>
                       {activeSegs.map((seg) => (
                         <div

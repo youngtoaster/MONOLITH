@@ -17,7 +17,9 @@ import {
   formatPan,
   generateDeterministicPeaks,
   isPitchInScale,
+  normalizeMarqueeBox,
   parseMonoProjectBundle,
+  rectsIntersect,
   secondsToTimecode,
   snapBeat,
   validateYouTubeUrl,
@@ -238,4 +240,12 @@ test('.mono project bundle build and parse round-trip validates schema', () => {
     assert.equal(parsed.bundle.session.bpm, 142);
   }
   assert.equal(parseMonoProjectBundle('{"format":"bad"}').ok, false);
+});
+
+test('marquee bounding box normalization and intersection checks', () => {
+  const box = normalizeMarqueeBox(120, 80, 40, 20);
+  assert.deepEqual(box, { left: 40, top: 20, right: 120, bottom: 80 });
+  assert.equal(rectsIntersect(box, { left: 100, top: 50, right: 160, bottom: 90 }), true);
+  assert.equal(rectsIntersect(box, { left: 120, top: 50, right: 160, bottom: 90 }), false);
+  assert.equal(rectsIntersect(box, { left: 0, top: 0, right: 30, bottom: 15 }), false);
 });

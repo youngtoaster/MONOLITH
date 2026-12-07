@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
+import { StudioModalShell } from './StudioModalShell';
 
 function sanitizeBundlePreviewSlug(rawName: string): string {
   const cleaned = rawName
@@ -143,183 +144,170 @@ export const SaveProjectModal: React.FC = () => {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
-      onKeyDown={(e) => {
-        if (e.key === 'Escape' && !saving) closeSaveModal();
-      }}
-    >
-      <div className="w-full max-w-[540px] bg-[#131417] border border-[#2C303A] rounded-lg shadow-2xl overflow-hidden flex flex-col">
-        {/* Header */}
-        <div className="h-12 px-5 bg-[#181A1F] border-b border-[#252830] flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            {isCopy ? (
-              <CopyPlus size={15} className="text-[#E59A3C]" />
-            ) : (
-              <Save size={15} className="text-[#38B2C4]" />
-            )}
-            <span className="text-[12px] font-bold tracking-[0.08em] uppercase text-[#F1F2F4]">
-              {heading}
-            </span>
+    <StudioModalShell
+      open={open}
+      onClose={closeSaveModal}
+      closeDisabled={saving}
+      maxWidthClass="max-w-[540px]"
+      ariaLabel={heading}
+      accent={isCopy ? 'amber' : 'cyan'}
+      icon={
+        isCopy ? (
+          <CopyPlus size={15} className="text-[#E59A3C]" />
+        ) : (
+          <Save size={15} className="text-[#38B2C4]" />
+        )
+      }
+      title={heading}
+      subtitle={subtitle}
+      footer={
+        <>
+          <div className="text-[10.5px] font-mono text-[#848C9E]">
+            Self-contained .mono session bundle
           </div>
-          <button
-            onClick={closeSaveModal}
-            disabled={saving}
-            className="w-8 h-8 rounded flex items-center justify-center text-[#8B91A0] hover:text-[#F1F2F4] hover:bg-[#23262E] disabled:opacity-40"
-            title="Close"
-          >
-            <X size={15} />
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="p-5 space-y-4">
-          <p className="text-[12px] text-[#B4BAC6] leading-relaxed">{subtitle}</p>
-
-          <div>
-            <label
-              htmlFor="monolith-project-name-input"
-              className="block text-[10px] font-bold uppercase tracking-[0.08em] text-[#8B91A0] mb-1.5"
-            >
-              Project Name
-            </label>
-            <input
-              ref={inputRef}
-              id="monolith-project-name-input"
-              type="text"
-              value={nameInput}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
               disabled={saving}
-              onChange={(e) => {
-                setNameInput(e.target.value);
+              onClick={closeSaveModal}
+              className="h-9 px-4 rounded-[7px] hw-keycap border border-white/[0.08] text-[12px] font-medium text-[#D5DAE4] hover:text-white disabled:opacity-40"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={saving || !nameInput.trim()}
+              onClick={() => void handleSubmit(false)}
+              className="h-9 px-5 rounded-[7px] bg-[#38B2C4] hover:bg-[#49C2D4] text-[#08090E] text-[12px] font-bold flex items-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] disabled:opacity-40 transition-colors"
+            >
+              <Check size={14} />
+              {saving
+                ? 'Saving...'
+                : isCopy
+                  ? 'Save Copy'
+                  : isFirstSave
+                    ? 'Save Project'
+                    : 'Save As'}
+            </button>
+          </div>
+        </>
+      }
+    >
+      <div>
+        <label
+          htmlFor="monolith-project-name-input"
+          className="block text-[10px] font-bold uppercase tracking-[0.09em] text-[#8E96A8] mb-1.5"
+        >
+          Project Name
+        </label>
+        <input
+          ref={inputRef}
+          id="monolith-project-name-input"
+          type="text"
+          value={nameInput}
+          disabled={saving}
+          onChange={(e) => {
+            setNameInput(e.target.value);
+            setConflictPrompt(false);
+            setErrorMsg(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !saving) {
+              void handleSubmit(false);
+            }
+          }}
+          placeholder="e.g. Late Night 808 Session"
+          className="w-full h-10 px-3.5 rounded-[7px] hw-well border border-white/[0.09] text-[13px] font-medium text-[#F4F6FA] placeholder-[#5A606E] focus:outline-none focus:border-[#38B2C4]"
+        />
+      </div>
+
+      <div>
+        <div className="flex items-center justify-between mb-1.5">
+          <span className="text-[10px] font-bold uppercase tracking-[0.09em] text-[#8E96A8]">
+            Destination Folder
+          </span>
+          {defaultParentDir && targetDir !== defaultParentDir && (
+            <button
+              type="button"
+              onClick={() => {
+                setTargetDir(defaultParentDir);
                 setConflictPrompt(false);
                 setErrorMsg(null);
               }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !saving) {
-                  void handleSubmit(false);
-                }
-              }}
-              placeholder="e.g. Late Night 808 Session"
-              className="w-full h-10 px-3 rounded bg-[#0C0D10] border border-[#2A2E38] text-[13px] font-medium text-[#F1F2F4] placeholder-[#5A606E] focus:outline-none focus:border-[#38B2C4]"
-            />
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#8B91A0]">
-                Destination Folder
-              </span>
-              {defaultParentDir && targetDir !== defaultParentDir && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTargetDir(defaultParentDir);
-                    setConflictPrompt(false);
-                    setErrorMsg(null);
-                  }}
-                  className="text-[10px] font-medium text-[#38B2C4] hover:underline"
-                >
-                  Reset to Default
-                </button>
-              )}
-            </div>
-            <div className="flex items-center gap-2">
-              <div className="flex-1 h-9 px-3 rounded bg-[#0C0D10] border border-[#23262E] flex items-center gap-2 overflow-hidden">
-                <HardDrive size={13} className="text-[#8B91A0] shrink-0" />
-                <span className="text-[11px] font-mono text-[#D5DAE4] truncate">
-                  {targetDir || 'Workspace Projects Folder'}
-                </span>
-              </div>
-              {isTauriRuntime() && (
-                <button
-                  type="button"
-                  onClick={() => void handleBrowseFolder()}
-                  disabled={saving}
-                  className="h-9 px-3 rounded bg-[#23262E] hover:bg-[#2C303A] border border-[#323743] text-[11px] font-medium text-[#F1F2F4] flex items-center gap-1.5 shrink-0 disabled:opacity-40"
-                >
-                  <FolderOpen size={13} />
-                  Browse
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Bundle Output Preview */}
-          <div className="rounded bg-[#0D0E12] border border-[#23262E] px-3 py-2.5">
-            <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#7D8596] mb-1">
-              Output .mono Bundle Path
-            </div>
-            <div className="text-[11px] font-mono text-[#38B2C4] break-all">{previewPath}</div>
-          </div>
-
-          {errorMsg && (
-            <div
-              className={`rounded border px-3 py-2.5 flex items-start gap-2.5 ${
-                conflictPrompt
-                  ? 'bg-[#261D12] border-[#E59A3C]/50 text-[#F4D5A6]'
-                  : 'bg-[#271416] border-[#F05252]/40 text-[#FCA5A5]'
-              }`}
+              className="text-[10.5px] font-medium text-[#38B2C4] hover:underline"
             >
-              <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-              <div className="flex-1 text-[11px] leading-relaxed">
-                <div className="font-semibold">{errorMsg}</div>
-                {conflictPrompt && (
-                  <div className="mt-2 flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => void handleSubmit(true)}
-                      className="h-7 px-3 rounded bg-[#E59A3C] hover:bg-[#EEAA54] text-[#08090E] text-[11px] font-bold"
-                    >
-                      Overwrite Existing Bundle
-                    </button>
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => {
-                        setConflictPrompt(false);
-                        setErrorMsg(null);
-                        inputRef.current?.focus();
-                        inputRef.current?.select();
-                      }}
-                      className="h-7 px-2.5 rounded bg-[#23262E] text-[#F1F2F4] text-[11px]"
-                    >
-                      Rename
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
+              Reset to Default
+            </button>
           )}
         </div>
-
-        {/* Footer */}
-        <div className="px-5 py-3.5 bg-[#181A1F] border-t border-[#252830] flex items-center justify-end gap-2">
-          <button
-            type="button"
-            disabled={saving}
-            onClick={closeSaveModal}
-            className="h-9 px-4 rounded bg-[#23262E] hover:bg-[#2C303A] text-[12px] font-medium text-[#D5DAE4] disabled:opacity-40"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={saving || !nameInput.trim()}
-            onClick={() => void handleSubmit(false)}
-            className="h-9 px-5 rounded bg-[#38B2C4] hover:bg-[#49C2D4] text-[#08090E] text-[12px] font-bold flex items-center gap-1.5 disabled:opacity-40"
-          >
-            <Check size={14} />
-            {saving
-              ? 'Saving...'
-              : isCopy
-                ? 'Save Copy'
-                : isFirstSave
-                  ? 'Save Project'
-                  : 'Save As'}
-          </button>
+        <div className="flex items-center gap-2">
+          <div className="flex-1 h-9 px-3 rounded-[7px] hw-well border border-white/[0.08] flex items-center gap-2 overflow-hidden">
+            <HardDrive size={13} className="text-[#8E96A8] shrink-0" />
+            <span className="text-[11px] font-mono text-[#D5DAE4] truncate">
+              {targetDir || 'Workspace Projects Folder'}
+            </span>
+          </div>
+          {isTauriRuntime() && (
+            <button
+              type="button"
+              onClick={() => void handleBrowseFolder()}
+              disabled={saving}
+              className="h-9 px-3.5 rounded-[7px] hw-keycap border border-white/[0.09] text-[11.5px] font-semibold text-[#F1F2F4] flex items-center gap-1.5 shrink-0 disabled:opacity-40"
+            >
+              <FolderOpen size={13} className="text-[#E59A3C]" />
+              Browse
+            </button>
+          )}
         </div>
       </div>
-    </div>
+
+      {/* Bundle Output Preview */}
+      <div className="rounded-[8px] hw-well border border-white/[0.07] px-3.5 py-2.5">
+        <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#7D8596] mb-1">
+          Output .mono Bundle Path
+        </div>
+        <div className="text-[11px] font-mono text-[#69CDDC] break-all">{previewPath}</div>
+      </div>
+
+      {errorMsg && (
+        <div
+          className={`rounded-[8px] border px-3.5 py-2.5 flex items-start gap-2.5 ${
+            conflictPrompt
+              ? 'bg-[#261D12] border-[#E59A3C]/50 text-[#F4D5A6]'
+              : 'bg-[#D64550]/14 border-[#D64550]/45 text-[#FCA5A5]'
+          }`}
+        >
+          <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+          <div className="flex-1 text-[11px] leading-relaxed">
+            <div className="font-semibold">{errorMsg}</div>
+            {conflictPrompt && (
+              <div className="mt-2 flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSubmit(true)}
+                  className="h-7 px-3 rounded-[5px] bg-[#E59A3C] hover:bg-[#EEAA54] text-[#08090E] text-[11px] font-bold"
+                >
+                  Overwrite Existing Bundle
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => {
+                    setConflictPrompt(false);
+                    setErrorMsg(null);
+                    inputRef.current?.focus();
+                    inputRef.current?.select();
+                  }}
+                  className="h-7 px-2.5 rounded-[5px] hw-keycap border border-white/[0.09] text-[#F1F2F4] text-[11px]"
+                >
+                  Rename
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </StudioModalShell>
   );
 };

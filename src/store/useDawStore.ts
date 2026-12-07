@@ -87,6 +87,7 @@ interface DawState {
   selectedTrackId: string;
   selectedTrackIds: string[];
   selectedRegionId: string | null;
+  selectedRegionIds: string[];
   activeEditorTab: EditorTab;
   drawerOpen: boolean;
   drawerHeightPx: number;
@@ -202,7 +203,11 @@ interface DawState {
   ) => void;
   clearTrackSelection: () => void;
   deleteSelectedTracks: () => void;
-  selectRegion: (regionId: string | null) => void;
+  selectRegion: (regionId: string | null, opts?: { toggle?: boolean }) => void;
+  setSelectedRegions: (regionIds: string[]) => void;
+  moveSelectedRegions: (moves: Array<{ regionId: string; startBeat: number }>) => void;
+  duplicateSelectedRegions: () => void;
+  deleteSelectedRegions: () => void;
   setActiveEditorTab: (tab: EditorTab) => void;
   setDrawerOpen: (open: boolean) => void;
   setDrawerHeight: (px: number) => void;
@@ -352,6 +357,7 @@ export const useDawStore = create<DawState>((set, get) => ({
   selectedTrackId: 'trk_drums',
   selectedTrackIds: ['trk_drums'],
   selectedRegionId: 'reg_drums_1',
+  selectedRegionIds: ['reg_drums_1'],
   activeEditorTab: 'desk',
   drawerOpen: true,
   drawerHeightPx: 366,
@@ -955,6 +961,7 @@ export const useDawStore = create<DawState>((set, get) => ({
           selectedTrackId: destTrack!.id,
           selectedTrackIds: [destTrack!.id],
           selectedRegionId: newRegion.id,
+          selectedRegionIds: [newRegion.id],
           totalBars: Math.max(s.totalBars, Math.ceil((safeStart + beatDuration) / s.timeSigNum) + 2),
           hasUnsavedChanges: true,
         }));
@@ -1107,6 +1114,7 @@ export const useDawStore = create<DawState>((set, get) => ({
                 : r
             ),
             selectedRegionId: existingTakeFolder.id,
+            selectedRegionIds: [existingTakeFolder.id],
             hasUnsavedChanges: true,
           }));
         } else {
@@ -1153,6 +1161,7 @@ export const useDawStore = create<DawState>((set, get) => ({
           set((s) => ({
             regions: [...s.regions, newRegion],
             selectedRegionId: newRegionId,
+            selectedRegionIds: [newRegionId],
             totalBars: Math.max(s.totalBars, Math.ceil((recStartBeat + durBeats) / s.timeSigNum) + 2),
             hasUnsavedChanges: true,
           }));
@@ -1263,6 +1272,7 @@ export const useDawStore = create<DawState>((set, get) => ({
             },
           ],
           selectedRegionId: regId,
+          selectedRegionIds: [regId],
           hasUnsavedChanges: true,
         }));
       }
@@ -1416,12 +1426,16 @@ export const useDawStore = create<DawState>((set, get) => ({
       primaryTrack.kind === 'midi'
         ? { ...state.midiRouting, activeTrackId: primaryTrack.id }
         : state.midiRouting;
-    set((s) => ({
-      selectedTrackId: nextPrimary,
-      selectedTrackIds: nextSelectedIds,
-      selectedRegionId: firstRegion ? firstRegion.id : s.selectedRegionId,
-      midiRouting: nextRouting,
-    }));
+    set((s) => {
+      const nextRegId = firstRegion ? firstRegion.id : s.selectedRegionId;
+      return {
+        selectedTrackId: nextPrimary,
+        selectedTrackIds: nextSelectedIds,
+        selectedRegionId: nextRegId,
+        selectedRegionIds: nextRegId ? [nextRegId] : [],
+        midiRouting: nextRouting,
+      };
+    });
     if (primaryTrack.kind === 'midi') {
       void engineBridge.setMidiRouting({
         activeTrackIndex: primaryTrack.index,
@@ -1461,38 +1475,68 @@ export const useDawStore = create<DawState>((set, get) => ({
       );
       const nextPrimary = remaining[0]?.id ?? 'master';
       const selectedRegValid = remainingRegions.some((r) => r.id === s.selectedRegionId);
+      const nextSelRegId = selectedRegValid ? s.selectedRegionId : remainingRegions[0]?.id ?? null;
+      const validMulti = s.selectedRegionIds.filter((id) =>
+        remainingRegions.some((r) => r.id === id),
+      );
       return {
         tracks: remaining,
         regions: remainingRegions,
         sourceBeats: remainingSourceBeats,
         selectedTrackId: toDelete.has(s.selectedTrackId) ? nextPrimary : s.selectedTrackId,
         selectedTrackIds: [toDelete.has(s.selectedTrackId) ? nextPrimary : s.selectedTrackId],
-        selectedRegionId: selectedRegValid ? s.selectedRegionId : remainingRegions[0]?.id ?? null,
+        selectedRegionId: nextSelRegId,
+        selectedRegionIds:
+          validMulti.length > 0 ? validMulti : nextSelRegId ? [nextSelRegId] : [],
         openPluginWindows: s.openPluginWindows.filter((w) => !toDelete.has(w.trackId)),
       };
     });
     state.showToast(`Removed ${toDelete.size} selected track${toDelete.size > 1 ? 's' : ''}`);
   },
 
-  selectRegion: (regionId) => {
+  selectRegion: (regionId, opts) => {
     if (!regionId) {
-      set({ selectedRegionId: null });
+      set({ selectedRegionId: null, selectedRegionIds: [] });
       return;
     }
     const state = get();
     const r = state.regions.find((item) => item.id === regionId);
-    const track = r ? state.tracks.find((t) => t.id === r.trackId) : null;
+    let nextIds: string[];
+    let primaryId: string | null = regionId;
+
+    if (opts?.toggle) {
+      const exists = state.selectedRegionIds.includes(regionId);
+      nextIds = exists
+        ? state.selectedRegionIds.filter((id) => id !== regionId)
+        : [...state.selectedRegionIds, regionId];
+      primaryId = exists ? nextIds[nextIds.length - 1] ?? null : regionId;
+    } else {
+      nextIds = [regionId];
+    }
+
+    const primaryRegion = primaryId ? state.regions.find((item) => item.id === primaryId) : r;
+    const track = primaryRegion ? state.tracks.find((t) => t.id === primaryRegion.trackId) : null;
     const nextRouting =
       track && track.kind === 'midi'
         ? { ...state.midiRouting, activeTrackId: track.id }
         : state.midiRouting;
-    const nextTrackId = r ? r.trackId : state.selectedTrackId;
+    const nextTrackId = primaryRegion ? primaryRegion.trackId : state.selectedTrackId;
     set({
-      selectedRegionId: regionId,
+      selectedRegionId: primaryId,
+      selectedRegionIds: nextIds,
       selectedTrackId: nextTrackId,
-      selectedTrackIds: state.selectedTrackIds.includes(nextTrackId)
-        ? state.selectedTrackIds
-        : [nextTrackId],
+      selectedTrackIds:
+        nextIds.length > 1
+          ? Array.from(
+              new Set(
+                nextIds
+                  .map((id) => state.regions.find((reg) => reg.id === id)?.trackId)
+                  .filter((tid): tid is string => Boolean(tid)),
+              ),
+            )
+          : state.selectedTrackIds.includes(nextTrackId)
+            ? state.selectedTrackIds
+            : [nextTrackId],
       midiRouting: nextRouting,
     });
     if (track && track.kind === 'midi') {
@@ -1504,6 +1548,29 @@ export const useDawStore = create<DawState>((set, get) => ({
         midiThru: nextRouting.midiThru,
       });
     }
+  },
+
+  setSelectedRegions: (regionIds) => {
+    const state = get();
+    const regionMap = new Map(state.regions.map((r) => [r.id, r]));
+    const unique = Array.from(new Set(regionIds)).filter((id) => regionMap.has(id));
+    if (unique.length === 0) {
+      set({ selectedRegionId: null, selectedRegionIds: [] });
+      return;
+    }
+    const primary = regionMap.get(unique[0])!;
+    const track = state.tracks.find((t) => t.id === primary.trackId);
+    const owningTracks = Array.from(new Set(unique.map((id) => regionMap.get(id)!.trackId)));
+    set({
+      selectedRegionId: primary.id,
+      selectedRegionIds: unique,
+      selectedTrackId: primary.trackId,
+      selectedTrackIds: owningTracks.length > 0 ? owningTracks : [primary.trackId],
+      midiRouting:
+        track && track.kind === 'midi'
+          ? { ...state.midiRouting, activeTrackId: track.id }
+          : state.midiRouting,
+    });
   },
 
   setActiveEditorTab: (tab) => set({ activeEditorTab: tab, drawerOpen: true }),
@@ -1608,12 +1675,17 @@ export const useDawStore = create<DawState>((set, get) => ({
       const selectedStillValid = remainingRegions.some((r) => r.id === s.selectedRegionId);
       const nextSel = s.selectedTrackId === trackId ? remaining[0]?.id ?? 'master' : s.selectedTrackId;
       const nextSelIds = s.selectedTrackIds.filter((id) => id !== trackId);
+      const nextSelReg = selectedStillValid ? s.selectedRegionId : remainingRegions[0]?.id ?? null;
+      const nextSelRegIds = s.selectedRegionIds.filter((id) =>
+        remainingRegions.some((r) => r.id === id),
+      );
       return {
         tracks: remaining,
         regions: remainingRegions,
         selectedTrackId: nextSel,
         selectedTrackIds: nextSelIds.length > 0 ? nextSelIds : [nextSel],
-        selectedRegionId: selectedStillValid ? s.selectedRegionId : remainingRegions[0]?.id ?? null,
+        selectedRegionId: nextSelReg,
+        selectedRegionIds: nextSelRegIds.length > 0 ? nextSelRegIds : nextSelReg ? [nextSelReg] : [],
         openPluginWindows: s.openPluginWindows.filter((w) => w.trackId !== trackId),
       };
     });
@@ -2041,6 +2113,7 @@ export const useDawStore = create<DawState>((set, get) => ({
       regions: [...s.regions, newRegion],
       selectedTrackId: trackId,
       selectedRegionId: id,
+      selectedRegionIds: [id],
       totalBars: neededBars,
     }));
     state.showToast(`Created ${track.kind === 'midi' ? 'MIDI' : 'Audio'} region "${newRegion.name}"`);
@@ -2066,6 +2139,27 @@ export const useDawStore = create<DawState>((set, get) => ({
       regions: s.regions.map((r) => (r.id === regionId ? { ...r, startBeat: resolvedStart } : r)),
       totalBars: neededBars,
     }));
+  },
+
+  moveSelectedRegions: (moves) => {
+    if (moves.length === 0) return;
+    const state = get();
+    const moveMap = new Map(moves.map((m) => [m.regionId, Math.max(0, m.startBeat)]));
+    let neededBars = state.totalBars;
+    const nextRegions = state.regions.map((r) => {
+      const desired = moveMap.get(r.id);
+      if (desired === undefined) return r;
+      const staticSiblings = state.regions.filter(
+        (s) => s.trackId === r.trackId && !moveMap.has(s.id),
+      );
+      const resolvedStart = resolveNonOverlappingMove(r, desired, [...staticSiblings, r]);
+      neededBars = Math.max(
+        neededBars,
+        Math.ceil((resolvedStart + r.durationBeats + 2) / state.timeSigNum),
+      );
+      return { ...r, startBeat: resolvedStart };
+    });
+    set({ regions: nextRegions, totalBars: neededBars });
   },
 
   trimRegionEdge: (regionId, edge, desiredBeat) => {
@@ -2138,6 +2232,7 @@ export const useDawStore = create<DawState>((set, get) => ({
     set((s) => ({
       regions: s.regions.flatMap((r) => (r.id === regionId ? [left, right] : [r])),
       selectedRegionId: rightId,
+      selectedRegionIds: [rightId],
     }));
     get().showToast(`Split "${target.name}" with equal-power crossfade`);
   },
@@ -2164,10 +2259,50 @@ export const useDawStore = create<DawState>((set, get) => ({
     set((s) => ({
       regions: [...s.regions, copy],
       selectedRegionId: copyId,
+      selectedRegionIds: [copyId],
       totalBars: neededBars,
     }));
     const barNum = Math.floor(cleanStart / state.timeSigNum) + 1;
     state.showToast(`Duplicated "${target.name}" at Bar ${barNum}`);
+  },
+
+  duplicateSelectedRegions: () => {
+    const state = get();
+    const selSet = new Set(state.selectedRegionIds);
+    const targets = state.regions.filter((r) => selSet.has(r.id));
+    if (targets.length === 0) return;
+    if (targets.length === 1) {
+      state.duplicateRegion(targets[0].id);
+      return;
+    }
+    const maxEnd = Math.max(...targets.map((r) => r.startBeat + r.durationBeats));
+    const minStart = Math.min(...targets.map((r) => r.startBeat));
+    const groupOffset = Math.max(1, maxEnd - minStart);
+    const copies: TimelineRegion[] = [];
+    let neededBars = state.totalBars;
+    targets.forEach((t, idx) => {
+      const siblings = [...state.regions, ...copies].filter((r) => r.trackId === t.trackId);
+      const start = findNonOverlappingStartBeat(siblings, t.durationBeats, t.startBeat + groupOffset);
+      neededBars = Math.max(neededBars, Math.ceil((start + t.durationBeats + 2) / state.timeSigNum));
+      copies.push({
+        ...t,
+        id: `${t.id}_dup_${Date.now()}_${idx}`,
+        startBeat: start,
+        name: `${t.name} Copy`,
+        midiNotes: t.midiNotes?.map((n) => ({
+          ...n,
+          id: `${n.id}_c_${Math.random().toString(36).slice(2, 6)}`,
+        })),
+      });
+    });
+    const newIds = copies.map((c) => c.id);
+    set((s) => ({
+      regions: [...s.regions, ...copies],
+      selectedRegionId: newIds[0] ?? s.selectedRegionId,
+      selectedRegionIds: newIds,
+      totalBars: neededBars,
+    }));
+    state.showToast(`Duplicated ${copies.length} selected clips`);
   },
 
   deleteRegion: (regionId) => {
@@ -2180,14 +2315,41 @@ export const useDawStore = create<DawState>((set, get) => ({
         remaining.some((r) => r.sourceBeatId === b.id),
       );
       const nextOnSameTrack = remaining.find((r) => r.trackId === target.trackId);
+      const nextSelReg =
+        s.selectedRegionId === regionId ? (nextOnSameTrack?.id ?? null) : s.selectedRegionId;
+      const nextSelIds = s.selectedRegionIds.filter((id) => id !== regionId);
       return {
         regions: remaining,
         sourceBeats: remainingSourceBeats,
-        selectedRegionId:
-          s.selectedRegionId === regionId ? (nextOnSameTrack?.id ?? null) : s.selectedRegionId,
+        selectedRegionId: nextSelReg,
+        selectedRegionIds: nextSelIds.length > 0 ? nextSelIds : nextSelReg ? [nextSelReg] : [],
       };
     });
     state.showToast(`Deleted region "${target.name}"`);
+  },
+
+  deleteSelectedRegions: () => {
+    const state = get();
+    const selSet = new Set(state.selectedRegionIds);
+    if (selSet.size === 0) return;
+    if (selSet.size === 1) {
+      state.deleteRegion([...selSet][0]);
+      return;
+    }
+    set((s) => {
+      const remaining = s.regions.filter((r) => !selSet.has(r.id));
+      const remainingSourceBeats = s.sourceBeats.filter((b) =>
+        remaining.some((r) => r.sourceBeatId === b.id),
+      );
+      const nextSel = remaining[0]?.id ?? null;
+      return {
+        regions: remaining,
+        sourceBeats: remainingSourceBeats,
+        selectedRegionId: nextSel,
+        selectedRegionIds: nextSel ? [nextSel] : [],
+      };
+    });
+    state.showToast(`Deleted ${selSet.size} selected clips`);
   },
 
   applyStripSilence: (regionId, thresholdDb) => {
@@ -2531,6 +2693,7 @@ export const useDawStore = create<DawState>((set, get) => ({
       sourceBeats: [meta, ...state.sourceBeats],
       selectedTrackId: trackId,
       selectedRegionId: regionId,
+      selectedRegionIds: [regionId],
       bpm: targetBpm,
       totalBars: Math.max(state.totalBars, Math.ceil((durationBeats + 4) / state.timeSigNum)),
       youtubeModalOpen: false,
@@ -2747,6 +2910,7 @@ export const useDawStore = create<DawState>((set, get) => ({
       selectedTrackId: b.tracks[0]?.id ?? 'master',
       selectedTrackIds: [b.tracks[0]?.id ?? 'master'],
       selectedRegionId: b.regions[0]?.id ?? null,
+      selectedRegionIds: b.regions[0] ? [b.regions[0].id] : [],
       midiRouting: firstMidi
         ? { ...s.midiRouting, activeTrackId: firstMidi.id }
         : s.midiRouting,

@@ -17,6 +17,7 @@ import {
   RecordedTakeResult,
   ReferenceAudioResult,
   ReferenceTrackState,
+  RegionWaveformDetail,
   SourceBeatMetadata,
   TimelineRegion,
   Track,
@@ -830,6 +831,60 @@ class NativeEngineBridge {
       keyConfidence: res.key_confidence ?? 0,
       altKeyRoot: res.alt_key_root || 'D#',
       altKeyScale: normScale(res.alt_key_scale),
+    };
+  }
+
+  async getRegionWaveform(
+    region: TimelineRegion,
+    sessionBpm: number,
+    bundleDir: string | null = null,
+    buckets = 1600,
+    sliceStartRatio = 0,
+    sliceEndRatio = 1
+  ): Promise<RegionWaveformDetail> {
+    const startR = Math.max(0, Math.min(1, sliceStartRatio));
+    const endR = Math.max(startR + 0.002, Math.min(1, sliceEndRatio));
+    const baseOffset = region.offsetBeats ?? 0;
+    const subOffsetBeats = baseOffset + startR * region.durationBeats;
+    const subDurationBeats = Math.max(0.02, (endR - startR) * region.durationBeats);
+
+    if (isTauriRuntime() && region.wavPath) {
+      try {
+        return await invoke<RegionWaveformDetail>('get_region_waveform', {
+          wavPath: region.wavPath,
+          bundleDir,
+          offsetBeats: subOffsetBeats,
+          durationBeats: subDurationBeats,
+          sessionBpm,
+          buckets,
+        });
+      } catch {
+        // Fallback below if clip file is unavailable on disk
+      }
+    }
+
+    const src = region.peaks && region.peaks.length > 0 ? region.peaks : [0.02];
+    const minPeaks: number[] = [];
+    const maxPeaks: number[] = [];
+    const rmsPeaks: number[] = [];
+    const count = Math.max(64, Math.min(2048, buckets));
+    for (let i = 0; i < count; i++) {
+      const r = startR + (i / (count - 1)) * (endR - startR);
+      const pos = r * (src.length - 1);
+      const i0 = Math.floor(pos);
+      const i1 = Math.min(src.length - 1, i0 + 1);
+      const frac = pos - i0;
+      const amp = Math.max(0, Math.min(1, src[i0] * (1 - frac) + src[i1] * frac));
+      maxPeaks.push(amp);
+      minPeaks.push(-amp);
+      rmsPeaks.push(amp * 0.58);
+    }
+    return {
+      minPeaks,
+      maxPeaks,
+      rmsPeaks,
+      sampleRate: 48000,
+      durationSeconds: (subDurationBeats * 60) / Math.max(30, sessionBpm),
     };
   }
 

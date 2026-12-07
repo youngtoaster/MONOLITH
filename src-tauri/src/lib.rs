@@ -9,8 +9,8 @@ pub mod youtube;
 
 use audio::bpm::{analyze_pcm_bpm, BpmAnalysisResult};
 use audio::decode::{
-    decode_audio_file, import_audio_to_bundle_with_pcm, measure_audio_lufs, write_stereo_wav_24,
-    ImportedAudioAsset,
+    decode_audio_file, extract_waveform_detail, import_audio_to_bundle_with_pcm,
+    measure_audio_lufs, write_stereo_wav_24, ImportedAudioAsset, WaveformDetail,
 };
 use audio::engine::{
     AudioDeviceConfig, AudioDeviceInventory, AudioEngineHandle, EngineCommand, MixSessionSyncPayload,
@@ -292,6 +292,60 @@ async fn start_midi_monitor_stream(
     Ok(())
 }
 
+fn resolve_region_audio_and_range(
+    engine: &AudioEngineHandle,
+    wav_path: &str,
+    bundle_dir: Option<&str>,
+    offset_beats: Option<f64>,
+    duration_beats: Option<f64>,
+    session_bpm: Option<f64>,
+    min_slice_samples: Option<usize>,
+) -> Result<(std::sync::Arc<audio::decode::DecodedAudio>, usize, usize), String> {
+    let sr = engine.current_sample_rate();
+    let fallback_bdir = engine.get_last_bundle_dir();
+    let explicit_bdir = bundle_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or(fallback_bdir);
+
+    let decoded = if let Some(cached) =
+        engine.get_or_decode_audio(wav_path, explicit_bdir.as_deref(), sr)
+    {
+        cached
+    } else {
+        let trimmed = wav_path.trim();
+        let candidate = PathBuf::from(trimmed);
+        let abs = if candidate.is_absolute() {
+            candidate
+        } else if let Some(bdir) = explicit_bdir {
+            bdir.join(trimmed.trim_start_matches(['/', '\\']))
+        } else {
+            candidate
+        };
+        std::sync::Arc::new(decode_audio_file(&abs, 48_000)?)
+    };
+
+    let total_frames = decoded.left.len().min(decoded.right.len());
+    let (start_idx, end_idx) = match (offset_beats, duration_beats, session_bpm) {
+        (Some(off_b), Some(dur_b), Some(bpm)) if bpm > 20.0 && dur_b > 0.01 => {
+            let s = ((off_b.max(0.0) * 60.0 / bpm) * decoded.sample_rate as f64).round() as usize;
+            let len = ((dur_b * 60.0 / bpm) * decoded.sample_rate as f64).round() as usize;
+            let s_clamped = s.min(total_frames);
+            let e_clamped = (s_clamped + len).min(total_frames);
+            let min_required = min_slice_samples.unwrap_or(16);
+            if e_clamped.saturating_sub(s_clamped) >= min_required {
+                (s_clamped, e_clamped)
+            } else {
+                (0, total_frames)
+            }
+        }
+        _ => (0, total_frames),
+    };
+
+    Ok((decoded, start_idx, end_idx))
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn find_region_bpm(
@@ -304,47 +358,16 @@ async fn find_region_bpm(
 ) -> Result<BpmAnalysisResult, String> {
     let engine = state.engine.clone();
     tokio::task::spawn_blocking(move || {
-        let sr = engine.current_sample_rate();
-        let fallback_bdir = engine.get_last_bundle_dir();
-        let explicit_bdir = bundle_dir
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .or(fallback_bdir);
-
-        let decoded = if let Some(cached) =
-            engine.get_or_decode_audio(&wav_path, explicit_bdir.as_deref(), sr)
-        {
-            cached
-        } else {
-            let trimmed = wav_path.trim();
-            let candidate = PathBuf::from(trimmed);
-            let abs = if candidate.is_absolute() {
-                candidate
-            } else if let Some(bdir) = explicit_bdir {
-                bdir.join(trimmed.trim_start_matches(['/', '\\']))
-            } else {
-                candidate
-            };
-            std::sync::Arc::new(decode_audio_file(&abs, 48_000)?)
-        };
-
-        let total_frames = decoded.left.len().min(decoded.right.len());
-        let (start_idx, end_idx) = match (offset_beats, duration_beats, session_bpm) {
-            (Some(off_b), Some(dur_b), Some(bpm)) if bpm > 20.0 && dur_b > 0.5 => {
-                let s = ((off_b.max(0.0) * 60.0 / bpm) * decoded.sample_rate as f64).round() as usize;
-                let len = ((dur_b * 60.0 / bpm) * decoded.sample_rate as f64).round() as usize;
-                let s_clamped = s.min(total_frames);
-                let e_clamped = (s_clamped + len).min(total_frames);
-                if e_clamped.saturating_sub(s_clamped) >= decoded.sample_rate as usize * 2 {
-                    (s_clamped, e_clamped)
-                } else {
-                    (0, total_frames)
-                }
-            }
-            _ => (0, total_frames),
-        };
+        let sr = engine.current_sample_rate() as usize;
+        let (decoded, start_idx, end_idx) = resolve_region_audio_and_range(
+            &engine,
+            &wav_path,
+            bundle_dir.as_deref(),
+            offset_beats,
+            duration_beats,
+            session_bpm,
+            Some(sr.saturating_mul(2)),
+        )?;
 
         let mono: Vec<f32> = decoded.left[start_idx..end_idx]
             .iter()
@@ -354,7 +377,42 @@ async fn find_region_bpm(
         Ok(analyze_pcm_bpm(&mono, decoded.sample_rate as f64))
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("BPM analysis join failed: {e}"))?
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn get_region_waveform(
+    state: State<'_, AppState>,
+    wav_path: String,
+    bundle_dir: Option<String>,
+    offset_beats: Option<f64>,
+    duration_beats: Option<f64>,
+    session_bpm: Option<f64>,
+    buckets: Option<usize>,
+) -> Result<WaveformDetail, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || {
+        let (decoded, start_idx, end_idx) = resolve_region_audio_and_range(
+            &engine,
+            &wav_path,
+            bundle_dir.as_deref(),
+            offset_beats,
+            duration_beats,
+            session_bpm,
+            Some(16),
+        )?;
+        Ok(extract_waveform_detail(
+            &decoded.left,
+            &decoded.right,
+            start_idx,
+            end_idx,
+            decoded.sample_rate,
+            buckets.unwrap_or(1400),
+        ))
+    })
+    .await
+    .map_err(|e| format!("Waveform extraction join failed: {e}"))?
 }
 
 #[tauri::command]
@@ -718,6 +776,7 @@ pub fn run() {
             send_virtual_midi,
             midi_panic,
             find_region_bpm,
+            get_region_waveform,
             import_local_audio,
             analyze_reference_audio,
             get_yt_tool_status,

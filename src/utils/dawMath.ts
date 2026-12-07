@@ -560,3 +560,30 @@ export function generateDeterministicPeaks(
   }
   return { peaks, transients };
 }
+
+export interface RectBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** Normalizes any drag start/end coordinates into an ordered bounding rectangle. */
+export function normalizeMarqueeBox(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): RectBox {
+  return {
+    left: Math.min(x1, x2),
+    top: Math.min(y1, y2),
+    right: Math.max(x1, x2),
+    bottom: Math.max(y1, y2),
+  };
+}
+
+/** Returns true if two axis-aligned boxes overlap with positive area. */
+export function rectsIntersect(a: RectBox, b: RectBox): boolean {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+}

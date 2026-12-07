@@ -231,13 +231,21 @@ export const TopControlBar: React.FC = () => {
                   top: fileMenuPos.top,
                   maxHeight: 'calc(100vh - 64px)',
                 }}
-                className="w-72 overflow-y-auto bg-[#181A1F] border border-white/[0.14] rounded-[6px] py-1.5 shadow-[0_24px_64px_rgba(0,0,0,0.88)] z-[9990]"
+                className="w-[310px] overflow-y-auto rounded-[10px] bg-gradient-to-b from-[#1A1D24] to-[#121419] border border-white/[0.14] py-2 shadow-[0_28px_72px_rgba(0,0,0,0.92),inset_0_1px_0_rgba(255,255,255,0.08)] z-[9990]"
               >
-                <div className="px-3 py-1.5 border-b border-white/[0.07] flex items-center justify-between gap-2 text-[10px] font-mono text-[#7E8391]">
-                  <span className="truncate">{projectTitle}.mono</span>
-                  {hasUnsavedChanges && (
-                    <span className="text-[#E59A3C] shrink-0">Unsaved</span>
+                <div className="mx-3 mb-1.5 px-2.5 py-2 rounded-[6px] hw-well border border-white/[0.06] flex items-center justify-between gap-2 text-[10.5px] font-mono text-[#9098AA]">
+                  <span className="truncate font-semibold text-[#E8ECF4]">{projectTitle}.mono</span>
+                  {hasUnsavedChanges ? (
+                    <span className="px-1.5 py-0.5 rounded bg-[#E59A3C]/20 text-[#F2B15B] text-[9px] uppercase shrink-0">
+                      Modified
+                    </span>
+                  ) : (
+                    <span className="text-[9.5px] text-[#45C486] shrink-0">Saved</span>
                   )}
+                </div>
+
+                <div className="px-3.5 pt-1 pb-1 text-[9.5px] font-bold uppercase tracking-[0.1em] text-[#6F7788]">
+                  Session &amp; Projects
                 </div>
                 <button
                   type="button"
@@ -246,13 +254,15 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     setWorkspaceModalOpen(true, 'hub');
                   }}
-                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
+                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] flex items-center justify-between transition-colors"
                 >
                   <span className="flex items-center gap-2.5">
                     <FolderOpen className="w-3.5 h-3.5 text-[#E59A3C]" />
                     Projects &amp; Templates Hub...
                   </span>
-                  <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+O</span>
+                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-[#9BA3B4]">
+                    Ctrl+O
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -261,13 +271,15 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     void requestSaveProject();
                   }}
-                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
+                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] flex items-center justify-between transition-colors"
                 >
                   <span className="flex items-center gap-2.5">
                     <Save className="w-3.5 h-3.5 text-[#45C486]" />
                     Save
                   </span>
-                  <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+S</span>
+                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-[#9BA3B4]">
+                    Ctrl+S
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -276,13 +288,15 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     openSaveModal('save-as');
                   }}
-                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
+                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] flex items-center justify-between transition-colors"
                 >
                   <span className="flex items-center gap-2.5">
                     <FilePlus2 className="w-3.5 h-3.5 text-[#38B2C4]" />
                     Save As...
                   </span>
-                  <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+Shift+S</span>
+                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-[#9BA3B4]">
+                    Ctrl+Shift+S
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -291,13 +305,15 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     openSaveModal('save-copy');
                   }}
-                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
+                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] flex items-center justify-between transition-colors"
                 >
                   <span className="flex items-center gap-2.5">
                     <CopyPlus className="w-3.5 h-3.5 text-[#E59A3C]" />
                     Save As Copy...
                   </span>
-                  <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+Alt+S</span>
+                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-[#9BA3B4]">
+                    Ctrl+Alt+S
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -306,12 +322,16 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     setBundleModalOpen(true);
                   }}
-                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#D8DEE8] hover:bg-white/[0.07] flex items-center gap-2.5 transition-colors"
                 >
-                  <FolderArchive className="w-3.5 h-3.5 text-[#8E93A0]" />
+                  <FolderArchive className="w-3.5 h-3.5 text-[#9098AA]" />
                   Import / Export .mono Manifest...
                 </button>
-                <div className="my-1 border-t border-white/[0.07]" />
+
+                <div className="my-1.5 mx-3 border-t border-white/[0.07]" />
+                <div className="px-3.5 pb-1 text-[9.5px] font-bold uppercase tracking-[0.1em] text-[#6F7788]">
+                  Audio &amp; Rendering
+                </div>
                 <button
                   type="button"
                   role="menuitem"
@@ -319,13 +339,15 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     void importLocalAudioToTrack();
                   }}
-                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
+                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] flex items-center justify-between transition-colors"
                 >
                   <span className="flex items-center gap-2.5">
                     <FileAudio className="w-3.5 h-3.5 text-[#38B2C4]" />
-                    Import Audio (Local WAV/MP3)...
+                    Import Audio (WAV/MP3)...
                   </span>
-                  <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+I</span>
+                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-[#9BA3B4]">
+                    Ctrl+I
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -334,7 +356,7 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     setYoutubeModalOpen(true);
                   }}
-                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] flex items-center gap-2.5 transition-colors"
                 >
                   <Youtube className="w-3.5 h-3.5 text-[#E59A3C]" />
                   YT Beat Importer (Online)...
@@ -346,12 +368,16 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     setExportModalOpen(true);
                   }}
-                  className="w-full px-3 py-1.5 text-left text-[11.5px] font-semibold text-[#F2B15B] hover:bg-[#E59A3C]/12 flex items-center gap-2.5 transition-colors"
+                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] font-semibold text-[#F2B15B] hover:bg-[#E59A3C]/14 flex items-center gap-2.5 transition-colors"
                 >
                   <Download className="w-3.5 h-3.5 text-[#E59A3C]" />
                   Export / Bounce Mix &amp; Stems...
                 </button>
-                <div className="my-1 border-t border-white/[0.07]" />
+
+                <div className="my-1.5 mx-3 border-t border-white/[0.07]" />
+                <div className="px-3.5 pb-1 text-[9.5px] font-bold uppercase tracking-[0.1em] text-[#6F7788]">
+                  Engine &amp; System
+                </div>
                 <button
                   type="button"
                   role="menuitem"
@@ -359,9 +385,9 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     setPluginManagerModalOpen(true);
                   }}
-                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] flex items-center gap-2.5 transition-colors"
                 >
-                  <Plug className="w-3.5 h-3.5 text-[#8E93A0]" />
+                  <Plug className="w-3.5 h-3.5 text-[#9098AA]" />
                   VST3 / CLAP Plugin Host...
                 </button>
                 <button
@@ -371,9 +397,9 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     setAudioSettingsModalOpen(true);
                   }}
-                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] flex items-center gap-2.5 transition-colors"
                 >
-                  <Settings className="w-3.5 h-3.5 text-[#8E93A0]" />
+                  <Settings className="w-3.5 h-3.5 text-[#9098AA]" />
                   Studio Settings (Audio, MIDI &amp; Updates)...
                 </button>
                 <button
@@ -383,9 +409,9 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     setWorkspaceModalOpen(true, 'setup');
                   }}
-                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] flex items-center gap-2.5 transition-colors"
                 >
-                  <FolderOpen className="w-3.5 h-3.5 text-[#8E93A0]" />
+                  <FolderOpen className="w-3.5 h-3.5 text-[#9098AA]" />
                   Change Projects Folder Location...
                 </button>
                 <button
@@ -395,7 +421,7 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     void useDawStore.getState().checkForAppUpdates(true);
                   }}
-                  className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#69CDDC] hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#69CDDC] hover:bg-[#38B2C4]/10 flex items-center gap-2.5 transition-colors"
                 >
                   <RefreshCw className="w-3.5 h-3.5 text-[#38B2C4]" />
                   Check for Updates (GitHub)...

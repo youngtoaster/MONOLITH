@@ -447,6 +447,14 @@ export interface ExportResult {
   dither_applied: string;
 }
 
+export interface RegionWaveformDetail {
+  minPeaks: number[];
+  maxPeaks: number[];
+  rmsPeaks: number[];
+  sampleRate: number;
+  durationSeconds: number;
+}
+
 export interface AppUpdateInfo {
   current_version: string;
   latest_version: string;

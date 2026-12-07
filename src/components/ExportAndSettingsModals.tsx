@@ -14,13 +14,13 @@ import {
   Save,
   Sliders,
   Upload,
-  X,
 } from 'lucide-react';
 import pkg from '../../package.json';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import type { DitherMode, ExportFormat, ExportResult, ExportScope } from '../types/daw';
 import { computeLatencyMs } from '../utils/dawMath';
+import { StudioModalShell } from './StudioModalShell';
 
 export const ExportBounceModal: React.FC = () => {
   const open = useDawStore((s) => s.exportModalOpen);
@@ -99,29 +99,23 @@ export const ExportBounceModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[600px] bg-[#131417] border border-[#2C303A] rounded-lg shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
-        <div className="h-12 px-5 bg-[#181A1F] border-b border-[#252830] flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <Download size={15} className="text-[#E59A3C]" />
-            <span className="text-[12px] font-bold tracking-[0.08em] uppercase text-[#F1F2F4]">
-              Offline Mixdown &amp; Stems Bounce
-            </span>
-          </div>
-          <button
-            onClick={() => setOpen(false)}
-            className="w-7 h-7 rounded flex items-center justify-center text-[#8B91A0] hover:text-[#F1F2F4] hover:bg-[#23262E]"
-          >
-            <X size={15} />
-          </button>
+    <StudioModalShell
+      open={open}
+      onClose={() => setOpen(false)}
+      closeDisabled={bouncing}
+      maxWidthClass="max-w-[620px]"
+      heightClass="max-h-[90vh]"
+      ariaLabel="Offline Mixdown and Stems Bounce"
+      accent="amber"
+      icon={<Download size={15} className="text-[#E59A3C]" />}
+      title="Offline Mixdown & Stems Bounce"
+      subtitle="Zero-clipping 64-bit summing export to WAV, FLAC lossless, or MP3"
+    >
+      {errorMsg && (
+        <div className="px-3.5 py-2.5 rounded-[7px] bg-[#D64550]/14 border border-[#D64550]/45 text-[#FCA5A5]">
+          {errorMsg}
         </div>
-
-        <div className="p-5 overflow-y-auto space-y-4 text-[12px]">
-          {errorMsg && (
-            <div className="px-3 py-2 rounded bg-[#E04F5F]/12 border border-[#E04F5F]/40 text-[#F48B96]">
-              {errorMsg}
-            </div>
-          )}
+      )}
 
           {/* Export Scope */}
           <div>
@@ -319,7 +313,7 @@ export const ExportBounceModal: React.FC = () => {
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="h-8 px-3.5 rounded bg-[#1E2129] hover:bg-[#272B35] text-[#C8CCD6]"
+              className="h-9 px-4 rounded-[7px] hw-keycap border border-white/[0.08] text-[#D5DAE4] hover:text-white"
             >
               Close
             </button>
@@ -327,14 +321,12 @@ export const ExportBounceModal: React.FC = () => {
               type="button"
               disabled={bouncing || !isTauriRuntime()}
               onClick={() => void handleBounce()}
-              className="h-8 px-4 font-semibold bg-[#E59A3C] hover:bg-[#EEAA52] disabled:opacity-50 text-[#0C0C0E] rounded-[5px] shadow-[inset_0_1px_0_rgba(255,255,255,0.25)] transition-colors"
+              className="h-9 px-5 font-bold bg-[#E59A3C] hover:bg-[#EEAA54] disabled:opacity-50 text-[#08090E] rounded-[7px] shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
             >
               {bouncing ? 'Rendering Offline...' : 'Start Bounce'}
             </button>
           </div>
-        </div>
-      </div>
-    </div>
+    </StudioModalShell>
   );
 };
 
@@ -376,50 +368,42 @@ export const AudioSettingsModal: React.FC = () => {
   );
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[580px] bg-[#131417] border border-[#2C303A] rounded-lg shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
-        <div className="h-12 px-5 bg-[#181A1F] border-b border-[#252830] flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <Sliders size={15} className="text-[#38B2C4]" />
-            <span className="text-[12px] font-bold tracking-[0.08em] uppercase text-[#F1F2F4]">
-              Studio Settings — Audio, MIDI &amp; Updates
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void refreshHardware()}
-              className="h-7 px-2.5 rounded bg-[#20242E] hover:bg-[#2A2F3C] border border-[#343948] text-[10.5px] font-medium text-[#D8DCE6] flex items-center gap-1.5"
-            >
-              <RefreshCw size={12} className="text-[#38B2C4]" />
-              Refresh Hardware
-            </button>
-            <button
-              onClick={() => setOpen(false)}
-              className="w-7 h-7 rounded flex items-center justify-center text-[#8B91A0] hover:text-[#F1F2F4] hover:bg-[#23262E]"
-            >
-              <X size={15} />
-            </button>
-          </div>
-        </div>
-
-        <div className="p-5 overflow-y-auto space-y-4 text-[12px]">
-          {/* Stream Status Banner */}
-          <div className="px-3 py-2 rounded bg-[#0E1014] border border-[#252830] flex items-center justify-between">
-            <span className="text-[11px] font-mono text-[#9BA1AF] flex items-center gap-2">
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  settings.streamActive ? 'bg-[#45C486]' : 'bg-[#E59A3C]'
-                }`}
-              />
-              {settings.streamActive
-                ? 'WASAPI Hardware Output Active'
-                : 'Offline / Virtual Clock Active (no audio device bound)'}
-            </span>
-            <span className="text-[11px] font-mono text-[#38B2C4]">
-              Roundtrip ~{latency.roundTripMs.toFixed(1)} ms
-            </span>
-          </div>
+    <StudioModalShell
+      open={open}
+      onClose={() => setOpen(false)}
+      maxWidthClass="max-w-[600px]"
+      heightClass="max-h-[90vh]"
+      ariaLabel="Studio Settings"
+      accent="cyan"
+      icon={<Sliders size={15} className="text-[#38B2C4]" />}
+      title="Studio Settings — Audio, MIDI & Updates"
+      subtitle="WASAPI low-latency engine routing, MIDI controllers & GitHub auto-updater"
+      headerRight={
+        <button
+          type="button"
+          onClick={() => void refreshHardware()}
+          className="h-8 px-3 rounded-[6px] hw-keycap border border-white/[0.09] text-[11px] font-medium text-[#E0E5EE] flex items-center gap-1.5"
+        >
+          <RefreshCw size={12} className="text-[#38B2C4]" />
+          <span>Refresh Hardware</span>
+        </button>
+      }
+    >
+      <div className="px-3.5 py-2.5 rounded-[8px] hw-well border border-white/[0.08] flex items-center justify-between">
+        <span className="text-[11px] font-mono text-[#A6AEBE] flex items-center gap-2">
+          <span
+            className={`w-2 h-2 rounded-full ${
+              settings.streamActive ? 'bg-[#45C486]' : 'bg-[#E59A3C]'
+            }`}
+          />
+          {settings.streamActive
+            ? 'WASAPI Hardware Output Active'
+            : 'Offline / Virtual Clock Active (no audio device bound)'}
+        </span>
+        <span className="text-[11px] font-mono text-[#69CDDC]">
+          Roundtrip ~{latency.roundTripMs.toFixed(1)} ms
+        </span>
+      </div>
 
           <div className="grid grid-cols-2 gap-3">
             <label className="flex flex-col gap-1.5">
@@ -598,7 +582,7 @@ export const AudioSettingsModal: React.FC = () => {
                   type="button"
                   disabled={checkingUpdates}
                   onClick={() => void checkForAppUpdates(true)}
-                  className="h-8 px-3 rounded bg-[#E59A3C] hover:bg-[#EEAA52] disabled:opacity-50 text-[#0C0C0E] text-[11px] font-semibold flex items-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.25)] transition-colors"
+                  className="h-8 px-3.5 rounded-[6px] bg-[#E59A3C] hover:bg-[#EEAA54] disabled:opacity-50 text-[#08090E] text-[11px] font-bold flex items-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
                 >
                   <RefreshCw size={12} className={checkingUpdates ? 'animate-spin' : ''} />
                   <span>{checkingUpdates ? 'Checking...' : 'Check for Updates'}</span>
@@ -606,9 +590,7 @@ export const AudioSettingsModal: React.FC = () => {
               </div>
             </div>
           </div>
-        </div>
-      </div>
-    </div>
+    </StudioModalShell>
   );
 };
 
@@ -638,24 +620,17 @@ export const PluginManagerModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[660px] bg-[#131417] border border-[#2C303A] rounded-lg shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
-        <div className="h-12 px-5 bg-[#181A1F] border-b border-[#252830] flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <Plug size={15} className="text-[#E59A3C]" />
-            <span className="text-[12px] font-bold tracking-[0.08em] uppercase text-[#F1F2F4]">
-              System VST3 / CLAP Plugin Scanner
-            </span>
-          </div>
-          <button
-            onClick={() => setOpen(false)}
-            className="w-7 h-7 rounded flex items-center justify-center text-[#8B91A0] hover:text-[#F1F2F4] hover:bg-[#23262E]"
-          >
-            <X size={15} />
-          </button>
-        </div>
-
-        <div className="p-5 overflow-y-auto space-y-4 text-[12px]">
+    <StudioModalShell
+      open={open}
+      onClose={() => setOpen(false)}
+      maxWidthClass="max-w-[680px]"
+      heightClass="max-h-[88vh]"
+      ariaLabel="System VST3 / CLAP Plugin Scanner"
+      accent="amber"
+      icon={<Plug size={15} className="text-[#E59A3C]" />}
+      title="System VST3 / CLAP Plugin Scanner"
+      subtitle="Scan Windows Common Files plugin directories and inspect native DSP hosts"
+    >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1 bg-[#0E1014] p-1 rounded border border-[#252830]">
               {(['ALL', 'VST3', 'CLAP'] as const).map((f) => (
@@ -757,14 +732,12 @@ export const PluginManagerModal: React.FC = () => {
             </button>
             <button
               type="submit"
-              className="h-8 px-3 rounded bg-[#E59A3C] hover:bg-[#EEAA52] text-[#0C0C0E] text-[11px] font-bold"
+              className="h-8 px-3.5 rounded-[6px] bg-[#E59A3C] hover:bg-[#EEAA54] text-[#08090E] text-[11px] font-bold"
             >
               Scan Path
             </button>
           </form>
-        </div>
-      </div>
-    </div>
+    </StudioModalShell>
   );
 };
 
@@ -825,29 +798,21 @@ export const MonoBundleModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[540px] bg-[#131417] border border-[#2C303A] rounded-lg shadow-2xl overflow-hidden">
-        <div className="h-12 px-5 bg-[#181A1F] border-b border-[#252830] flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <FolderArchive size={15} className="text-[#E59A3C]" />
-            <span className="text-[12px] font-bold tracking-[0.08em] uppercase text-[#F1F2F4]">
-              .mono Project Bundle Manager
-            </span>
-          </div>
-          <button
-            onClick={() => setOpen(false)}
-            className="w-7 h-7 rounded flex items-center justify-center text-[#8B91A0] hover:text-[#F1F2F4]"
-          >
-            <X size={15} />
-          </button>
+    <StudioModalShell
+      open={open}
+      onClose={() => setOpen(false)}
+      maxWidthClass="max-w-[560px]"
+      ariaLabel=".mono Project Bundle Manager"
+      accent="amber"
+      icon={<FolderArchive size={15} className="text-[#E59A3C]" />}
+      title=".mono Project Bundle Manager"
+      subtitle="Inspect active session bundle, import manifests, or save portable copies"
+    >
+      {loadError && (
+        <div className="px-3.5 py-2.5 rounded-[7px] bg-[#D64550]/14 border border-[#D64550]/45 text-[#FCA5A5]">
+          {loadError}
         </div>
-
-        <div className="p-5 space-y-4 text-[12px]">
-          {loadError && (
-            <div className="px-3 py-2 rounded bg-[#E04F5F]/12 border border-[#E04F5F]/40 text-[#F48B96]">
-              {loadError}
-            </div>
-          )}
+      )}
 
           <label className="flex flex-col gap-1.5">
             <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0]">
@@ -939,21 +904,19 @@ export const MonoBundleModal: React.FC = () => {
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="h-8 px-3.5 rounded bg-[#1E2129] hover:bg-[#272B35] text-[#C8CCD6]"
+              className="h-8 px-4 rounded-[6px] hw-keycap border border-white/[0.08] text-[#D5DAE4] hover:text-white"
             >
               Close
             </button>
             <button
               type="button"
               onClick={handleDownloadJson}
-              className="h-8 px-4 inline-flex items-center gap-1.5 font-semibold bg-[#E59A3C] hover:bg-[#EEAA52] text-[#0C0C0E] rounded-[5px] shadow-[inset_0_1px_0_rgba(255,255,255,0.25)] transition-colors"
+              className="h-8 px-4 inline-flex items-center gap-1.5 font-bold bg-[#E59A3C] hover:bg-[#EEAA54] text-[#08090E] rounded-[6px] shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
               Export JSON Backup
             </button>
           </div>
-        </div>
-      </div>
-    </div>
+    </StudioModalShell>
   );
 };
