@@ -149,6 +149,7 @@ export const SaveProjectModal: React.FC = () => {
       onClose={closeSaveModal}
       closeDisabled={saving}
       maxWidthClass="max-w-[540px]"
+      zIndexClass="z-[60]"
       ariaLabel={heading}
       accent={isCopy ? 'amber' : 'cyan'}
       icon={

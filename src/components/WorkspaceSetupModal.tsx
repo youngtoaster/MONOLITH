@@ -3,7 +3,9 @@ import {
   ArrowRight,
   Check,
   Clock,
+  CopyPlus,
   ExternalLink,
+  FilePlus2,
   FolderOpen,
   FolderPlus,
   HardDrive,
@@ -49,6 +51,7 @@ export const WorkspaceSetupModal: React.FC = () => {
   const createProjectFromTemplate = useDawStore((s) => s.createProjectFromTemplate);
   const openProjectBundle = useDawStore((s) => s.openProjectBundle);
   const saveCurrentProject = useDawStore((s) => s.saveCurrentProject);
+  const openSaveModal = useDawStore((s) => s.openSaveModal);
   const saveProjectAsTemplate = useDawStore((s) => s.saveProjectAsTemplate);
   const deleteWorkspaceBundle = useDawStore((s) => s.deleteWorkspaceBundle);
   const showToast = useDawStore((s) => s.showToast);
@@ -490,14 +493,40 @@ export const WorkspaceSetupModal: React.FC = () => {
                 <div className="text-[10px] font-bold uppercase tracking-[0.09em] text-[#8E96A8]">
                   Active Studio Session
                 </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void saveCurrentProject()}
+                    disabled={busy}
+                    className="h-8 px-2.5 rounded-[6px] hw-keycap border border-[#45C486]/35 hover:border-[#45C486]/65 text-[11.5px] font-semibold text-[#7CE7B2] flex items-center justify-center gap-1.5 transition-colors disabled:opacity-45"
+                  >
+                    <Save size={13} />
+                    <span>Save</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      openSaveModal('save-as');
+                    }}
+                    disabled={busy}
+                    className="h-8 px-2.5 rounded-[6px] hw-keycap border border-[#38B2C4]/35 hover:border-[#38B2C4]/65 text-[11.5px] font-semibold text-[#75DBEC] flex items-center justify-center gap-1.5 transition-colors disabled:opacity-45"
+                  >
+                    <FilePlus2 size={13} />
+                    <span>Save As...</span>
+                  </button>
+                </div>
                 <button
                   type="button"
-                  onClick={() => void saveCurrentProject()}
+                  onClick={() => {
+                    setOpen(false);
+                    openSaveModal('save-copy');
+                  }}
                   disabled={busy}
-                  className="w-full h-8 px-3 rounded-[6px] hw-keycap border border-[#45C486]/35 hover:border-[#45C486]/65 text-[11.5px] font-semibold text-[#7CE7B2] flex items-center justify-center gap-1.5 transition-colors disabled:opacity-45"
+                  className="w-full h-7 px-2.5 rounded-[6px] hw-well border border-white/[0.08] hover:border-[#E59A3C]/45 text-[10.5px] font-medium text-[#D5DCE6] hover:text-[#F5C075] flex items-center justify-center gap-1.5 transition-colors disabled:opacity-45"
                 >
-                  <Save size={13} />
-                  <span>Save Active Project</span>
+                  <CopyPlus size={12} className="text-[#E59A3C]" />
+                  <span>Save As Copy...</span>
                 </button>
                 <div className="flex items-center gap-1.5">
                   <input

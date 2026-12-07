@@ -199,28 +199,29 @@ export const TopControlBar: React.FC = () => {
           />
         </div>
 
-        {/* File Dropdown Menu Trigger (dropdown renders into document.body portal above all layers) */}
-        <div className="relative" ref={menuRef}>
-          <button
-            type="button"
-            aria-haspopup="menu"
-            aria-expanded={fileMenuOpen}
-            onClick={() => setFileMenuOpen((v) => !v)}
-            className={`h-7 px-2.5 flex items-center gap-1.5 text-[11.5px] font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 ${
-              fileMenuOpen
-                ? 'bg-white/[0.09] text-[#F1F2F4]'
-                : 'text-[#C8CDD6] hover:text-[#F1F2F4] hover:bg-white/[0.06]'
-            }`}
-          >
-            <span>File</span>
-            {hasUnsavedChanges && (
-              <span className="w-1.5 h-1.5 rounded-full bg-[#E59A3C]" title="Unsaved changes" />
-            )}
-            <ChevronDown className="w-3 h-3 text-[#6C707C]" />
-          </button>
-          {fileMenuOpen &&
-            typeof document !== 'undefined' &&
-            createPortal(
+        {/* File Dropdown Menu + Quick Save / Save As Strip */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div className="relative" ref={menuRef}>
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={fileMenuOpen}
+              onClick={() => setFileMenuOpen((v) => !v)}
+              className={`h-7 px-2.5 flex items-center gap-1.5 text-[11.5px] font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 ${
+                fileMenuOpen
+                  ? 'bg-white/[0.09] text-[#F1F2F4]'
+                  : 'text-[#C8CDD6] hover:text-[#F1F2F4] hover:bg-white/[0.06]'
+              }`}
+            >
+              <span>File</span>
+              {hasUnsavedChanges && (
+                <span className="w-1.5 h-1.5 rounded-full bg-[#E59A3C]" title="Unsaved changes" />
+              )}
+              <ChevronDown className="w-3 h-3 text-[#6C707C]" />
+            </button>
+            {fileMenuOpen &&
+              typeof document !== 'undefined' &&
+              createPortal(
               <div
                 ref={dropdownRef}
                 role="menu"
@@ -429,6 +430,33 @@ export const TopControlBar: React.FC = () => {
               </div>,
               document.body,
             )}
+          </div>
+
+          <div className="hw-well flex items-center rounded-[5px] p-[2px] gap-[2px] shrink-0">
+            <button
+              type="button"
+              aria-label="Save Project"
+              title="Save Project (Ctrl+S)"
+              onClick={() => void requestSaveProject()}
+              className="h-6 px-2 flex items-center gap-1 rounded-[3px] text-[10.5px] font-medium text-[#D8DCE6] hover:bg-white/[0.07] hover:text-white active:scale-[0.96] transition-colors whitespace-nowrap"
+            >
+              <Save className="w-3 h-3 text-[#45C486]" />
+              <span>Save</span>
+              {hasUnsavedChanges && (
+                <span className="w-1.5 h-1.5 rounded-full bg-[#E59A3C]" title="Unsaved changes" />
+              )}
+            </button>
+            <button
+              type="button"
+              aria-label="Save Project As"
+              title="Save Project As... (Ctrl+Shift+S)"
+              onClick={() => openSaveModal('save-as')}
+              className="h-6 px-2 flex items-center gap-1 rounded-[3px] text-[10.5px] font-medium text-[#C8CDD6] hover:bg-white/[0.07] hover:text-white active:scale-[0.96] transition-colors whitespace-nowrap"
+            >
+              <FilePlus2 className="w-3 h-3 text-[#38B2C4]" />
+              <span>Save As</span>
+            </button>
+          </div>
         </div>
 
         {/* Workspace panel toggles in recessed hardware well */}
