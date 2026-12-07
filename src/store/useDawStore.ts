@@ -66,6 +66,24 @@ import {
   resolveNonOverlappingTrim,
   resolveSmartSplitBeat,
 } from '../utils/timelineLayout';
+import {
+  beginTransaction,
+  canRedoHistory,
+  canUndoHistory,
+  cancelTransaction,
+  clearHistory,
+  commitTransaction,
+  createHistoryState,
+  getRedoLabel,
+  getUndoLabel,
+  jumpToHistoryCursor,
+  reconcileSelectionAfterSnapshot,
+  recordCommand,
+  redoHistory,
+  undoHistory,
+  type CommandHistoryState,
+  type DawHistorySnapshot,
+} from '../utils/commandHistory';
 
 interface DawState {
   // Session metadata
@@ -97,7 +115,11 @@ interface DawState {
   selectedTrackIds: string[];
   selectedRegionId: string | null;
   selectedRegionIds: string[];
-  timelineUndoStack: TimelineRegion[][];
+  commandHistory: CommandHistoryState;
+  canUndo: boolean;
+  canRedo: boolean;
+  undoLabel: string | null;
+  redoLabel: string | null;
   themeMode: ThemeMode;
   studioTheme: StudioThemeId;
   activeEditorTab: EditorTab;
@@ -223,7 +245,14 @@ interface DawState {
   nudgeSelectedRegions: (direction: -1 | 1) => void;
   toggleQuickFadeSelected: () => void;
   toggleMuteSelectedRegions: () => void;
+  undo: () => void;
+  redo: () => void;
   undoTimeline: () => void;
+  jumpHistoryTo: (cursor: number) => void;
+  clearCommandHistory: () => void;
+  beginHistoryTransaction: (label: string) => void;
+  commitHistoryTransaction: () => void;
+  cancelHistoryTransaction: () => void;
   setThemeMode: (mode: ThemeMode) => void;
   toggleThemeMode: () => void;
   setStudioTheme: (themeId: StudioThemeId) => void;
@@ -352,7 +381,134 @@ function scheduleEngineSync(immediate = false): Promise<void> {
 
 const INITIAL_THEME_PREFS = loadSavedThemePrefs();
 
-export const useDawStore = create<DawState>((set, get) => ({
+export const useDawStore = create<DawState>((set, get) => {
+  let historyDepth = 0;
+
+  const captureSnapshot = (): DawHistorySnapshot => {
+    const s = get();
+    return {
+      projectTitle: s.projectTitle,
+      bpm: s.bpm,
+      timeSigNum: s.timeSigNum,
+      timeSigDen: s.timeSigDen,
+      keyRoot: s.keyRoot,
+      keyScale: s.keyScale,
+      totalBars: s.totalBars,
+      loopEnabled: s.loopEnabled,
+      loopStartBeat: s.loopStartBeat,
+      loopEndBeat: s.loopEndBeat,
+      tracks: s.tracks,
+      regions: s.regions,
+      sourceBeats: s.sourceBeats,
+      referenceTrack: s.referenceTrack,
+    };
+  };
+
+  const syncHistoryFlags = (history: CommandHistoryState) => ({
+    commandHistory: history,
+    canUndo: canUndoHistory(history),
+    canRedo: canRedoHistory(history),
+    undoLabel: getUndoLabel(history),
+    redoLabel: getRedoLabel(history),
+  });
+
+  const recordSnapshotTransition = (
+    label: string,
+    before: DawHistorySnapshot,
+    opts?: { coalesceKey?: string; coalesceWindowMs?: number },
+  ) => {
+    const curr = get();
+    if (curr.commandHistory.activeTransaction) return;
+    const after = captureSnapshot();
+    const nextHistory = recordCommand(curr.commandHistory, label, before, after, opts);
+    if (nextHistory !== curr.commandHistory) {
+      set(syncHistoryFlags(nextHistory));
+    }
+  };
+
+  const withHistory = <T,>(
+    label: string,
+    mutator: () => T,
+    opts?: { coalesceKey?: string; coalesceWindowMs?: number },
+  ): T => {
+    if (historyDepth > 0 || get().commandHistory.activeTransaction) {
+      return mutator();
+    }
+    const before = captureSnapshot();
+    historyDepth++;
+    try {
+      return mutator();
+    } finally {
+      historyDepth--;
+      if (historyDepth === 0) {
+        recordSnapshotTransition(label, before, opts);
+      }
+    }
+  };
+
+  const applyRestoredSnapshot = (
+    snapshot: DawHistorySnapshot,
+    nextHistory: CommandHistoryState,
+    toastText: string,
+  ) => {
+    const state = get();
+    const reconciled = reconcileSelectionAfterSnapshot(
+      {
+        selectedTrackId: state.selectedTrackId,
+        selectedTrackIds: state.selectedTrackIds,
+        selectedRegionId: state.selectedRegionId,
+        selectedRegionIds: state.selectedRegionIds,
+        openPluginWindows: state.openPluginWindows,
+        midiRouting: state.midiRouting,
+      },
+      snapshot,
+    );
+
+    set({
+      projectTitle: snapshot.projectTitle,
+      bpm: snapshot.bpm,
+      timeSigNum: snapshot.timeSigNum,
+      timeSigDen: snapshot.timeSigDen,
+      keyRoot: snapshot.keyRoot,
+      keyScale: snapshot.keyScale,
+      totalBars: snapshot.totalBars,
+      loopEnabled: snapshot.loopEnabled,
+      loopStartBeat: snapshot.loopStartBeat,
+      loopEndBeat: snapshot.loopEndBeat,
+      tracks: snapshot.tracks,
+      regions: snapshot.regions,
+      sourceBeats: snapshot.sourceBeats,
+      referenceTrack: snapshot.referenceTrack,
+      ...reconciled,
+      ...syncHistoryFlags(nextHistory),
+    });
+
+    engineBridge.sendTransport('bpm', snapshot.bpm);
+    engineBridge.sendLoop(snapshot.loopEnabled, snapshot.loopStartBeat, snapshot.loopEndBeat);
+    engineBridge.sendReferenceAB(
+      snapshot.referenceTrack.activeB,
+      snapshot.referenceTrack.autoLoudnessMatch ? snapshot.referenceTrack.gainOffsetDb : 0,
+    );
+    for (const trk of snapshot.tracks) {
+      engineBridge.sendTrackChannel(trk);
+    }
+    const activeMidi = snapshot.tracks.find(
+      (t) => t.id === reconciled.midiRouting.activeTrackId && t.kind === 'midi',
+    );
+    if (activeMidi) {
+      void engineBridge.setMidiRouting({
+        activeTrackIndex: activeMidi.index,
+        channelFilter: reconciled.midiRouting.channelFilter,
+        transposeSemitones: reconciled.midiRouting.transposeSemitones,
+        velocityBias: reconciled.midiRouting.velocityBias,
+        midiThru: reconciled.midiRouting.midiThru,
+      });
+    }
+    scheduleEngineSync(true);
+    get().showToast(toastText);
+  };
+
+  return {
   projectTitle: 'Empty Studio Session',
   bpm: 140.0,
   timeSigNum: 4,
@@ -379,7 +535,11 @@ export const useDawStore = create<DawState>((set, get) => ({
   selectedTrackIds: ['trk_drums'],
   selectedRegionId: 'reg_drums_1',
   selectedRegionIds: ['reg_drums_1'],
-  timelineUndoStack: [],
+  commandHistory: createHistoryState(),
+  canUndo: false,
+  canRedo: false,
+  undoLabel: null,
+  redoLabel: null,
   themeMode: INITIAL_THEME_PREFS.mode,
   studioTheme: INITIAL_THEME_PREFS.themeId,
   activeEditorTab: 'desk',
@@ -620,6 +780,7 @@ export const useDawStore = create<DawState>((set, get) => ({
       projectNamedByUser: true,
       hasUnsavedChanges: false,
       workspaceModalOpen: false,
+      ...syncHistoryFlags(clearHistory(get().commandHistory)),
     });
     await engineBridge.clearRecoverySession();
     await get().refreshWorkspaceStatus();
@@ -647,6 +808,7 @@ export const useDawStore = create<DawState>((set, get) => ({
       projectNamedByUser: !isAutoScratch,
       hasUnsavedChanges: false,
       workspaceModalOpen: false,
+      ...syncHistoryFlags(clearHistory(get().commandHistory)),
     });
     await get().refreshWorkspaceStatus();
     await scheduleEngineSync(true);
@@ -866,6 +1028,7 @@ export const useDawStore = create<DawState>((set, get) => ({
       }
 
       const preferredStart = Math.max(0, startBeat);
+      const beforeImport = captureSnapshot();
       let importedCount = 0;
       let lastTitle = '';
       let lastBpm = get().bpm;
@@ -995,6 +1158,12 @@ export const useDawStore = create<DawState>((set, get) => ({
       }
 
       if (importedCount > 0) {
+        recordSnapshotTransition(
+          importedCount === 1
+            ? `Import Audio "${lastTitle.split(' · ')[0]}"`
+            : `Import ${importedCount} Audio Stems`,
+          beforeImport,
+        );
         scheduleEngineSync(true);
         get().showToast(
           importedCount === 1
@@ -1024,29 +1193,33 @@ export const useDawStore = create<DawState>((set, get) => ({
     }
 
     const ref = await engineBridge.analyzeReferenceAudio(filePath, bundleDir);
-    set((s) => ({
-      referenceTrack: {
-        ...s.referenceTrack,
-        loaded: true,
-        name: ref.name,
-        filePath: ref.wav_relative_path,
-        integratedLufs: ref.integrated_lufs,
-        gainOffsetDb: s.referenceTrack.autoLoudnessMatch
-          ? Number((s.referenceTrack.mixIntegratedLufs - ref.integrated_lufs).toFixed(1))
-          : 0,
-      },
-      hasUnsavedChanges: true,
-    }));
+    withHistory(`Load Reference "${ref.name}"`, () => {
+      set((s) => ({
+        referenceTrack: {
+          ...s.referenceTrack,
+          loaded: true,
+          name: ref.name,
+          filePath: ref.wav_relative_path,
+          integratedLufs: ref.integrated_lufs,
+          gainOffsetDb: s.referenceTrack.autoLoudnessMatch
+            ? Number((s.referenceTrack.mixIntegratedLufs - ref.integrated_lufs).toFixed(1))
+            : 0,
+        },
+        hasUnsavedChanges: true,
+      }));
+    });
     scheduleEngineSync(true);
     get().showToast(`Loaded Reference "${ref.name}" (${ref.integrated_lufs.toFixed(1)} LUFS)`);
   },
 
   setTrackSynthPatch: (trackId, synthPatch) => {
     const label = SYNTH_PATCH_CATALOG.find((p) => p.kind === synthPatch)?.label ?? synthPatch;
-    set((s) => ({
-      tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, synthPatch } : t)),
-      hasUnsavedChanges: true,
-    }));
+    withHistory(`Set Synth Patch: ${label}`, () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, synthPatch } : t)),
+        hasUnsavedChanges: true,
+      }));
+    });
     scheduleEngineSync(true);
     get().showToast(`Instrument patch set to ${label}`);
   },
@@ -1092,6 +1265,7 @@ export const useDawStore = create<DawState>((set, get) => ({
         const durBeats = Math.max(0.5, (rec.duration_seconds * curr.bpm) / 60);
         const recTrack = curr.tracks.find((t) => t.id === recTrackId);
         if (!recTrack) return;
+        const beforeRecord = captureSnapshot();
         const idSuffix = Date.now().toString(36);
         const stamp = new Date().toTimeString().slice(0, 5);
         const existingTakeFolder = curr.regions.find(
@@ -1190,6 +1364,7 @@ export const useDawStore = create<DawState>((set, get) => ({
             hasUnsavedChanges: true,
           }));
         }
+        recordSnapshotTransition(`Record Take on ${recTrack.name}`, beforeRecord);
         scheduleEngineSync(true);
         get().showToast(`Recorded ${rec.duration_seconds.toFixed(1)}s 24-bit WAV take`);
       });
@@ -1316,8 +1491,14 @@ export const useDawStore = create<DawState>((set, get) => ({
 
   setBpm: (bpm) => {
     const clean = Math.round(clamp(bpm, 40, 260) * 10) / 10;
-    set({ bpm: clean });
-    engineBridge.sendTransport('bpm', clean);
+    withHistory(
+      `Change Tempo (${clean.toFixed(1)} BPM)`,
+      () => {
+        set({ bpm: clean });
+        engineBridge.sendTransport('bpm', clean);
+      },
+      { coalesceKey: 'session:bpm' },
+    );
   },
 
   tapTempo: () => {
@@ -1326,28 +1507,48 @@ export const useDawStore = create<DawState>((set, get) => ({
     const next = [...prev, now];
     const computed = calculateTapTempo(next);
     if (computed !== null) {
-      set({ tapTimestamps: next, bpm: computed });
-      engineBridge.sendTransport('bpm', computed);
+      withHistory(
+        `Tap Tempo (${computed.toFixed(1)} BPM)`,
+        () => {
+          set({ tapTimestamps: next, bpm: computed });
+          engineBridge.sendTransport('bpm', computed);
+        },
+        { coalesceKey: 'session:bpm', coalesceWindowMs: 2400 },
+      );
     } else {
       set({ tapTimestamps: next });
     }
   },
 
-  setTimeSignature: (num, den) => set({ timeSigNum: num, timeSigDen: den }),
+  setTimeSignature: (num, den) =>
+    withHistory(`Change Time Signature (${num}/${den})`, () => {
+      set({ timeSigNum: num, timeSigDen: den });
+    }),
 
-  setProjectKey: (keyRoot, keyScale) => set({ keyRoot, keyScale }),
+  setProjectKey: (keyRoot, keyScale) =>
+    withHistory(`Change Project Key (${keyRoot} ${keyScale})`, () => {
+      set({ keyRoot, keyScale });
+    }),
 
   toggleLoop: () => {
     const next = !get().loopEnabled;
-    set({ loopEnabled: next });
-    engineBridge.sendLoop(next, get().loopStartBeat, get().loopEndBeat);
+    withHistory(next ? 'Enable Loop Cycle' : 'Disable Loop Cycle', () => {
+      set({ loopEnabled: next });
+      engineBridge.sendLoop(next, get().loopStartBeat, get().loopEndBeat);
+    });
   },
 
   setLoopRange: (startBeat, endBeat) => {
     const s = Math.max(0, startBeat);
     const e = Math.max(s + 2, endBeat);
-    set({ loopStartBeat: s, loopEndBeat: e });
-    engineBridge.sendLoop(get().loopEnabled, s, e);
+    withHistory(
+      'Adjust Loop Range',
+      () => {
+        set({ loopStartBeat: s, loopEndBeat: e });
+        engineBridge.sendLoop(get().loopEnabled, s, e);
+      },
+      { coalesceKey: 'session:loop-range' },
+    );
   },
 
   toggleMetronome: () => {
@@ -1383,22 +1584,26 @@ export const useDawStore = create<DawState>((set, get) => ({
     const ref = get().referenceTrack;
     const next = !ref.autoLoudnessMatch;
     const gainOffsetDb = Math.round((ref.mixIntegratedLufs - ref.integratedLufs) * 10) / 10;
-    set({ referenceTrack: { ...ref, autoLoudnessMatch: next, gainOffsetDb } });
-    engineBridge.sendReferenceAB(ref.activeB, next ? gainOffsetDb : 0);
+    withHistory('Toggle Reference Loudness Match', () => {
+      set({ referenceTrack: { ...ref, autoLoudnessMatch: next, gainOffsetDb } });
+      engineBridge.sendReferenceAB(ref.activeB, next ? gainOffsetDb : 0);
+    });
   },
 
   loadReferenceTrack: (name, lufs) => {
     const cur = get().referenceTrack;
     const gainOffsetDb = Math.round((cur.mixIntegratedLufs - lufs) * 10) / 10;
-    set({
-      referenceTrack: {
-        ...cur,
-        loaded: true,
-        name,
-        filePath: `audio/${name.toLowerCase().replace(/[^a-z0-9.]+/g, '_')}`,
-        integratedLufs: lufs,
-        gainOffsetDb,
-      },
+    withHistory(`Load Reference "${name}"`, () => {
+      set({
+        referenceTrack: {
+          ...cur,
+          loaded: true,
+          name,
+          filePath: `audio/${name.toLowerCase().replace(/[^a-z0-9.]+/g, '_')}`,
+          integratedLufs: lufs,
+          gainOffsetDb,
+        },
+      });
     });
     get().showToast(`Loaded reference track: ${name} (${lufs.toFixed(1)} LUFS)`);
   },
@@ -1489,32 +1694,37 @@ export const useDawStore = create<DawState>((set, get) => ({
       return;
     }
 
-    set((s) => {
-      const remaining = s.tracks
-        .filter((t) => !toDelete.has(t.id))
-        .map((t, idx) => ({ ...t, index: idx }));
-      const remainingRegions = s.regions.filter((r) => !toDelete.has(r.trackId));
-      const remainingSourceBeats = s.sourceBeats.filter((b) =>
-        remainingRegions.some((r) => r.sourceBeatId === b.id),
-      );
-      const nextPrimary = remaining[0]?.id ?? 'master';
-      const selectedRegValid = remainingRegions.some((r) => r.id === s.selectedRegionId);
-      const nextSelRegId = selectedRegValid ? s.selectedRegionId : remainingRegions[0]?.id ?? null;
-      const validMulti = s.selectedRegionIds.filter((id) =>
-        remainingRegions.some((r) => r.id === id),
-      );
-      return {
-        tracks: remaining,
-        regions: remainingRegions,
-        sourceBeats: remainingSourceBeats,
-        selectedTrackId: toDelete.has(s.selectedTrackId) ? nextPrimary : s.selectedTrackId,
-        selectedTrackIds: [toDelete.has(s.selectedTrackId) ? nextPrimary : s.selectedTrackId],
-        selectedRegionId: nextSelRegId,
-        selectedRegionIds:
-          validMulti.length > 0 ? validMulti : nextSelRegId ? [nextSelRegId] : [],
-        openPluginWindows: s.openPluginWindows.filter((w) => !toDelete.has(w.trackId)),
-      };
-    });
+    withHistory(
+      `Delete ${toDelete.size} Track${toDelete.size > 1 ? 's' : ''}`,
+      () => {
+        set((s) => {
+          const remaining = s.tracks
+            .filter((t) => !toDelete.has(t.id))
+            .map((t, idx) => ({ ...t, index: idx }));
+          const remainingRegions = s.regions.filter((r) => !toDelete.has(r.trackId));
+          const remainingSourceBeats = s.sourceBeats.filter((b) =>
+            remainingRegions.some((r) => r.sourceBeatId === b.id),
+          );
+          const nextPrimary = remaining[0]?.id ?? 'master';
+          const selectedRegValid = remainingRegions.some((r) => r.id === s.selectedRegionId);
+          const nextSelRegId = selectedRegValid ? s.selectedRegionId : remainingRegions[0]?.id ?? null;
+          const validMulti = s.selectedRegionIds.filter((id) =>
+            remainingRegions.some((r) => r.id === id),
+          );
+          return {
+            tracks: remaining,
+            regions: remainingRegions,
+            sourceBeats: remainingSourceBeats,
+            selectedTrackId: toDelete.has(s.selectedTrackId) ? nextPrimary : s.selectedTrackId,
+            selectedTrackIds: [toDelete.has(s.selectedTrackId) ? nextPrimary : s.selectedTrackId],
+            selectedRegionId: nextSelRegId,
+            selectedRegionIds:
+              validMulti.length > 0 ? validMulti : nextSelRegId ? [nextSelRegId] : [],
+            openPluginWindows: s.openPluginWindows.filter((w) => !toDelete.has(w.trackId)),
+          };
+        });
+      },
+    );
     state.showToast(`Removed ${toDelete.size} selected track${toDelete.size > 1 ? 's' : ''}`);
   },
 
@@ -1655,13 +1865,15 @@ export const useDawStore = create<DawState>((set, get) => ({
     };
     const nextTracks = [...nonMaster, newTrack, { ...master, index: nonMaster.length + 1 }];
     const openDesk = kind === 'aux' || kind === 'vca';
-    set((s) => ({
-      tracks: nextTracks,
-      selectedTrackId: id,
-      selectedTrackIds: [id],
-      ...(openDesk ? { activeEditorTab: 'desk' as const, drawerOpen: true } : {}),
-      ...(kind === 'midi' ? { midiRouting: { ...s.midiRouting, activeTrackId: id } } : {}),
-    }));
+    withHistory(`Add Track "${newTrack.name}"`, () => {
+      set((s) => ({
+        tracks: nextTracks,
+        selectedTrackId: id,
+        selectedTrackIds: [id],
+        ...(openDesk ? { activeEditorTab: 'desk' as const, drawerOpen: true } : {}),
+        ...(kind === 'midi' ? { midiRouting: { ...s.midiRouting, activeTrackId: id } } : {}),
+      }));
+    });
     if (kind === 'midi') {
       const r = get().midiRouting;
       void engineBridge.setMidiRouting({
@@ -1691,46 +1903,86 @@ export const useDawStore = create<DawState>((set, get) => ({
         return;
       }
     }
-    set((s) => {
-      const remaining = s.tracks
-        .filter((t) => t.id !== trackId)
-        .map((t, idx) => ({ ...t, index: idx }));
-      const remainingRegions = s.regions.filter((r) => r.trackId !== trackId);
-      const selectedStillValid = remainingRegions.some((r) => r.id === s.selectedRegionId);
-      const nextSel = s.selectedTrackId === trackId ? remaining[0]?.id ?? 'master' : s.selectedTrackId;
-      const nextSelIds = s.selectedTrackIds.filter((id) => id !== trackId);
-      const nextSelReg = selectedStillValid ? s.selectedRegionId : remainingRegions[0]?.id ?? null;
-      const nextSelRegIds = s.selectedRegionIds.filter((id) =>
-        remainingRegions.some((r) => r.id === id),
-      );
-      return {
-        tracks: remaining,
-        regions: remainingRegions,
-        selectedTrackId: nextSel,
-        selectedTrackIds: nextSelIds.length > 0 ? nextSelIds : [nextSel],
-        selectedRegionId: nextSelReg,
-        selectedRegionIds: nextSelRegIds.length > 0 ? nextSelRegIds : nextSelReg ? [nextSelReg] : [],
-        openPluginWindows: s.openPluginWindows.filter((w) => w.trackId !== trackId),
-      };
+    withHistory(`Delete Track "${target.name}"`, () => {
+      set((s) => {
+        const remaining = s.tracks
+          .filter((t) => t.id !== trackId)
+          .map((t, idx) => ({ ...t, index: idx }));
+        const remainingRegions = s.regions.filter((r) => r.trackId !== trackId);
+        const selectedStillValid = remainingRegions.some((r) => r.id === s.selectedRegionId);
+        const nextSel = s.selectedTrackId === trackId ? remaining[0]?.id ?? 'master' : s.selectedTrackId;
+        const nextSelIds = s.selectedTrackIds.filter((id) => id !== trackId);
+        const nextSelReg = selectedStillValid ? s.selectedRegionId : remainingRegions[0]?.id ?? null;
+        const nextSelRegIds = s.selectedRegionIds.filter((id) =>
+          remainingRegions.some((r) => r.id === id),
+        );
+        return {
+          tracks: remaining,
+          regions: remainingRegions,
+          selectedTrackId: nextSel,
+          selectedTrackIds: nextSelIds.length > 0 ? nextSelIds : [nextSel],
+          selectedRegionId: nextSelReg,
+          selectedRegionIds: nextSelRegIds.length > 0 ? nextSelRegIds : nextSelReg ? [nextSelReg] : [],
+          openPluginWindows: s.openPluginWindows.filter((w) => w.trackId !== trackId),
+        };
+      });
     });
     state.showToast(`Removed track "${target.name}"`);
   },
 
   updateTrack: (trackId, patch) => {
-    set((s) => {
-      const applyBatch =
-        patch.name === undefined &&
-        s.selectedTrackIds.length > 1 &&
-        s.selectedTrackIds.includes(trackId);
-      const batchSet = applyBatch ? new Set(s.selectedTrackIds) : null;
-      const nextTracks = s.tracks.map((t) => {
-        if (t.id !== trackId && !(batchSet && batchSet.has(t.id) && t.kind !== 'master')) return t;
-        const updated = { ...t, ...patch };
-        engineBridge.sendTrackChannel(updated);
-        return updated;
+    const keys = Object.keys(patch);
+    const isVisualOnly = keys.length === 1 && keys[0] === 'showAutomation';
+    const applyPatch = () => {
+      set((s) => {
+        const applyBatch =
+          patch.name === undefined &&
+          s.selectedTrackIds.length > 1 &&
+          s.selectedTrackIds.includes(trackId);
+        const batchSet = applyBatch ? new Set(s.selectedTrackIds) : null;
+        const nextTracks = s.tracks.map((t) => {
+          if (t.id !== trackId && !(batchSet && batchSet.has(t.id) && t.kind !== 'master')) return t;
+          const updated = { ...t, ...patch };
+          engineBridge.sendTrackChannel(updated);
+          return updated;
+        });
+        return { tracks: nextTracks };
       });
-      return { tracks: nextTracks };
-    });
+    };
+
+    if (isVisualOnly) {
+      applyPatch();
+      return;
+    }
+
+    const trk = get().tracks.find((t) => t.id === trackId);
+    const trackName = trk?.name ?? 'Track';
+    const isContinuous =
+      patch.pan !== undefined || patch.trimDb !== undefined || patch.heightPx !== undefined;
+    const label =
+      patch.name !== undefined
+        ? `Rename Track "${patch.name}"`
+        : patch.pan !== undefined
+          ? `Adjust Pan (${trackName})`
+          : patch.trimDb !== undefined
+            ? `Adjust Input Trim (${trackName})`
+            : patch.phaseInvert !== undefined
+              ? `Toggle Phase Invert (${trackName})`
+              : patch.color !== undefined
+                ? `Change Track Color (${trackName})`
+                : patch.outputBusId !== undefined
+                  ? `Change Output Routing (${trackName})`
+                  : patch.groupId !== undefined
+                    ? `Change Track Group (${trackName})`
+                    : patch.automationMode !== undefined
+                      ? `Automation Mode: ${patch.automationMode}`
+                      : `Update ${trackName}`;
+
+    withHistory(
+      label,
+      applyPatch,
+      isContinuous ? { coalesceKey: `track:${trackId}:${keys.sort().join(',')}` } : undefined,
+    );
   },
 
   setTrackFaderLinked: (trackId, faderDb) => {
@@ -1743,27 +1995,33 @@ export const useDawStore = create<DawState>((set, get) => ({
       state.selectedTrackIds.length > 1 && state.selectedTrackIds.includes(trackId)
         ? new Set(state.selectedTrackIds)
         : null;
-    set((s) => ({
-      tracks: s.tracks.map((t) => {
-        if (t.id === trackId) {
-          const updated = { ...t, faderDb: clean };
-          engineBridge.sendTrackChannel(updated);
-          return updated;
-        }
-        if (
-          (multiBatch && multiBatch.has(t.id) && t.kind !== 'master') ||
-          (target.groupId && t.groupId === target.groupId && t.kind === target.kind)
-        ) {
-          const updated = {
-            ...t,
-            faderDb: clamp(Math.round((t.faderDb + delta) * 10) / 10, -72, 6),
-          };
-          engineBridge.sendTrackChannel(updated);
-          return updated;
-        }
-        return t;
-      }),
-    }));
+    withHistory(
+      `Adjust Fader (${target.name})`,
+      () => {
+        set((s) => ({
+          tracks: s.tracks.map((t) => {
+            if (t.id === trackId) {
+              const updated = { ...t, faderDb: clean };
+              engineBridge.sendTrackChannel(updated);
+              return updated;
+            }
+            if (
+              (multiBatch && multiBatch.has(t.id) && t.kind !== 'master') ||
+              (target.groupId && t.groupId === target.groupId && t.kind === target.kind)
+            ) {
+              const updated = {
+                ...t,
+                faderDb: clamp(Math.round((t.faderDb + delta) * 10) / 10, -72, 6),
+              };
+              engineBridge.sendTrackChannel(updated);
+              return updated;
+            }
+            return t;
+          }),
+        }));
+      },
+      { coalesceKey: `fader:${trackId}` },
+    );
   },
 
   toggleTrackMuteLinked: (trackId) => {
@@ -1775,20 +2033,22 @@ export const useDawStore = create<DawState>((set, get) => ({
       state.selectedTrackIds.length > 1 && state.selectedTrackIds.includes(trackId)
         ? new Set(state.selectedTrackIds)
         : null;
-    set((s) => ({
-      tracks: s.tracks.map((t) => {
-        if (
-          t.id === trackId ||
-          (multiBatch && multiBatch.has(t.id) && t.kind !== 'master') ||
-          (target.groupId && t.groupId === target.groupId)
-        ) {
-          const updated = { ...t, mute: nextMute };
-          engineBridge.sendTrackChannel(updated);
-          return updated;
-        }
-        return t;
-      }),
-    }));
+    withHistory(`${nextMute ? 'Mute' : 'Unmute'} ${target.name}`, () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) => {
+          if (
+            t.id === trackId ||
+            (multiBatch && multiBatch.has(t.id) && t.kind !== 'master') ||
+            (target.groupId && t.groupId === target.groupId)
+          ) {
+            const updated = { ...t, mute: nextMute };
+            engineBridge.sendTrackChannel(updated);
+            return updated;
+          }
+          return t;
+        }),
+      }));
+    });
   },
 
   toggleTrackSolo: (trackId) => {
@@ -1800,16 +2060,18 @@ export const useDawStore = create<DawState>((set, get) => ({
       state.selectedTrackIds.length > 1 && state.selectedTrackIds.includes(trackId)
         ? new Set(state.selectedTrackIds)
         : null;
-    set((s) => ({
-      tracks: s.tracks.map((t) => {
-        if (t.id === trackId || (multiBatch && multiBatch.has(t.id) && t.kind !== 'master')) {
-          const updated = { ...t, solo: nextSolo };
-          engineBridge.sendTrackChannel(updated);
-          return updated;
-        }
-        return t;
-      }),
-    }));
+    withHistory(`${nextSolo ? 'Solo' : 'Unsolo'} ${target.name}`, () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) => {
+          if (t.id === trackId || (multiBatch && multiBatch.has(t.id) && t.kind !== 'master')) {
+            const updated = { ...t, solo: nextSolo };
+            engineBridge.sendTrackChannel(updated);
+            return updated;
+          }
+          return t;
+        }),
+      }));
+    });
   },
 
   setTrackAutomationMode: (trackId, automationMode) =>
@@ -1824,82 +2086,104 @@ export const useDawStore = create<DawState>((set, get) => ({
   upsertAutomationPoint: (trackId, beat, value) => {
     const cleanBeat = Math.round(clamp(beat, 0, 64) * 4) / 4;
     const cleanVal = clamp(Math.round(value * 100) / 100, 0, 1);
-    set((s) => ({
-      tracks: s.tracks.map((t) => {
-        if (t.id !== trackId) return t;
-        const lane = t.automationLanes[0] ?? { param: 'volume' as const, visible: true, points: [] };
-        const existingIdx = lane.points.findIndex((p) => Math.abs(p.beat - cleanBeat) < 0.35);
-        const nextPoints =
-          existingIdx >= 0
-            ? lane.points.map((p, i) => (i === existingIdx ? { ...p, value: cleanVal } : p))
-            : [...lane.points, { id: `ap_${Date.now()}_${Math.random()}`, beat: cleanBeat, value: cleanVal }].sort(
-                (a, b) => a.beat - b.beat,
-              );
-        return {
-          ...t,
-          automationLanes: [{ ...lane, points: nextPoints }, ...t.automationLanes.slice(1)],
-        };
-      }),
-    }));
+    withHistory(
+      'Edit Automation Curve',
+      () => {
+        set((s) => ({
+          tracks: s.tracks.map((t) => {
+            if (t.id !== trackId) return t;
+            const lane = t.automationLanes[0] ?? { param: 'volume' as const, visible: true, points: [] };
+            const existingIdx = lane.points.findIndex((p) => Math.abs(p.beat - cleanBeat) < 0.35);
+            const nextPoints =
+              existingIdx >= 0
+                ? lane.points.map((p, i) => (i === existingIdx ? { ...p, value: cleanVal } : p))
+                : [...lane.points, { id: `ap_${Date.now()}_${Math.random()}`, beat: cleanBeat, value: cleanVal }].sort(
+                    (a, b) => a.beat - b.beat,
+                  );
+            return {
+              ...t,
+              automationLanes: [{ ...lane, points: nextPoints }, ...t.automationLanes.slice(1)],
+            };
+          }),
+        }));
+      },
+      { coalesceKey: `auto:${trackId}` },
+    );
   },
 
   removeAutomationPoint: (trackId, pointId) => {
-    set((s) => ({
-      tracks: s.tracks.map((t) => {
-        if (t.id !== trackId) return t;
-        const lane = t.automationLanes[0];
-        if (!lane || lane.points.length <= 2) return t;
-        return {
-          ...t,
-          automationLanes: [
-            { ...lane, points: lane.points.filter((p) => p.id !== pointId) },
-            ...t.automationLanes.slice(1),
-          ],
-        };
-      }),
-    }));
+    withHistory('Remove Automation Point', () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) => {
+          if (t.id !== trackId) return t;
+          const lane = t.automationLanes[0];
+          if (!lane || lane.points.length <= 2) return t;
+          return {
+            ...t,
+            automationLanes: [
+              { ...lane, points: lane.points.filter((p) => p.id !== pointId) },
+              ...t.automationLanes.slice(1),
+            ],
+          };
+        }),
+      }));
+    });
   },
 
   addSend: (trackId, targetBusId) => {
-    set((s) => ({
-      tracks: s.tracks.map((t) =>
-        t.id === trackId
-          ? {
-              ...t,
-              sends: [
-                ...t.sends,
-                { id: `snd_${Date.now()}`, targetBusId, levelDb: -12, preFader: false, enabled: true },
-              ],
-            }
-          : t,
-      ),
-    }));
+    const busName = get().tracks.find((t) => t.id === targetBusId)?.name ?? 'Bus';
+    withHistory(`Add Send to ${busName}`, () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) =>
+          t.id === trackId
+            ? {
+                ...t,
+                sends: [
+                  ...t.sends,
+                  { id: `snd_${Date.now()}`, targetBusId, levelDb: -12, preFader: false, enabled: true },
+                ],
+              }
+            : t,
+        ),
+      }));
+    });
   },
 
   updateSend: (trackId, sendId, patch) => {
-    set((s) => ({
-      tracks: s.tracks.map((t) =>
-        t.id === trackId
-          ? { ...t, sends: t.sends.map((snd) => (snd.id === sendId ? { ...snd, ...patch } : snd)) }
-          : t,
-      ),
-    }));
+    const isLevel = patch.levelDb !== undefined;
+    withHistory(
+      isLevel ? 'Adjust Send Level' : 'Update Send Routing',
+      () => {
+        set((s) => ({
+          tracks: s.tracks.map((t) =>
+            t.id === trackId
+              ? { ...t, sends: t.sends.map((snd) => (snd.id === sendId ? { ...snd, ...patch } : snd)) }
+              : t,
+          ),
+        }));
+      },
+      isLevel ? { coalesceKey: `send:${trackId}:${sendId}` } : undefined,
+    );
   },
 
   removeSend: (trackId, sendId) => {
-    set((s) => ({
-      tracks: s.tracks.map((t) =>
-        t.id === trackId ? { ...t, sends: t.sends.filter((snd) => snd.id !== sendId) } : t,
-      ),
-    }));
+    withHistory('Remove Send', () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) =>
+          t.id === trackId ? { ...t, sends: t.sends.filter((snd) => snd.id !== sendId) } : t,
+        ),
+      }));
+    });
   },
 
   addStockPlugin: (trackId, kind) => {
     const inst = createStockPlugin(kind);
-    set((s) => ({
-      tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, inserts: [...t.inserts, inst] } : t)),
-      openPluginWindows: [...s.openPluginWindows.slice(-1), { trackId, pluginId: inst.id }],
-    }));
+    withHistory(`Insert ${inst.name}`, () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, inserts: [...t.inserts, inst] } : t)),
+        openPluginWindows: [...s.openPluginWindows.slice(-1), { trackId, pluginId: inst.id }],
+      }));
+    });
   },
 
   addExternalPlugin: (trackId, plugin) => {
@@ -1917,108 +2201,163 @@ export const useDawStore = create<DawState>((set, get) => ({
       sidechainSourceId: null,
       params: { mixPct: 100, outputDb: 0, macro1: 50, macro2: 38 },
     };
-    set((s) => ({
-      tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, inserts: [...t.inserts, inst] } : t)),
-    }));
+    withHistory(`Insert ${plugin.name}`, () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, inserts: [...t.inserts, inst] } : t)),
+      }));
+    });
     get().showToast(`Inserted ${plugin.name} (${plugin.format}${plugin.sandboxed ? ' · Sandboxed' : ''})`);
   },
 
   removePlugin: (trackId, pluginId) => {
-    set((s) => ({
-      tracks: s.tracks.map((t) =>
-        t.id === trackId ? { ...t, inserts: t.inserts.filter((p) => p.id !== pluginId) } : t,
-      ),
-      openPluginWindows: s.openPluginWindows.filter((w) => w.pluginId !== pluginId),
-    }));
+    const plgName =
+      get()
+        .tracks.find((t) => t.id === trackId)
+        ?.inserts.find((p) => p.id === pluginId)?.name ?? 'Plugin';
+    withHistory(`Remove ${plgName}`, () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) =>
+          t.id === trackId ? { ...t, inserts: t.inserts.filter((p) => p.id !== pluginId) } : t,
+        ),
+        openPluginWindows: s.openPluginWindows.filter((w) => w.pluginId !== pluginId),
+      }));
+    });
   },
 
   togglePluginBypass: (trackId, pluginId) => {
-    set((s) => ({
-      tracks: s.tracks.map((t) =>
-        t.id === trackId
-          ? { ...t, inserts: t.inserts.map((p) => (p.id === pluginId ? { ...p, bypass: !p.bypass } : p)) }
-          : t,
-      ),
-    }));
+    const plg = get()
+      .tracks.find((t) => t.id === trackId)
+      ?.inserts.find((p) => p.id === pluginId);
+    withHistory(`${plg?.bypass ? 'Enable' : 'Bypass'} ${plg?.name ?? 'Plugin'}`, () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) =>
+          t.id === trackId
+            ? { ...t, inserts: t.inserts.map((p) => (p.id === pluginId ? { ...p, bypass: !p.bypass } : p)) }
+            : t,
+        ),
+      }));
+    });
   },
 
   setPluginMode: (trackId, pluginId, mode) => {
     const trk = get().tracks.find((t) => t.id === trackId);
     const slot = trk?.inserts.findIndex((p) => p.id === pluginId) ?? -1;
-    if (trk && slot >= 0) {
-      engineBridge.sendPluginMode(trk.index, slot, mode);
-    }
-    set((s) => ({
-      tracks: s.tracks.map((t) =>
-        t.id === trackId
-          ? { ...t, inserts: t.inserts.map((p) => (p.id === pluginId ? { ...p, mode } : p)) }
-          : t,
-      ),
-    }));
+    const plgName = slot >= 0 && trk ? trk.inserts[slot].name : 'Plugin';
+    withHistory(`${plgName} Mode: ${mode}`, () => {
+      if (trk && slot >= 0) {
+        engineBridge.sendPluginMode(trk.index, slot, mode);
+      }
+      set((s) => ({
+        tracks: s.tracks.map((t) =>
+          t.id === trackId
+            ? { ...t, inserts: t.inserts.map((p) => (p.id === pluginId ? { ...p, mode } : p)) }
+            : t,
+        ),
+      }));
+    });
   },
 
   setPluginSidechain: (trackId, pluginId, sidechainSourceId) => {
-    set((s) => ({
-      tracks: s.tracks.map((t) =>
-        t.id === trackId
-          ? { ...t, inserts: t.inserts.map((p) => (p.id === pluginId ? { ...p, sidechainSourceId } : p)) }
-          : t,
-      ),
-    }));
+    withHistory('Set Plugin Sidechain', () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) =>
+          t.id === trackId
+            ? { ...t, inserts: t.inserts.map((p) => (p.id === pluginId ? { ...p, sidechainSourceId } : p)) }
+            : t,
+        ),
+      }));
+    });
   },
 
   setPluginParam: (trackId, pluginId, key, value) => {
+    if (key === 'selectedBand') {
+      set((s) => ({
+        tracks: s.tracks.map((t) =>
+          t.id === trackId
+            ? {
+                ...t,
+                inserts: t.inserts.map((p) =>
+                  p.id === pluginId ? { ...p, params: { ...p.params, [key]: value } } : p,
+                ),
+              }
+            : t,
+        ),
+      }));
+      return;
+    }
     const trk = get().tracks.find((t) => t.id === trackId);
     const slot = trk?.inserts.findIndex((p) => p.id === pluginId) ?? -1;
-    if (trk && slot >= 0 && typeof value === 'number') {
-      engineBridge.sendPluginParam(trk.index, slot, 0, value);
-    }
-    set((s) => ({
-      tracks: s.tracks.map((t) =>
-        t.id === trackId
-          ? {
-              ...t,
-              inserts: t.inserts.map((p) =>
-                p.id === pluginId ? { ...p, params: { ...p.params, [key]: value } } : p,
-              ),
-            }
-          : t,
-      ),
-    }));
+    const plgName = slot >= 0 && trk ? trk.inserts[slot].name : 'Plugin';
+    withHistory(
+      `Adjust ${plgName}`,
+      () => {
+        if (trk && slot >= 0 && typeof value === 'number') {
+          engineBridge.sendPluginParam(trk.index, slot, 0, value);
+        }
+        set((s) => ({
+          tracks: s.tracks.map((t) =>
+            t.id === trackId
+              ? {
+                  ...t,
+                  inserts: t.inserts.map((p) =>
+                    p.id === pluginId ? { ...p, params: { ...p.params, [key]: value } } : p,
+                  ),
+                }
+              : t,
+          ),
+        }));
+      },
+      typeof value === 'number' ? { coalesceKey: `plg:${pluginId}:${key}` } : undefined,
+    );
   },
 
   updateEqBand: (trackId, pluginId, bandId, patch) => {
-    set((s) => ({
-      tracks: s.tracks.map((t) =>
-        t.id === trackId
-          ? {
-              ...t,
-              inserts: t.inserts.map((p) =>
-                p.id === pluginId && p.eqBands
-                  ? {
-                      ...p,
-                      eqBands: p.eqBands.map((b) => (b.id === bandId ? { ...b, ...patch } : b)),
-                    }
-                  : p,
-              ),
-            }
-          : t,
-      ),
-    }));
+    const isNumericDrag =
+      patch.freq !== undefined ||
+      patch.gain !== undefined ||
+      patch.q !== undefined ||
+      patch.dynamicRange !== undefined;
+    withHistory(
+      `Edit EQ Band ${bandId}`,
+      () => {
+        set((s) => ({
+          tracks: s.tracks.map((t) =>
+            t.id === trackId
+              ? {
+                  ...t,
+                  inserts: t.inserts.map((p) =>
+                    p.id === pluginId && p.eqBands
+                      ? {
+                          ...p,
+                          eqBands: p.eqBands.map((b) => (b.id === bandId ? { ...b, ...patch } : b)),
+                        }
+                      : p,
+                  ),
+                }
+              : t,
+          ),
+        }));
+      },
+      isNumericDrag
+        ? { coalesceKey: `eq:${pluginId}:${bandId}:${Object.keys(patch).sort().join(',')}` }
+        : undefined,
+    );
   },
 
   reorderPlugins: (trackId, fromIndex, toIndex) => {
     if (fromIndex === toIndex) return;
-    set((s) => ({
-      tracks: s.tracks.map((t) => {
-        if (t.id !== trackId) return t;
-        const list = [...t.inserts];
-        if (fromIndex < 0 || fromIndex >= list.length || toIndex < 0 || toIndex >= list.length) return t;
-        const [moved] = list.splice(fromIndex, 1);
-        list.splice(toIndex, 0, moved);
-        return { ...t, inserts: list };
-      }),
-    }));
+    withHistory('Reorder Plugin Chain', () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) => {
+          if (t.id !== trackId) return t;
+          const list = [...t.inserts];
+          if (fromIndex < 0 || fromIndex >= list.length || toIndex < 0 || toIndex >= list.length) return t;
+          const [moved] = list.splice(fromIndex, 1);
+          list.splice(toIndex, 0, moved);
+          return { ...t, inserts: list };
+        }),
+      }));
+    });
   },
 
   openPluginWindow: (trackId, pluginId) => {
@@ -2133,20 +2472,44 @@ export const useDawStore = create<DawState>((set, get) => ({
             };
           })();
 
-    set((s) => ({
-      regions: [...s.regions, newRegion],
-      selectedTrackId: trackId,
-      selectedRegionId: id,
-      selectedRegionIds: [id],
-      totalBars: neededBars,
-    }));
+    withHistory(`Create Region "${newRegion.name}"`, () => {
+      set((s) => ({
+        regions: [...s.regions, newRegion],
+        selectedTrackId: trackId,
+        selectedRegionId: id,
+        selectedRegionIds: [id],
+        totalBars: neededBars,
+      }));
+    });
     state.showToast(`Created ${track.kind === 'midi' ? 'MIDI' : 'Audio'} region "${newRegion.name}"`);
   },
 
   updateRegion: (regionId, patch) => {
-    set((s) => ({
-      regions: s.regions.map((r) => (r.id === regionId ? { ...r, ...patch } : r)),
-    }));
+    const keys = Object.keys(patch);
+    const isContinuous =
+      patch.clipGainDb !== undefined ||
+      patch.fadeInBeats !== undefined ||
+      patch.fadeOutBeats !== undefined ||
+      patch.fadeInCurve !== undefined ||
+      patch.fadeOutCurve !== undefined ||
+      patch.offsetBeats !== undefined;
+    const label =
+      patch.clipGainDb !== undefined
+        ? 'Adjust Clip Gain'
+        : patch.fadeInBeats !== undefined || patch.fadeOutBeats !== undefined
+          ? 'Adjust Clip Fade'
+          : patch.name !== undefined
+            ? `Rename Clip "${patch.name}"`
+            : 'Edit Clip';
+    withHistory(
+      label,
+      () => {
+        set((s) => ({
+          regions: s.regions.map((r) => (r.id === regionId ? { ...r, ...patch } : r)),
+        }));
+      },
+      isContinuous ? { coalesceKey: `region:${regionId}:${keys.sort().join(',')}` } : undefined,
+    );
   },
 
   moveRegion: (regionId, newStartBeat) => {
@@ -2159,10 +2522,16 @@ export const useDawStore = create<DawState>((set, get) => ({
       state.totalBars,
       Math.ceil((resolvedStart + target.durationBeats + 2) / state.timeSigNum),
     );
-    set((s) => ({
-      regions: s.regions.map((r) => (r.id === regionId ? { ...r, startBeat: resolvedStart } : r)),
-      totalBars: neededBars,
-    }));
+    withHistory(
+      `Move "${target.name}"`,
+      () => {
+        set((s) => ({
+          regions: s.regions.map((r) => (r.id === regionId ? { ...r, startBeat: resolvedStart } : r)),
+          totalBars: neededBars,
+        }));
+      },
+      { coalesceKey: `move-region:${regionId}` },
+    );
   },
 
   moveSelectedRegions: (moves) => {
@@ -2183,7 +2552,14 @@ export const useDawStore = create<DawState>((set, get) => ({
       );
       return { ...r, startBeat: resolvedStart };
     });
-    set({ regions: nextRegions, totalBars: neededBars });
+    const key = moves.map((m) => m.regionId).sort().join(',');
+    withHistory(
+      moves.length > 1 ? `Move ${moves.length} Clips` : 'Move Clip',
+      () => {
+        set({ regions: nextRegions, totalBars: neededBars });
+      },
+      { coalesceKey: `move-multi:${key}` },
+    );
   },
 
   trimRegionEdge: (regionId, edge, desiredBeat) => {
@@ -2197,19 +2573,25 @@ export const useDawStore = create<DawState>((set, get) => ({
       state.totalBars,
       Math.ceil((resolved.startBeat + resolved.durationBeats + 2) / state.timeSigNum),
     );
-    set((s) => ({
-      regions: s.regions.map((r) =>
-        r.id === regionId
-          ? {
-              ...r,
-              startBeat: resolved.startBeat,
-              durationBeats: resolved.durationBeats,
-              offsetBeats: edge === 'left' ? Math.max(0, Math.round((r.offsetBeats + shift) * 100) / 100) : r.offsetBeats,
-            }
-          : r,
-      ),
-      totalBars: neededBars,
-    }));
+    withHistory(
+      `Trim "${target.name}"`,
+      () => {
+        set((s) => ({
+          regions: s.regions.map((r) =>
+            r.id === regionId
+              ? {
+                  ...r,
+                  startBeat: resolved.startBeat,
+                  durationBeats: resolved.durationBeats,
+                  offsetBeats: edge === 'left' ? Math.max(0, Math.round((r.offsetBeats + shift) * 100) / 100) : r.offsetBeats,
+                }
+              : r,
+          ),
+          totalBars: neededBars,
+        }));
+      },
+      { coalesceKey: `trim:${regionId}:${edge}` },
+    );
   },
 
   splitRegionAtBeat: (regionId, splitBeat) => {
@@ -2221,7 +2603,6 @@ export const useDawStore = create<DawState>((set, get) => ({
       get().showToast('Region is too short to split');
       return;
     }
-    const prevSnapshot = state.regions;
     const rel = Math.round((effectiveSplit - target.startBeat) * 100) / 100;
     const splitFrac = rel / target.durationBeats;
     const leftPeaks = target.peaks ? target.peaks.slice(0, Math.max(4, Math.floor(target.peaks.length * splitFrac))) : undefined;
@@ -2255,12 +2636,13 @@ export const useDawStore = create<DawState>((set, get) => ({
         .map((n) => ({ ...n, id: `${n.id}_s`, startBeat: n.startBeat - rel })),
     };
 
-    set((s) => ({
-      timelineUndoStack: [...s.timelineUndoStack.slice(-24), prevSnapshot],
-      regions: s.regions.flatMap((r) => (r.id === regionId ? [left, right] : [r])),
-      selectedRegionId: rightId,
-      selectedRegionIds: [rightId],
-    }));
+    withHistory(`Split "${target.name}"`, () => {
+      set((s) => ({
+        regions: s.regions.flatMap((r) => (r.id === regionId ? [left, right] : [r])),
+        selectedRegionId: rightId,
+        selectedRegionIds: [rightId],
+      }));
+    });
     get().showToast(`Split "${target.name}" with equal-power crossfade`);
   },
 
@@ -2268,7 +2650,6 @@ export const useDawStore = create<DawState>((set, get) => ({
     const state = get();
     const target = state.regions.find((r) => r.id === regionId);
     if (!target) return;
-    const prevSnapshot = state.regions;
     const siblings = state.regions.filter((r) => r.trackId === target.trackId);
     const preferredStart = target.startBeat + target.durationBeats;
     const cleanStart = findNonOverlappingStartBeat(siblings, target.durationBeats, preferredStart);
@@ -2284,13 +2665,14 @@ export const useDawStore = create<DawState>((set, get) => ({
       name: `${target.name} Copy`,
       midiNotes: target.midiNotes?.map((n) => ({ ...n, id: `${n.id}_c_${Math.random().toString(36).slice(2, 6)}` })),
     };
-    set((s) => ({
-      timelineUndoStack: [...s.timelineUndoStack.slice(-24), prevSnapshot],
-      regions: [...s.regions, copy],
-      selectedRegionId: copyId,
-      selectedRegionIds: [copyId],
-      totalBars: neededBars,
-    }));
+    withHistory(`Duplicate "${target.name}"`, () => {
+      set((s) => ({
+        regions: [...s.regions, copy],
+        selectedRegionId: copyId,
+        selectedRegionIds: [copyId],
+        totalBars: neededBars,
+      }));
+    });
     const barNum = Math.floor(cleanStart / state.timeSigNum) + 1;
     state.showToast(`Duplicated "${target.name}" at Bar ${barNum}`);
   },
@@ -2304,7 +2686,6 @@ export const useDawStore = create<DawState>((set, get) => ({
       state.duplicateRegion(targets[0].id);
       return;
     }
-    const prevSnapshot = state.regions;
     const maxEnd = Math.max(...targets.map((r) => r.startBeat + r.durationBeats));
     const minStart = Math.min(...targets.map((r) => r.startBeat));
     const groupOffset = Math.max(1, maxEnd - minStart);
@@ -2326,13 +2707,14 @@ export const useDawStore = create<DawState>((set, get) => ({
       });
     });
     const newIds = copies.map((c) => c.id);
-    set((s) => ({
-      timelineUndoStack: [...s.timelineUndoStack.slice(-24), prevSnapshot],
-      regions: [...s.regions, ...copies],
-      selectedRegionId: newIds[0] ?? s.selectedRegionId,
-      selectedRegionIds: newIds,
-      totalBars: neededBars,
-    }));
+    withHistory(`Duplicate ${copies.length} Clips`, () => {
+      set((s) => ({
+        regions: [...s.regions, ...copies],
+        selectedRegionId: newIds[0] ?? s.selectedRegionId,
+        selectedRegionIds: newIds,
+        totalBars: neededBars,
+      }));
+    });
     state.showToast(`Duplicated ${copies.length} selected clips`);
   },
 
@@ -2340,23 +2722,23 @@ export const useDawStore = create<DawState>((set, get) => ({
     const state = get();
     const target = state.regions.find((r) => r.id === regionId);
     if (!target) return;
-    const prevSnapshot = state.regions;
-    set((s) => {
-      const remaining = s.regions.filter((r) => r.id !== regionId);
-      const remainingSourceBeats = s.sourceBeats.filter((b) =>
-        remaining.some((r) => r.sourceBeatId === b.id),
-      );
-      const nextOnSameTrack = remaining.find((r) => r.trackId === target.trackId);
-      const nextSelReg =
-        s.selectedRegionId === regionId ? (nextOnSameTrack?.id ?? null) : s.selectedRegionId;
-      const nextSelIds = s.selectedRegionIds.filter((id) => id !== regionId);
-      return {
-        timelineUndoStack: [...s.timelineUndoStack.slice(-24), prevSnapshot],
-        regions: remaining,
-        sourceBeats: remainingSourceBeats,
-        selectedRegionId: nextSelReg,
-        selectedRegionIds: nextSelIds.length > 0 ? nextSelIds : nextSelReg ? [nextSelReg] : [],
-      };
+    withHistory(`Delete "${target.name}"`, () => {
+      set((s) => {
+        const remaining = s.regions.filter((r) => r.id !== regionId);
+        const remainingSourceBeats = s.sourceBeats.filter((b) =>
+          remaining.some((r) => r.sourceBeatId === b.id),
+        );
+        const nextOnSameTrack = remaining.find((r) => r.trackId === target.trackId);
+        const nextSelReg =
+          s.selectedRegionId === regionId ? (nextOnSameTrack?.id ?? null) : s.selectedRegionId;
+        const nextSelIds = s.selectedRegionIds.filter((id) => id !== regionId);
+        return {
+          regions: remaining,
+          sourceBeats: remainingSourceBeats,
+          selectedRegionId: nextSelReg,
+          selectedRegionIds: nextSelIds.length > 0 ? nextSelIds : nextSelReg ? [nextSelReg] : [],
+        };
+      });
     });
     state.showToast(`Deleted region "${target.name}"`);
   },
@@ -2369,20 +2751,20 @@ export const useDawStore = create<DawState>((set, get) => ({
       state.deleteRegion([...selSet][0]);
       return;
     }
-    const prevSnapshot = state.regions;
-    set((s) => {
-      const remaining = s.regions.filter((r) => !selSet.has(r.id));
-      const remainingSourceBeats = s.sourceBeats.filter((b) =>
-        remaining.some((r) => r.sourceBeatId === b.id),
-      );
-      const nextSel = remaining[0]?.id ?? null;
-      return {
-        timelineUndoStack: [...s.timelineUndoStack.slice(-24), prevSnapshot],
-        regions: remaining,
-        sourceBeats: remainingSourceBeats,
-        selectedRegionId: nextSel,
-        selectedRegionIds: nextSel ? [nextSel] : [],
-      };
+    withHistory(`Delete ${selSet.size} Clips`, () => {
+      set((s) => {
+        const remaining = s.regions.filter((r) => !selSet.has(r.id));
+        const remainingSourceBeats = s.sourceBeats.filter((b) =>
+          remaining.some((r) => r.sourceBeatId === b.id),
+        );
+        const nextSel = remaining[0]?.id ?? null;
+        return {
+          regions: remaining,
+          sourceBeats: remainingSourceBeats,
+          selectedRegionId: nextSel,
+          selectedRegionIds: nextSel ? [nextSel] : [],
+        };
+      });
     });
     state.showToast(`Deleted ${selSet.size} selected clips`);
   },
@@ -2397,15 +2779,13 @@ export const useDawStore = create<DawState>((set, get) => ({
           : [];
     if (activeIds.length === 0) return;
     const step = snapToStepBeats(state.snap, state.timeSigNum) * direction;
-    const prevSnapshot = state.regions;
     const idSet = new Set(activeIds);
     const moves = state.regions
       .filter((r) => idSet.has(r.id))
       .map((r) => ({ regionId: r.id, startBeat: Math.max(0, r.startBeat + step) }));
-    set((s) => ({
-      timelineUndoStack: [...s.timelineUndoStack.slice(-24), prevSnapshot],
-    }));
-    get().moveSelectedRegions(moves);
+    withHistory(direction < 0 ? 'Nudge Clips Left' : 'Nudge Clips Right', () => {
+      get().moveSelectedRegions(moves);
+    });
   },
 
   toggleQuickFadeSelected: () => {
@@ -2424,19 +2804,19 @@ export const useDawStore = create<DawState>((set, get) => ({
     }
     const clearFades = audioTargets.some((r) => r.fadeInBeats > 0 || r.fadeOutBeats > 0);
     const fadeVal = clearFades ? 0 : 0.25;
-    const prevSnapshot = state.regions;
-    set((s) => ({
-      timelineUndoStack: [...s.timelineUndoStack.slice(-24), prevSnapshot],
-      regions: s.regions.map((r) =>
-        idSet.has(r.id) && r.kind === 'audio'
-          ? {
-              ...r,
-              fadeInBeats: Math.min(fadeVal, r.durationBeats * 0.4),
-              fadeOutBeats: Math.min(fadeVal, r.durationBeats * 0.4),
-            }
-          : r,
-      ),
-    }));
+    withHistory(clearFades ? 'Clear Clip Fades' : 'Apply Quick Fades', () => {
+      set((s) => ({
+        regions: s.regions.map((r) =>
+          idSet.has(r.id) && r.kind === 'audio'
+            ? {
+                ...r,
+                fadeInBeats: Math.min(fadeVal, r.durationBeats * 0.4),
+                fadeOutBeats: Math.min(fadeVal, r.durationBeats * 0.4),
+              }
+            : r,
+        ),
+      }));
+    });
     state.showToast(clearFades ? 'Cleared clip fades' : 'Applied 0.25b quick fades');
   },
 
@@ -2453,35 +2833,66 @@ export const useDawStore = create<DawState>((set, get) => ({
     const targets = state.regions.filter((r) => idSet.has(r.id));
     if (targets.length === 0) return;
     const nextMuted = !targets.every((r) => r.muted);
-    const prevSnapshot = state.regions;
-    set((s) => ({
-      timelineUndoStack: [...s.timelineUndoStack.slice(-24), prevSnapshot],
-      regions: s.regions.map((r) => (idSet.has(r.id) ? { ...r, muted: nextMuted } : r)),
-    }));
+    withHistory(nextMuted ? 'Mute Clips' : 'Unmute Clips', () => {
+      set((s) => ({
+        regions: s.regions.map((r) => (idSet.has(r.id) ? { ...r, muted: nextMuted } : r)),
+      }));
+    });
     state.showToast(nextMuted ? `Muted ${targets.length} clip(s)` : `Unmuted ${targets.length} clip(s)`);
   },
 
-  undoTimeline: () => {
+  undo: () => {
     const state = get();
-    if (state.timelineUndoStack.length === 0) return;
-    const prevRegions = state.timelineUndoStack[state.timelineUndoStack.length - 1];
-    const nextStack = state.timelineUndoStack.slice(0, -1);
-    const validSelected = state.selectedRegionIds.filter((id) =>
-      prevRegions.some((r) => r.id === id),
-    );
-    const fallbackSel = prevRegions[0]?.id ?? null;
-    set({
-      regions: prevRegions,
-      timelineUndoStack: nextStack,
-      selectedRegionIds:
-        validSelected.length > 0 ? validSelected : fallbackSel ? [fallbackSel] : [],
-      selectedRegionId:
-        validSelected[0] ??
-        (prevRegions.some((r) => r.id === state.selectedRegionId)
-          ? state.selectedRegionId
-          : fallbackSel),
-    });
-    state.showToast('Undid timeline edit');
+    const result = undoHistory(state.commandHistory);
+    if (!result.snapshot || !result.entry) return;
+    applyRestoredSnapshot(result.snapshot, result.history, `Undo: ${result.entry.label}`);
+  },
+
+  redo: () => {
+    const state = get();
+    const result = redoHistory(state.commandHistory);
+    if (!result.snapshot || !result.entry) return;
+    applyRestoredSnapshot(result.snapshot, result.history, `Redo: ${result.entry.label}`);
+  },
+
+  undoTimeline: () => {
+    get().undo();
+  },
+
+  jumpHistoryTo: (cursor) => {
+    const state = get();
+    const res = jumpToHistoryCursor(state.commandHistory, cursor);
+    if (!res.snapshot || res.direction === 'none') return;
+    const verb = res.direction === 'undo' ? 'Undid' : 'Redid';
+    const toastText =
+      res.steps === 1 && res.label
+        ? `${res.direction === 'undo' ? 'Undo' : 'Redo'}: ${res.label}`
+        : `${verb} ${res.steps} step${res.steps > 1 ? 's' : ''}`;
+    applyRestoredSnapshot(res.snapshot, res.history, toastText);
+  },
+
+  clearCommandHistory: () => {
+    const next = clearHistory(get().commandHistory);
+    set(syncHistoryFlags(next));
+    get().showToast('Cleared undo/redo history');
+  },
+
+  beginHistoryTransaction: (label) => {
+    const state = get();
+    const next = beginTransaction(state.commandHistory, label, captureSnapshot());
+    set(syncHistoryFlags(next));
+  },
+
+  commitHistoryTransaction: () => {
+    const state = get();
+    const next = commitTransaction(state.commandHistory, captureSnapshot());
+    set(syncHistoryFlags(next));
+  },
+
+  cancelHistoryTransaction: () => {
+    const state = get();
+    const next = cancelTransaction(state.commandHistory);
+    set(syncHistoryFlags(next));
   },
 
   setThemeMode: (mode) => {
@@ -2517,63 +2928,69 @@ export const useDawStore = create<DawState>((set, get) => ({
     const threshLin = Math.pow(10, thresholdDb / 20);
     const cleanedPeaks = r.peaks.map((v) => (v < threshLin ? 0.008 : v));
     const gates: Array<[number, number]> = phrases.map((p) => [p.startBeat, p.endBeat]);
-    set((s) => ({
-      regions: s.regions.map((item) =>
-        item.id === regionId
-          ? { ...item, stripSilenceThresholdDb: thresholdDb, peaks: cleanedPeaks, activeGates: gates }
-          : item,
-      ),
-      hasUnsavedChanges: true,
-    }));
+    withHistory(`Strip Silence (${thresholdDb} dB)`, () => {
+      set((s) => ({
+        regions: s.regions.map((item) =>
+          item.id === regionId
+            ? { ...item, stripSilenceThresholdDb: thresholdDb, peaks: cleanedPeaks, activeGates: gates }
+            : item,
+        ),
+        hasUnsavedChanges: true,
+      }));
+    });
     scheduleEngineSync(true);
     get().showToast(`Strip Silence isolated ${phrases.length} vocal phrases (${thresholdDb} dB gate)`);
   },
 
   setCompSegmentTake: (regionId, segmentId, takeId) => {
-    set((s) => ({
-      regions: s.regions.map((r) => {
-        if (r.id !== regionId || !r.takeFolder) return r;
-        const segments = r.takeFolder.segments.map((seg) =>
-          seg.id === segmentId ? { ...seg, takeId } : seg,
-        );
-        const compositePeaks = buildCompositePeaks(r.durationBeats, r.takeFolder.takes, segments);
-        return {
-          ...r,
-          peaks: compositePeaks,
-          takeFolder: { ...r.takeFolder, segments },
-        };
-      }),
-    }));
+    withHistory('Switch Vocal Comp Take', () => {
+      set((s) => ({
+        regions: s.regions.map((r) => {
+          if (r.id !== regionId || !r.takeFolder) return r;
+          const segments = r.takeFolder.segments.map((seg) =>
+            seg.id === segmentId ? { ...seg, takeId } : seg,
+          );
+          const compositePeaks = buildCompositePeaks(r.durationBeats, r.takeFolder.takes, segments);
+          return {
+            ...r,
+            peaks: compositePeaks,
+            takeFolder: { ...r.takeFolder, segments },
+          };
+        }),
+      }));
+    });
   },
 
   swipeCompRange: (regionId, takeId, startBeat, endBeat) => {
     const lo = Math.max(0, Math.min(startBeat, endBeat));
     const hi = Math.max(lo + 0.5, Math.max(startBeat, endBeat));
-    set((s) => ({
-      regions: s.regions.map((r) => {
-        if (r.id !== regionId || !r.takeFolder) return r;
-        const clampedHi = Math.min(r.durationBeats, hi);
-        const nextSegs = r.takeFolder.segments.flatMap((seg) => {
-          if (seg.endBeat <= lo || seg.startBeat >= clampedHi) return [seg];
-          const out = [];
-          if (seg.startBeat < lo) {
-            out.push({ ...seg, id: `${seg.id}_l`, endBeat: lo });
-          }
-          if (seg.endBeat > clampedHi) {
-            out.push({ ...seg, id: `${seg.id}_r`, startBeat: clampedHi });
-          }
-          return out;
-        });
-        nextSegs.push({ id: `cs_${Date.now()}`, startBeat: lo, endBeat: clampedHi, takeId });
-        nextSegs.sort((a, b) => a.startBeat - b.startBeat);
-        const compositePeaks = buildCompositePeaks(r.durationBeats, r.takeFolder.takes, nextSegs);
-        return {
-          ...r,
-          peaks: compositePeaks,
-          takeFolder: { ...r.takeFolder, segments: nextSegs },
-        };
-      }),
-    }));
+    withHistory('Swipe Vocal Comp Range', () => {
+      set((s) => ({
+        regions: s.regions.map((r) => {
+          if (r.id !== regionId || !r.takeFolder) return r;
+          const clampedHi = Math.min(r.durationBeats, hi);
+          const nextSegs = r.takeFolder.segments.flatMap((seg) => {
+            if (seg.endBeat <= lo || seg.startBeat >= clampedHi) return [seg];
+            const out = [];
+            if (seg.startBeat < lo) {
+              out.push({ ...seg, id: `${seg.id}_l`, endBeat: lo });
+            }
+            if (seg.endBeat > clampedHi) {
+              out.push({ ...seg, id: `${seg.id}_r`, startBeat: clampedHi });
+            }
+            return out;
+          });
+          nextSegs.push({ id: `cs_${Date.now()}`, startBeat: lo, endBeat: clampedHi, takeId });
+          nextSegs.sort((a, b) => a.startBeat - b.startBeat);
+          const compositePeaks = buildCompositePeaks(r.durationBeats, r.takeFolder.takes, nextSegs);
+          return {
+            ...r,
+            peaks: compositePeaks,
+            takeFolder: { ...r.takeFolder, segments: nextSegs },
+          };
+        }),
+      }));
+    });
   },
 
   toggleTakeFolderExpanded: (regionId) => {
@@ -2588,82 +3005,105 @@ export const useDawStore = create<DawState>((set, get) => ({
 
   addMidiNote: (regionId, note) => {
     const newNote: MidiNote = { ...note, id: `mn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` };
-    set((s) => ({
-      regions: s.regions.map((r) =>
-        r.id === regionId && r.kind === 'midi'
-          ? { ...r, midiNotes: [...(r.midiNotes ?? []), newNote] }
-          : r,
-      ),
-    }));
+    withHistory('Add MIDI Note', () => {
+      set((s) => ({
+        regions: s.regions.map((r) =>
+          r.id === regionId && r.kind === 'midi'
+            ? { ...r, midiNotes: [...(r.midiNotes ?? []), newNote] }
+            : r,
+        ),
+      }));
+    });
   },
 
   deleteMidiNote: (regionId, noteId) => {
-    set((s) => ({
-      regions: s.regions.map((r) =>
-        r.id === regionId && r.kind === 'midi'
-          ? { ...r, midiNotes: (r.midiNotes ?? []).filter((n) => n.id !== noteId) }
-          : r,
-      ),
-    }));
+    withHistory('Delete MIDI Note', () => {
+      set((s) => ({
+        regions: s.regions.map((r) =>
+          r.id === regionId && r.kind === 'midi'
+            ? { ...r, midiNotes: (r.midiNotes ?? []).filter((n) => n.id !== noteId) }
+            : r,
+        ),
+      }));
+    });
   },
 
   updateMidiNote: (regionId, noteId, patch) => {
-    set((s) => ({
-      regions: s.regions.map((r) =>
-        r.id === regionId && r.kind === 'midi'
-          ? {
-              ...r,
-              midiNotes: (r.midiNotes ?? []).map((n) => (n.id === noteId ? { ...n, ...patch } : n)),
-            }
-          : r,
-      ),
-    }));
+    withHistory(
+      patch.velocity !== undefined ? 'Adjust MIDI Velocity' : 'Edit MIDI Note',
+      () => {
+        set((s) => ({
+          regions: s.regions.map((r) =>
+            r.id === regionId && r.kind === 'midi'
+              ? {
+                  ...r,
+                  midiNotes: (r.midiNotes ?? []).map((n) => (n.id === noteId ? { ...n, ...patch } : n)),
+                }
+              : r,
+          ),
+        }));
+      },
+      { coalesceKey: `midi-note:${regionId}:${noteId}` },
+    );
   },
 
   updateMidiNotesBatch: (regionId, notes) => {
-    set((s) => ({
-      regions: s.regions.map((r) =>
-        r.id === regionId && r.kind === 'midi' ? { ...r, midiNotes: notes } : r,
-      ),
-    }));
+    withHistory(
+      'Edit MIDI Velocity Curve',
+      () => {
+        set((s) => ({
+          regions: s.regions.map((r) =>
+            r.id === regionId && r.kind === 'midi' ? { ...r, midiNotes: notes } : r,
+          ),
+        }));
+      },
+      { coalesceKey: `midi-batch:${regionId}` },
+    );
   },
 
   applyMidiVelocityCurvePreset: (regionId, preset, selectedIds) => {
-    set((s) => ({
-      regions: s.regions.map((r) =>
-        r.id === regionId && r.kind === 'midi' && r.midiNotes
-          ? { ...r, midiNotes: applyVelocityPreset(r.midiNotes, preset, selectedIds) }
-          : r,
-      ),
-    }));
     const labels: Record<typeof preset, string> = {
       crescendo: 'Applied Crescendo velocity curve',
       decrescendo: 'Applied Decrescendo velocity curve',
       accent: 'Applied Downbeat Accent velocity pattern',
       compress: 'Compressed note velocity dynamics (50%)',
     };
+    withHistory(`Velocity Preset: ${preset}`, () => {
+      set((s) => ({
+        regions: s.regions.map((r) =>
+          r.id === regionId && r.kind === 'midi' && r.midiNotes
+            ? { ...r, midiNotes: applyVelocityPreset(r.midiNotes, preset, selectedIds) }
+            : r,
+        ),
+      }));
+    });
     get().showToast(labels[preset]);
   },
 
   quantizeRegionMidi: (regionId, gridBeats) => {
-    set((s) => ({
-      regions: s.regions.map((r) =>
-        r.id === regionId && r.midiNotes
-          ? { ...r, midiNotes: applyMidiQuantize(r.midiNotes, gridBeats, 1) }
-          : r,
-      ),
-    }));
-    get().showToast(`Quantized MIDI notes to ${gridBeats === 0.25 ? '1/16' : gridBeats === 0.5 ? '1/8' : '1/4'} grid`);
+    const gridLabel = gridBeats === 0.25 ? '1/16' : gridBeats === 0.5 ? '1/8' : '1/4';
+    withHistory(`Quantize MIDI (${gridLabel})`, () => {
+      set((s) => ({
+        regions: s.regions.map((r) =>
+          r.id === regionId && r.midiNotes
+            ? { ...r, midiNotes: applyMidiQuantize(r.midiNotes, gridBeats, 1) }
+            : r,
+        ),
+      }));
+    });
+    get().showToast(`Quantized MIDI notes to ${gridLabel} grid`);
   },
 
   humanizeRegionMidi: (regionId) => {
-    set((s) => ({
-      regions: s.regions.map((r) =>
-        r.id === regionId && r.midiNotes
-          ? { ...r, midiNotes: applyMidiHumanize(r.midiNotes, 0.045, 11, Date.now() & 0xffff) }
-          : r,
-      ),
-    }));
+    withHistory('Humanize MIDI', () => {
+      set((s) => ({
+        regions: s.regions.map((r) =>
+          r.id === regionId && r.midiNotes
+            ? { ...r, midiNotes: applyMidiHumanize(r.midiNotes, 0.045, 11, Date.now() & 0xffff) }
+            : r,
+        ),
+      }));
+    });
     get().showToast('Applied subtle timing & velocity humanize');
   },
 
@@ -2841,17 +3281,19 @@ export const useDawStore = create<DawState>((set, get) => ({
       transients: transients.map((t) => Math.round(t * durationBeats * 100) / 100),
     };
 
-    set({
-      tracks: [newTrack, ...nonMaster.map((t, i) => ({ ...t, index: i + 1 })), { ...master, index: nonMaster.length + 1 }],
-      regions: [newRegion, ...state.regions],
-      sourceBeats: [meta, ...state.sourceBeats],
-      selectedTrackId: trackId,
-      selectedRegionId: regionId,
-      selectedRegionIds: [regionId],
-      bpm: targetBpm,
-      totalBars: Math.max(state.totalBars, Math.ceil((durationBeats + 4) / state.timeSigNum)),
-      youtubeModalOpen: false,
-      hasUnsavedChanges: true,
+    withHistory(`Import YouTube Beat "${meta.videoTitle.slice(0, 26)}"`, () => {
+      set({
+        tracks: [newTrack, ...nonMaster.map((t, i) => ({ ...t, index: i + 1 })), { ...master, index: nonMaster.length + 1 }],
+        regions: [newRegion, ...state.regions],
+        sourceBeats: [meta, ...state.sourceBeats],
+        selectedTrackId: trackId,
+        selectedRegionId: regionId,
+        selectedRegionIds: [regionId],
+        bpm: targetBpm,
+        totalBars: Math.max(state.totalBars, Math.ceil((durationBeats + 4) / state.timeSigNum)),
+        youtubeModalOpen: false,
+        hasUnsavedChanges: true,
+      });
     });
     if (syncTempo) {
       engineBridge.sendTransport('bpm', meta.detectedBpm);
@@ -2912,11 +3354,13 @@ export const useDawStore = create<DawState>((set, get) => ({
         : m.selectedMultiplier === 2
           ? m.doubleTimeBpm
           : m.detectedBpm;
-    set((s) => ({
-      bpm: targetBpm,
-      regions: s.regions.map((r) => (r.id === m.regionId ? { ...r, detectedBpm: targetBpm } : r)),
-      bpmModal: { ...s.bpmModal, open: false },
-    }));
+    withHistory(`Sync Tempo (${targetBpm.toFixed(1)} BPM)`, () => {
+      set((s) => ({
+        bpm: targetBpm,
+        regions: s.regions.map((r) => (r.id === m.regionId ? { ...r, detectedBpm: targetBpm } : r)),
+        bpmModal: { ...s.bpmModal, open: false },
+      }));
+    });
     engineBridge.sendTransport('bpm', targetBpm);
     get().showToast(`Synced project tempo to ${targetBpm.toFixed(1)} BPM`);
   },
@@ -2926,11 +3370,13 @@ export const useDawStore = create<DawState>((set, get) => ({
     const root = useAlt ? m.altKeyRoot : m.detectedKeyRoot;
     const scale: 'Major' | 'Minor' =
       (useAlt ? m.altKeyScale : m.detectedKeyScale) === 'Major' ? 'Major' : 'Minor';
-    set((s) => ({
-      keyRoot: root,
-      keyScale: scale,
-      bpmModal: { ...s.bpmModal, open: false },
-    }));
+    withHistory(`Sync Key (${root} ${scale})`, () => {
+      set((s) => ({
+        keyRoot: root,
+        keyScale: scale,
+        bpmModal: { ...s.bpmModal, open: false },
+      }));
+    });
     get().showToast(`Synced project key to ${root} ${scale}`);
   },
 
@@ -2945,17 +3391,19 @@ export const useDawStore = create<DawState>((set, get) => ({
     const root = useAlt ? m.altKeyRoot : m.detectedKeyRoot;
     const scale: 'Major' | 'Minor' =
       (useAlt ? m.altKeyScale : m.detectedKeyScale) === 'Major' ? 'Major' : 'Minor';
-    set((s) => ({
-      bpm: targetBpm,
-      keyRoot: root,
-      keyScale: scale,
-      regions: s.regions.map((r) =>
-        r.id === m.regionId
-          ? { ...r, detectedBpm: targetBpm, detectedKeyRoot: root, detectedKeyScale: scale }
-          : r
-      ),
-      bpmModal: { ...s.bpmModal, open: false },
-    }));
+    withHistory(`Sync Tempo & Key (${targetBpm.toFixed(1)} BPM · ${root} ${scale})`, () => {
+      set((s) => ({
+        bpm: targetBpm,
+        keyRoot: root,
+        keyScale: scale,
+        regions: s.regions.map((r) =>
+          r.id === m.regionId
+            ? { ...r, detectedBpm: targetBpm, detectedKeyRoot: root, detectedKeyScale: scale }
+            : r
+        ),
+        bpmModal: { ...s.bpmModal, open: false },
+      }));
+    });
     engineBridge.sendTransport('bpm', targetBpm);
     get().showToast(`Synced project to ${targetBpm.toFixed(1)} BPM · ${root} ${scale}`);
   },
@@ -3019,7 +3467,10 @@ export const useDawStore = create<DawState>((set, get) => ({
 
   setPluginManagerModalOpen: (open) => set({ pluginManagerModalOpen: open }),
   setBundleModalOpen: (open) => set({ bundleModalOpen: open }),
-  setProjectTitle: (projectTitle) => set({ projectTitle }),
+  setProjectTitle: (projectTitle) =>
+    withHistory('Rename Project', () => {
+      set({ projectTitle });
+    }),
 
   exportMonoBundleJson: (titleOverride) => {
     const s = get();
@@ -3065,6 +3516,7 @@ export const useDawStore = create<DawState>((set, get) => ({
       selectedTrackIds: [b.tracks[0]?.id ?? 'master'],
       selectedRegionId: b.regions[0]?.id ?? null,
       selectedRegionIds: b.regions[0] ? [b.regions[0].id] : [],
+      ...syncHistoryFlags(clearHistory(s.commandHistory)),
       midiRouting: firstMidi
         ? { ...s.midiRouting, activeTrackId: firstMidi.id }
         : s.midiRouting,
@@ -3231,7 +3683,8 @@ export const useDawStore = create<DawState>((set, get) => ({
     set({ updatePrefs: prefs });
     get().showToast(enabled ? 'Automatic update checks enabled' : 'Automatic update checks disabled');
   },
-}));
+  };
+});
 
 function buildCompositePeaks(
   durationBeats: number,

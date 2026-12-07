@@ -37,7 +37,7 @@ export function App() {
     return () => engineBridge.stop();
   }, []);
 
-  // Studio keyboard shortcuts (Space: Play/Pause, Enter: Rewind, C: Loop, K: Metronome, R: Record, Esc: Close overlays)
+  // Studio keyboard shortcuts (Ctrl/Cmd+Z: Undo, Ctrl/Cmd+Shift+Z / Ctrl+Y: Redo, Space: Play/Pause, Enter: Rewind, C: Loop, K: Metronome, R: Record, Esc: Close overlays)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -70,9 +70,30 @@ export function App() {
         void st.importLocalAudioToTrack();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !isFormEl) {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'z' &&
+        !isFormEl
+      ) {
         e.preventDefault();
-        st.undoTimeline();
+        if (e.shiftKey) {
+          st.redo();
+        } else {
+          st.undo();
+        }
+        return;
+      }
+      if (
+        e.ctrlKey &&
+        !e.metaKey &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'y' &&
+        !isFormEl
+      ) {
+        e.preventDefault();
+        st.redo();
         return;
       }
 

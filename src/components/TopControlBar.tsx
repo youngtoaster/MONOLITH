@@ -13,6 +13,7 @@ import {
   FilePlus2,
   FolderArchive,
   FolderOpen,
+  History,
   Magnet,
   Moon,
   Palette,
@@ -21,6 +22,7 @@ import {
   Play,
   Plug,
   Plus,
+  Redo2,
   RefreshCw,
   Repeat,
   Save,
@@ -70,7 +72,11 @@ export const TopControlBar: React.FC = () => {
   const selectedRegionIds = useDawStore((s) => s.selectedRegionIds);
   const snap = useDawStore((s) => s.snap);
   const zoomPxPerBeat = useDawStore((s) => s.zoomPxPerBeat);
-  const timelineUndoStack = useDawStore((s) => s.timelineUndoStack);
+  const commandHistory = useDawStore((s) => s.commandHistory);
+  const canUndo = useDawStore((s) => s.canUndo);
+  const canRedo = useDawStore((s) => s.canRedo);
+  const undoLabel = useDawStore((s) => s.undoLabel);
+  const redoLabel = useDawStore((s) => s.redoLabel);
   const themeMode = useDawStore((s) => s.themeMode);
   const studioTheme = useDawStore((s) => s.studioTheme);
 
@@ -107,7 +113,10 @@ export const TopControlBar: React.FC = () => {
   const toggleQuickFadeSelected = useDawStore((s) => s.toggleQuickFadeSelected);
   const toggleMuteSelectedRegions = useDawStore((s) => s.toggleMuteSelectedRegions);
   const applyStripSilence = useDawStore((s) => s.applyStripSilence);
-  const undoTimeline = useDawStore((s) => s.undoTimeline);
+  const undo = useDawStore((s) => s.undo);
+  const redo = useDawStore((s) => s.redo);
+  const jumpHistoryTo = useDawStore((s) => s.jumpHistoryTo);
+  const clearCommandHistory = useDawStore((s) => s.clearCommandHistory);
   const createRegionOnTrack = useDawStore((s) => s.createRegionOnTrack);
   const setSnap = useDawStore((s) => s.setSnap);
   const setZoom = useDawStore((s) => s.setZoom);
@@ -118,10 +127,17 @@ export const TopControlBar: React.FC = () => {
     left: 14,
     top: 56,
   });
+  const [historyMenuOpen, setHistoryMenuOpen] = useState(false);
+  const [historyMenuPos, setHistoryMenuPos] = useState<{ left: number; top: number }>({
+    left: 14,
+    top: 84,
+  });
   const [editingBpm, setEditingBpm] = useState(false);
   const [bpmDraft, setBpmDraft] = useState(String(bpm));
   const menuRef = useRef<HTMLDivElement | null>(null);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
+  const historyBtnRef = useRef<HTMLDivElement | null>(null);
+  const historyDropdownRef = useRef<HTMLDivElement | null>(null);
 
   // Direct DOM refs updated from the 60Hz binary DataView channel (zero React re-renders)
   const bbtRef = useRef<HTMLSpanElement | null>(null);
@@ -215,6 +231,41 @@ export const TopControlBar: React.FC = () => {
       window.removeEventListener('resize', syncMenuRect);
     };
   }, [fileMenuOpen]);
+
+  useEffect(() => {
+    if (!historyMenuOpen) return;
+    const syncRect = () => {
+      const rect = historyBtnRef.current?.getBoundingClientRect();
+      if (rect) {
+        setHistoryMenuPos({
+          left: Math.max(8, Math.min(rect.left, window.innerWidth - 310)),
+          top: rect.bottom + 6,
+        });
+      }
+    };
+    syncRect();
+    const onDocClick = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        historyBtnRef.current?.contains(target) ||
+        historyDropdownRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setHistoryMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setHistoryMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onDocClick);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', syncRect);
+    return () => {
+      window.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', syncRect);
+    };
+  }, [historyMenuOpen]);
 
   const commitBpm = () => {
     const n = parseFloat(bpmDraft);
@@ -852,17 +903,177 @@ export const TopControlBar: React.FC = () => {
         className="h-[34px] px-3.5 bg-[#0F1014] border-t border-white/[0.06] flex items-center justify-between gap-2 overflow-x-auto"
       >
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            aria-label="Undo Timeline Edit"
-            title="Undo last timeline clip edit (Ctrl+Z)"
-            disabled={timelineUndoStack.length === 0}
-            onClick={undoTimeline}
-            className="hw-keycap h-6 px-2 flex items-center gap-1 rounded-[4px] border border-white/[0.07] text-[10px] font-medium text-[#D5DAE4] hover:text-white disabled:opacity-35 transition-colors whitespace-nowrap"
-          >
-            <Undo2 className="w-3 h-3 text-[#38B2C4]" />
-            <span>Undo</span>
-          </button>
+          {/* Recessed Undo / Redo / Command History Cluster */}
+          <div className="hw-well flex items-center rounded-[5px] p-[2px] gap-[2px]" ref={historyBtnRef}>
+            <button
+              type="button"
+              data-testid="undo-btn"
+              aria-label="Undo"
+              title={undoLabel ? `Undo: ${undoLabel} (Ctrl+Z)` : 'Nothing to Undo (Ctrl+Z)'}
+              disabled={!canUndo}
+              onClick={undo}
+              className="h-5 px-2 flex items-center gap-1 rounded-[3px] text-[10px] font-medium text-[#DCE0EA] hover:bg-white/[0.08] hover:text-white active:scale-[0.96] disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap"
+            >
+              <Undo2 className="w-3 h-3 text-[#38B2C4]" />
+              <span>Undo</span>
+            </button>
+            <button
+              type="button"
+              data-testid="redo-btn"
+              aria-label="Redo"
+              title={redoLabel ? `Redo: ${redoLabel} (Ctrl+Shift+Z)` : 'Nothing to Redo (Ctrl+Shift+Z)'}
+              disabled={!canRedo}
+              onClick={redo}
+              className="h-5 px-2 flex items-center gap-1 rounded-[3px] text-[10px] font-medium text-[#DCE0EA] hover:bg-white/[0.08] hover:text-white active:scale-[0.96] disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap"
+            >
+              <Redo2 className="w-3 h-3 text-[#E59A3C]" />
+              <span>Redo</span>
+            </button>
+            <div className="w-px h-3.5 bg-white/[0.07]" />
+            <button
+              type="button"
+              data-testid="history-menu-btn"
+              aria-label="Command History"
+              aria-haspopup="menu"
+              aria-expanded={historyMenuOpen}
+              title={`Command History (${commandHistory.past.length} undo · ${commandHistory.future.length} redo)`}
+              onClick={() => setHistoryMenuOpen((v) => !v)}
+              className={`h-5 px-1.5 flex items-center gap-1 rounded-[3px] text-[10px] font-mono tabular-nums transition-colors whitespace-nowrap ${
+                historyMenuOpen
+                  ? 'bg-[#23262D] text-[#69CDDC]'
+                  : 'text-[#8E93A0] hover:bg-white/[0.08] hover:text-white'
+              }`}
+            >
+              <History className="w-3 h-3" />
+              {commandHistory.past.length + commandHistory.future.length > 0 && (
+                <span>{commandHistory.past.length}</span>
+              )}
+            </button>
+            {historyMenuOpen &&
+              typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  ref={historyDropdownRef}
+                  role="menu"
+                  aria-label="Command History"
+                  data-testid="history-popover"
+                  style={{
+                    position: 'fixed',
+                    left: historyMenuPos.left,
+                    top: historyMenuPos.top,
+                    maxHeight: 'min(360px, calc(100vh - 104px))',
+                  }}
+                  className="w-[296px] flex flex-col rounded-[10px] bg-gradient-to-b from-[#1A1D24] to-[#121419] border border-white/[0.14] py-2 shadow-[0_28px_72px_rgba(0,0,0,0.92),inset_0_1px_0_rgba(255,255,255,0.08)] z-[9990]"
+                >
+                  <div className="px-3 pb-1.5 mb-1 border-b border-white/[0.07] flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <History className="w-3.5 h-3.5 text-[#38B2C4]" />
+                      <span className="text-[10px] font-bold uppercase tracking-[0.1em] text-[#C8CDD6]">
+                        Edit History
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono tabular-nums text-[9.5px] text-[#7D8494]">
+                        {commandHistory.past.length}/{commandHistory.past.length + commandHistory.future.length}
+                      </span>
+                      {(commandHistory.past.length > 0 || commandHistory.future.length > 0) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearCommandHistory();
+                            setHistoryMenuOpen(false);
+                          }}
+                          className="text-[9.5px] text-[#8E93A0] hover:text-[#F47F88] transition-colors"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {commandHistory.past.length === 0 && commandHistory.future.length === 0 ? (
+                    <div className="px-3.5 py-4 text-center text-[11px] text-[#7D8494]">
+                      No edits recorded yet.
+                      <div className="mt-1 font-mono text-[9.5px] text-[#5F6676]">
+                        Ctrl+Z Undo · Ctrl+Shift+Z Redo
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="overflow-y-auto px-1.5 space-y-0.5">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          jumpHistoryTo(0);
+                          setHistoryMenuOpen(false);
+                        }}
+                        className={`w-full px-2.5 py-1.5 rounded-[6px] text-left text-[11px] flex items-center justify-between gap-2 transition-colors ${
+                          commandHistory.past.length === 0
+                            ? 'bg-[#38B2C4]/16 text-[#8EE2EE] border border-[#38B2C4]/30'
+                            : 'text-[#9BA3B4] hover:bg-white/[0.06] hover:text-[#EEF1F6]'
+                        }`}
+                      >
+                        <span className="truncate font-medium">Initial Session State</span>
+                        <span className="font-mono text-[9px] text-[#6F7788] shrink-0">#0</span>
+                      </button>
+
+                      {commandHistory.past.map((entry, idx) => {
+                        const cursor = idx + 1;
+                        const isCurrent = idx === commandHistory.past.length - 1;
+                        return (
+                          <button
+                            key={entry.id}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              jumpHistoryTo(cursor);
+                              setHistoryMenuOpen(false);
+                            }}
+                            className={`w-full px-2.5 py-1.5 rounded-[6px] text-left text-[11px] flex items-center justify-between gap-2 transition-colors ${
+                              isCurrent
+                                ? 'bg-[#38B2C4]/16 text-[#8EE2EE] border border-[#38B2C4]/30 font-semibold'
+                                : 'text-[#DCE0EA] hover:bg-white/[0.06]'
+                            }`}
+                          >
+                            <span className="truncate">{entry.label}</span>
+                            <span className="font-mono tabular-nums text-[9px] text-[#7D8494] shrink-0">
+                              #{cursor}
+                            </span>
+                          </button>
+                        );
+                      })}
+
+                      {commandHistory.future.map((entry, idx) => {
+                        const cursor = commandHistory.past.length + idx + 1;
+                        return (
+                          <button
+                            key={entry.id}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              jumpHistoryTo(cursor);
+                              setHistoryMenuOpen(false);
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-[6px] text-left text-[11px] italic text-[#757C8C] hover:bg-white/[0.06] hover:text-[#E59A3C] flex items-center justify-between gap-2 transition-colors"
+                          >
+                            <span className="truncate">{entry.label}</span>
+                            <span className="font-mono tabular-nums text-[9px] text-[#5F6676] shrink-0">
+                              Redo #{cursor}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="mt-1.5 pt-1.5 px-3 border-t border-white/[0.07] flex items-center justify-between text-[9.5px] font-mono text-[#6F7788]">
+                    <span>Undo: Ctrl+Z</span>
+                    <span>Redo: Ctrl+Shift+Z</span>
+                  </div>
+                </div>,
+                document.body,
+              )}
+          </div>
 
           <div className="hw-well flex items-center rounded-[5px] p-[2px] gap-[2px]">
             <button
