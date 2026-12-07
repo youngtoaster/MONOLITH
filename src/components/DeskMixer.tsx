@@ -20,6 +20,9 @@ export const DeskMixer: React.FC = () => {
   const toggleTrackMuteLinked = useDawStore((s) => s.toggleTrackMuteLinked);
   const toggleTrackSolo = useDawStore((s) => s.toggleTrackSolo);
   const addStockPlugin = useDawStore((s) => s.addStockPlugin);
+  const addExternalPlugin = useDawStore((s) => s.addExternalPlugin);
+  const externalPlugins = useDawStore((s) => s.externalPlugins);
+  const setPluginManagerModalOpen = useDawStore((s) => s.setPluginManagerModalOpen);
   const togglePluginBypass = useDawStore((s) => s.togglePluginBypass);
   const removePlugin = useDawStore((s) => s.removePlugin);
   const reorderPlugins = useDawStore((s) => s.reorderPlugins);
@@ -29,6 +32,7 @@ export const DeskMixer: React.FC = () => {
 
   const [filter, setFilter] = useState<DeskFilter>('all');
   const [addMenuTrackId, setAddMenuTrackId] = useState<string | null>(null);
+  const [menuQuery, setMenuQuery] = useState('');
   const [dragState, setDragState] = useState<{ trackId: string; index: number } | null>(null);
   const stripResizeRef = useRef<{ startX: number; startW: number } | null>(null);
 
@@ -230,21 +234,71 @@ export const DeskMixer: React.FC = () => {
           {addMenuTrackId === track.id && (
             <div
               onClick={(e) => e.stopPropagation()}
-              className="absolute inset-x-1 top-5 bg-[#181A1F]/95 backdrop-blur-md border border-white/[0.12] rounded-[5px] py-1 z-30 shadow-[0_12px_28px_rgba(0,0,0,0.75)] max-h-[124px] overflow-y-auto"
+              className="absolute inset-x-1 top-5 bg-[#181A1F]/95 backdrop-blur-md border border-white/[0.12] rounded-[5px] py-1 z-30 shadow-[0_12px_28px_rgba(0,0,0,0.75)] max-h-[180px] overflow-y-auto"
             >
-              {STOCK_PLUGIN_CATALOG.map((item) => (
+              <div className="px-1.5 pb-1">
+                <input
+                  type="text"
+                  value={menuQuery}
+                  onChange={(e) => setMenuQuery(e.target.value)}
+                  placeholder="Filter..."
+                  className="hw-well w-full h-5 px-1.5 rounded-[3px] border border-white/[0.08] text-[8.5px] text-[#ECEEF2] placeholder:text-[#5E6472] outline-none"
+                />
+              </div>
+              {STOCK_PLUGIN_CATALOG.filter(
+                (i) => !menuQuery.trim() || i.name.toLowerCase().includes(menuQuery.toLowerCase()),
+              ).map((item) => (
                 <button
                   key={item.kind}
                   type="button"
                   onClick={() => {
                     addStockPlugin(track.id, item.kind);
                     setAddMenuTrackId(null);
+                    setMenuQuery('');
                   }}
                   className="w-full px-2 py-1 text-left text-[8.5px] text-[#ECEEF2] hover:bg-white/[0.08] truncate transition-colors"
                 >
                   {item.name}
                 </button>
               ))}
+              <div className="px-2 pt-1 mt-0.5 border-t border-white/[0.08] text-[7.5px] uppercase tracking-wider text-[#E59A3C]">
+                3rd-Party VST3 / CLAP
+              </div>
+              {externalPlugins.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddMenuTrackId(null);
+                    setPluginManagerModalOpen(true);
+                  }}
+                  className="w-full px-2 py-1 text-left text-[8.5px] text-[#7ADCE9] hover:bg-white/[0.08]"
+                >
+                  Scan VST3 / Waves...
+                </button>
+              ) : (
+                externalPlugins
+                  .filter(
+                    (p) =>
+                      !menuQuery.trim() ||
+                      p.name.toLowerCase().includes(menuQuery.toLowerCase()) ||
+                      p.vendor.toLowerCase().includes(menuQuery.toLowerCase()),
+                  )
+                  .slice(0, 30)
+                  .map((pl) => (
+                    <button
+                      key={pl.id}
+                      type="button"
+                      onClick={() => {
+                        addExternalPlugin(track.id, pl);
+                        setAddMenuTrackId(null);
+                        setMenuQuery('');
+                      }}
+                      className="w-full px-2 py-1 text-left text-[8.5px] text-[#F2B15B] hover:bg-white/[0.08] truncate transition-colors"
+                    >
+                      {pl.name}
+                    </button>
+                  ))
+              )}
             </div>
           )}
         </div>

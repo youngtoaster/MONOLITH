@@ -1947,7 +1947,7 @@ impl AudioEngineHandle {
             *guard = Some(payload.clone());
         }
 
-        let tracks = payload
+        let tracks: Vec<PreparedTrack> = payload
             .tracks
             .iter()
             .take(MAX_TELEMETRY_TRACKS)
@@ -1978,6 +1978,24 @@ impl AudioEngineHandle {
                 inserts: t.inserts.clone(),
             })
             .collect();
+
+        // Pre-warm all 3rd-party VST3/CLAP instances on the control thread so the
+        // real-time WASAPI audio callback never blocks on DLL loading or COM init.
+        let mut active_external_ids = Vec::new();
+        for trk in &tracks {
+            for ins in &trk.inserts {
+                if ins.kind == crate::dsp::plugins::StockPluginKind::External {
+                    active_external_ids.push(ins.id.clone());
+                    if let Some(ref spec) = ins.external {
+                        let _ = crate::plugins::instance::acquire_slot_instance(
+                            &ins.id,
+                            spec,
+                            target_sr as f64,
+                        );
+                    }
+                }
+            }
+        }
 
         let regions = payload
             .regions
@@ -2045,6 +2063,7 @@ impl AudioEngineHandle {
             ref_active_b,
             ref_match_lin,
         }));
+        crate::plugins::instance::retain_live_slots(&active_external_ids);
         Ok(())
     }
 
@@ -2147,6 +2166,7 @@ mod tests {
             mode: ProcessingMode::Stereo,
             sidechain_track_index: None,
             params: HashMap::new(),
+            external: None,
             eq_bands: if matches!(kind, StockPluginKind::SculptEq | StockPluginKind::LinearEq) {
                 vec![EqBandConfig {
                     id: 1,

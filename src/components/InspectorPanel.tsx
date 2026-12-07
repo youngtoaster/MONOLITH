@@ -19,6 +19,9 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
   const toggleTrackMuteLinked = useDawStore((s) => s.toggleTrackMuteLinked);
   const toggleTrackSolo = useDawStore((s) => s.toggleTrackSolo);
   const addStockPlugin = useDawStore((s) => s.addStockPlugin);
+  const addExternalPlugin = useDawStore((s) => s.addExternalPlugin);
+  const externalPlugins = useDawStore((s) => s.externalPlugins);
+  const setPluginManagerModalOpen = useDawStore((s) => s.setPluginManagerModalOpen);
   const togglePluginBypass = useDawStore((s) => s.togglePluginBypass);
   const removePlugin = useDawStore((s) => s.removePlugin);
   const openPluginWindow = useDawStore((s) => s.openPluginWindow);
@@ -30,6 +33,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
   const setPluginSidechain = useDawStore((s) => s.setPluginSidechain);
   const reorderPlugins = useDawStore((s) => s.reorderPlugins);
   const [showAddMenu, setShowAddMenu] = useState(false);
+  const [pluginFilter, setPluginFilter] = useState('');
   const [dragIdx, setDragIdx] = useState<number | null>(null);
 
   const auxTracks = tracks.filter((t) => t.kind === 'aux');
@@ -126,21 +130,87 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                 <Plus className="w-2.5 h-2.5" />
               </button>
               {showAddMenu && (
-                <div className="absolute left-0 top-full mt-1 w-44 max-h-56 overflow-y-auto bg-[#181A1F]/95 backdrop-blur-md border border-white/[0.1] rounded-[6px] py-1 shadow-[0_14px_36px_rgba(0,0,0,0.75)] z-50">
-                  {STOCK_PLUGIN_CATALOG.map((item) => (
+                <div className="absolute left-0 top-full mt-1 w-56 max-h-72 overflow-y-auto bg-[#181A1F]/95 backdrop-blur-md border border-white/[0.12] rounded-[6px] py-1 shadow-[0_14px_36px_rgba(0,0,0,0.75)] z-50">
+                  <div className="px-2 py-1 border-b border-white/[0.06]">
+                    <input
+                      type="text"
+                      value={pluginFilter}
+                      onChange={(e) => setPluginFilter(e.target.value)}
+                      placeholder="Filter stock or Waves/VST3..."
+                      className="hw-well w-full h-6 px-2 rounded-[4px] border border-white/[0.08] text-[9.5px] text-[#ECEEF2] placeholder:text-[#5E6472] outline-none"
+                    />
+                  </div>
+                  <div className="px-2.5 pt-1.5 pb-0.5 text-[8.5px] uppercase tracking-wider text-[#6F7585]">
+                    Monolith Stock DSP
+                  </div>
+                  {STOCK_PLUGIN_CATALOG.filter(
+                    (i) => !pluginFilter.trim() || i.name.toLowerCase().includes(pluginFilter.toLowerCase()),
+                  ).map((item) => (
                     <button
                       key={item.kind}
                       type="button"
                       onClick={() => {
                         addStockPlugin(track.id, item.kind);
                         setShowAddMenu(false);
+                        setPluginFilter('');
                       }}
-                      className="w-full px-2.5 py-1.5 text-left text-[10.5px] text-[#ECEEF2] hover:bg-white/[0.07] flex items-center justify-between transition-colors"
+                      className="w-full px-2.5 py-1 text-left text-[10.5px] text-[#ECEEF2] hover:bg-white/[0.07] flex items-center justify-between transition-colors"
                     >
                       <span className="truncate">{item.name}</span>
                       <span className="text-[8.5px] text-[#6E7380] ml-1 shrink-0">{item.category}</span>
                     </button>
                   ))}
+                  <div className="px-2.5 pt-2 pb-0.5 border-t border-white/[0.06] flex items-center justify-between">
+                    <span className="text-[8.5px] uppercase tracking-wider text-[#E59A3C]">
+                      3rd-Party VST3 / CLAP
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddMenu(false);
+                        setPluginManagerModalOpen(true);
+                      }}
+                      className="text-[8.5px] text-[#7ADCE9] hover:underline"
+                    >
+                      Manager
+                    </button>
+                  </div>
+                  {externalPlugins.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddMenu(false);
+                        setPluginManagerModalOpen(true);
+                      }}
+                      className="w-full px-2.5 py-1.5 text-left text-[10px] text-[#7ADCE9] hover:bg-white/[0.07]"
+                    >
+                      Scan Waves / VST3 / CLAP...
+                    </button>
+                  ) : (
+                    externalPlugins
+                      .filter(
+                        (p) =>
+                          !pluginFilter.trim() ||
+                          p.name.toLowerCase().includes(pluginFilter.toLowerCase()) ||
+                          p.vendor.toLowerCase().includes(pluginFilter.toLowerCase()),
+                      )
+                      .slice(0, 40)
+                      .map((pl) => (
+                        <button
+                          key={pl.id}
+                          type="button"
+                          onClick={() => {
+                            addExternalPlugin(track.id, pl);
+                            setShowAddMenu(false);
+                            setPluginFilter('');
+                          }}
+                          className="w-full px-2.5 py-1 text-left text-[10.5px] text-[#ECEEF2] hover:bg-white/[0.07] flex items-center justify-between transition-colors"
+                        >
+                          <span className="truncate">{pl.name}</span>
+                          <span className="text-[8.5px] text-[#E59A3C] ml-1 shrink-0">{pl.vendor}</span>
+                        </button>
+                      ))
+                  )}
                 </div>
               )}
             </div>

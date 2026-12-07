@@ -332,6 +332,8 @@ interface DawState {
   // Actions — Plugins (Stock + 3rd-party VST3/CLAP)
   addStockPlugin: (trackId: string, kind: StockPluginKind) => void;
   addExternalPlugin: (trackId: string, plugin: DiscoveredExternalPlugin) => void;
+  setExternalPluginParamValue: (trackId: string, pluginId: string, paramId: number, valueNormalized: number) => void;
+  captureExternalPluginState: (trackId: string, pluginId: string) => Promise<void>;
   removePlugin: (trackId: string, pluginId: string) => void;
   togglePluginBypass: (trackId: string, pluginId: string) => void;
   setPluginMode: (trackId: string, pluginId: string, mode: ProcessingMode) => void;
@@ -2429,21 +2431,75 @@ export const useDawStore = create<DawState>((set, get) => {
       kind: 'external',
       name: plugin.name,
       vendor: plugin.vendor,
+      externalUid: plugin.uid ?? '',
       externalFormat: plugin.format,
       externalPath: plugin.path,
       sandboxed: plugin.sandboxed,
-      stateChunkB64: btoa(`MONOLITH_STATE::${plugin.format}::${plugin.name}::v${plugin.version}`),
+      stateChunkB64: '',
+      externalParams: {},
       bypass: false,
       mode: 'Stereo',
       sidechainSourceId: null,
-      params: { mixPct: 100, outputDb: 0, macro1: 50, macro2: 38 },
+      params: { mixPct: 100, outputDb: 0 },
     };
     withHistory(`Insert ${plugin.name}`, () => {
       set((s) => ({
         tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, inserts: [...t.inserts, inst] } : t)),
+        openPluginWindows: [...s.openPluginWindows.slice(-1), { trackId, pluginId: inst.id }],
       }));
     });
-    get().showToast(`Inserted ${plugin.name} (${plugin.format}${plugin.sandboxed ? ' · Sandboxed' : ''})`);
+    get().showToast(`Inserted ${plugin.vendor} · ${plugin.name} (${plugin.format})`);
+  },
+
+  setExternalPluginParamValue: (trackId, pluginId, paramId, valueNormalized) => {
+    const clamped = Math.max(0, Math.min(1, valueNormalized));
+    void engineBridge.setExternalPluginParam(pluginId, paramId, clamped);
+    set((s) => ({
+      tracks: s.tracks.map((t) =>
+        t.id === trackId
+          ? {
+              ...t,
+              inserts: t.inserts.map((p) =>
+                p.id === pluginId
+                  ? {
+                      ...p,
+                      externalParams: {
+                        ...(p.externalParams ?? {}),
+                        [paramId]: clamped,
+                      },
+                    }
+                  : p,
+              ),
+            }
+          : t,
+      ),
+    }));
+  },
+
+  captureExternalPluginState: async (trackId, pluginId) => {
+    try {
+      const b64 = await engineBridge.getExternalPluginState(pluginId);
+      if (!b64) {
+        get().showToast('No preset chunk returned by plugin');
+        return;
+      }
+      set((s) => ({
+        tracks: s.tracks.map((t) =>
+          t.id === trackId
+            ? {
+                ...t,
+                inserts: t.inserts.map((p) =>
+                  p.id === pluginId ? { ...p, stateChunkB64: b64 } : p,
+                ),
+              }
+            : t,
+        ),
+        projectDirty: true,
+      }));
+      get().showToast('Saved 3rd-party plugin preset state to project');
+    } catch (err) {
+      get().showToast(`Could not snapshot state: ${String(err)}`);
+    }
   },
 
   removePlugin: (trackId, pluginId) => {

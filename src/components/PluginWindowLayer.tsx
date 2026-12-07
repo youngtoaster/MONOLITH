@@ -1,8 +1,8 @@
-import React, { useEffect, useRef } from 'react';
-import { Power, Shield, X } from 'lucide-react';
-import { engineBridge } from '../engine/tauriBridge';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ExternalLink, Power, RefreshCw, Save, Shield, Sliders, X } from 'lucide-react';
+import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
-import type { EqBand, PluginInstance, ProcessingMode } from '../types/daw';
+import type { EqBand, ExternalPluginParamInfo, PluginInstance, ProcessingMode } from '../types/daw';
 import {
   NOTE_NAMES,
   STREAMING_LUFS_PRESETS,
@@ -223,6 +223,210 @@ const EqCurveCanvas: React.FC<EqDisplayProps> = ({
       }}
       className="w-full h-[156px] block rounded-[5px] border border-white/[0.08] cursor-crosshair shadow-[inset_0_2px_8px_rgba(0,0,0,0.65)]"
     />
+  );
+};
+
+interface ExternalPluginPanelProps {
+  trackId: string;
+  plugin: PluginInstance;
+}
+
+const ExternalPluginPanel: React.FC<ExternalPluginPanelProps> = ({ trackId, plugin }) => {
+  const setPluginParam = useDawStore((s) => s.setPluginParam);
+  const setExtParamValue = useDawStore((s) => s.setExternalPluginParamValue);
+  const captureExternalPluginState = useDawStore((s) => s.captureExternalPluginState);
+  const showToast = useDawStore((s) => s.showToast);
+
+  const [params, setParams] = useState<ExternalPluginParamInfo[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [openingGui, setOpeningGui] = useState(false);
+
+  const num = (key: string, fallback: number) =>
+    typeof plugin.params[key] === 'number' ? (plugin.params[key] as number) : fallback;
+
+  const loadParams = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const list = await engineBridge.getExternalPluginParams(plugin.id, plugin);
+      setParams(list);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [plugin]);
+
+  useEffect(() => {
+    void loadParams();
+  }, [plugin.id, loadParams]);
+
+  const handleOpenNativeGui = async () => {
+    setOpeningGui(true);
+    try {
+      await engineBridge.openExternalPluginEditor(plugin.id, plugin);
+    } catch (err) {
+      showToast(`Native plugin UI: ${String(err)}`);
+    } finally {
+      setOpeningGui(false);
+    }
+  };
+
+  const filteredParams = params
+    .filter((p) => !p.readOnly && p.title.trim().length > 0)
+    .filter((p) => !search.trim() || p.title.toLowerCase().includes(search.toLowerCase()))
+    .slice(0, 64);
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="bg-[#0F1014] border border-white/[0.07] rounded-[6px] p-3 text-[11px] text-[#C8CDD6] flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="font-semibold text-[#F4F5F7] truncate">
+              {plugin.vendor} · {plugin.name} ({plugin.externalFormat ?? 'VST3'})
+            </div>
+            <p className="text-[9.5px] text-[#7A808D] font-mono truncate">{plugin.externalPath}</p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleOpenNativeGui()}
+              disabled={openingGui || !isTauriRuntime()}
+              className="h-7 px-2.5 rounded-[5px] bg-[#E59A3C] hover:bg-[#EEAA54] text-[#08090E] text-[10.5px] font-bold flex items-center gap-1.5 disabled:opacity-40 transition-colors"
+            >
+              <ExternalLink className="w-3 h-3" />
+              {openingGui ? 'Opening...' : 'Native GUI'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void captureExternalPluginState(trackId, plugin.id)}
+              disabled={!isTauriRuntime()}
+              title="Snapshot current 3rd-party plugin preset state into project"
+              className="h-7 px-2 rounded-[5px] bg-[#1C1F27] hover:bg-[#262A35] border border-white/[0.08] text-[#D8DCE4] text-[10px] font-medium flex items-center gap-1 disabled:opacity-40"
+            >
+              <Save className="w-3 h-3 text-[#38B2C4]" />
+              Save State
+            </button>
+          </div>
+        </div>
+        <div className="flex items-center justify-between text-[9.5px] text-[#848A98]">
+          <span className="inline-flex items-center gap-1 text-[#34B37E] font-mono">
+            <Shield className="w-3 h-3" /> Live Real-Time + Offline Host
+          </span>
+          <span className="font-mono">
+            {plugin.stateChunkB64 ? `Preset Chunk: ${plugin.stateChunkB64.length} chars` : 'Default Init Patch'}
+          </span>
+        </div>
+      </div>
+
+      {/* Live Parameter Matrix */}
+      <div className="bg-[#0F1014] border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-[10.5px] font-semibold text-[#E8EBF0]">
+            <Sliders className="w-3 h-3 text-[#E59A3C]" />
+            <span>
+              Parameters {params.length > 0 ? `(${params.filter((p) => !p.readOnly).length})` : ''}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter params..."
+              className="hw-well h-6 w-36 rounded-[4px] border border-white/[0.08] px-2 text-[10px] text-[#ECEEF2] placeholder:text-[#5C6270] outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => void loadParams()}
+              title="Refresh parameter values from native plugin"
+              className="h-6 px-2 rounded-[4px] bg-[#1B1E26] hover:bg-[#252934] border border-white/[0.08] text-[#C8CDD6] text-[10px] flex items-center gap-1"
+            >
+              <RefreshCw className={`w-2.5 h-2.5 ${loading ? 'animate-spin' : ''}`} />
+              Sync
+            </button>
+          </div>
+        </div>
+
+        {error ? (
+          <div className="text-[10px] text-[#F06C76] py-2 px-2 bg-[#161215] rounded border border-[#F06C76]/25">
+            {error}
+          </div>
+        ) : filteredParams.length === 0 ? (
+          <div className="text-[10px] text-[#787E8C] py-4 text-center">
+            {loading
+              ? 'Loading plugin parameter table...'
+              : 'Click "Native GUI" to edit controls inside the plugin window or press Sync after playback starts.'}
+          </div>
+        ) : (
+          <div className="max-h-48 overflow-y-auto pr-1 grid grid-cols-2 gap-2">
+            {filteredParams.map((param) => {
+              const current =
+                plugin.externalParams?.[param.id] !== undefined
+                  ? plugin.externalParams[param.id]
+                  : param.valueNormalized;
+              return (
+                <div
+                  key={param.id}
+                  className="bg-[#15171D] border border-white/[0.06] rounded-[4px] px-2 py-1.5 flex flex-col gap-1"
+                >
+                  <div className="flex items-center justify-between gap-1 text-[9.5px]">
+                    <span className="text-[#DDE1E8] truncate font-medium" title={param.title}>
+                      {param.title}
+                    </span>
+                    <span className="font-mono text-[#7ADCE9] shrink-0 text-[9px]">
+                      {Math.round(current * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label={param.title}
+                    min={0}
+                    max={1}
+                    step={param.stepCount > 1 ? 1 / param.stepCount : 0.005}
+                    value={current}
+                    onChange={(e) => {
+                      const nextVal = Number(e.target.value);
+                      setExtParamValue(trackId, plugin.id, param.id, nextVal);
+                    }}
+                    className="w-full h-1.5 accent-[#E59A3C] cursor-pointer"
+                  />
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Monolith Insert Mix & Output Trim */}
+      <div className="grid grid-cols-2 gap-3 bg-[#0F1014] border border-white/[0.07] rounded-[6px] p-2.5">
+        <RotaryKnob
+          label="Wet / Dry Mix"
+          value={num('mixPct', 100)}
+          min={0}
+          max={100}
+          defaultValue={100}
+          step={1}
+          displayValue={`${Math.round(num('mixPct', 100))}%`}
+          onChange={(v) => setPluginParam(trackId, plugin.id, 'mixPct', v)}
+        />
+        <RotaryKnob
+          label="Output Trim"
+          bipolar
+          accent="cyan"
+          value={num('outputDb', 0)}
+          min={-24}
+          max={24}
+          defaultValue={0}
+          step={0.2}
+          displayValue={`${num('outputDb', 0) >= 0 ? '+' : ''}${num('outputDb', 0).toFixed(1)}dB`}
+          onChange={(v) => setPluginParam(trackId, plugin.id, 'outputDb', v)}
+        />
+      </div>
+    </div>
   );
 };
 
@@ -841,35 +1045,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
     }
 
     // 3rd-party VST3 / CLAP Native Bridge Window
-    return (
-      <div className="flex flex-col gap-3">
-        <div className="bg-[#0F1014] border border-white/[0.07] rounded-[6px] p-3 text-[11px] text-[#C8CDD6] flex flex-col gap-1.5">
-          <div className="flex items-center justify-between">
-            <span className="font-semibold text-[#F4F5F7]">
-              {plugin.vendor} · {plugin.name} ({plugin.externalFormat})
-            </span>
-            {plugin.sandboxed && (
-              <span className="inline-flex items-center gap-1 text-[9.5px] font-mono text-[#34B37E]">
-                <Shield className="w-3 h-3" /> Out-of-process sandbox
-              </span>
-            )}
-          </div>
-          <p className="text-[10px] text-[#7A808D] font-mono truncate">{plugin.externalPath}</p>
-          <p className="text-[10.5px] text-[#8E94A0]">
-            Native Win32 HWND plugin editor attaches inside the Tauri v2 desktop build. State chunk is serialized to Base64 inside <span className="font-mono text-[#EAECEF]">project.json</span>.
-          </p>
-          <div className="font-mono text-[8.5px] text-[#6A6E7A] bg-[#090A0D] border border-white/[0.06] p-1.5 rounded-[4px] truncate">
-            Chunk (base64): {plugin.stateChunkB64}
-          </div>
-        </div>
-        <div className="grid grid-cols-4 gap-3">
-          <RotaryKnob label="Macro 1" value={num('macro1', 50)} min={0} max={100} defaultValue={50} step={1} displayValue={`${Math.round(num('macro1', 50))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'macro1', v)} />
-          <RotaryKnob label="Macro 2" accent="cyan" value={num('macro2', 38)} min={0} max={100} defaultValue={38} step={1} displayValue={`${Math.round(num('macro2', 38))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'macro2', v)} />
-          <RotaryKnob label="Mix" value={num('mixPct', 100)} min={0} max={100} defaultValue={100} step={1} displayValue={`${Math.round(num('mixPct', 100))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'mixPct', v)} />
-          <RotaryKnob label="Output" bipolar accent="neutral" value={num('outputDb', 0)} min={-12} max={12} defaultValue={0} step={0.2} displayValue={`${num('outputDb', 0).toFixed(1)}dB`} onChange={(v) => setPluginParam(trackId, plugin.id, 'outputDb', v)} />
-        </div>
-      </div>
-    );
+    return <ExternalPluginPanel trackId={trackId} plugin={plugin} />;
   };
 
   return (

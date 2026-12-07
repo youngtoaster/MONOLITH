@@ -126,3 +126,63 @@ test('buildSyncPayload maps master outputBusId to null while keeping aux bus rou
   assert.equal(voxSync?.output_bus_index, auxIdx);
   assert.equal(masterSync?.output_bus_index, null);
 });
+
+test('buildSyncPayload serializes external VST3/CLAP inserts with uid, format, chunk, and params', () => {
+  const tracks = createInitialTracks();
+  const vox = tracks.find((t) => t.id === 'trk_vox');
+  assert.ok(vox);
+  vox.inserts.push({
+    id: 'ext_waves_cla2a',
+    kind: 'external',
+    name: 'CLA-2A Stereo',
+    vendor: 'Waves',
+    externalUid: '5254535652566153746C617320726576',
+    externalFormat: 'VST3',
+    externalPath: 'C:\\Program Files\\Common Files\\VST3\\WaveShell1-VST3 17.2_x64.vst3',
+    sandboxed: false,
+    stateChunkB64: 'QUJDRA==',
+    externalParams: { 1: 0.65 },
+    bypass: false,
+    mode: 'Stereo',
+    sidechainSourceId: null,
+    params: { mixPct: 100, outputDb: 0 },
+  });
+
+  const payload = buildSyncPayload({
+    bundleDir: null,
+    bpm: 120,
+    timeSigNum: 4,
+    isPlaying: false,
+    isRecording: false,
+    playheadBeats: 0,
+    loopEnabled: false,
+    loopStartBeat: 0,
+    loopEndBeat: 16,
+    metronomeEnabled: false,
+    lowLatencyMode: false,
+    monoCheck: false,
+    tracks,
+    regions: [],
+    referenceTrack: DEFAULT_REFERENCE_TRACK,
+  });
+
+  const voxPayload = payload.tracks.find((t) => t.id === 'trk_vox');
+  assert.ok(voxPayload);
+  const extSlot = voxPayload.inserts.find((ins) => ins.id === 'ext_waves_cla2a') as {
+    kind: string;
+    external?: {
+      uid: string;
+      path: string;
+      format: string;
+      name: string;
+      state_chunk_b64: string;
+      param_overrides: Record<number, number>;
+    };
+  };
+  assert.ok(extSlot);
+  assert.equal(extSlot.kind, 'external');
+  assert.equal(extSlot.external?.uid, '5254535652566153746C617320726576');
+  assert.equal(extSlot.external?.format, 'Vst3');
+  assert.equal(extSlot.external?.state_chunk_b64, 'QUJDRA==');
+  assert.equal(extSlot.external?.param_overrides[1], 0.65);
+});

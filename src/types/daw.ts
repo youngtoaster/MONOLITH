@@ -40,15 +40,28 @@ export interface EqBand {
   dynamicRange: number; // dB -12..+12
 }
 
+export interface ExternalPluginParamInfo {
+  id: number;
+  title: string;
+  units: string;
+  valueNormalized: number;
+  defaultNormalized: number;
+  display: string;
+  stepCount: number;
+  readOnly: boolean;
+}
+
 export interface PluginInstance {
   id: string;
   kind: StockPluginKind | 'external';
   name: string;
   vendor: string;
+  externalUid?: string;
   externalFormat?: ExternalPluginFormat;
   externalPath?: string;
   sandboxed?: boolean;
   stateChunkB64?: string;
+  externalParams?: Record<number, number>;
   bypass: boolean;
   mode: ProcessingMode;
   sidechainSourceId: string | null; // track id or null ("Internal")
@@ -249,10 +262,12 @@ export interface MidiRoutingState {
 
 export interface DiscoveredExternalPlugin {
   id: string;
+  uid?: string;
   name: string;
   vendor: string;
   format: ExternalPluginFormat;
   category: 'EQ' | 'Dynamics' | 'Saturation' | 'Reverb/Delay' | 'Synth' | 'Mastering';
+  subCategories?: string;
   path: string;
   sandboxed: boolean;
   hasNativeGui: boolean;

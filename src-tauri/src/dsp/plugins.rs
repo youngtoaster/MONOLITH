@@ -5,6 +5,9 @@
 use biquad::{Biquad, Coefficients, DirectForm2Transposed, ToHertz, Type};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::plugins::instance::{acquire_slot_instance, ExternalPluginSpec, HostedExternalPlugin};
 
 pub const MAX_INSERTS_PER_TRACK: usize = 8;
 
@@ -35,6 +38,7 @@ pub enum StockPluginKind {
     Stereofield,
     ClampLimiter,
     VocalTune,
+    External,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -58,6 +62,8 @@ pub struct PluginSlotConfig {
     pub sidechain_track_index: Option<usize>,
     pub params: HashMap<String, serde_json::Value>,
     pub eq_bands: Vec<EqBandConfig>,
+    #[serde(default)]
+    pub external: Option<ExternalPluginSpec>,
 }
 
 impl PluginSlotConfig {
@@ -1060,6 +1066,119 @@ impl VocalTuneProcessor {
     }
 }
 
+pub struct ExternalSlotProcessor {
+    instance: Option<Arc<HostedExternalPlugin>>,
+    uid: String,
+    path: String,
+    mix: f32,
+    output_gain: f32,
+    dry_l: Vec<f32>,
+    dry_r: Vec<f32>,
+    bpm: f64,
+    offline: bool,
+}
+
+impl ExternalSlotProcessor {
+    fn new(sr: f32, cfg: &PluginSlotConfig, bpm: f64, offline: bool) -> Self {
+        let mut proc = Self {
+            instance: None,
+            uid: String::new(),
+            path: String::new(),
+            mix: (cfg.param_f32("mixPct", 100.0) / 100.0).clamp(0.0, 1.0),
+            output_gain: 10.0_f32.powf(cfg.param_f32("outputDb", 0.0).clamp(-24.0, 24.0) / 20.0),
+            dry_l: vec![0.0; 1024],
+            dry_r: vec![0.0; 1024],
+            bpm: bpm.clamp(30.0, 300.0),
+            offline,
+        };
+        proc.ensure_instance(sr, cfg);
+        proc
+    }
+
+    fn ensure_instance(&mut self, sr: f32, cfg: &PluginSlotConfig) {
+        let Some(spec) = cfg.external.as_ref() else {
+            return;
+        };
+        if self.instance.is_some() && self.uid == spec.uid && self.path == spec.path {
+            return;
+        }
+        self.uid = spec.uid.clone();
+        self.path = spec.path.clone();
+        self.instance = if self.offline {
+            HostedExternalPlugin::instantiate(spec.clone(), sr as f64, true)
+                .ok()
+                .map(Arc::new)
+        } else {
+            acquire_slot_instance(&cfg.id, spec, sr as f64)
+        };
+    }
+
+    fn update(&mut self, sr: f32, cfg: &PluginSlotConfig, bpm: f64) {
+        self.mix = (cfg.param_f32("mixPct", 100.0) / 100.0).clamp(0.0, 1.0);
+        self.output_gain = 10.0_f32.powf(cfg.param_f32("outputDb", 0.0).clamp(-24.0, 24.0) / 20.0);
+        self.bpm = bpm.clamp(30.0, 300.0);
+        self.ensure_instance(sr, cfg);
+    }
+
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], mode: ProcessingMode) {
+        let Some(ref inst) = self.instance else {
+            return;
+        };
+        let n = l.len().min(r.len());
+        if n == 0 {
+            return;
+        }
+        if self.dry_l.len() < n {
+            self.dry_l.resize(n, 0.0);
+            self.dry_r.resize(n, 0.0);
+        }
+        self.dry_l[..n].copy_from_slice(&l[..n]);
+        self.dry_r[..n].copy_from_slice(&r[..n]);
+
+        if mode == ProcessingMode::MidSide {
+            const INV_SQRT2: f32 = std::f32::consts::FRAC_1_SQRT_2;
+            for i in 0..n {
+                let m = (l[i] + r[i]) * INV_SQRT2;
+                let s = (l[i] - r[i]) * INV_SQRT2;
+                l[i] = m;
+                r[i] = s;
+            }
+        }
+
+        if self.offline {
+            inst.process_audio_blocking(&mut l[..n], &mut r[..n], self.bpm);
+        } else {
+            inst.process_audio_rt(&mut l[..n], &mut r[..n], self.bpm);
+        }
+
+        if mode == ProcessingMode::MidSide {
+            const INV_SQRT2: f32 = std::f32::consts::FRAC_1_SQRT_2;
+            for i in 0..n {
+                let m = l[i];
+                let s = r[i];
+                l[i] = (m + s) * INV_SQRT2;
+                r[i] = (m - s) * INV_SQRT2;
+            }
+        }
+
+        let wet = self.mix;
+        let dry = 1.0 - wet;
+        let out_g = self.output_gain;
+        for i in 0..n {
+            let mut wl = l[i];
+            let mut wr = r[i];
+            if !wl.is_finite() {
+                wl = 0.0;
+            }
+            if !wr.is_finite() {
+                wr = 0.0;
+            }
+            l[i] = (self.dry_l[i] * dry + wl * wet * out_g).clamp(-8.0, 8.0);
+            r[i] = (self.dry_r[i] * dry + wr * wet * out_g).clamp(-8.0, 8.0);
+        }
+    }
+}
+
 pub enum PluginEngine {
     Eq(EqProcessor),
     GlueComp(GlueCompProcessor),
@@ -1071,6 +1190,7 @@ pub enum PluginEngine {
     StereoField(StereoFieldProcessor),
     Limiter(ClampLimiterProcessor),
     VocalTune(VocalTuneProcessor),
+    External(ExternalSlotProcessor),
 }
 
 pub struct PluginSlotRuntime {
@@ -1083,7 +1203,7 @@ pub struct PluginSlotRuntime {
 }
 
 impl PluginSlotRuntime {
-    pub fn from_config(sr: f32, cfg: &PluginSlotConfig, bpm: f64) -> Self {
+    pub fn from_config(sr: f32, cfg: &PluginSlotConfig, bpm: f64, offline: bool) -> Self {
         let engine = match cfg.kind {
             StockPluginKind::SculptEq | StockPluginKind::LinearEq => PluginEngine::Eq(EqProcessor::new(sr, cfg)),
             StockPluginKind::GlueComp => PluginEngine::GlueComp(GlueCompProcessor::new(sr, cfg)),
@@ -1095,6 +1215,9 @@ impl PluginSlotRuntime {
             StockPluginKind::Stereofield => PluginEngine::StereoField(StereoFieldProcessor::new(sr, cfg)),
             StockPluginKind::ClampLimiter => PluginEngine::Limiter(ClampLimiterProcessor::new(sr, cfg)),
             StockPluginKind::VocalTune => PluginEngine::VocalTune(VocalTuneProcessor::new(sr, cfg)),
+            StockPluginKind::External => {
+                PluginEngine::External(ExternalSlotProcessor::new(sr, cfg, bpm, offline))
+            }
         };
         Self {
             id: cfg.id.clone(),
@@ -1121,12 +1244,15 @@ impl PluginSlotRuntime {
             PluginEngine::StereoField(p) => p.update(sr, cfg),
             PluginEngine::Limiter(p) => p.update(sr, cfg),
             PluginEngine::VocalTune(p) => p.update(cfg),
+            PluginEngine::External(p) => p.update(sr, cfg, bpm),
         }
     }
 
     pub fn sync_bpm(&mut self, sr: f32, bpm: f64) {
-        if let PluginEngine::Delay(p) = &mut self.engine {
-            p.sync_bpm(sr, bpm);
+        match &mut self.engine {
+            PluginEngine::Delay(p) => p.sync_bpm(sr, bpm),
+            PluginEngine::External(p) => p.bpm = bpm.clamp(30.0, 300.0),
+            _ => {}
         }
     }
 
@@ -1175,12 +1301,17 @@ impl PluginSlotRuntime {
                 p.process(sr, l, r);
                 0.0
             }
+            PluginEngine::External(p) => {
+                p.process(l, r, self.mode);
+                0.0
+            }
         }
     }
 }
 
 pub struct TrackDspRack {
     pub sample_rate: f32,
+    pub offline: bool,
     pub slots: Vec<PluginSlotRuntime>,
 }
 
@@ -1188,6 +1319,15 @@ impl TrackDspRack {
     pub fn new(sample_rate: f32) -> Self {
         Self {
             sample_rate,
+            offline: false,
+            slots: Vec::with_capacity(MAX_INSERTS_PER_TRACK),
+        }
+    }
+
+    pub fn new_offline(sample_rate: f32) -> Self {
+        Self {
+            sample_rate,
+            offline: true,
             slots: Vec::with_capacity(MAX_INSERTS_PER_TRACK),
         }
     }
@@ -1208,7 +1348,8 @@ impl TrackDspRack {
         } else {
             self.slots.clear();
             for cfg in configs.iter().take(MAX_INSERTS_PER_TRACK) {
-                self.slots.push(PluginSlotRuntime::from_config(sr, cfg, bpm));
+                self.slots
+                    .push(PluginSlotRuntime::from_config(sr, cfg, bpm, self.offline));
             }
         }
     }
@@ -1259,6 +1400,7 @@ mod tests {
             mode: ProcessingMode::Stereo,
             sidechain_track_index: None,
             params: eq_params,
+            external: None,
             eq_bands: vec![EqBandConfig {
                 id: 1,
                 enabled: true,
@@ -1281,6 +1423,7 @@ mod tests {
             mode: ProcessingMode::Stereo,
             sidechain_track_index: None,
             params: lim_params,
+            external: None,
             eq_bands: Vec::new(),
         };
 

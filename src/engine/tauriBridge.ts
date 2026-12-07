@@ -10,6 +10,7 @@ import {
   ExportFormat,
   ExportResult,
   ExportScope,
+  ExternalPluginParamInfo,
   ImportedAudioAsset,
   ImporterToolStatus,
   MidiMonitorEvent,
@@ -230,6 +231,17 @@ export function buildSyncPayload(state: SessionEngineSnapshot): MixSessionSyncPa
           ? (trackIndexById.get(ins.sidechainSourceId) ?? null)
           : null,
         params: ins.params ?? {},
+        external:
+          ins.kind === 'external' && ins.externalPath
+            ? {
+                uid: ins.externalUid ?? '',
+                path: ins.externalPath,
+                format: ins.externalFormat === 'CLAP' ? 'Clap' : 'Vst3',
+                name: ins.name,
+                state_chunk_b64: ins.stateChunkB64 ?? '',
+                param_overrides: ins.externalParams ?? {},
+              }
+            : null,
         eq_bands: (ins.eqBands ?? []).map((b) => ({
           id: b.id,
           enabled: b.enabled,
@@ -616,10 +628,12 @@ class NativeEngineBridge {
     const list = await invoke<
       Array<{
         id: string;
+        uid?: string;
         name: string;
         vendor: string;
         format: string;
         category: string;
+        sub_categories?: string;
         path: string;
         sandboxed: boolean;
         has_native_gui: boolean;
@@ -641,15 +655,123 @@ class NativeEngineBridge {
     };
     return list.map((p) => ({
       id: p.id,
+      uid: p.uid ?? '',
       name: p.name,
       vendor: p.vendor,
       format: (p.format.toUpperCase() === 'CLAP' ? 'CLAP' : 'VST3') as 'VST3' | 'CLAP',
       category: validCat(p.category),
+      subCategories: p.sub_categories ?? '',
       path: p.path,
       sandboxed: p.sandboxed,
       hasNativeGui: p.has_native_gui,
       version: p.version,
     }));
+  }
+
+  private buildExternalSpec(ins: {
+    externalUid?: string;
+    externalPath?: string;
+    externalFormat?: 'VST3' | 'CLAP';
+    name: string;
+    stateChunkB64?: string;
+    externalParams?: Record<number, number>;
+  }) {
+    if (!ins.externalPath) return null;
+    return {
+      uid: ins.externalUid ?? '',
+      path: ins.externalPath,
+      format: ins.externalFormat === 'CLAP' ? 'Clap' : 'Vst3',
+      name: ins.name,
+      state_chunk_b64: ins.stateChunkB64 ?? '',
+      param_overrides: ins.externalParams ?? {},
+    };
+  }
+
+  async openExternalPluginEditor(
+    slotId: string,
+    ins: {
+      externalUid?: string;
+      externalPath?: string;
+      externalFormat?: 'VST3' | 'CLAP';
+      name: string;
+      stateChunkB64?: string;
+      externalParams?: Record<number, number>;
+    }
+  ): Promise<void> {
+    if (!isTauriRuntime()) {
+      throw new Error('Native VST3/CLAP GUI hosting requires desktop runtime');
+    }
+    await invoke<void>('open_external_plugin_editor', {
+      slotId,
+      name: ins.name,
+      spec: this.buildExternalSpec(ins),
+    });
+  }
+
+  async closeExternalPluginEditor(slotId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await this.invokeSafe('close_external_plugin_editor_cmd', { slotId });
+  }
+
+  async getExternalPluginParams(
+    slotId: string,
+    ins: {
+      externalUid?: string;
+      externalPath?: string;
+      externalFormat?: 'VST3' | 'CLAP';
+      name: string;
+      stateChunkB64?: string;
+      externalParams?: Record<number, number>;
+    }
+  ): Promise<ExternalPluginParamInfo[]> {
+    if (!isTauriRuntime()) return [];
+    const raw = await invoke<
+      Array<{
+        id: number;
+        title: string;
+        units: string;
+        value_normalized: number;
+        default_normalized: number;
+        display: string;
+        step_count: number;
+        read_only: boolean;
+      }>
+    >('get_external_plugin_params', {
+      slotId,
+      spec: this.buildExternalSpec(ins),
+    });
+    return raw.map((p) => ({
+      id: p.id,
+      title: p.title,
+      units: p.units,
+      valueNormalized: p.value_normalized,
+      defaultNormalized: p.default_normalized,
+      display: p.display,
+      stepCount: p.step_count,
+      readOnly: p.read_only,
+    }));
+  }
+
+  async setExternalPluginParam(
+    slotId: string,
+    paramId: number,
+    valueNormalized: number
+  ): Promise<void> {
+    await this.invokeSafe('set_external_plugin_param', {
+      slotId,
+      paramId,
+      valueNormalized,
+    });
+  }
+
+  async getExternalPluginState(slotId: string): Promise<string> {
+    if (!isTauriRuntime()) return '';
+    return invoke<string>('get_external_plugin_state', { slotId });
+  }
+
+  async setExternalPluginState(slotId: string, stateChunkB64: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>('set_external_plugin_state', { slotId, stateChunkB64 });
   }
 
   async getYtToolStatus(): Promise<ImporterToolStatus> {

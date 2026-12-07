@@ -518,6 +518,50 @@ fn scan_plugins(extra_paths: Vec<String>) -> Vec<DiscoveredPlugin> {
 }
 
 #[tauri::command]
+fn open_external_plugin_editor(
+    slot_id: String,
+    name: String,
+    spec: Option<plugins::instance::ExternalPluginSpec>,
+) -> Result<(), String> {
+    plugins::instance::open_external_plugin_editor(&slot_id, &name, spec)
+}
+
+#[tauri::command]
+fn close_external_plugin_editor_cmd(slot_id: String) {
+    plugins::instance::close_external_plugin_editor(&slot_id);
+}
+
+#[tauri::command]
+fn get_external_plugin_params(
+    slot_id: String,
+    spec: Option<plugins::instance::ExternalPluginSpec>,
+) -> Result<Vec<plugins::instance::ExternalParamInfo>, String> {
+    plugins::instance::list_slot_parameters(&slot_id, spec)
+}
+
+#[tauri::command]
+fn set_external_plugin_param(
+    slot_id: String,
+    param_id: u32,
+    value_normalized: f64,
+) -> Result<(), String> {
+    plugins::instance::set_slot_parameter(&slot_id, param_id, value_normalized)
+}
+
+#[tauri::command]
+fn get_external_plugin_state(slot_id: String) -> Result<String, String> {
+    plugins::instance::get_slot_state_b64(&slot_id)
+}
+
+#[tauri::command]
+fn set_external_plugin_state(
+    slot_id: String,
+    state_chunk_b64: String,
+) -> Result<bool, String> {
+    plugins::instance::set_slot_state_b64(&slot_id, &state_chunk_b64)
+}
+
+#[tauri::command]
 fn save_project_bundle(bundle_dir: String, project_json: String) -> Result<String, String> {
     let out = save_mono_bundle(&PathBuf::from(&bundle_dir), &project_json)?;
     record_last_opened_bundle(&bundle_dir);
@@ -784,6 +828,12 @@ pub fn run() {
             fetch_youtube_info,
             import_youtube_beat,
             scan_plugins,
+            open_external_plugin_editor,
+            close_external_plugin_editor_cmd,
+            get_external_plugin_params,
+            set_external_plugin_param,
+            get_external_plugin_state,
+            set_external_plugin_state,
             save_project_bundle,
             load_project_bundle,
             save_recovery_session,

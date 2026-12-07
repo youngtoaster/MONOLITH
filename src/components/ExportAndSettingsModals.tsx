@@ -966,17 +966,33 @@ export const PluginManagerModal: React.FC = () => {
   const selectedTrackId = useDawStore((s) => s.selectedTrackId);
   const tracks = useDawStore((s) => s.tracks);
   const scanPlugins = useDawStore((s) => s.scanExternalPlugins);
-  const showToast = useDawStore((s) => s.showToast);
+  const addExternalPlugin = useDawStore((s) => s.addExternalPlugin);
 
   const [formatFilter, setFormatFilter] = useState<'ALL' | 'VST3' | 'CLAP'>('ALL');
+  const [vendorFilter, setVendorFilter] = useState<string>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
   const [customPath, setCustomPath] = useState('');
 
   if (!open) return null;
 
-  const filtered = plugins.filter(
-    (p) => formatFilter === 'ALL' || p.format === formatFilter
-  );
-  const targetTrack = tracks.find((t) => t.id === selectedTrackId);
+  const vendors = Array.from(new Set(plugins.map((p) => p.vendor).filter(Boolean))).sort();
+  const filtered = plugins.filter((p) => {
+    if (formatFilter !== 'ALL' && p.format !== formatFilter) return false;
+    if (vendorFilter !== 'ALL' && p.vendor !== vendorFilter) return false;
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.vendor.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+  const targetTrack =
+    tracks.find((t) => t.id === selectedTrackId && t.kind !== 'vca') ??
+    tracks.find((t) => t.kind === 'master') ??
+    tracks[0];
 
   const handleBrowsePluginFolder = async () => {
     const folder = await engineBridge.pickFolder('Select Custom VST3 / CLAP Folder');
@@ -987,29 +1003,53 @@ export const PluginManagerModal: React.FC = () => {
     <StudioModalShell
       open={open}
       onClose={() => setOpen(false)}
-      maxWidthClass="max-w-[680px]"
+      maxWidthClass="max-w-[720px]"
       heightClass="max-h-[88vh]"
       ariaLabel="System VST3 / CLAP Plugin Scanner"
       accent="amber"
       icon={<Plug size={15} className="text-[#E59A3C]" />}
-      title="System VST3 / CLAP Plugin Scanner"
-      subtitle="Scan Windows Common Files plugin directories and inspect native DSP hosts"
+      title="VST3 / CLAP Plugin Manager"
+      subtitle="Enumerates shell & bundle plugins (including Waves WaveShell) and inserts onto tracks with native GUI"
     >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1 bg-[#0E1014] p-1 rounded border border-[#252830]">
-              {(['ALL', 'VST3', 'CLAP'] as const).map((f) => (
-                <button
-                  key={f}
-                  onClick={() => setFormatFilter(f)}
-                  className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
-                    formatFilter === f
-                      ? 'bg-[#222631] text-[#F1F2F4]'
-                      : 'text-[#848A98] hover:text-[#D5DAE4]'
-                  }`}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <div className="flex items-center gap-1 bg-[#0E1014] p-1 rounded border border-[#252830]">
+                {(['ALL', 'VST3', 'CLAP'] as const).map((f) => (
+                  <button
+                    key={f}
+                    onClick={() => setFormatFilter(f)}
+                    className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
+                      formatFilter === f
+                        ? 'bg-[#222631] text-[#F1F2F4]'
+                        : 'text-[#848A98] hover:text-[#D5DAE4]'
+                    }`}
+                  >
+                    {f}
+                  </button>
+                ))}
+              </div>
+              {vendors.length > 0 && (
+                <select
+                  aria-label="Filter plugins by vendor"
+                  value={vendorFilter}
+                  onChange={(e) => setVendorFilter(e.target.value)}
+                  className="h-8 bg-[#0E1014] border border-[#252830] rounded px-2 text-[11px] text-[#ECEEF2] outline-none"
                 >
-                  {f}
-                </button>
-              ))}
+                  <option value="ALL">All Vendors ({plugins.length})</option>
+                  {vendors.map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search Waves, EQ, Reverb..."
+                className="hw-well h-8 w-44 border border-[#252830] rounded px-2.5 text-[11px] text-[#ECEEF2] placeholder:text-[#5C6270] outline-none"
+              />
             </div>
             <div className="flex items-center gap-2">
               <span className="text-[10.5px] font-mono text-[#7C8292]">
@@ -1020,7 +1060,7 @@ export const PluginManagerModal: React.FC = () => {
                 className="h-8 px-3 rounded bg-[#21252F] hover:bg-[#2A2F3C] border border-[#343948] text-[11px] font-semibold text-[#F1F2F4] flex items-center gap-1.5"
               >
                 <RefreshCw size={12} className="text-[#38B2C4]" />
-                Rescan Directories
+                Rescan
               </button>
             </div>
           </div>
@@ -1028,15 +1068,14 @@ export const PluginManagerModal: React.FC = () => {
           <div className="px-3 py-2 rounded bg-[#0E1014] border border-[#252830] text-[11px] text-[#9BA1AF] flex items-center gap-2">
             <Cpu size={13} className="text-[#E59A3C] shrink-0" />
             <span>
-              Discovers real `.vst3` &amp; `.clap` bundles installed on Windows. Active real-time insert slots
-              process via Monolith&apos;s 11 native Rust DSP modules; third-party binary hosting is sandbox-indexed here.
+              Discovers real `.vst3`, Waves `WaveShell`, and `.clap` modules in isolated worker probes and hosts live real-time + offline audio processing with Win32 GUI windows.
             </span>
           </div>
 
-          <div className="max-h-56 overflow-y-auto space-y-1.5">
+          <div className="max-h-60 overflow-y-auto space-y-1.5">
             {filtered.length === 0 ? (
               <div className="py-10 text-center text-[#7D8494] border border-dashed border-[#272B35] rounded">
-                No {formatFilter === 'ALL' ? 'VST3 / CLAP' : formatFilter} plugins found in standard Windows directories.
+                No {formatFilter === 'ALL' ? 'VST3 / CLAP' : formatFilter} plugins match your filter.
               </div>
             ) : (
               filtered.map((pl) => (
@@ -1050,20 +1089,24 @@ export const PluginManagerModal: React.FC = () => {
                       <span className="px-1.5 py-0.5 rounded bg-[#232732] font-mono text-[9.5px] text-[#E59A3C]">
                         {pl.format}
                       </span>
+                      <span className="text-[10px] font-normal text-[#8E95A4]">
+                        {pl.vendor} · {pl.category}
+                      </span>
                     </div>
-                    <div className="text-[10.5px] font-mono text-[#7D8494] truncate">
+                    <div className="text-[10px] font-mono text-[#7D8494] truncate">
                       {pl.path}
                     </div>
                   </div>
                   <button
-                    onClick={() =>
-                      showToast(
-                        `Indexed ${pl.name} (${pl.format}). Native DSP racks run Monolith built-in processors for ${targetTrack?.name ?? 'Master'}.`
-                      )
-                    }
-                    className="h-7 px-2.5 rounded bg-[#20242E] hover:bg-[#2A2F3C] text-[10.5px] text-[#C8CDD8] shrink-0"
+                    onClick={() => {
+                      if (!targetTrack) return;
+                      addExternalPlugin(targetTrack.id, pl);
+                      setOpen(false);
+                    }}
+                    disabled={!targetTrack}
+                    className="h-7 px-2.5 rounded bg-[#E59A3C] hover:bg-[#EEAA54] text-[#08090E] text-[10.5px] font-bold shrink-0 disabled:opacity-40"
                   >
-                    Inspect
+                    + Insert on {targetTrack?.name ?? 'Track'}
                   </button>
                 </div>
               ))

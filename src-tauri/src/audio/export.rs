@@ -234,7 +234,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
     let mut track_racks: Vec<TrackDspRack> = tracks
         .iter()
         .map(|t| {
-            let mut r = TrackDspRack::new(sr as f32);
+            let mut r = TrackDspRack::new_offline(sr as f32);
             r.sync_from_configs(&t.inserts, bpm);
             r
         })
