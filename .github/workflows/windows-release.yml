@@ -23,7 +23,7 @@ jobs:
     permissions:
       contents: write
     env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}\monolith-target
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
