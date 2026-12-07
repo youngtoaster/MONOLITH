@@ -295,20 +295,30 @@ pub async fn download_and_install_github_update(
     let pid = std::process::id();
 
     let esc = |p: &std::path::Path| p.to_string_lossy().replace('\'', "''");
+    let log_path = update_dir.join("install.log");
     let script_path = update_dir.join("apply_update.ps1");
     let script_body = format!(
         r#"$ErrorActionPreference = 'SilentlyContinue'
-try {{ Wait-Process -Id {pid} -Timeout 25 -ErrorAction SilentlyContinue }} catch {{}}
-Start-Sleep -Milliseconds 450
-$setupArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', '/DIR="{install_dir}"')
+try {{ Wait-Process -Id {pid} -Timeout 30 -ErrorAction SilentlyContinue }} catch {{}}
+Start-Sleep -Milliseconds 650
+$setupArgs = @(
+  '/VERYSILENT',
+  '/SUPPRESSMSGBOXES',
+  '/NORESTART',
+  '/CLOSEAPPLICATIONS',
+  '/FORCECLOSEAPPLICATIONS',
+  '/LOG="{log_path}"',
+  '/DIR="{install_dir}"'
+)
 Start-Process -FilePath '{installer}' -ArgumentList $setupArgs -Wait
-Start-Sleep -Milliseconds 350
+Start-Sleep -Milliseconds 400
 if (Test-Path '{exe}') {{
   Start-Process -FilePath '{exe}'
 }}
 "#,
         pid = pid,
         install_dir = esc(&install_dir),
+        log_path = esc(&log_path),
         installer = esc(&installer_path),
         exe = esc(&current_exe),
     );

@@ -12,14 +12,34 @@ pub fn save_mono_bundle(bundle_dir: &Path, project_json: &str) -> Result<String,
         .map_err(|e| format!("Cannot create peaks directory: {e}"))?;
 
     let manifest_path = bundle_dir.join("project.json");
-    std::fs::write(&manifest_path, project_json)
-        .map_err(|e| format!("Cannot write project.json: {e}"))?;
+    let tmp_path = bundle_dir.join("project.json.tmp");
+    let bak_path = bundle_dir.join("project.json.bak");
+
+    std::fs::write(&tmp_path, project_json)
+        .map_err(|e| format!("Cannot write temp project.json: {e}"))?;
+    if manifest_path.exists() {
+        let _ = std::fs::copy(&manifest_path, &bak_path);
+        #[cfg(target_os = "windows")]
+        let _ = std::fs::remove_file(&manifest_path);
+    }
+    std::fs::rename(&tmp_path, &manifest_path)
+        .map_err(|e| format!("Cannot finalize project.json: {e}"))?;
 
     Ok(manifest_path.to_string_lossy().to_string())
 }
 
 pub fn load_mono_bundle(bundle_dir: &Path) -> Result<String, String> {
     let manifest_path = bundle_dir.join("project.json");
+    if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+        if !raw.trim().is_empty() {
+            return Ok(raw);
+        }
+    }
+    let bak_path = bundle_dir.join("project.json.bak");
+    if bak_path.exists() {
+        return std::fs::read_to_string(&bak_path)
+            .map_err(|e| format!("Cannot read {}: {e}", manifest_path.display()));
+    }
     std::fs::read_to_string(&manifest_path)
         .map_err(|e| format!("Cannot read {}: {e}", manifest_path.display()))
 }

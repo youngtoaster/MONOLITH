@@ -358,6 +358,7 @@ export interface WorkspaceBundleSummary {
 export interface WorkspaceStatus {
   needs_setup: boolean;
   projects_root: string | null;
+  last_opened_bundle: string | null;
   suggested_default: string;
   bounces_dir: string | null;
   library_dir: string | null;

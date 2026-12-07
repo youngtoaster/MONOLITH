@@ -90,3 +90,39 @@ test('buildSyncPayload serializes tracks, EQ bands, active gates, and reference 
   assert.equal(payload.reference.wav_path, 'audio/ref_mix.wav');
   assert.equal(payload.reference.active_b, true);
 });
+
+test('buildSyncPayload maps master outputBusId to null while keeping aux bus routing', () => {
+  const tracks = createInitialTracks();
+  const auxIdx = tracks.findIndex((t) => t.id === 'aux_fx');
+  assert.ok(auxIdx >= 0);
+
+  // Route Lead Vocal track through FX Space Bus aux instead of direct master
+  const vox = tracks.find((t) => t.id === 'trk_vox');
+  assert.ok(vox);
+  vox.outputBusId = 'aux_fx';
+
+  const payload = buildSyncPayload({
+    bundleDir: null,
+    bpm: 120,
+    timeSigNum: 4,
+    isPlaying: false,
+    isRecording: false,
+    playheadBeats: 0,
+    loopEnabled: false,
+    loopStartBeat: 0,
+    loopEndBeat: 16,
+    metronomeEnabled: false,
+    lowLatencyMode: false,
+    monoCheck: false,
+    tracks,
+    regions: [],
+    referenceTrack: DEFAULT_REFERENCE_TRACK,
+  });
+
+  const drumsSync = payload.tracks.find((t) => t.id === 'trk_drums');
+  const voxSync = payload.tracks.find((t) => t.id === 'trk_vox');
+  const masterSync = payload.tracks.find((t) => t.id === 'master');
+  assert.equal(drumsSync?.output_bus_index, null);
+  assert.equal(voxSync?.output_bus_index, auxIdx);
+  assert.equal(masterSync?.output_bus_index, null);
+});

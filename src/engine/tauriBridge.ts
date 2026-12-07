@@ -169,13 +169,19 @@ function makeSnapshotFrame(
 
 export function buildSyncPayload(state: SessionEngineSnapshot): MixSessionSyncPayload {
   const trackIndexById = new Map<string, number>();
+  const trackKindById = new Map<string, string>();
   state.tracks.forEach((t, idx) => {
     trackIndexById.set(t.id, idx);
+    trackKindById.set(t.id, t.kind);
   });
 
   const tracks = state.tracks.map((t, idx) => {
+    const destKind = t.outputBusId ? trackKindById.get(t.outputBusId) : undefined;
     const outIdx =
-      t.outputBusId && t.outputBusId !== 'hw_out'
+      t.outputBusId &&
+      t.outputBusId !== 'hw_out' &&
+      t.outputBusId !== 'master' &&
+      destKind !== 'master'
         ? (trackIndexById.get(t.outputBusId) ?? null)
         : null;
     const volLane = t.automationLanes.find((l) => l.param === 'volume' && l.visible);
@@ -811,6 +817,7 @@ class NativeEngineBridge {
       return {
         needs_setup: false,
         projects_root: null,
+        last_opened_bundle: null,
         suggested_default: 'Documents/Monolith Projects',
         bounces_dir: null,
         library_dir: null,
@@ -820,6 +827,21 @@ class NativeEngineBridge {
       };
     }
     return invoke<WorkspaceStatus>('workspace_status');
+  }
+
+  async saveRecoverySession(projectJson: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('save_recovery_session', { projectJson });
+  }
+
+  async loadRecoverySession(): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<string | null>('load_recovery_session');
+  }
+
+  async clearRecoverySession(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('clear_recovery_session');
   }
 
   async initializeWorkspace(rootDir: string, installTemplates: boolean): Promise<WorkspaceStatus> {

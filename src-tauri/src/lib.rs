@@ -8,7 +8,10 @@ pub mod workspace;
 pub mod youtube;
 
 use audio::bpm::{analyze_pcm_bpm, BpmAnalysisResult};
-use audio::decode::{decode_audio_file, import_audio_to_bundle, measure_audio_lufs, write_stereo_wav_24, ImportedAudioAsset};
+use audio::decode::{
+    decode_audio_file, import_audio_to_bundle_with_pcm, measure_audio_lufs, write_stereo_wav_24,
+    ImportedAudioAsset,
+};
 use audio::engine::{
     AudioDeviceConfig, AudioDeviceInventory, AudioEngineHandle, EngineCommand, MixSessionSyncPayload,
     RecordedTakeResult,
@@ -35,10 +38,11 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::State;
 use tokio::time::{interval, Duration};
 use workspace::{
-    create_project_from_template, delete_workspace_bundle, get_workspace_status,
-    initialize_workspace, load_app_settings, open_path_in_explorer, pick_audio_file_dialog,
-    pick_audio_files_dialog, pick_folder_dialog, pick_mono_bundle_dialog, save_app_settings,
-    save_project_as_template, WorkspaceBundleSummary, WorkspaceStatus,
+    clear_recovery_session_json, create_project_from_template, delete_workspace_bundle,
+    get_workspace_status, initialize_workspace, load_app_settings, load_recovery_session_json,
+    open_path_in_explorer, pick_audio_file_dialog, pick_audio_files_dialog, pick_folder_dialog,
+    pick_mono_bundle_dialog, record_last_opened_bundle, save_app_settings,
+    save_project_as_template, save_recovery_session_json, WorkspaceBundleSummary, WorkspaceStatus,
 };
 use youtube::importer::{
     get_importer_tool_status, import_beat_from_youtube, install_importer_tools, ImporterToolStatus,
@@ -317,8 +321,16 @@ async fn import_local_audio(
     bundle_dir: String,
 ) -> Result<ImportedAudioAsset, String> {
     let sr = state.engine.current_sample_rate();
+    let engine = state.engine.clone();
     tokio::task::spawn_blocking(move || {
-        import_audio_to_bundle(&PathBuf::from(source_path), &PathBuf::from(bundle_dir), sr)
+        let bundle_path = PathBuf::from(&bundle_dir);
+        let (asset, decoded) = import_audio_to_bundle_with_pcm(
+            &PathBuf::from(&source_path),
+            &bundle_path,
+            sr,
+        )?;
+        engine.cache_decoded_audio(&bundle_path, &asset.wav_relative_path, decoded);
+        Ok(asset)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -388,12 +400,32 @@ fn scan_plugins(extra_paths: Vec<String>) -> Vec<DiscoveredPlugin> {
 
 #[tauri::command]
 fn save_project_bundle(bundle_dir: String, project_json: String) -> Result<String, String> {
-    save_mono_bundle(&PathBuf::from(bundle_dir), &project_json)
+    let out = save_mono_bundle(&PathBuf::from(&bundle_dir), &project_json)?;
+    record_last_opened_bundle(&bundle_dir);
+    let _ = clear_recovery_session_json();
+    Ok(out)
 }
 
 #[tauri::command]
 fn load_project_bundle(bundle_dir: String) -> Result<String, String> {
-    load_mono_bundle(&PathBuf::from(bundle_dir))
+    let raw = load_mono_bundle(&PathBuf::from(&bundle_dir))?;
+    record_last_opened_bundle(&bundle_dir);
+    Ok(raw)
+}
+
+#[tauri::command]
+fn save_recovery_session(project_json: String) -> Result<(), String> {
+    save_recovery_session_json(&project_json)
+}
+
+#[tauri::command]
+fn load_recovery_session() -> Option<String> {
+    load_recovery_session_json()
+}
+
+#[tauri::command]
+fn clear_recovery_session() -> Result<(), String> {
+    clear_recovery_session_json()
 }
 
 #[tauri::command]
@@ -584,6 +616,9 @@ pub fn run() {
             scan_plugins,
             save_project_bundle,
             load_project_bundle,
+            save_recovery_session,
+            load_recovery_session,
+            clear_recovery_session,
             workspace_status,
             workspace_initialize,
             workspace_create_project,

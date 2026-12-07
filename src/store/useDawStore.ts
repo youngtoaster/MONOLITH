@@ -290,21 +290,22 @@ interface DawState {
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 
-function scheduleEngineSync(immediate = false): void {
-  if (!isTauriRuntime()) return;
+function scheduleEngineSync(immediate = false): Promise<void> {
+  if (!isTauriRuntime()) return Promise.resolve();
   if (immediate) {
     if (syncTimer) {
       clearTimeout(syncTimer);
       syncTimer = null;
     }
-    void engineBridge.syncSession();
-    return;
+    return engineBridge.syncSession();
   }
   if (syncTimer) clearTimeout(syncTimer);
-  syncTimer = setTimeout(() => {
-    syncTimer = null;
-    void engineBridge.syncSession();
-  }, 35);
+  return new Promise((resolve) => {
+    syncTimer = setTimeout(() => {
+      syncTimer = null;
+      void engineBridge.syncSession().finally(resolve);
+    }, 35);
+  });
 }
 
 export const useDawStore = create<DawState>((set, get) => ({
@@ -485,12 +486,31 @@ export const useDawStore = create<DawState>((set, get) => ({
             workspaceModalOpen: true,
             workspaceModalMode: 'setup',
           });
-        } else if (ws && ws.projects.length > 0 && !get().currentBundleDir) {
-          try {
-            set({ bootStageLabel: `Opening "${ws.projects[0].title}"...`, bootProgressPct: 92 });
-            await withStepTimeout(get().openProjectBundle(ws.projects[0].bundle_dir), undefined, 6000);
-          } catch (err) {
-            console.warn('[Monolith] Failed auto-loading latest project:', err);
+          // Restore scratch recovery session if one was preserved before an update/restart
+          const recovery = await withStepTimeout(engineBridge.loadRecoverySession(), null, 2500);
+          if (recovery) {
+            get().importMonoBundleJson(recovery);
+          }
+          await withStepTimeout(scheduleEngineSync(true), undefined, 3000);
+        } else if (ws && !get().currentBundleDir) {
+          const targetBundle =
+            ws.last_opened_bundle ?? (ws.projects.length > 0 ? ws.projects[0].bundle_dir : null);
+          const recovery = await withStepTimeout(engineBridge.loadRecoverySession(), null, 2500);
+          if (recovery && !targetBundle) {
+            set({ bootStageLabel: 'Restoring Scratch Session...', bootProgressPct: 92 });
+            get().importMonoBundleJson(recovery);
+            await withStepTimeout(scheduleEngineSync(true), undefined, 4000);
+          } else if (targetBundle) {
+            const label =
+              ws.projects.find((p) => p.bundle_dir === targetBundle)?.title ?? 'Last Session';
+            try {
+              set({ bootStageLabel: `Opening "${label}"...`, bootProgressPct: 92 });
+              await withStepTimeout(get().openProjectBundle(targetBundle), undefined, 6000);
+            } catch (err) {
+              console.warn('[Monolith] Failed auto-loading latest project:', err);
+              scheduleEngineSync(true);
+            }
+          } else {
             scheduleEngineSync(true);
           }
         } else {
@@ -533,13 +553,18 @@ export const useDawStore = create<DawState>((set, get) => ({
     if (!parsed.ok) {
       throw new Error(parsed.error ?? 'Failed parsing created project bundle.');
     }
+    if (get().isPlaying) {
+      get().stop();
+    }
+    engineBridge.setPlayheadBeats(0);
     set({
       currentBundleDir: created.bundle_dir,
       hasUnsavedChanges: false,
       workspaceModalOpen: false,
     });
+    await engineBridge.clearRecoverySession();
     await get().refreshWorkspaceStatus();
-    scheduleEngineSync(true);
+    await scheduleEngineSync(true);
     get().showToast(`Opened project "${projectName.trim()}"`);
   },
 
@@ -549,13 +574,17 @@ export const useDawStore = create<DawState>((set, get) => ({
     if (!parsed.ok) {
       throw new Error(parsed.error ?? 'Corrupted .mono project manifest.');
     }
+    if (get().isPlaying) {
+      get().stop();
+    }
+    engineBridge.setPlayheadBeats(0);
     set({
       currentBundleDir: bundleDir,
       hasUnsavedChanges: false,
       workspaceModalOpen: false,
     });
     await get().refreshWorkspaceStatus();
-    scheduleEngineSync(true);
+    await scheduleEngineSync(true);
     get().showToast(`Loaded ${get().projectTitle}`);
   },
 
@@ -868,9 +897,16 @@ export const useDawStore = create<DawState>((set, get) => ({
 
   togglePlay: () => {
     const next = !get().isPlaying;
-    if (next) scheduleEngineSync(true);
     set({ isPlaying: next, isRecording: next ? get().isRecording : false });
-    engineBridge.sendTransport(next ? 'play' : 'stop');
+    if (next) {
+      void scheduleEngineSync(true).finally(() => {
+        if (get().isPlaying) {
+          engineBridge.sendTransport('play');
+        }
+      });
+    } else {
+      engineBridge.sendTransport('stop');
+    }
   },
 
   stop: () => {
@@ -2498,7 +2534,8 @@ export const useDawStore = create<DawState>((set, get) => ({
     const parsed = parseMonoProjectBundle(json);
     if (!parsed.ok) return { ok: false, error: parsed.error };
     const b = parsed.bundle;
-    set({
+    const firstMidi = b.tracks.find((t) => t.kind === 'midi');
+    set((s) => ({
       projectTitle: b.session.title,
       bpm: b.session.bpm,
       timeSigNum: b.session.timeSigNum,
@@ -2515,7 +2552,20 @@ export const useDawStore = create<DawState>((set, get) => ({
       selectedTrackId: b.tracks[0]?.id ?? 'master',
       selectedTrackIds: [b.tracks[0]?.id ?? 'master'],
       selectedRegionId: b.regions[0]?.id ?? null,
-    });
+      midiRouting: firstMidi
+        ? { ...s.midiRouting, activeTrackId: firstMidi.id }
+        : s.midiRouting,
+    }));
+    if (firstMidi) {
+      const mr = get().midiRouting;
+      void engineBridge.setMidiRouting({
+        activeTrackIndex: firstMidi.index,
+        channelFilter: mr.channelFilter,
+        transposeSemitones: mr.transposeSemitones,
+        velocityBias: mr.velocityBias,
+        midiThru: mr.midiThru,
+      });
+    }
     engineBridge.sendTransport('bpm', b.session.bpm);
     get().showToast(`Loaded ${b.bundleName}`);
     return { ok: true };
@@ -2597,8 +2647,11 @@ export const useDawStore = create<DawState>((set, get) => ({
       updateError: null,
     });
     try {
-      if (get().hasUnsavedChanges && get().currentBundleDir) {
+      if (get().currentBundleDir && get().hasUnsavedChanges) {
         await get().saveCurrentProject(true);
+      } else if (!get().currentBundleDir) {
+        const scratchJson = JSON.stringify(get().exportMonoBundleJson(), null, 2);
+        await engineBridge.saveRecoverySession(scratchJson);
       }
       await engineBridge.downloadAndInstallUpdate(
         info.installer_url,

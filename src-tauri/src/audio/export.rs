@@ -410,7 +410,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
                 track_rendered[t][(frame_pos + i) * 2] = fl;
                 track_rendered[t][(frame_pos + i) * 2 + 1] = fr;
                 if let Some(bus_idx) = trk.output_bus_index {
-                    if bus_idx < track_count && bus_idx != t {
+                    if bus_idx < track_count && bus_idx != t && tracks[bus_idx].kind == TrackKindRt::Aux {
                         track_work_l[bus_idx][i] += fl;
                         track_work_r[bus_idx][i] += fr;
                         continue;
@@ -432,13 +432,21 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
             let pan_angle = (trk.pan + 1.0) * std::f32::consts::FRAC_PI_4;
             let pan_l = pan_angle.cos() * fader;
             let pan_r = pan_angle.sin() * fader;
+            let downstream_aux = trk.output_bus_index.filter(|&dst| {
+                dst > t && dst < track_count && tracks[dst].kind == TrackKindRt::Aux
+            });
             for i in 0..n {
                 let fl = track_work_l[t][i] * pan_l;
                 let fr = track_work_r[t][i] * pan_r;
                 track_rendered[t][(frame_pos + i) * 2] = fl;
                 track_rendered[t][(frame_pos + i) * 2 + 1] = fr;
-                master_work_l[i] += fl;
-                master_work_r[i] += fr;
+                if let Some(dst) = downstream_aux {
+                    track_work_l[dst][i] += fl;
+                    track_work_r[dst][i] += fr;
+                } else {
+                    master_work_l[i] += fl;
+                    master_work_r[i] += fr;
+                }
             }
         }
 
@@ -446,8 +454,8 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
             let m_trk = &tracks[m_idx];
             let m_gain = if m_trk.mute { 0.0 } else { m_trk.fader_lin * m_trk.phase };
             for i in 0..n {
-                master_work_l[i] *= m_gain;
-                master_work_r[i] *= m_gain;
+                master_work_l[i] = (master_work_l[i] + track_work_l[m_idx][i]) * m_gain;
+                master_work_r[i] = (master_work_r[i] + track_work_r[m_idx][i]) * m_gain;
             }
             let _ = track_racks[m_idx].process_block(&mut master_work_l[..n], &mut master_work_r[..n], &[]);
         }
@@ -740,6 +748,106 @@ mod tests {
         .expect("flac export");
         assert!(flac_path.exists());
         assert!(std::fs::metadata(&flac_path).unwrap().len() > 500);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn master_mix_export_renders_nonzero_when_tracks_target_master_index() {
+        use super::super::decode::write_stereo_wav_24;
+        use super::super::engine::{EngineRegionSpec, EngineTrackSpec};
+        use super::super::synth::SynthPatch;
+
+        let tmp = std::env::temp_dir().join(format!(
+            "monolith_export_route_test_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(1)
+        ));
+        let bundle = tmp.join("demo.mono");
+        let out_dir = tmp.join("bounces");
+        std::fs::create_dir_all(bundle.join("audio")).expect("audio dir");
+        std::fs::create_dir_all(&out_dir).expect("out dir");
+
+        let sr = 48_000_u32;
+        let sine: Vec<f32> = (0..sr as usize)
+            .map(|i| ((i as f32 / sr as f32) * 330.0 * std::f32::consts::TAU).sin() * 0.35)
+            .collect();
+        write_stereo_wav_24(&bundle.join("audio/clip.wav"), &sine, &sine, sr).expect("write wav");
+
+        let mk_track = |id: &str, index: usize, kind: &str, output_bus_index: Option<usize>| EngineTrackSpec {
+            id: id.to_string(),
+            index,
+            kind: kind.to_string(),
+            trim_db: 0.0,
+            fader_db: 0.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            solo_safe: false,
+            record_arm: false,
+            input_monitor: false,
+            phase_invert: false,
+            output_bus_index,
+            group_id: None,
+            vca_target_group: None,
+            synth_patch: SynthPatch::AnalogPad,
+            automation_enabled: false,
+            automation_points: Vec::new(),
+            sends: Vec::new(),
+            inserts: Vec::new(),
+        };
+
+        let engine = AudioEngineHandle::init(super::super::engine::AudioDeviceConfig::default());
+        let res = render_and_export(
+            &engine,
+            ExportRequest {
+                scope: ExportScope::MasterMix,
+                format: ExportFormat::Wav24,
+                dither: DitherMode::None,
+                sample_rate: sr,
+                normalize_loudness: false,
+                target_lufs: -14.0,
+                ceiling_dbtp: -1.0,
+                output_dir: out_dir.to_string_lossy().to_string(),
+                base_name: "RouteCheck".to_string(),
+                session: Some(MixSessionSyncPayload {
+                    bundle_dir: Some(bundle.to_string_lossy().to_string()),
+                    bpm: 120.0,
+                    time_sig_num: 4,
+                    loop_enabled: false,
+                    loop_start_beat: 0.0,
+                    loop_end_beat: 4.0,
+                    tracks: vec![
+                        mk_track("trk_a", 0, "audio", Some(1)),
+                        mk_track("master", 1, "master", None),
+                    ],
+                    regions: vec![EngineRegionSpec {
+                        id: "r1".to_string(),
+                        track_index: 0,
+                        kind: "audio".to_string(),
+                        start_beat: 0.0,
+                        duration_beats: 2.0,
+                        offset_beats: 0.0,
+                        clip_gain_db: 0.0,
+                        fade_in_beats: 0.0,
+                        fade_out_beats: 0.0,
+                        muted: false,
+                        wav_path: Some("audio/clip.wav".to_string()),
+                        active_gates: Vec::new(),
+                        take_segments: Vec::new(),
+                        midi_notes: Vec::new(),
+                    }],
+                    reference: None,
+                }),
+            },
+        )
+        .expect("export master");
+
+        assert!(
+            res.true_peak_dbtp > -30.0,
+            "expected non-silent exported master peak, got {} dBTP",
+            res.true_peak_dbtp
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

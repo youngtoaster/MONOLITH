@@ -31,6 +31,7 @@ const FFT_WINDOW_SIZE: usize = 1024;
 const INPUT_RB_CAPACITY: usize = 32_768;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AudioDeviceConfig {
     pub driver: String, // "WASAPI" | "WASAPI Shared"
     pub output_device: String,
@@ -938,7 +939,10 @@ impl RtProcessor {
                 sq_r += fr * fr;
 
                 if let Some(bus_idx) = dest_bus {
-                    if bus_idx < track_count && bus_idx != t {
+                    if bus_idx < track_count
+                        && bus_idx != t
+                        && self.graph.tracks[bus_idx].kind == TrackKindRt::Aux
+                    {
                         self.track_bufs_l[bus_idx][i] += fl;
                         self.track_bufs_r[bus_idx][i] += fr;
                         continue;
@@ -953,7 +957,7 @@ impl RtProcessor {
             self.track_rms_r[t] = lin_to_db((sq_r / n.max(1) as f32).sqrt());
         }
 
-        // 7. Process Aux Buses -> DSP rack -> Master Bus
+        // 7. Process Aux Buses -> DSP rack -> Aux/Master Bus
         for t in 0..track_count {
             let trk = &self.graph.tracks[t];
             if trk.kind != TrackKindRt::Aux {
@@ -971,6 +975,9 @@ impl RtProcessor {
             let pan_angle = (trk.pan + 1.0) * std::f32::consts::FRAC_PI_4;
             let pan_l = pan_angle.cos() * fader;
             let pan_r = pan_angle.sin() * fader;
+            let downstream_aux = trk.output_bus_index.filter(|&dst| {
+                dst > t && dst < track_count && self.graph.tracks[dst].kind == TrackKindRt::Aux
+            });
 
             let mut pk_l = 0.0_f32;
             let mut pk_r = 0.0_f32;
@@ -983,8 +990,13 @@ impl RtProcessor {
                 pk_r = pk_r.max(fr.abs());
                 sq_l += fl * fl;
                 sq_r += fr * fr;
-                self.master_l[i] += fl;
-                self.master_r[i] += fr;
+                if let Some(dst) = downstream_aux {
+                    self.track_bufs_l[dst][i] += fl;
+                    self.track_bufs_r[dst][i] += fr;
+                } else {
+                    self.master_l[i] += fl;
+                    self.master_r[i] += fr;
+                }
             }
             self.track_peak_l[t] = lin_to_db(pk_l);
             self.track_peak_r[t] = lin_to_db(pk_r);
@@ -1023,8 +1035,9 @@ impl RtProcessor {
             let trk = &self.graph.tracks[m_idx];
             let m_gain = if trk.mute { 0.0 } else { trk.fader_lin * trk.phase };
             for i in 0..n {
-                self.master_l[i] *= m_gain;
-                self.master_r[i] *= m_gain;
+                // Fold any direct buffer signal that landed on master track slot
+                self.master_l[i] = (self.master_l[i] + self.track_bufs_l[m_idx][i]) * m_gain;
+                self.master_r[i] = (self.master_r[i] + self.track_bufs_r[m_idx][i]) * m_gain;
             }
             let gr = self.racks[m_idx].process_block(
                 &mut self.master_l[..n],
@@ -1404,19 +1417,48 @@ impl AudioEngineHandle {
                     sample_rate: def_cfg.sample_rate(),
                     buffer_size: cpal::BufferSize::Default,
                 };
-                if let Ok(stream) = dev.build_input_stream(
-                    &stream_cfg,
-                    move |data: &[f32], _| {
-                        for frame in data.chunks(in_ch) {
-                            let l = frame[0];
-                            let r = if in_ch >= 2 { frame[1] } else { l };
-                            let _ = in_prod.try_push(l);
-                            let _ = in_prod.try_push(r);
-                        }
-                    },
-                    |_| {},
-                    None,
-                ) {
+                let input_res = match def_cfg.sample_format() {
+                    cpal::SampleFormat::I16 => dev.build_input_stream(
+                        &stream_cfg,
+                        move |data: &[i16], _| {
+                            for frame in data.chunks(in_ch) {
+                                let l = frame[0] as f32 / 32768.0;
+                                let r = if in_ch >= 2 { frame[1] as f32 / 32768.0 } else { l };
+                                let _ = in_prod.try_push(l);
+                                let _ = in_prod.try_push(r);
+                            }
+                        },
+                        |_| {},
+                        None,
+                    ),
+                    cpal::SampleFormat::U16 => dev.build_input_stream(
+                        &stream_cfg,
+                        move |data: &[u16], _| {
+                            for frame in data.chunks(in_ch) {
+                                let l = (frame[0] as f32 - 32768.0) / 32768.0;
+                                let r = if in_ch >= 2 { (frame[1] as f32 - 32768.0) / 32768.0 } else { l };
+                                let _ = in_prod.try_push(l);
+                                let _ = in_prod.try_push(r);
+                            }
+                        },
+                        |_| {},
+                        None,
+                    ),
+                    _ => dev.build_input_stream(
+                        &stream_cfg,
+                        move |data: &[f32], _| {
+                            for frame in data.chunks(in_ch) {
+                                let l = frame[0];
+                                let r = if in_ch >= 2 { frame[1] } else { l };
+                                let _ = in_prod.try_push(l);
+                                let _ = in_prod.try_push(r);
+                            }
+                        },
+                        |_| {},
+                        None,
+                    ),
+                };
+                if let Ok(stream) = input_res {
                     if stream.play().is_ok() {
                         in_stream_opt = Some(stream);
                     }
@@ -1424,20 +1466,120 @@ impl AudioEngineHandle {
             }
         }
 
-        // 2. Setup Output Stream (WASAPI)
-        let out_device = if !config.output_device.is_empty() {
-            host.output_devices()
-                .ok()
-                .and_then(|mut devs| devs.find(|d| d.name().ok().as_deref() == Some(config.output_device.as_str())))
-                .or_else(|| host.default_output_device())
-        } else {
-            host.default_output_device()
+        // 2. Setup Output Stream (WASAPI with automatic sample-format, channel-count, and default-device fallback)
+        let mut out_candidates: Vec<cpal::Device> = Vec::new();
+        if !config.output_device.is_empty() {
+            if let Ok(mut devs) = host.output_devices() {
+                if let Some(d) = devs.find(|d| d.name().ok().as_deref() == Some(config.output_device.as_str())) {
+                    out_candidates.push(d);
+                }
+            }
+        }
+        if let Some(def_dev) = host.default_output_device() {
+            let def_name = def_dev.name().ok();
+            let already = def_name
+                .as_ref()
+                .map(|n| out_candidates.iter().any(|d| d.name().ok().as_ref() == Some(n)))
+                .unwrap_or(false);
+            if !already {
+                out_candidates.push(def_dev);
+            }
+        }
+
+        let try_open_output = |dev: &cpal::Device,
+                               stream_cfg: &cpal::StreamConfig,
+                               sample_format: cpal::SampleFormat|
+         -> Option<cpal::Stream> {
+            let ch_usize = stream_cfg.channels.max(1) as usize;
+            let rt_clone = Arc::clone(rt);
+            match sample_format {
+                cpal::SampleFormat::F32 => dev
+                    .build_output_stream(
+                        stream_cfg,
+                        move |data: &mut [f32], _| {
+                            if let Ok(mut processor) = rt_clone.try_lock() {
+                                processor.process_interleaved(data, ch_usize, true);
+                            } else {
+                                data.fill(0.0);
+                            }
+                        },
+                        |err| eprintln!("[Monolith WASAPI] output stream error: {err}"),
+                        None,
+                    )
+                    .ok()
+                    .and_then(|s| s.play().ok().map(|_| s)),
+                cpal::SampleFormat::I16 => {
+                    let mut scratch = vec![0.0_f32; 4096 * ch_usize.max(2)];
+                    dev.build_output_stream(
+                        stream_cfg,
+                        move |data: &mut [i16], _| {
+                            if scratch.len() < data.len() {
+                                scratch.resize(data.len(), 0.0);
+                            }
+                            let buf = &mut scratch[..data.len()];
+                            if let Ok(mut processor) = rt_clone.try_lock() {
+                                processor.process_interleaved(buf, ch_usize, true);
+                            } else {
+                                buf.fill(0.0);
+                            }
+                            for (dst, &src) in data.iter_mut().zip(buf.iter()) {
+                                *dst = (src.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+                            }
+                        },
+                        |err| eprintln!("[Monolith WASAPI] output i16 stream error: {err}"),
+                        None,
+                    )
+                    .ok()
+                    .and_then(|s| s.play().ok().map(|_| s))
+                }
+                cpal::SampleFormat::U16 => {
+                    let mut scratch = vec![0.0_f32; 4096 * ch_usize.max(2)];
+                    dev.build_output_stream(
+                        stream_cfg,
+                        move |data: &mut [u16], _| {
+                            if scratch.len() < data.len() {
+                                scratch.resize(data.len(), 0.0);
+                            }
+                            let buf = &mut scratch[..data.len()];
+                            if let Ok(mut processor) = rt_clone.try_lock() {
+                                processor.process_interleaved(buf, ch_usize, true);
+                            } else {
+                                buf.fill(0.0);
+                            }
+                            for (dst, &src) in data.iter_mut().zip(buf.iter()) {
+                                let v = (src.clamp(-1.0, 1.0) * 32767.0 + 32768.0).round();
+                                *dst = v.clamp(0.0, 65535.0) as u16;
+                            }
+                        },
+                        |err| eprintln!("[Monolith WASAPI] output u16 stream error: {err}"),
+                        None,
+                    )
+                    .ok()
+                    .and_then(|s| s.play().ok().map(|_| s))
+                }
+                _ => dev
+                    .build_output_stream(
+                        stream_cfg,
+                        move |data: &mut [f32], _| {
+                            if let Ok(mut processor) = rt_clone.try_lock() {
+                                processor.process_interleaved(data, ch_usize, true);
+                            } else {
+                                data.fill(0.0);
+                            }
+                        },
+                        |err| eprintln!("[Monolith WASAPI] output fallback stream error: {err}"),
+                        None,
+                    )
+                    .ok()
+                    .and_then(|s| s.play().ok().map(|_| s)),
+            }
         };
 
-        if let Some(dev) = out_device {
+        for dev in out_candidates {
             let out_name = dev.name().unwrap_or_else(|_| "Default Audio Output".to_string());
             if let Ok(def_cfg) = dev.default_output_config() {
                 let desired_sr = config.sample_rate.clamp(44_100, 96_000);
+                let def_sr = def_cfg.sample_rate().0;
                 let chosen_sr = dev
                     .supported_output_configs()
                     .ok()
@@ -1446,65 +1588,34 @@ impl AudioEngineHandle {
                             .find(|c| c.min_sample_rate().0 <= desired_sr && c.max_sample_rate().0 >= desired_sr)
                             .map(|_| desired_sr)
                     })
-                    .unwrap_or_else(|| def_cfg.sample_rate().0);
+                    .unwrap_or(def_sr);
 
-                let chosen_channels = def_cfg.channels().max(1).min(2);
+                let native_ch = def_cfg.channels().max(1);
                 let buffer_sz = if config.buffer_size >= 64 && config.buffer_size <= 2048 {
                     cpal::BufferSize::Fixed(config.buffer_size)
                 } else {
                     cpal::BufferSize::Default
                 };
-                let stream_cfg = cpal::StreamConfig {
-                    channels: chosen_channels,
-                    sample_rate: cpal::SampleRate(chosen_sr),
-                    buffer_size: buffer_sz,
-                };
-                if let Ok(mut rt_guard) = rt.lock() {
-                    rt_guard.set_sample_rate(chosen_sr);
-                }
+                let candidates = [
+                    (chosen_sr, native_ch, buffer_sz, def_cfg.sample_format()),
+                    (chosen_sr, native_ch, cpal::BufferSize::Default, def_cfg.sample_format()),
+                    (def_sr, native_ch, cpal::BufferSize::Default, def_cfg.sample_format()),
+                    (def_sr, native_ch, cpal::BufferSize::Default, cpal::SampleFormat::F32),
+                ];
 
-                let rt_clone = Arc::clone(rt);
-                let ch_usize = chosen_channels as usize;
-                let build_res = dev
-                    .build_output_stream(
-                        &stream_cfg,
-                        move |data: &mut [f32], _| {
-                            if let Ok(mut processor) = rt_clone.try_lock() {
-                                processor.process_interleaved(data, ch_usize, true);
-                            } else {
-                                data.fill(0.0);
-                            }
-                        },
-                        |_| {},
-                        None,
-                    )
-                    .or_else(|_| {
-                        // Retry with BufferSize::Default if Fixed buffer size rejected by driver
-                        let fallback_cfg = cpal::StreamConfig {
-                            channels: chosen_channels,
-                            sample_rate: cpal::SampleRate(chosen_sr),
-                            buffer_size: cpal::BufferSize::Default,
-                        };
-                        let rt_c2 = Arc::clone(rt);
-                        dev.build_output_stream(
-                            &fallback_cfg,
-                            move |data: &mut [f32], _| {
-                                if let Ok(mut processor) = rt_c2.try_lock() {
-                                    processor.process_interleaved(data, ch_usize, true);
-                                } else {
-                                    data.fill(0.0);
-                                }
-                            },
-                            |_| {},
-                            None,
-                        )
-                    });
-
-                if let Ok(stream) = build_res {
-                    if stream.play().is_ok() {
+                for (sr_cand, ch_cand, buf_cand, fmt_cand) in candidates {
+                    if let Ok(mut rt_guard) = rt.lock() {
+                        rt_guard.set_sample_rate(sr_cand);
+                    }
+                    let cfg_try = cpal::StreamConfig {
+                        channels: ch_cand,
+                        sample_rate: cpal::SampleRate(sr_cand),
+                        buffer_size: buf_cand,
+                    };
+                    if let Some(stream) = try_open_output(&dev, &cfg_try, fmt_cand) {
                         config.output_device = out_name.clone();
                         config.input_device = active_input_name.clone();
-                        config.sample_rate = chosen_sr;
+                        config.sample_rate = sr_cand;
                         return ActiveStreams {
                             _out_stream: Some(stream),
                             _in_stream: in_stream_opt,
@@ -1512,7 +1623,7 @@ impl AudioEngineHandle {
                             fallback_handle: None,
                             active_output_name: out_name,
                             active_input_name,
-                            active_sample_rate: chosen_sr,
+                            active_sample_rate: sr_cand,
                             stream_active: true,
                         };
                     }
@@ -1756,6 +1867,15 @@ impl AudioEngineHandle {
 
     pub fn get_or_decode_audio(&self, wav_path: &str, bundle_dir: Option<&Path>, target_sr: u32) -> Option<Arc<DecodedAudio>> {
         self.resolve_and_decode(wav_path, bundle_dir, target_sr)
+    }
+
+    pub fn cache_decoded_audio(&self, bundle_dir: &Path, wav_relative_path: &str, decoded: DecodedAudio) {
+        let rel = wav_relative_path.trim().trim_start_matches(['/', '\\']);
+        let abs = bundle_dir.join(rel);
+        let cache_key = format!("{}@{}", abs.to_string_lossy(), decoded.sample_rate);
+        if let Ok(mut cache) = self.audio_cache.lock() {
+            cache.insert(cache_key, Arc::new(decoded));
+        }
     }
 
     pub fn start_recording_take(&self, bundle_dir: &Path, count_in: bool, time_sig_num: u32) -> Result<String, String> {
@@ -2066,5 +2186,171 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn tracks_routed_to_master_index_produce_audible_master_output() {
+        let sr = 48_000_u32;
+        let frames = 48_000_usize;
+        let sine: Vec<f32> = (0..frames)
+            .map(|i| ((i as f32 / sr as f32) * 440.0 * std::f32::consts::TAU).sin() * 0.4)
+            .collect();
+        let decoded = Arc::new(DecodedAudio {
+            sample_rate: sr,
+            left: sine.clone(),
+            right: sine,
+            duration_seconds: 1.0,
+        });
+
+        let (_cmd_tx, cmd_rx) = bounded::<EngineCommand>(64);
+        let (_midi_tx, midi_rx) = bounded::<RoutedMidiEvent>(64);
+        let telemetry_rb = HeapRb::<TelemetrySnapshot>::new(16);
+        let (telemetry_tx, _telemetry_rx) = telemetry_rb.split();
+        let input_rx = Arc::new(Mutex::new(None));
+        let (reaper_tx, _reaper_rx) = bounded::<PreparedGraph>(8);
+
+        let mut rt = RtProcessor::new(sr, 1024, cmd_rx, midi_rx, telemetry_tx, input_rx, reaper_tx);
+
+        // Explicitly pass output_bus_index: Some(2) pointing to the Master track slot (legacy/external callers)
+        let graph = PreparedGraph {
+            bpm: 120.0,
+            time_sig_num: 4,
+            loop_enabled: false,
+            loop_start_beat: 0.0,
+            loop_end_beat: 16.0,
+            tracks: vec![
+                PreparedTrack {
+                    kind: TrackKindRt::Audio,
+                    trim_lin: 1.0,
+                    fader_lin: 1.0,
+                    pan: 0.0,
+                    mute: false,
+                    solo: false,
+                    solo_safe: false,
+                    record_arm: false,
+                    input_monitor: false,
+                    phase: 1.0,
+                    output_bus_index: Some(2),
+                    group_id: None,
+                    vca_target_group: None,
+                    synth_patch: SynthPatch::AnalogPad,
+                    automation_enabled: true,
+                    automation_points: vec![EngineAutoPoint { beat: 0.0, value: 0.78 }],
+                    sends: Vec::new(),
+                    inserts: vec![make_slot("eq0", StockPluginKind::SculptEq)],
+                },
+                PreparedTrack {
+                    kind: TrackKindRt::Midi,
+                    trim_lin: 1.0,
+                    fader_lin: 0.8,
+                    pan: 0.0,
+                    mute: false,
+                    solo: false,
+                    solo_safe: false,
+                    record_arm: false,
+                    input_monitor: false,
+                    phase: 1.0,
+                    output_bus_index: Some(2),
+                    group_id: None,
+                    vca_target_group: None,
+                    synth_patch: SynthPatch::GlassKeys,
+                    automation_enabled: false,
+                    automation_points: Vec::new(),
+                    sends: Vec::new(),
+                    inserts: Vec::new(),
+                },
+                PreparedTrack {
+                    kind: TrackKindRt::Master,
+                    trim_lin: 1.0,
+                    fader_lin: 1.0,
+                    pan: 0.0,
+                    mute: false,
+                    solo: false,
+                    solo_safe: true,
+                    record_arm: false,
+                    input_monitor: false,
+                    phase: 1.0,
+                    output_bus_index: None,
+                    group_id: None,
+                    vca_target_group: None,
+                    synth_patch: SynthPatch::AnalogPad,
+                    automation_enabled: false,
+                    automation_points: Vec::new(),
+                    sends: Vec::new(),
+                    inserts: vec![make_slot("lim", StockPluginKind::ClampLimiter)],
+                },
+            ],
+            regions: vec![
+                PreparedRegion {
+                    id: "aud_master".to_string(),
+                    track_index: 0,
+                    is_midi: false,
+                    start_beat: 0.0,
+                    duration_beats: 2.0,
+                    offset_beats: 0.0,
+                    clip_gain_lin: 1.0,
+                    fade_in_beats: 0.0,
+                    fade_out_beats: 0.0,
+                    muted: false,
+                    audio: Some(decoded),
+                    active_gates: Vec::new(),
+                    take_segments: Vec::new(),
+                    midi_notes: Vec::new(),
+                },
+                PreparedRegion {
+                    id: "midi_master".to_string(),
+                    track_index: 1,
+                    is_midi: true,
+                    start_beat: 2.0,
+                    duration_beats: 2.0,
+                    offset_beats: 0.0,
+                    clip_gain_lin: 1.0,
+                    fade_in_beats: 0.0,
+                    fade_out_beats: 0.0,
+                    muted: false,
+                    audio: None,
+                    active_gates: Vec::new(),
+                    take_segments: Vec::new(),
+                    midi_notes: vec![EngineMidiNote {
+                        pitch: 64,
+                        start_beat: 0.0,
+                        duration_beats: 1.5,
+                        velocity: 110,
+                    }],
+                },
+            ],
+            ref_audio: None,
+            ref_active_b: false,
+            ref_match_lin: 1.0,
+        };
+
+        rt.apply_command(EngineCommand::SwapGraph(graph));
+        rt.apply_command(EngineCommand::Play);
+
+        let mut out = vec![0.0_f32; 512 * 2];
+        let mut aud_peak = 0.0_f32;
+        for _ in 0..8 {
+            rt.process_interleaved(&mut out, 2, true);
+            for &v in &out {
+                aud_peak = aud_peak.max(v.abs());
+            }
+        }
+        assert!(
+            aud_peak > 0.05,
+            "audio track targeting Master index produced silent output (peak {aud_peak})"
+        );
+
+        rt.apply_command(EngineCommand::SeekBeats(2.05));
+        let mut midi_peak = 0.0_f32;
+        for _ in 0..8 {
+            rt.process_interleaved(&mut out, 2, true);
+            for &v in &out {
+                midi_peak = midi_peak.max(v.abs());
+            }
+        }
+        assert!(
+            midi_peak > 0.02,
+            "MIDI track targeting Master index produced silent output (peak {midi_peak})"
+        );
     }
 }

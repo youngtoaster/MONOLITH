@@ -2,7 +2,7 @@
   <img src="./docs/brand/monolith-lockup.png" alt="MONOLITH DAW" width="640" />
 </div>
 
-# MONOLITH DAW `v2.1.1`
+# MONOLITH DAW `v2.1.2`
 
 **MONOLITH** is an offline-first, standalone Windows desktop Digital Audio Workstation built with **Rust** (real-time audio mixing, synthesis, DSP, EBU R128 loudness metering, multi-format decoding & offline bounce), **Tauri v2**, and **React / TypeScript**.
 
@@ -62,7 +62,7 @@ Plus an **EBU R128 (`ebur128`)** metering core powering 60fps real-time binary t
 - **Offline Audio & Multi-Stem Import (`Ctrl+I` / Drag-and-Drop)**: Imports single or multiple `.wav` (`hound`), `.mp3`, `.flac`, `.ogg`, `.aac`, and `.m4a` (`symphonia` ISOMP4/ALAC/AAC) vocal stems & beats in parallel onto dedicated aligned tracks, resampled via `rubato` with automatic waveform peaks, transients, BPM, and LUFS analysis.
 - **Click-to-Seek Timeline & Smart Loop**: Click anywhere along the top ruler, cycle bar, track lanes, or clip waveform bodies (or right-click `Play from Here`) to start playback cleanly from any selected beat—both inside and beyond the active loop range.
 - **Multi-Track Selection & Full Row/Column Resizing**: `Ctrl+Click` and `Shift+Click` multi-select tracks across the Arrange Timeline and The Desk Mixer for synchronized fader moves, mutes, solos, record-arming, height scaling, and deletion. Drag any edge to resize individual track row heights, the Track Header column width, Inspector panel width, Desk channel strip width, Bottom Drawer height, or KeyMatrix piano column/row height.
-- **Branded Launch Splash & In-App GitHub Auto-Updater**: Launches with the hardware-styled MONOLITH emblem & wordmark splash screen and includes an offline-safe GitHub Releases auto-updater supporting **Update Now & Restart**, **Later**, **Ignore For Now**, and **Never Ask Again**, plus **Check for Updates** and **Disable Auto Updates** controls inside Studio Settings.
+- **Branded Launch Splash & Update-Safe Auto-Updater**: Launches with the fluid animated MONOLITH emblem & wordmark splash screen and includes an offline-safe GitHub Releases auto-updater supporting **Update Now & Restart**, **Later**, **Ignore For Now**, and **Never Ask Again**, plus **Check for Updates** and **Disable Auto Updates** controls inside Studio Settings. In-place upgrades and scratch-session recovery strictly preserve all Projects Folder `.mono` bundles, imported audio stems, custom templates, and `%APPDATA%\com.monolith.daw\app_settings.json` settings.
 - **Reference A/B Comparator**: Load any local audio file via Explorer to measure its EBU R128 loudness and toggle loudness-matched **Active Mix (A) vs Reference (B)** in real time.
 - **Strip Silence**: Computes threshold gate intervals from region peaks and applies real audio gating on playback & export.
 - **Offline Mix & Stem Renderer**: Renders **Master Stereo Mix**, **Track Stems**, or **Bus Stems** faster than real time into:

@@ -104,7 +104,7 @@ export const UpdateModal: React.FC = () => {
                 />
               </div>
               <p className="text-[10px] text-[#8B91A0]">
-                Any unsaved changes to the open project are automatically backed up before silent upgrade and restart.
+                All Projects Folder `.mono` bundles, imported audio stems, templates, and AppData preferences remain intact during silent upgrade &amp; restart.
               </p>
             </div>
           )}

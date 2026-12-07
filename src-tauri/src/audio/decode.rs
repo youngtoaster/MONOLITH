@@ -385,6 +385,15 @@ pub fn import_audio_to_bundle(
     bundle_dir: &Path,
     target_sr: u32,
 ) -> Result<ImportedAudioAsset, String> {
+    import_audio_to_bundle_with_pcm(src_path, bundle_dir, target_sr).map(|(asset, _)| asset)
+}
+
+/// Same as `import_audio_to_bundle`, also returning the resampled `DecodedAudio` so callers can warm the RT cache immediately.
+pub fn import_audio_to_bundle_with_pcm(
+    src_path: &Path,
+    bundle_dir: &Path,
+    target_sr: u32,
+) -> Result<(ImportedAudioAsset, DecodedAudio), String> {
     let decoded = decode_audio_file(src_path, target_sr)?;
     let raw_title = src_path
         .file_stem()
@@ -422,7 +431,7 @@ pub fn import_audio_to_bundle(
     let bpm_res = analyze_pcm_bpm(&mono, decoded.sample_rate as f64);
     let lufs = measure_audio_lufs(&decoded.left, &decoded.right, decoded.sample_rate);
 
-    Ok(ImportedAudioAsset {
+    let asset = ImportedAudioAsset {
         title: raw_title,
         wav_relative_path: wav_rel,
         peak_relative_path: peak_rel,
@@ -436,5 +445,6 @@ pub fn import_audio_to_bundle(
         integrated_lufs: lufs,
         peaks,
         transients,
-    })
+    };
+    Ok((asset, decoded))
 }

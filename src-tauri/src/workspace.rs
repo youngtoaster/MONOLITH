@@ -19,8 +19,10 @@ fn default_true() -> bool {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppPersistedSettings {
     pub projects_root: Option<String>,
+    pub last_opened_bundle: Option<String>,
     pub recent_bundles: Vec<String>,
     pub audio_config: AudioDeviceConfig,
     pub custom_plugin_paths: Vec<String>,
@@ -36,6 +38,7 @@ impl Default for AppPersistedSettings {
     fn default() -> Self {
         Self {
             projects_root: None,
+            last_opened_bundle: None,
             recent_bundles: Vec::new(),
             audio_config: AudioDeviceConfig::default(),
             custom_plugin_paths: Vec::new(),
@@ -65,6 +68,7 @@ pub struct WorkspaceBundleSummary {
 pub struct WorkspaceStatus {
     pub needs_setup: bool,
     pub projects_root: Option<String>,
+    pub last_opened_bundle: Option<String>,
     pub suggested_default: String,
     pub bounces_dir: Option<String>,
     pub library_dir: Option<String>,
@@ -73,12 +77,20 @@ pub struct WorkspaceStatus {
     pub custom_plugin_paths: Vec<String>,
 }
 
-pub fn app_settings_path() -> PathBuf {
+pub fn app_settings_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("LOCALAPPDATA"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("com.monolith.daw").join("app_settings.json")
+    base.join("com.monolith.daw")
+}
+
+pub fn app_settings_path() -> PathBuf {
+    app_settings_dir().join("app_settings.json")
+}
+
+pub fn recovery_session_path() -> PathBuf {
+    app_settings_dir().join("scratch_recovery.mono.json")
 }
 
 pub fn default_projects_folder() -> PathBuf {
@@ -89,10 +101,49 @@ pub fn default_projects_folder() -> PathBuf {
     home.join("Documents").join("Monolith Projects")
 }
 
+fn parse_settings_resilient(raw: &str) -> Option<AppPersistedSettings> {
+    if let Ok(parsed) = serde_json::from_str::<AppPersistedSettings>(raw) {
+        return Some(parsed);
+    }
+    let val = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+    let mut cfg = AppPersistedSettings::default();
+    if let Some(root) = val["projects_root"].as_str() {
+        cfg.projects_root = Some(root.to_string());
+    }
+    if let Some(last) = val["last_opened_bundle"].as_str() {
+        cfg.last_opened_bundle = Some(last.to_string());
+    }
+    if let Some(arr) = val["recent_bundles"].as_array() {
+        cfg.recent_bundles = arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    }
+    if let Some(arr) = val["custom_plugin_paths"].as_array() {
+        cfg.custom_plugin_paths = arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    }
+    if let Some(v) = val["auto_check_updates"].as_bool() {
+        cfg.auto_check_updates = v;
+    }
+    if let Some(v) = val["never_ask_updates"].as_bool() {
+        cfg.never_ask_updates = v;
+    }
+    if let Some(arr) = val["ignored_update_versions"].as_array() {
+        cfg.ignored_update_versions = arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    }
+    if let Ok(acfg) = serde_json::from_value::<AudioDeviceConfig>(val["audio_config"].clone()) {
+        cfg.audio_config = acfg;
+    }
+    Some(cfg)
+}
+
 pub fn load_app_settings() -> AppPersistedSettings {
     let path = app_settings_path();
     if let Ok(raw) = std::fs::read_to_string(&path) {
-        if let Ok(parsed) = serde_json::from_str::<AppPersistedSettings>(&raw) {
+        if let Some(parsed) = parse_settings_resilient(&raw) {
+            return parsed;
+        }
+    }
+    let bak = path.with_extension("bak.json");
+    if let Ok(raw) = std::fs::read_to_string(&bak) {
+        if let Some(parsed) = parse_settings_resilient(&raw) {
             return parsed;
         }
     }
@@ -105,7 +156,53 @@ pub fn save_app_settings(settings: &AppPersistedSettings) -> Result<(), String> 
         std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create AppData dir: {e}"))?;
     }
     let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    std::fs::write(&path, json).map_err(|e| format!("Failed to save app settings: {e}"))
+    let tmp = path.with_extension("json.tmp");
+    let bak = path.with_extension("bak.json");
+    std::fs::write(&tmp, json).map_err(|e| format!("Failed to save app settings: {e}"))?;
+    if path.exists() {
+        let _ = std::fs::copy(&path, &bak);
+        #[cfg(target_os = "windows")]
+        let _ = std::fs::remove_file(&path);
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| format!("Failed replacing app settings: {e}"))
+}
+
+pub fn save_recovery_session_json(project_json: &str) -> Result<(), String> {
+    let path = recovery_session_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create AppData dir: {e}"))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, project_json).map_err(|e| format!("Cannot write recovery session: {e}"))?;
+    #[cfg(target_os = "windows")]
+    if path.exists() {
+        let _ = std::fs::remove_file(&path);
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| format!("Cannot commit recovery session: {e}"))
+}
+
+pub fn load_recovery_session_json() -> Option<String> {
+    let path = recovery_session_path();
+    std::fs::read_to_string(&path)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+}
+
+pub fn clear_recovery_session_json() -> Result<(), String> {
+    let path = recovery_session_path();
+    if path.exists() {
+        std::fs::remove_file(&path).map_err(|e| format!("Failed clearing recovery file: {e}"))?;
+    }
+    Ok(())
+}
+
+pub fn record_last_opened_bundle(bundle_dir: &str) {
+    let mut settings = load_app_settings();
+    settings.last_opened_bundle = Some(bundle_dir.to_string());
+    settings.recent_bundles.retain(|b| b != bundle_dir);
+    settings.recent_bundles.insert(0, bundle_dir.to_string());
+    settings.recent_bundles.truncate(12);
+    let _ = save_app_settings(&settings);
 }
 
 fn sanitize_bundle_slug(name: &str) -> String {
@@ -196,9 +293,13 @@ pub fn get_workspace_status() -> WorkspaceStatus {
         let root_path = PathBuf::from(&root);
         let projects = scan_bundle_dir(&root_path.join("Projects"), false);
         let templates = scan_bundle_dir(&root_path.join("Templates"), true);
+        let last_opened_bundle = settings
+            .last_opened_bundle
+            .filter(|b| !b.trim().is_empty() && Path::new(b).join("project.json").exists());
         WorkspaceStatus {
             needs_setup: false,
             projects_root: Some(root),
+            last_opened_bundle,
             suggested_default: suggested,
             bounces_dir: Some(root_path.join("Bounces").to_string_lossy().to_string()),
             library_dir: Some(root_path.join("Library").to_string_lossy().to_string()),
@@ -210,6 +311,7 @@ pub fn get_workspace_status() -> WorkspaceStatus {
         WorkspaceStatus {
             needs_setup: true,
             projects_root: None,
+            last_opened_bundle: None,
             suggested_default: suggested,
             bounces_dir: None,
             library_dir: None,
@@ -285,6 +387,7 @@ pub fn create_project_from_template(
             val["session"]["title"] = json!(project_name.trim());
             let updated = serde_json::to_string_pretty(&val).map_err(|e| e.to_string())?;
             save_mono_bundle(&target_dir, &updated)?;
+            record_last_opened_bundle(&target_dir.to_string_lossy());
             return Ok((target_dir.to_string_lossy().to_string(), updated));
         }
     }
@@ -292,6 +395,7 @@ pub fn create_project_from_template(
     // Fallback: create clean minimal Empty Studio bundle
     let empty_json = build_empty_studio_json(project_name.trim());
     save_mono_bundle(&target_dir, &empty_json)?;
+    record_last_opened_bundle(&target_dir.to_string_lossy());
     Ok((target_dir.to_string_lossy().to_string(), empty_json))
 }
 
@@ -900,4 +1004,58 @@ fn build_mastering_template_json() -> String {
       "directories": { "audio": [], "peaks": [] }
     });
     serde_json::to_string_pretty(&val).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_parser_and_atomic_bundle_preserve_user_projects_across_updates() {
+        // Legacy partial settings JSON (missing new updater / last_opened_bundle fields)
+        let legacy = r#"{
+            "projects_root": "D:\\Studio\\MyMonolithProjects",
+            "custom_plugin_paths": ["C:\\VST3"]
+        }"#;
+        let parsed = parse_settings_resilient(legacy).expect("should parse partial settings");
+        assert_eq!(
+            parsed.projects_root.as_deref(),
+            Some("D:\\Studio\\MyMonolithProjects")
+        );
+        assert_eq!(parsed.custom_plugin_paths, vec!["C:\\VST3"]);
+        assert!(parsed.auto_check_updates);
+
+        // Atomic save_mono_bundle creates project.json + preserves .bak on second save without losing user stems
+        let tmp = std::env::temp_dir().join(format!(
+            "monolith_ws_preserve_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(1)
+        ));
+        let templates_dir = tmp.join("Templates");
+        std::fs::create_dir_all(&templates_dir).expect("templates dir");
+        ensure_starter_templates(&templates_dir).expect("create starter templates");
+
+        // Customize one template and confirm re-running ensure_starter_templates never overwrites it
+        let custom_empty = templates_dir.join("Empty Studio.mono").join("project.json");
+        std::fs::write(&custom_empty, "{\"custom\":true}").expect("write marker");
+        ensure_starter_templates(&templates_dir).expect("re-run ensure templates");
+        assert_eq!(
+            std::fs::read_to_string(&custom_empty).unwrap(),
+            "{\"custom\":true}"
+        );
+
+        let proj_dir = tmp.join("Projects").join("Track.mono");
+        std::fs::create_dir_all(proj_dir.join("audio")).expect("audio dir");
+        std::fs::write(proj_dir.join("audio/stem.wav"), b"RIFF").expect("user stem");
+        save_mono_bundle(&proj_dir, "{\"v\":1}").expect("first save");
+        save_mono_bundle(&proj_dir, "{\"v\":2}").expect("second save");
+        assert_eq!(load_mono_bundle(&proj_dir).unwrap(), "{\"v\":2}");
+        assert_eq!(
+            std::fs::read_to_string(proj_dir.join("project.json.bak")).unwrap(),
+            "{\"v\":1}"
+        );
+        assert!(proj_dir.join("audio/stem.wav").exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
