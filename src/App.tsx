@@ -9,6 +9,7 @@ import {
 } from './components/ExportAndSettingsModals';
 import { InspectorPanel } from './components/InspectorPanel';
 import { PluginWindowLayer } from './components/PluginWindowLayer';
+import { SaveProjectModal } from './components/SaveProjectModal';
 import { SplashScreen } from './components/SplashScreen';
 import { TopControlBar } from './components/TopControlBar';
 import { UpdateModal } from './components/UpdateModal';
@@ -43,7 +44,13 @@ export function App() {
       const st = useDawStore.getState();
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        void st.saveCurrentProject();
+        if (e.shiftKey) {
+          st.openSaveModal('save-as');
+        } else if (e.altKey) {
+          st.openSaveModal('save-copy');
+        } else {
+          void st.requestSaveProject();
+        }
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
@@ -60,6 +67,8 @@ export function App() {
       if (e.key === 'Escape') {
         if (st.updateModalOpen && !st.updatingNow) {
           st.deferUpdateLater();
+        } else if (st.saveModalOpen) {
+          st.closeSaveModal();
         } else if (st.workspaceModalOpen && st.workspace?.projects_root) {
           st.setWorkspaceModalOpen(false);
         } else if (st.youtubeModalOpen) st.setYoutubeModalOpen(false);
@@ -122,6 +131,7 @@ export function App() {
 
       {/* Modals */}
       <WorkspaceSetupModal />
+      <SaveProjectModal />
       <YouTubeImportModal />
       <FindBpmModal />
       <ExportBounceModal />

@@ -436,6 +436,104 @@ pub fn save_project_as_template(
         .ok_or_else(|| "Saved template could not be indexed.".to_string())
 }
 
+pub fn save_bundle_to_target(
+    source_bundle_dir: Option<&str>,
+    projects_parent_dir: &Path,
+    project_name: &str,
+    project_json: &str,
+    overwrite: bool,
+    consume_scratch: bool,
+) -> Result<(String, String), String> {
+    let clean_title = project_name.trim();
+    if clean_title.is_empty() {
+        return Err("Enter a project name before saving.".to_string());
+    }
+    std::fs::create_dir_all(projects_parent_dir)
+        .map_err(|e| format!("Cannot create destination directory: {e}"))?;
+
+    let slug = sanitize_bundle_slug(clean_title);
+    let target_dir = projects_parent_dir.join(format!("{slug}.mono"));
+    let src_opt = source_bundle_dir
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let same_target = src_opt.as_ref().map(|s| s == &target_dir).unwrap_or(false);
+
+    if target_dir.exists() && !same_target && !overwrite {
+        return Err(format!(
+            "A project named \"{slug}.mono\" already exists in this folder."
+        ));
+    }
+
+    if let Some(ref src_path) = src_opt {
+        if src_path.exists() && src_path != &target_dir {
+            for sub in ["audio", "peaks"] {
+                let s_sub = src_path.join(sub);
+                if s_sub.exists() {
+                    copy_dir_recursive(&s_sub, &target_dir.join(sub))?;
+                }
+            }
+        }
+    }
+
+    let mut val: serde_json::Value =
+        serde_json::from_str(project_json).map_err(|e| format!("Invalid project JSON: {e}"))?;
+    val["bundleName"] = json!(format!("{slug}.mono"));
+    val["savedAt"] = json!(Utc::now().to_rfc3339());
+    val["session"]["title"] = json!(clean_title);
+    let updated = serde_json::to_string_pretty(&val).map_err(|e| e.to_string())?;
+    save_mono_bundle(&target_dir, &updated)?;
+
+    if consume_scratch {
+        if let Some(ref src_path) = src_opt {
+            let folder_name = src_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if src_path != &target_dir
+                && src_path.starts_with(projects_parent_dir)
+                && folder_name.starts_with("Untitled Session")
+                && src_path.exists()
+            {
+                let _ = std::fs::remove_dir_all(src_path);
+            }
+        }
+    }
+
+    Ok((target_dir.to_string_lossy().to_string(), updated))
+}
+
+pub fn save_project_as_bundle(
+    source_bundle_dir: Option<&str>,
+    target_parent_dir: Option<&str>,
+    project_name: &str,
+    project_json: &str,
+    switch_active: bool,
+    overwrite: bool,
+    consume_scratch: bool,
+) -> Result<(String, String), String> {
+    let settings = load_app_settings();
+    let parent_dir = if let Some(custom) = target_parent_dir.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        PathBuf::from(custom)
+    } else if let Some(ref root) = settings.projects_root {
+        PathBuf::from(root).join("Projects")
+    } else {
+        return Err("Projects Folder is not configured yet.".to_string());
+    };
+
+    let (bundle_dir, updated) = save_bundle_to_target(
+        source_bundle_dir,
+        &parent_dir,
+        project_name,
+        project_json,
+        overwrite,
+        consume_scratch,
+    )?;
+
+    if switch_active {
+        record_last_opened_bundle(&bundle_dir);
+        let _ = clear_recovery_session_json();
+    }
+    Ok((bundle_dir, updated))
+}
+
 pub fn delete_workspace_bundle(bundle_dir: &str) -> Result<(), String> {
     let settings = load_app_settings();
     let root = settings
@@ -1055,6 +1153,33 @@ mod tests {
             "{\"v\":1}"
         );
         assert!(proj_dir.join("audio/stem.wav").exists());
+
+        // Verify Save As Copy creates independent destination with audio/peaks & keeps original untouched
+        let projects_dir = tmp.join("Projects");
+        let (copy_dir, copy_json) = save_bundle_to_target(
+            Some(&proj_dir.to_string_lossy()),
+            &projects_dir,
+            "Track Remix Copy",
+            r#"{"format":"monolith.project.bundle","schemaVersion":1,"session":{"title":"Track"}}"#,
+            false,
+            false,
+        )
+        .expect("save copy");
+        let copy_path = PathBuf::from(&copy_dir);
+        assert!(copy_path.join("audio/stem.wav").exists());
+        assert!(proj_dir.exists());
+        assert!(copy_json.contains("Track Remix Copy"));
+
+        let err = save_bundle_to_target(
+            Some(&proj_dir.to_string_lossy()),
+            &projects_dir,
+            "Track Remix Copy",
+            r#"{"format":"monolith.project.bundle","schemaVersion":1,"session":{"title":"Track"}}"#,
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("already exists"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

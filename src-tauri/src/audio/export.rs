@@ -584,16 +584,21 @@ fn write_exported_file(
             let temp_wav = path.with_extension("tmp.wav");
             write_wav_pcm(&temp_wav, stereo_pcm, sample_rate, &ExportFormat::Wav24, dither)?;
             let ffmpeg_bin = crate::youtube::importer::resolve_tool_executable("ffmpeg");
-            let status = Command::new(&ffmpeg_bin)
-                .args([
-                    "-y",
-                    "-i",
-                    &temp_wav.to_string_lossy(),
-                    "-b:a",
-                    "320k",
-                    &path.to_string_lossy(),
-                ])
-                .status();
+            let mut cmd = Command::new(&ffmpeg_bin);
+            cmd.args([
+                "-y",
+                "-i",
+                &temp_wav.to_string_lossy(),
+                "-b:a",
+                "320k",
+                &path.to_string_lossy(),
+            ]);
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            let status = cmd.status();
             let _ = std::fs::remove_file(&temp_wav);
             match status {
                 Ok(st) if st.success() => {}

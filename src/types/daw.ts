@@ -180,6 +180,8 @@ export interface SourceBeatMetadata {
   bitDepth: number;
   importedAt: string;
   tagsEmbedded: boolean;
+  peaks?: number[];
+  transients?: number[];
   wavTags: {
     title: string;
     artist: string;
@@ -434,6 +436,26 @@ export interface AppUpdateInfo {
   installer_name: string | null;
   installer_size_bytes: number;
 }
+
+export interface YouTubeVideoInfo {
+  url: string;
+  video_id: string;
+  title: string;
+  channel: string;
+  duration_seconds: number;
+  upload_date: string;
+  format_note: string;
+}
+
+export interface YouTubeTaskProgress {
+  stage: string;
+  percent: number;
+  message: string;
+  detail: string;
+  video_info: YouTubeVideoInfo | null;
+}
+
+export type SaveDialogMode = 'first-save' | 'save-as' | 'save-copy';
 
 export interface AppUpdatePreferences {
   auto_check_updates: boolean;

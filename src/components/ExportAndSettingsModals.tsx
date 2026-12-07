@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   BellOff,
   CheckCircle2,
+  CopyPlus,
   Cpu,
   Download,
   FolderArchive,
@@ -775,7 +776,8 @@ export const MonoBundleModal: React.FC = () => {
   const currentBundleDir = useDawStore((s) => s.currentBundleDir);
   const exportMonoBundleJson = useDawStore((s) => s.exportMonoBundleJson);
   const importMonoBundleJson = useDawStore((s) => s.importMonoBundleJson);
-  const saveCurrentProject = useDawStore((s) => s.saveCurrentProject);
+  const requestSaveProject = useDawStore((s) => s.requestSaveProject);
+  const openSaveModal = useDawStore((s) => s.openSaveModal);
   const openProjectBundle = useDawStore((s) => s.openProjectBundle);
   const setWorkspaceModalOpen = useDawStore((s) => s.setWorkspaceModalOpen);
   const workspace = useDawStore((s) => s.workspace);
@@ -881,12 +883,36 @@ export const MonoBundleModal: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => void saveCurrentProject()}
-              disabled={!isTauriRuntime()}
-              className="h-9 px-3 rounded bg-[#182923] hover:bg-[#20382F] border border-[#45C486]/45 text-[#7CE7B2] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40"
+              onClick={() => {
+                setOpen(false);
+                void requestSaveProject();
+              }}
+              className="h-9 px-3 rounded bg-[#182923] hover:bg-[#20382F] border border-[#45C486]/45 text-[#7CE7B2] font-semibold flex items-center justify-center gap-1.5"
             >
               <Save size={14} />
-              Save to Disk Bundle
+              Save Project
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                openSaveModal('save-as');
+              }}
+              className="h-9 px-3 rounded bg-[#18242C] hover:bg-[#1F2E38] border border-[#38B2C4]/45 text-[#8AE4F2] font-semibold flex items-center justify-center gap-1.5"
+            >
+              <Save size={14} />
+              Save As...
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                openSaveModal('save-copy');
+              }}
+              className="h-9 px-3 rounded bg-[#262018] hover:bg-[#31291E] border border-[#E59A3C]/45 text-[#F4C27A] font-semibold flex items-center justify-center gap-1.5"
+            >
+              <CopyPlus size={14} />
+              Save As Copy...
             </button>
             <button
               type="button"

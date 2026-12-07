@@ -2,7 +2,7 @@
   <img src="./docs/brand/monolith-lockup.png" alt="MONOLITH DAW" width="640" />
 </div>
 
-# MONOLITH DAW `v2.1.2`
+# MONOLITH DAW `v2.2.0`
 
 **MONOLITH** is an offline-first, standalone Windows desktop Digital Audio Workstation built with **Rust** (real-time audio mixing, synthesis, DSP, EBU R128 loudness metering, multi-format decoding & offline bounce), **Tauri v2**, and **React / TypeScript**.
 
@@ -23,7 +23,7 @@ On first launch, MONOLITH guides you through selecting a root **Projects Folder*
 - `Bounces/` — Default folder for finished masters, track stems, and bus stems.
 - `Library/` — Local sample & audio pool directory.
 
-All starter projects, `.mono` saving/loading (`Ctrl+S`), template creation (**Save As Template**), and Explorer links operate completely offline.
+All starter projects, `.mono` saving (`Ctrl+S` — prompts you to name the project on first save), **Save As...** (`Ctrl+Shift+S`), **Save As Copy...** (`Ctrl+Alt+S`), template creation (**Save As Template**), and Explorer links operate completely offline.
 
 ---
 
@@ -72,7 +72,7 @@ Plus an **EBU R128 (`ebur128`)** metering core powering 60fps real-time binary t
   - Optional EBU R128 loudness normalization & true-peak ceiling enforcement.
 
 ### 5. Optional Online Features & VST3/CLAP Discovery
-- **YouTube Beat Importer (Online Only)**: Requires internet and external `yt-dlp.exe` + `ffmpeg.exe` (includes a 1-click downloader into `%LOCALAPPDATA%\Monolith\bin` or uses existing `PATH` binaries). Converts imports straight into 24-bit/48kHz WAV with BWF/ID3 tags inside the project bundle.
+- **YouTube Beat Importer (Online Only, 100% In-App Pipeline)**: Runs completely inside MONOLITH's Importer menu with **zero CMD or PowerShell windows** — one-click silent in-app installation of `yt-dlp.exe` and `ffmpeg.exe` into `%LOCALAPPDATA%\Monolith\bin`, live **Get Info** video metadata inspection, live streamed download/transcode progress & output logs inside the menu, and automatic conversion into 24-bit/48kHz WAV with BWF/ID3 tags, real peaks, and BPM analysis.
 - **System VST3 / CLAP Scanner**: Recursively indexes `.vst3` & `.clap` bundles installed on Windows (`Common Files\VST3`, `Common Files\CLAP`, `Program Files`, plus user folders). *(Built-in DSP chains execute through Monolith's 11 native Rust processors.)*
 
 ---
@@ -86,7 +86,9 @@ Plus an **EBU R128 (`ebur128`)** metering core powering 60fps real-time binary t
 | `R` | Record arm capture start / stop |
 | `C` | Toggle Loop Cycle |
 | `K` | Toggle Metronome click |
-| `Ctrl + S` | Save current `.mono` project bundle to disk |
+| `Ctrl + S` | Save project (prompts to name the project on first save) |
+| `Ctrl + Shift + S` | Save As... (clone bundle and switch active session) |
+| `Ctrl + Alt + S` | Save As Copy... (archive copy while staying on active session) |
 | `Ctrl + O` | Open Projects & Templates Hub |
 | `Ctrl + I` | Import local audio file (`.wav/.mp3/.flac/.ogg/.m4a`) |
 | `Ctrl + T` | Split selected region at playhead |

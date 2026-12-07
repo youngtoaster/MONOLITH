@@ -2,8 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   Circle,
+  CopyPlus,
   Download,
   FileAudio,
+  FilePlus2,
   FolderArchive,
   FolderOpen,
   PanelBottom,
@@ -65,7 +67,8 @@ export const TopControlBar: React.FC = () => {
   const setPluginManagerModalOpen = useDawStore((s) => s.setPluginManagerModalOpen);
   const setBundleModalOpen = useDawStore((s) => s.setBundleModalOpen);
   const setWorkspaceModalOpen = useDawStore((s) => s.setWorkspaceModalOpen);
-  const saveCurrentProject = useDawStore((s) => s.saveCurrentProject);
+  const requestSaveProject = useDawStore((s) => s.requestSaveProject);
+  const openSaveModal = useDawStore((s) => s.openSaveModal);
   const importLocalAudioToTrack = useDawStore((s) => s.importLocalAudioToTrack);
   const hasUnsavedChanges = useDawStore((s) => s.hasUnsavedChanges);
 
@@ -184,15 +187,45 @@ export const TopControlBar: React.FC = () => {
                 role="menuitem"
                 onClick={() => {
                   setFileMenuOpen(false);
-                  void saveCurrentProject();
+                  void requestSaveProject();
                 }}
                 className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
               >
                 <span className="flex items-center gap-2.5">
                   <Save className="w-3.5 h-3.5 text-[#45C486]" />
-                  Save Project Bundle
+                  Save
                 </span>
                 <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+S</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setFileMenuOpen(false);
+                  openSaveModal('save-as');
+                }}
+                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
+              >
+                <span className="flex items-center gap-2.5">
+                  <FilePlus2 className="w-3.5 h-3.5 text-[#38B2C4]" />
+                  Save As...
+                </span>
+                <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+Shift+S</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setFileMenuOpen(false);
+                  openSaveModal('save-copy');
+                }}
+                className="w-full px-3 py-1.5 text-left text-[11.5px] text-[#E8EAEF] hover:bg-white/[0.06] flex items-center justify-between transition-colors"
+              >
+                <span className="flex items-center gap-2.5">
+                  <CopyPlus className="w-3.5 h-3.5 text-[#E59A3C]" />
+                  Save As Copy...
+                </span>
+                <span className="text-[10px] font-mono text-[#7E8391]">Ctrl+Alt+S</span>
               </button>
               <button
                 type="button"
@@ -630,8 +663,8 @@ export const TopControlBar: React.FC = () => {
 
         <button
           type="button"
-          title="Save Project Bundle (Ctrl+S)"
-          onClick={() => void saveCurrentProject()}
+          title="Save Project (Ctrl+S)"
+          onClick={() => void requestSaveProject()}
           className="hw-keycap h-7 px-2 flex items-center gap-1 text-[11px] font-medium rounded-[5px] border border-white/[0.07] text-[#D8DCE6] hover:text-white active:scale-[0.97] transition-colors whitespace-nowrap shrink-0"
         >
           <Save className="w-3.5 h-3.5 text-[#45C486]" />

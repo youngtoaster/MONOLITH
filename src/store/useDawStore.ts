@@ -29,6 +29,7 @@ import type {
   PluginInstance,
   ProcessingMode,
   ReferenceTrackState,
+  SaveDialogMode,
   SnapResolution,
   SourceBeatMetadata,
   StockPluginKind,
@@ -37,6 +38,7 @@ import type {
   Track,
   TrackKind,
   WorkspaceStatus,
+  YouTubeTaskProgress,
 } from '../types/daw';
 import {
   applyMidiHumanize,
@@ -123,6 +125,10 @@ interface DawState {
   audioSettingsModalOpen: boolean;
   pluginManagerModalOpen: boolean;
   bundleModalOpen: boolean;
+  saveModalOpen: boolean;
+  saveModalMode: SaveDialogMode;
+  projectNamedByUser: boolean;
+  scratchBundleDir: string | null;
   workspaceModalOpen: boolean;
   workspaceModalMode: 'setup' | 'hub';
   workspace: WorkspaceStatus | null;
@@ -164,13 +170,23 @@ interface DawState {
   initializeProjectsFolder: (rootDir: string, installTemplates: boolean) => Promise<void>;
   createProjectFromTemplate: (templateBundleDir: string | null, projectName: string) => Promise<void>;
   openProjectBundle: (bundleDir: string) => Promise<void>;
+  ensureWorkingBundleDir: () => Promise<string | null>;
   saveCurrentProject: (silent?: boolean) => Promise<boolean>;
+  requestSaveProject: () => Promise<boolean>;
+  openSaveModal: (mode: SaveDialogMode) => void;
+  closeSaveModal: () => void;
+  confirmSaveProject: (opts: {
+    mode: SaveDialogMode;
+    projectName: string;
+    targetParentDir: string | null;
+    overwrite?: boolean;
+  }) => Promise<string>;
   saveProjectAsTemplate: (templateName: string) => Promise<void>;
   deleteWorkspaceBundle: (bundleDir: string) => Promise<void>;
   setWorkspaceModalOpen: (open: boolean, mode?: 'setup' | 'hub') => void;
   refreshHardwareInventory: () => Promise<void>;
   refreshYtTools: () => Promise<void>;
-  installYtTools: () => Promise<void>;
+  installYtTools: (onProgress?: (event: YouTubeTaskProgress) => void) => Promise<void>;
   importLocalAudioToTrack: (
     trackId?: string,
     startBeat?: number,
@@ -281,7 +297,7 @@ interface DawState {
   setPluginManagerModalOpen: (open: boolean) => void;
   setBundleModalOpen: (open: boolean) => void;
   setProjectTitle: (title: string) => void;
-  exportMonoBundleJson: () => MonoProjectBundle;
+  exportMonoBundleJson: (titleOverride?: string) => MonoProjectBundle;
   importMonoBundleJson: (json: string) => { ok: boolean; error?: string };
   showToast: (msg: string) => void;
   clearToast: () => void;
@@ -382,6 +398,10 @@ export const useDawStore = create<DawState>((set, get) => ({
   audioSettingsModalOpen: false,
   pluginManagerModalOpen: false,
   bundleModalOpen: false,
+  saveModalOpen: false,
+  saveModalMode: 'first-save',
+  projectNamedByUser: false,
+  scratchBundleDir: null,
   workspaceModalOpen: false,
   workspaceModalMode: 'setup',
   workspace: null,
@@ -559,6 +579,8 @@ export const useDawStore = create<DawState>((set, get) => ({
     engineBridge.setPlayheadBeats(0);
     set({
       currentBundleDir: created.bundle_dir,
+      scratchBundleDir: null,
+      projectNamedByUser: true,
       hasUnsavedChanges: false,
       workspaceModalOpen: false,
     });
@@ -578,8 +600,14 @@ export const useDawStore = create<DawState>((set, get) => ({
       get().stop();
     }
     engineBridge.setPlayheadBeats(0);
+    const cleanTitle = get().projectTitle.trim();
+    const isAutoScratch =
+      /[\\/]Untitled Session(?:\s+\d+)?\.mono$/i.test(bundleDir) &&
+      (cleanTitle === 'Untitled Session' || cleanTitle === 'Empty Studio Session');
     set({
       currentBundleDir: bundleDir,
+      scratchBundleDir: isAutoScratch ? bundleDir : null,
+      projectNamedByUser: !isAutoScratch,
       hasUnsavedChanges: false,
       workspaceModalOpen: false,
     });
@@ -588,22 +616,56 @@ export const useDawStore = create<DawState>((set, get) => ({
     get().showToast(`Loaded ${get().projectTitle}`);
   },
 
+  ensureWorkingBundleDir: async () => {
+    const existing = get().currentBundleDir;
+    if (existing) return existing;
+    const ws = get().workspace ?? (await engineBridge.getWorkspaceStatus());
+    if (!ws.projects_root) {
+      set({ workspaceModalOpen: true, workspaceModalMode: 'setup' });
+      return null;
+    }
+    const rawTitle = get().projectTitle.trim();
+    const scratchName =
+      rawTitle && rawTitle !== 'Empty Studio Session' ? rawTitle : 'Untitled Session';
+    const created = await engineBridge.createProject(null, scratchName);
+    set({
+      currentBundleDir: created.bundle_dir,
+      scratchBundleDir: created.bundle_dir,
+      projectNamedByUser: false,
+    });
+    await get().refreshWorkspaceStatus();
+    return created.bundle_dir;
+  },
+
   saveCurrentProject: async (silent = false) => {
     if (!isTauriRuntime()) {
-      if (!silent) get().showToast('Session snapshot exported (browser preview mode)');
+      if (!silent) {
+        set({ saveModalOpen: true, saveModalMode: 'first-save' });
+      }
       return false;
     }
     let bundleDir = get().currentBundleDir;
     const ws = get().workspace ?? (await engineBridge.getWorkspaceStatus());
-    if (!ws.projects_root) {
+    if (!ws.projects_root && !bundleDir) {
       set({ workspaceModalOpen: true, workspaceModalMode: 'setup' });
       if (!silent) get().showToast('Choose a Projects Folder before saving to disk.');
       return false;
     }
+    if (!silent && (!bundleDir || !get().projectNamedByUser)) {
+      set({ saveModalOpen: true, saveModalMode: 'first-save' });
+      return false;
+    }
     if (!bundleDir) {
-      const created = await engineBridge.createProject(null, get().projectTitle || 'Untitled Session');
+      const created = await engineBridge.createProject(
+        null,
+        get().projectTitle || 'Untitled Session',
+      );
       bundleDir = created.bundle_dir;
-      set({ currentBundleDir: bundleDir });
+      set({
+        currentBundleDir: bundleDir,
+        scratchBundleDir: bundleDir,
+        projectNamedByUser: false,
+      });
     }
     const bundleJson = JSON.stringify(get().exportMonoBundleJson(), null, 2);
     await engineBridge.saveProjectBundle(bundleDir, bundleJson);
@@ -611,6 +673,74 @@ export const useDawStore = create<DawState>((set, get) => ({
     await get().refreshWorkspaceStatus();
     if (!silent) get().showToast(`Saved "${get().projectTitle}" to disk`);
     return true;
+  },
+
+  requestSaveProject: async () => get().saveCurrentProject(false),
+
+  openSaveModal: (mode) => set({ saveModalOpen: true, saveModalMode: mode }),
+
+  closeSaveModal: () => set({ saveModalOpen: false }),
+
+  confirmSaveProject: async ({ mode, projectName, targetParentDir, overwrite = false }) => {
+    const cleanName = projectName.trim();
+    if (!cleanName) {
+      throw new Error('Enter a project name.');
+    }
+    if (!isTauriRuntime()) {
+      if (mode !== 'save-copy') {
+        set({ projectTitle: cleanName, projectNamedByUser: true, hasUnsavedChanges: false });
+      }
+      set({ saveModalOpen: false });
+      get().showToast(
+        mode === 'save-copy'
+          ? `Prepared copy "${cleanName}" (browser preview mode)`
+          : `Named project "${cleanName}" (browser preview mode)`,
+      );
+      return cleanName;
+    }
+
+    const ws = get().workspace ?? (await engineBridge.getWorkspaceStatus());
+    if (!ws.projects_root && !targetParentDir) {
+      set({ workspaceModalOpen: true, workspaceModalMode: 'setup', saveModalOpen: false });
+      throw new Error('Choose a Projects Folder before saving to disk.');
+    }
+
+    const isCopy = mode === 'save-copy';
+    const currentDir = get().currentBundleDir;
+    const consumeScratch =
+      !isCopy && Boolean(get().scratchBundleDir && get().scratchBundleDir === currentDir);
+    const bundleJson = JSON.stringify(get().exportMonoBundleJson(cleanName), null, 2);
+
+    const saved = await engineBridge.saveProjectAs({
+      sourceBundleDir: currentDir,
+      targetParentDir,
+      projectName: cleanName,
+      projectJson: bundleJson,
+      switchActive: !isCopy,
+      overwrite,
+      consumeScratch,
+    });
+
+    if (!isCopy) {
+      set({
+        projectTitle: cleanName,
+        currentBundleDir: saved.bundle_dir,
+        scratchBundleDir: null,
+        projectNamedByUser: true,
+        hasUnsavedChanges: false,
+        saveModalOpen: false,
+      });
+      await engineBridge.clearRecoverySession();
+      await scheduleEngineSync(true);
+      await get().refreshWorkspaceStatus();
+      get().showToast(`Saved "${cleanName}"`);
+    } else {
+      set({ saveModalOpen: false });
+      await get().refreshWorkspaceStatus();
+      get().showToast(`Saved copy "${cleanName}"`);
+    }
+
+    return saved.bundle_dir;
   },
 
   saveProjectAsTemplate: async (templateName) => {
@@ -674,8 +804,8 @@ export const useDawStore = create<DawState>((set, get) => ({
     set({ ytTools });
   },
 
-  installYtTools: async () => {
-    const ytTools = await engineBridge.installYtTools();
+  installYtTools: async (onProgress) => {
+    const ytTools = await engineBridge.installYtTools(onProgress);
     set({ ytTools });
     get().showToast('Installed yt-dlp + ffmpeg into Monolith local bin');
   },
@@ -692,20 +822,10 @@ export const useDawStore = create<DawState>((set, get) => ({
     if (!pickedPaths || pickedPaths.length === 0) return;
 
     try {
-      let bundleDir = get().currentBundleDir;
+      const bundleDir = await get().ensureWorkingBundleDir();
       if (!bundleDir) {
-        const ws = get().workspace ?? (await engineBridge.getWorkspaceStatus());
-        if (!ws.projects_root) {
-          set({ workspaceModalOpen: true, workspaceModalMode: 'setup' });
-          get().showToast('Set your Projects Folder first so imported audio stays organized.');
-          return;
-        }
-        const created = await engineBridge.createProject(
-          null,
-          get().projectTitle || 'Untitled Session',
-        );
-        bundleDir = created.bundle_dir;
-        set({ currentBundleDir: bundleDir });
+        get().showToast('Set your Projects Folder first so imported audio stays organized.');
+        return;
       }
 
       const preferredStart = Math.max(0, startBeat);
@@ -854,17 +974,10 @@ export const useDawStore = create<DawState>((set, get) => ({
     const filePath = await engineBridge.pickAudioFile('Select Reference Mix for A/B Comparison');
     if (!filePath) return;
 
-    let bundleDir = get().currentBundleDir;
+    const bundleDir = await get().ensureWorkingBundleDir();
     if (!bundleDir) {
-      const ws = get().workspace ?? (await engineBridge.getWorkspaceStatus());
-      if (!ws.projects_root) {
-        set({ workspaceModalOpen: true, workspaceModalMode: 'setup' });
-        get().showToast('Choose a Projects Folder first.');
-        return;
-      }
-      const created = await engineBridge.createProject(null, get().projectTitle || 'Untitled Session');
-      bundleDir = created.bundle_dir;
-      set({ currentBundleDir: bundleDir });
+      get().showToast('Choose a Projects Folder first.');
+      return;
     }
 
     const ref = await engineBridge.analyzeReferenceAudio(filePath, bundleDir);
@@ -1067,20 +1180,10 @@ export const useDawStore = create<DawState>((set, get) => ({
     if (armedAudio && isTauriRuntime()) {
       void (async () => {
         try {
-          let bundleDir = get().currentBundleDir;
+          const bundleDir = await get().ensureWorkingBundleDir();
           if (!bundleDir) {
-            const ws = get().workspace ?? (await engineBridge.getWorkspaceStatus());
-            if (!ws.projects_root) {
-              set({ workspaceModalOpen: true, workspaceModalMode: 'setup' });
-              get().showToast('Select your Projects Folder before recording audio.');
-              return;
-            }
-            const created = await engineBridge.createProject(
-              null,
-              get().projectTitle || 'Untitled Session'
-            );
-            bundleDir = created.bundle_dir;
-            set({ currentBundleDir: bundleDir });
+            get().showToast('Select your Projects Folder before recording audio.');
+            return;
           }
           scheduleEngineSync(true);
           const wavRel = await engineBridge.startRecordingTake(
@@ -2320,7 +2423,10 @@ export const useDawStore = create<DawState>((set, get) => ({
     const trackId = `trk_yt_${Date.now()}`;
     const regionId = `reg_yt_${Date.now()}`;
     const seed = meta.videoTitle.split('').reduce((a, c) => a + c.charCodeAt(0), 77);
-    const { peaks, transients } = generateDeterministicPeaks(320, seed, 'beat');
+    const fallback = generateDeterministicPeaks(320, seed, 'beat');
+    const peaks = meta.peaks && meta.peaks.length > 0 ? meta.peaks : fallback.peaks;
+    const transients =
+      meta.transients && meta.transients.length > 0 ? meta.transients : fallback.transients;
     const targetBpm = syncTempo ? meta.detectedBpm : state.bpm;
     const durationBeats = Math.max(4, Math.round(((meta.durationSeconds * targetBpm) / 60) * 4) / 4);
 
@@ -2509,10 +2615,10 @@ export const useDawStore = create<DawState>((set, get) => ({
   setBundleModalOpen: (open) => set({ bundleModalOpen: open }),
   setProjectTitle: (projectTitle) => set({ projectTitle }),
 
-  exportMonoBundleJson: () => {
+  exportMonoBundleJson: (titleOverride) => {
     const s = get();
     return buildMonoProjectBundle({
-      title: s.projectTitle,
+      title: titleOverride?.trim() || s.projectTitle,
       sampleRate: s.audioSettings.sampleRate,
       bitDepth: s.audioSettings.bitDepth,
       bpm: s.bpm,

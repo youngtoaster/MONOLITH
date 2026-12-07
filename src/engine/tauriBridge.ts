@@ -22,6 +22,8 @@ import {
   Track,
   WorkspaceBundleSummary,
   WorkspaceStatus,
+  YouTubeTaskProgress,
+  YouTubeVideoInfo,
 } from '../types/daw';
 import { createEmptyTelemetryFrame, decodeTelemetryFrameInto } from '../utils/telemetryProtocol';
 
@@ -660,11 +662,22 @@ class NativeEngineBridge {
     return invoke<ImporterToolStatus>('get_yt_tool_status');
   }
 
-  async installYtTools(): Promise<ImporterToolStatus> {
+  async installYtTools(onProgress?: (event: YouTubeTaskProgress) => void): Promise<ImporterToolStatus> {
     if (!isTauriRuntime()) {
       throw new Error('Downloading yt-dlp and ffmpeg requires the Monolith Desktop app.');
     }
-    return invoke<ImporterToolStatus>('install_yt_tools');
+    const ch = new Channel<YouTubeTaskProgress>();
+    if (onProgress) {
+      ch.onmessage = onProgress;
+    }
+    return invoke<ImporterToolStatus>('install_yt_tools', { onProgress: ch });
+  }
+
+  async fetchYouTubeInfo(rawUrl: string): Promise<YouTubeVideoInfo> {
+    if (!isTauriRuntime()) {
+      throw new Error('YouTube video inspection requires the Monolith Desktop app.');
+    }
+    return invoke<YouTubeVideoInfo>('fetch_youtube_info', { url: rawUrl });
   }
 
   async importLocalAudio(sourcePath: string, bundleDir: string): Promise<ImportedAudioAsset> {
@@ -684,9 +697,17 @@ class NativeEngineBridge {
     return invoke<ReferenceAudioResult>('analyze_reference_audio', { sourcePath, bundleDir });
   }
 
-  async importYouTubeBeat(rawUrl: string, bundleDir: string): Promise<SourceBeatMetadata> {
+  async importYouTubeBeat(
+    rawUrl: string,
+    bundleDir: string,
+    onProgress?: (event: YouTubeTaskProgress) => void
+  ): Promise<SourceBeatMetadata> {
     if (!isTauriRuntime()) {
       throw new Error('YouTube Beat Importer requires the Monolith Desktop app.');
+    }
+    const ch = new Channel<YouTubeTaskProgress>();
+    if (onProgress) {
+      ch.onmessage = onProgress;
     }
     const raw = await invoke<{
       id: string;
@@ -703,7 +724,9 @@ class NativeEngineBridge {
       bit_depth: number;
       imported_at: string;
       tags_embedded: boolean;
-    }>('import_youtube_beat', { url: rawUrl, bundleDir });
+      peaks?: number[];
+      transients?: number[];
+    }>('import_youtube_beat', { url: rawUrl, bundleDir, onProgress: ch });
 
     return {
       id: raw.id,
@@ -720,6 +743,8 @@ class NativeEngineBridge {
       bitDepth: raw.bit_depth,
       importedAt: raw.imported_at,
       tagsEmbedded: raw.tags_embedded,
+      peaks: raw.peaks,
+      transients: raw.transients,
       wavTags: {
         title: raw.video_title,
         artist: raw.channel_name,
@@ -869,6 +894,29 @@ class NativeEngineBridge {
       throw new Error('Saving .mono bundles requires the Monolith Desktop app.');
     }
     return invoke<string>('save_project_bundle', { bundleDir, projectJson });
+  }
+
+  async saveProjectAs(params: {
+    sourceBundleDir: string | null;
+    targetParentDir: string | null;
+    projectName: string;
+    projectJson: string;
+    switchActive: boolean;
+    overwrite?: boolean;
+    consumeScratch?: boolean;
+  }): Promise<{ bundle_dir: string; project_json: string }> {
+    if (!isTauriRuntime()) {
+      throw new Error('Saving .mono bundles requires the Monolith Desktop app.');
+    }
+    return invoke<{ bundle_dir: string; project_json: string }>('workspace_save_project_as', {
+      sourceBundleDir: params.sourceBundleDir,
+      targetParentDir: params.targetParentDir,
+      projectName: params.projectName,
+      projectJson: params.projectJson,
+      switchActive: params.switchActive,
+      overwrite: Boolean(params.overwrite),
+      consumeScratch: Boolean(params.consumeScratch),
+    });
   }
 
   async loadProjectBundle(bundleDir: string): Promise<string> {

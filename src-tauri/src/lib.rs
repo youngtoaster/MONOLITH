@@ -42,11 +42,13 @@ use workspace::{
     get_workspace_status, initialize_workspace, load_app_settings, load_recovery_session_json,
     open_path_in_explorer, pick_audio_file_dialog, pick_audio_files_dialog, pick_folder_dialog,
     pick_mono_bundle_dialog, record_last_opened_bundle, save_app_settings,
-    save_project_as_template, save_recovery_session_json, WorkspaceBundleSummary, WorkspaceStatus,
+    save_project_as_bundle, save_project_as_template, save_recovery_session_json,
+    WorkspaceBundleSummary, WorkspaceStatus,
 };
 use youtube::importer::{
-    get_importer_tool_status, import_beat_from_youtube, install_importer_tools, ImporterToolStatus,
-    SourceBeatMetadata,
+    fetch_youtube_video_info, get_importer_tool_status,
+    import_beat_from_youtube_with_progress_and_pcm, install_importer_tools_with_progress,
+    ImporterToolStatus, SourceBeatMetadata, YouTubeTaskProgress, YouTubeVideoInfo,
 };
 
 struct AppState {
@@ -374,13 +376,31 @@ fn get_yt_tool_status() -> ImporterToolStatus {
 }
 
 #[tauri::command]
-async fn install_yt_tools() -> Result<ImporterToolStatus, String> {
-    install_importer_tools().await
+async fn install_yt_tools(
+    on_progress: Channel<YouTubeTaskProgress>,
+) -> Result<ImporterToolStatus, String> {
+    install_importer_tools_with_progress(Some(&on_progress)).await
 }
 
 #[tauri::command]
-async fn import_youtube_beat(url: String, bundle_dir: String) -> Result<SourceBeatMetadata, String> {
-    import_beat_from_youtube(&url, &PathBuf::from(bundle_dir)).await
+async fn fetch_youtube_info(url: String) -> Result<YouTubeVideoInfo, String> {
+    fetch_youtube_video_info(&url).await
+}
+
+#[tauri::command]
+async fn import_youtube_beat(
+    state: State<'_, AppState>,
+    url: String,
+    bundle_dir: String,
+    on_progress: Channel<YouTubeTaskProgress>,
+) -> Result<SourceBeatMetadata, String> {
+    let bdir = PathBuf::from(&bundle_dir);
+    let (asset, decoded) =
+        import_beat_from_youtube_with_progress_and_pcm(&url, &bdir, Some(&on_progress)).await?;
+    state
+        .engine
+        .cache_decoded_audio(&bdir, &asset.wav_relative_path, decoded);
+    Ok(asset)
 }
 
 #[tauri::command]
@@ -458,6 +478,32 @@ fn workspace_save_as_template(
     project_json: String,
 ) -> Result<WorkspaceBundleSummary, String> {
     save_project_as_template(source_bundle_dir.as_deref(), &template_name, &project_json)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn workspace_save_project_as(
+    source_bundle_dir: Option<String>,
+    target_parent_dir: Option<String>,
+    project_name: String,
+    project_json: String,
+    switch_active: bool,
+    overwrite: Option<bool>,
+    consume_scratch: Option<bool>,
+) -> Result<CreatedProjectResult, String> {
+    let (bundle_dir, project_json) = save_project_as_bundle(
+        source_bundle_dir.as_deref(),
+        target_parent_dir.as_deref(),
+        &project_name,
+        &project_json,
+        switch_active,
+        overwrite.unwrap_or(false),
+        consume_scratch.unwrap_or(false),
+    )?;
+    Ok(CreatedProjectResult {
+        bundle_dir,
+        project_json,
+    })
 }
 
 #[tauri::command]
@@ -612,6 +658,7 @@ pub fn run() {
             analyze_reference_audio,
             get_yt_tool_status,
             install_yt_tools,
+            fetch_youtube_info,
             import_youtube_beat,
             scan_plugins,
             save_project_bundle,
@@ -622,6 +669,7 @@ pub fn run() {
             workspace_status,
             workspace_initialize,
             workspace_create_project,
+            workspace_save_project_as,
             workspace_save_as_template,
             workspace_delete_bundle,
             workspace_open_explorer,
