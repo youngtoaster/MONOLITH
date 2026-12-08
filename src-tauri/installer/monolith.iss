@@ -3,7 +3,7 @@
 ;   ISCC.exe "/DMyAppReleaseDir=%LOCALAPPDATA%\monolith-target\release" monolith.iss
 
 #define MyAppName "MONOLITH"
-#define MyAppVersion "2.10.2"
+#define MyAppVersion "2.11.0"
 #define MyAppPublisher "Monolith Audio"
 #define MyAppURL "https://github.com/youngtoaster/MONOLITH"
 #define MyAppExeName "Monolith.exe"
@@ -50,6 +50,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
+Source: "{#MyAppReleaseDir}\monolith-logic-reader.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#MyAppReleaseDir}\logic-reader-source.tar.gz"; DestDir: "{app}\licenses"; Flags: ignoreversion
 ; NOTE: Never add [InstallDelete] or [UninstallDelete] directives targeting user data,
 ; %APPDATA%\com.monolith.daw, %LOCALAPPDATA%, Documents\Monolith Projects, or user folders.
 Source: "{#MyAppReleaseDir}\monolith-daw.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion

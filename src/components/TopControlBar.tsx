@@ -370,6 +370,19 @@ export const TopControlBar: React.FC = () => {
                     Ctrl+O
                   </span>
                 </button>
+                <button type="button" role="menuitem" className="w-full px-4 py-2 text-left text-[11.5px]"
+                  onClick={async () => {
+                    setFileMenuOpen(false);
+                    try {
+                      const path = await engineBridge.pickFolder('Select a Logic Pro .logicx project bundle');
+                      if (!path) return;
+                      const state = useDawStore.getState();
+                      if (state.hasUnsavedChanges && !window.confirm('Switch away from the current project with unsaved changes?')) return;
+                      const { importLogicProject } = await import('../engine/logicProject');
+                      const dir = await importLogicProject(path, state.externalPlugins);
+                      if (dir) await state.openProjectBundle(dir);
+                    } catch (error) { useDawStore.getState().showToast(String(error)); }
+                  }}>Import Logic Pro project…</button>
                 <button
                   type="button"
                   role="menuitem"

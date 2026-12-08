@@ -3792,6 +3792,7 @@ export const useDawStore = create<DawState>((set, get) => {
       loopEndBeat: b.session.loopEndBeat,
       tracks: b.tracks,
       regions: b.regions,
+      totalBars: b.regions.reduce((bars, r) => Math.max(bars, Math.ceil((r.startBeat + r.durationBeats) / b.session.timeSigNum) + 1), 16),
       sourceBeats: b.sourceBeats ?? [],
       referenceTrack: b.referenceTrack ?? DEFAULT_REFERENCE_TRACK,
       selectedTrackId: b.tracks[0]?.id ?? 'master',

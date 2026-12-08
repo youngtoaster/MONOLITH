@@ -503,6 +503,18 @@ async fn import_youtube_beat(
 }
 
 #[tauri::command]
+async fn read_logic_project(path: String) -> Result<serde_json::Value, String> {
+    let root = PathBuf::from(path);
+    if !root.is_dir() || !root.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("logicx")) {
+        return Err("Select the .logicx bundle inside your Logic project folder.".into());
+    }
+    let helper = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("monolith-logic-reader.exe");
+    let output = tokio::process::Command::new(helper).arg(root).output().await.map_err(|e| e.to_string())?;
+    if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).trim().to_string()); }
+    serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn scan_plugins(extra_paths: Vec<String>, rescan: Option<bool>) -> Result<(Vec<DiscoveredPlugin>, Vec<String>), String> {
     let mut settings = load_app_settings();
     let previous_count = settings.custom_plugin_paths.len();
@@ -842,6 +854,7 @@ pub fn run() {
             install_yt_tools,
             fetch_youtube_info,
             import_youtube_beat,
+            read_logic_project,
             scan_plugins,
             snapshot_external_plugin,
             open_external_plugin_editor,
