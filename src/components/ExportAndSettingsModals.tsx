@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   Copy,
   CopyPlus,
-  Cpu,
   Download,
   Eye,
   FolderArchive,
@@ -971,7 +970,11 @@ export const PluginManagerModal: React.FC = () => {
   const [formatFilter, setFormatFilter] = useState<'ALL' | 'VST3' | 'CLAP'>('ALL');
   const [vendorFilter, setVendorFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
-  const [customPath, setCustomPath] = useState('');
+  const scanning = useDawStore((s) => s.scanningPlugins);
+  const skipped = useDawStore((s) => s.skippedPluginModules);
+  const folderPaths = useDawStore((s) => s.workspace?.custom_plugin_paths);
+  const targetId = useDawStore((s) => s.pluginTargetId);
+
 
   if (!open) return null;
 
@@ -990,7 +993,7 @@ export const PluginManagerModal: React.FC = () => {
     return true;
   });
   const targetTrack =
-    tracks.find((t) => t.id === selectedTrackId && t.kind !== 'vca') ??
+    tracks.find((t) => t.id === (targetId ?? selectedTrackId) && t.kind !== 'vca') ??
     tracks.find((t) => t.kind === 'master') ??
     tracks[0];
 
@@ -1003,13 +1006,13 @@ export const PluginManagerModal: React.FC = () => {
     <StudioModalShell
       open={open}
       onClose={() => setOpen(false)}
-      maxWidthClass="max-w-[720px]"
+      maxWidthClass="max-w-[920px]"
       heightClass="max-h-[88vh]"
       ariaLabel="System VST3 / CLAP Plugin Scanner"
-      accent="amber"
+      accent="cyan"
       icon={<Plug size={15} className="text-[#E59A3C]" />}
-      title="VST3 / CLAP Plugin Manager"
-      subtitle="Enumerates shell & bundle plugins (including Waves WaveShell) and inserts onto tracks with native GUI"
+      title="Plug-in library"
+      subtitle="Installed effects and instruments · All projects"
     >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -1056,23 +1059,25 @@ export const PluginManagerModal: React.FC = () => {
                 Last scan: {lastScan}
               </span>
               <button
-                onClick={() => scanPlugins()}
+                disabled={scanning} onClick={() => scanPlugins('')}
                 className="h-8 px-3 rounded bg-[#21252F] hover:bg-[#2A2F3C] border border-[#343948] text-[11px] font-semibold text-[#F1F2F4] flex items-center gap-1.5"
               >
                 <RefreshCw size={12} className="text-[#38B2C4]" />
-                Rescan
+                {scanning ? 'Scanning…' : 'Rescan all'}
               </button>
             </div>
           </div>
 
-          <div className="px-3 py-2 rounded bg-[#0E1014] border border-[#252830] text-[11px] text-[#9BA1AF] flex items-center gap-2">
-            <Cpu size={13} className="text-[#E59A3C] shrink-0" />
-            <span>
-              Discovers real `.vst3`, Waves `WaveShell`, and `.clap` modules in isolated worker probes and hosts live real-time + offline audio processing with Win32 GUI windows.
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#17272d] px-4 py-3">
+            <strong className="text-sm text-[#c6eeea]" aria-live="polite">{scanning ? 'Scanning plug-in folders…' : `${filtered.length} of ${plugins.length} plug-ins`}</strong>
+            <label className="flex items-center gap-2 text-xs text-[#bed1d5]">Insert on
+              <select value={targetTrack?.id ?? ''} onChange={(e) => setOpen(true, e.target.value)} className="bg-[#101a20] rounded px-2 py-1">
+                {tracks.filter(t => t.kind !== 'vca').map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+              </select>
+            </label>
           </div>
 
-          <div className="max-h-60 overflow-y-auto space-y-1.5">
+          <div className="max-h-[45vh] overflow-y-auto divide-y divide-white/10 rounded-lg border border-white/10">
             {filtered.length === 0 ? (
               <div className="py-10 text-center text-[#7D8494] border border-dashed border-[#272B35] rounded">
                 No {formatFilter === 'ALL' ? 'VST3 / CLAP' : formatFilter} plugins match your filter.
@@ -1081,7 +1086,7 @@ export const PluginManagerModal: React.FC = () => {
               filtered.map((pl) => (
                 <div
                   key={pl.id}
-                  className="px-3 py-2 rounded bg-[#16181E] border border-[#262A34] flex items-center justify-between gap-2"
+                  className="px-4 py-3 bg-[#131b22] hover:bg-[#1b2932] flex items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
                     <div className="text-[12px] font-semibold text-[#F1F2F4] truncate flex items-center gap-2">
@@ -1104,46 +1109,28 @@ export const PluginManagerModal: React.FC = () => {
                       setOpen(false);
                     }}
                     disabled={!targetTrack}
-                    className="h-7 px-2.5 rounded bg-[#E59A3C] hover:bg-[#EEAA54] text-[#08090E] text-[10.5px] font-bold shrink-0 disabled:opacity-40"
+                    className="h-7 px-2.5 rounded bg-[#70d6ce] hover:bg-[#99e8df] text-[#08090E] text-[10.5px] font-bold shrink-0 disabled:opacity-40"
                   >
-                    + Insert on {targetTrack?.name ?? 'Track'}
+                    + Insert
                   </button>
                 </div>
               ))
             )}
           </div>
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!customPath.trim()) return;
-              scanPlugins(customPath);
-              setCustomPath('');
-            }}
-            className="flex gap-2"
-          >
-            <input
-              type="text"
-              value={customPath}
-              onChange={(e) => setCustomPath(e.target.value)}
-              placeholder="Add custom plugin scan folder (e.g. D:\Plugins\VST3)"
-              className="hw-well flex-1 h-8 border border-white/[0.08] rounded-[5px] px-2.5 font-mono text-[10.5px] text-[#ECEEF2] placeholder:text-[#555A66]"
-            />
-            <button
-              type="button"
-              onClick={handleBrowsePluginFolder}
-              disabled={!isTauriRuntime()}
-              className="h-8 px-3 rounded bg-[#1E2129] hover:bg-[#272B35] border border-[#323746] text-[11px] text-[#D5DAE4] disabled:opacity-40"
-            >
-              Browse...
-            </button>
-            <button
-              type="submit"
-              className="h-8 px-3.5 rounded-[6px] bg-[#E59A3C] hover:bg-[#EEAA54] text-[#08090E] text-[11px] font-bold"
-            >
-              Scan Path
-            </button>
-          </form>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-3">
+            <details className="min-w-0 flex-1 text-xs text-[#a6b7c2]">
+              <summary className="cursor-pointer">Scan folders</summary>
+              <p className="mt-2">System VST3 and CLAP folders</p>
+              {folderPaths?.map(path => <p key={path} className="break-all">{path}</p>)}
+            </details>
+            <button disabled={scanning || !isTauriRuntime()} onClick={handleBrowsePluginFolder}
+              className="flex items-center gap-2 rounded border border-white/15 px-3 py-2 text-xs disabled:opacity-40"><FolderOpen size={14}/> Add folder and scan</button>
+          </div>
+          {skipped.length > 0 && <details className="text-xs text-amber-300">
+            <summary className="cursor-pointer">{skipped.length} modules returned no usable plug-ins</summary>
+            {skipped.map(path => <p className="break-all" key={path}>{path}</p>)}
+          </details>}
     </StudioModalShell>
   );
 };

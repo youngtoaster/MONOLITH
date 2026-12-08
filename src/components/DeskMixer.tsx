@@ -262,14 +262,14 @@ export const DeskMixer: React.FC = () => {
                 </button>
               ))}
               <div className="px-2 pt-1 mt-0.5 border-t border-white/[0.08] text-[7.5px] uppercase tracking-wider text-[#E59A3C]">
-                3rd-Party VST3 / CLAP
+                <button type="button" onClick={() => { setAddMenuTrackId(null); setPluginManagerModalOpen(true, track.id); }} className="text-[#7ADCE9] hover:underline">Browse plug-in library…</button>
               </div>
               {externalPlugins.length === 0 ? (
                 <button
                   type="button"
                   onClick={() => {
                     setAddMenuTrackId(null);
-                    setPluginManagerModalOpen(true);
+                    setPluginManagerModalOpen(true, track.id);
                   }}
                   className="w-full px-2 py-1 text-left text-[8.5px] text-[#7ADCE9] hover:bg-white/[0.08]"
                 >

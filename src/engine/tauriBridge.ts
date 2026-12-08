@@ -624,9 +624,9 @@ class NativeEngineBridge {
     await this.invokeSafe('midi_panic', {});
   }
 
-  async scanExternalPlugins(extraPaths: string[] = []): Promise<DiscoveredExternalPlugin[]> {
-    if (!isTauriRuntime()) return [];
-    const list = await invoke<
+  async scanExternalPlugins(extraPaths: string[] = [], rescan = false): Promise<{ plugins: DiscoveredExternalPlugin[]; skipped: string[] }> {
+    if (!isTauriRuntime()) return { plugins: [], skipped: [] };
+    const [list, skipped] = await invoke<[
       Array<{
         id: string;
         uid?: string;
@@ -640,7 +640,7 @@ class NativeEngineBridge {
         has_native_gui: boolean;
         version: string;
       }>
-    >('scan_plugins', { extraPaths });
+    , string[]]>('scan_plugins', { extraPaths, rescan });
     const validCat = (c: string): DiscoveredExternalPlugin['category'] => {
       switch (c) {
         case 'EQ':
@@ -654,7 +654,7 @@ class NativeEngineBridge {
           return 'Dynamics';
       }
     };
-    return list.map((p) => ({
+    return { skipped, plugins: list.map((p) => ({
       id: p.id,
       uid: p.uid ?? '',
       name: p.name,
@@ -666,7 +666,7 @@ class NativeEngineBridge {
       sandboxed: p.sandboxed,
       hasNativeGui: p.has_native_gui,
       version: p.version,
-    }));
+    })) };
   }
 
   private buildExternalSpec(ins: {

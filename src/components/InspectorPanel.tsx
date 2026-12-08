@@ -193,7 +193,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                       type="button"
                       onClick={() => {
                         setShowAddMenu(false);
-                        setPluginManagerModalOpen(true);
+                        setPluginManagerModalOpen(true, track.id);
                       }}
                       className="text-[8.5px] text-[#7ADCE9] hover:underline"
                     >
@@ -205,7 +205,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                       type="button"
                       onClick={() => {
                         setShowAddMenu(false);
-                        setPluginManagerModalOpen(true);
+                        setPluginManagerModalOpen(true, track.id);
                       }}
                       className="w-full px-2.5 py-1.5 text-left text-[10px] text-[#7ADCE9] hover:bg-white/[0.07]"
                     >

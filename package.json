@@ -1,7 +1,7 @@
 {
   "name": "monolith-daw",
   "private": true,
-  "version": "2.9.2",
+  "version": "2.9.3",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",

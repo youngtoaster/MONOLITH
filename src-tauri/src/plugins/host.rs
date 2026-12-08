@@ -266,7 +266,7 @@ fn probe_vst3_direct(path: &Path) -> Result<Vec<DiscoveredPlugin>, String> {
         let factory = dll_with_init(&key, |first| {
             if first {
                 if let Some(init) = init_fn {
-                    let _ = init();
+                    if !init() { return Err(format!("{} rejected VST3 initialization", path_str)); }
                 }
             }
             let fac = get_factory();
@@ -648,7 +648,8 @@ fn collect_plugin_binaries(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
     }
 }
 
-pub fn scan_system_plugins(extra_paths: &[String]) -> Vec<DiscoveredPlugin> {
+pub fn scan_system_plugins(extra_paths: &[String], rescan: bool) -> (Vec<DiscoveredPlugin>, Vec<String>) {
+    let mut skipped = Vec::new();
     let mut search_dirs = Vec::new();
     #[cfg(target_os = "windows")]
     {
@@ -693,7 +694,7 @@ pub fn scan_system_plugins(extra_paths: &[String]) -> Vec<DiscoveredPlugin> {
 
         let module_plugins = match cache.modules.get(&key) {
             Some(cached)
-                if cached.modified_secs == mtime
+                if !rescan && cached.modified_secs == mtime
                     && cached.size_bytes == size
                     && !cached.plugins.is_empty() =>
             {
@@ -717,6 +718,7 @@ pub fn scan_system_plugins(extra_paths: &[String]) -> Vec<DiscoveredPlugin> {
             }
         };
 
+        if module_plugins.is_empty() { skipped.push(bin_path.display().to_string()); }
         for p in module_plugins {
             if seen_ids.insert(p.id.clone()) {
                 all_plugins.push(p);
@@ -734,7 +736,7 @@ pub fn scan_system_plugins(extra_paths: &[String]) -> Vec<DiscoveredPlugin> {
             .cmp(&b.vendor.to_ascii_lowercase())
             .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
     });
-    all_plugins
+    (all_plugins, skipped)
 }
 
 #[cfg(test)]

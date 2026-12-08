@@ -170,6 +170,9 @@ interface DawState {
   audioSettings: AudioDeviceSettings;
   midiRouting: MidiRoutingState;
   externalPlugins: DiscoveredExternalPlugin[];
+  scanningPlugins: boolean;
+  skippedPluginModules: string[];
+  pluginTargetId: string | null;
   lastPluginScanAt: string;
 
   // Floating plugin windows & modals
@@ -391,7 +394,7 @@ interface DawState {
   setAudioSettingsModalOpen: (open: boolean) => void;
   updateAudioSettings: (patch: Partial<AudioDeviceSettings>) => void;
   toggleMidiInputPort: (portId: string) => void;
-  setPluginManagerModalOpen: (open: boolean) => void;
+  setPluginManagerModalOpen: (open: boolean, targetId?: string) => void;
   setBundleModalOpen: (open: boolean) => void;
   setProjectTitle: (title: string) => void;
   exportMonoBundleJson: (titleOverride?: string) => MonoProjectBundle;
@@ -734,6 +737,9 @@ export const useDawStore = create<DawState>((set, get) => {
     lastEvent: null,
   },
   externalPlugins: DEFAULT_EXTERNAL_PLUGINS,
+  scanningPlugins: false,
+  skippedPluginModules: [],
+  pluginTargetId: null,
   lastPluginScanAt: 'Not scanned yet',
 
   openPluginWindows: [],
@@ -2662,18 +2668,22 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   scanExternalPlugins: async (customPath) => {
+    if (get().scanningPlugins) return;
+    set({ scanningPlugins: true });
     const trimmed = customPath?.trim();
     const extra = trimmed ? [trimmed] : (get().workspace?.custom_plugin_paths ?? []);
     try {
-      const discovered = await engineBridge.scanExternalPlugins(extra);
+      const { plugins: discovered, skipped } = await engineBridge.scanExternalPlugins(extra, customPath === '');
       const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
-      set({ externalPlugins: discovered, lastPluginScanAt: stamp });
+      set({ externalPlugins: discovered, skippedPluginModules: skipped, lastPluginScanAt: stamp });
       void get().refreshWorkspaceStatus();
       if (customPath !== undefined) {
         get().showToast(`Scanned VST3 & CLAP directories — ${discovered.length} installed`);
       }
     } catch {
       if (customPath !== undefined) get().showToast('Could not scan or save the plug-in folders. Check folder access and try again.');
+    } finally {
+      set({ scanningPlugins: false });
     }
   },
 
@@ -3737,7 +3747,7 @@ export const useDawStore = create<DawState>((set, get) => {
     }
   },
 
-  setPluginManagerModalOpen: (open) => set({ pluginManagerModalOpen: open }),
+  setPluginManagerModalOpen: (open, targetId) => set({ pluginManagerModalOpen: open, pluginTargetId: targetId ?? null }),
   setBundleModalOpen: (open) => set({ bundleModalOpen: open }),
   setProjectTitle: (projectTitle) =>
     withHistory('Rename Project', () => {

@@ -163,7 +163,7 @@ fn acquire_module(path: &Path, format: &PluginFormat) -> Result<Arc<LoadedModule
                 let factory = match dll_with_init(&key, |first| {
                     if first {
                         if let Some(init) = init_fn {
-                            let _ = init();
+                            if !init() { return Err(format!("{} rejected VST3 initialization", path.display())); }
                         }
                     }
                     let fac = get_factory();
@@ -504,8 +504,7 @@ impl Vst3Runtime {
                         && !created.is_null()
                     {
                         let e_vtbl = &*(*(created as *mut *const IEditControllerVtbl));
-                        let _ = (e_vtbl.initialize)(created, module.vst3_host_app);
-                        created
+                        if (e_vtbl.initialize)(created, module.vst3_host_app) == K_RESULT_OK { created } else { com_release(created); std::ptr::null_mut() }
                     } else {
                         std::ptr::null_mut()
                     }
@@ -933,10 +932,17 @@ impl ClapRuntime {
                 }
             }
             if let Some(act) = p.activate {
-                let _ = act(plugin, sample_rate.max(22050.0), 1, MAX_BLOCK_FRAMES as u32);
+                if !act(plugin, sample_rate.max(22050.0), 1, MAX_BLOCK_FRAMES as u32) {
+                    if let Some(destroy) = p.destroy { destroy(plugin); }
+                    return Err(format!("{} rejected audio activation", spec.name));
+                }
             }
             if let Some(start) = p.start_processing {
-                let _ = start(plugin);
+                if !start(plugin) {
+                    if let Some(deactivate) = p.deactivate { deactivate(plugin); }
+                    if let Some(destroy) = p.destroy { destroy(plugin); }
+                    return Err(format!("{} rejected audio processing", spec.name));
+                }
             }
 
             let mut ranges = Vec::new();
@@ -1215,6 +1221,8 @@ impl ClapRuntime {
 
 enum RuntimeBackend {
     #[cfg(target_os = "windows")]
+    Worker(super::worker::Worker),
+    #[cfg(target_os = "windows")]
     Vst3(Vst3Runtime),
     #[cfg(target_os = "windows")]
     Clap(ClapRuntime),
@@ -1251,6 +1259,20 @@ impl HostedExternalPlugin {
     ) -> Result<Self, String> {
         #[cfg(target_os = "windows")]
         {
+            let worker = super::worker::Worker::start(&spec, sample_rate, offline)?;
+            Ok(Self { spec, backend: Mutex::new(RuntimeBackend::Worker(worker)) })
+        }
+        #[cfg(not(target_os = "windows"))]
+        Self::instantiate_local(spec, sample_rate, offline)
+    }
+
+    pub(super) fn instantiate_local(
+        spec: ExternalPluginSpec,
+        sample_rate: f64,
+        offline: bool,
+    ) -> Result<Self, String> {
+        #[cfg(target_os = "windows")]
+        {
             let backend = match spec.format {
                 PluginFormat::Vst3 => RuntimeBackend::Vst3(Vst3Runtime::create(
                     &spec,
@@ -1277,7 +1299,9 @@ impl HostedExternalPlugin {
         if let Ok(mut guard) = self.backend.try_lock() {
             match &mut *guard {
                 #[cfg(target_os = "windows")]
-                RuntimeBackend::Vst3(v) => v.process(l, r, bpm),
+                RuntimeBackend::Worker(w) => w.process(l, r, bpm),
+            #[cfg(target_os = "windows")]
+            RuntimeBackend::Vst3(v) => v.process(l, r, bpm),
                 #[cfg(target_os = "windows")]
                 RuntimeBackend::Clap(c) => c.process(l, r, bpm),
                 #[cfg(not(target_os = "windows"))]
@@ -1290,7 +1314,9 @@ impl HostedExternalPlugin {
         if let Ok(mut guard) = self.backend.lock() {
             match &mut *guard {
                 #[cfg(target_os = "windows")]
-                RuntimeBackend::Vst3(v) => v.process(l, r, bpm),
+                RuntimeBackend::Worker(w) => w.process(l, r, bpm),
+            #[cfg(target_os = "windows")]
+            RuntimeBackend::Vst3(v) => v.process(l, r, bpm),
                 #[cfg(target_os = "windows")]
                 RuntimeBackend::Clap(c) => c.process(l, r, bpm),
                 #[cfg(not(target_os = "windows"))]
@@ -1300,10 +1326,12 @@ impl HostedExternalPlugin {
     }
 
     pub fn list_parameters(&self) -> Vec<ExternalParamInfo> {
-        let Ok(guard) = self.backend.lock() else {
+        let Ok(mut guard) = self.backend.lock() else {
             return Vec::new();
         };
-        match &*guard {
+        match &mut *guard {
+            #[cfg(target_os = "windows")]
+            RuntimeBackend::Worker(w) => w.parameters(),
             #[cfg(target_os = "windows")]
             RuntimeBackend::Vst3(v) => v.list_parameters(),
             #[cfg(target_os = "windows")]
@@ -1314,10 +1342,12 @@ impl HostedExternalPlugin {
     }
 
     pub fn set_parameter(&self, id: u32, normalized: f64) {
-        if let Ok(guard) = self.backend.lock() {
-            match &*guard {
+        if let Ok(mut guard) = self.backend.lock() {
+            match &mut *guard {
                 #[cfg(target_os = "windows")]
-                RuntimeBackend::Vst3(v) => v.set_parameter(id, normalized),
+                RuntimeBackend::Worker(w) => w.set(id, normalized),
+            #[cfg(target_os = "windows")]
+            RuntimeBackend::Vst3(v) => v.set_parameter(id, normalized),
                 #[cfg(target_os = "windows")]
                 RuntimeBackend::Clap(c) => c.set_parameter(id, normalized),
                 #[cfg(not(target_os = "windows"))]
@@ -1327,10 +1357,12 @@ impl HostedExternalPlugin {
     }
 
     pub fn get_state_chunk_b64(&self) -> String {
-        let Ok(guard) = self.backend.lock() else {
+        let Ok(mut guard) = self.backend.lock() else {
             return String::new();
         };
-        let bytes = match &*guard {
+        let bytes = match &mut *guard {
+            #[cfg(target_os = "windows")]
+            RuntimeBackend::Worker(w) => return w.state(),
             #[cfg(target_os = "windows")]
             RuntimeBackend::Vst3(v) => v.get_state_bytes(),
             #[cfg(target_os = "windows")]
@@ -1349,10 +1381,12 @@ impl HostedExternalPlugin {
         let Some(bytes) = decode_valid_state_chunk(b64) else {
             return false;
         };
-        let Ok(guard) = self.backend.lock() else {
+        let Ok(mut guard) = self.backend.lock() else {
             return false;
         };
-        match &*guard {
+        match &mut *guard {
+            #[cfg(target_os = "windows")]
+            RuntimeBackend::Worker(w) => return w.restore(b64),
             #[cfg(target_os = "windows")]
             RuntimeBackend::Vst3(v) => {
                 v.set_state_bytes(&bytes);
@@ -1371,8 +1405,10 @@ impl HostedExternalPlugin {
     /// Returns raw controller/plugin handles for native Win32 editor attachment.
     #[cfg(target_os = "windows")]
     fn gui_handle_info(&self) -> Option<GuiTargetHandles> {
-        let guard = self.backend.lock().ok()?;
-        match &*guard {
+        let mut guard = self.backend.lock().ok()?;
+        match &mut *guard {
+            RuntimeBackend::Worker(_) => return None,
+            #[cfg(target_os = "windows")]
             RuntimeBackend::Vst3(v) => {
                 if v.controller.is_null() {
                     return None;
@@ -1408,6 +1444,7 @@ struct RegistryEntry {
 
 struct Registry {
     slots: Mutex<HashMap<String, RegistryEntry>>,
+    loading: Mutex<()>,
     gui_tx: Mutex<Option<std::sync::mpsc::Sender<GuiCmd>>>,
 }
 
@@ -1428,6 +1465,7 @@ static REGISTRY: OnceLock<Registry> = OnceLock::new();
 fn registry() -> &'static Registry {
     REGISTRY.get_or_init(|| Registry {
         slots: Mutex::new(HashMap::new()),
+        loading: Mutex::new(()),
         gui_tx: Mutex::new(None),
     })
 }
@@ -1438,6 +1476,7 @@ pub fn acquire_slot_instance(
     sample_rate: f64,
 ) -> Result<Arc<HostedExternalPlugin>, String> {
     let reg = registry();
+    let _loading = reg.loading.lock().map_err(|_| "Plug-in loader unavailable")?;
     let previous = {
         let slots = reg.slots.lock().map_err(|_| "Plugin registry is unavailable")?;
         if let Some(entry) = slots.get(slot_id) {
@@ -1457,7 +1496,6 @@ pub fn acquire_slot_instance(
         if entry.instance.spec.same_plugin(&created.spec) && entry.sample_rate == sample_rate {
             return Ok(entry.instance.clone());
         }
-        close_external_plugin_editor(slot_id);
     }
     let replaced = slots.insert(slot_id.to_string(), RegistryEntry {
         sample_rate,
@@ -1556,6 +1594,14 @@ pub fn open_external_plugin_editor(
             return Err("Plugin slot is not active yet — press Play or insert onto a track".to_string());
         };
 
+        let mut guard = plugin.backend.lock().map_err(|_| "Plug-in host is unavailable")?;
+        if let RuntimeBackend::Worker(w) = &mut *guard { return w.open(title); }
+        Err("Expected isolated plug-in host".into())
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn open_local_editor(slot_id: &str, title: &str, plugin: Arc<HostedExternalPlugin>) -> Result<(), String> {
         let tx = ensure_gui_thread();
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         tx.send(GuiCmd::Open {
@@ -1568,10 +1614,20 @@ pub fn open_external_plugin_editor(
         reply_rx
             .recv_timeout(std::time::Duration::from_secs(6))
             .map_err(|_| "Timed out opening native plugin editor window".to_string())?
-    }
 }
 
 pub fn close_external_plugin_editor(slot_id: &str) {
+    #[cfg(target_os = "windows")]
+    if let Some(p) = get_live_slot_instance(slot_id) {
+        if let Ok(mut guard) = p.backend.lock() {
+            if let RuntimeBackend::Worker(w) = &mut *guard { w.close(); }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = slot_id;
+}
+
+pub(super) fn close_local_editor(slot_id: &str) {
     #[cfg(target_os = "windows")]
     {
         let reg = registry();
@@ -2020,7 +2076,7 @@ mod tests {
             state_chunk_b64: String::new(),
             param_overrides: HashMap::new(),
         };
-        let inst = HostedExternalPlugin::instantiate(spec, 48000.0, true)
+        let inst = HostedExternalPlugin::instantiate_local(spec, 48000.0, true)
             .expect("WaveShell plugin instantiation failed");
 
         let params = inst.list_parameters();
