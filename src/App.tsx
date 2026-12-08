@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { StudioNavigation } from './components/StudioNavigation';
 import { ArrangeTimeline } from './components/ArrangeTimeline';
 import { BottomDrawer } from './components/BottomDrawer';
 import {
@@ -66,6 +67,7 @@ export function App() {
   // Studio keyboard shortcuts (Ctrl/Cmd+Z: Undo, Ctrl/Cmd+Shift+Z / Ctrl+Y: Redo, Space: Play/Pause, Enter: Rewind, C: Loop, K: Metronome, R: Record, Esc: Close overlays)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('dialog[open]')) return;
       const target = e.target as HTMLElement | null;
       const isFormEl =
         target &&
@@ -174,6 +176,8 @@ export function App() {
       className="monolith-shell h-screen w-screen overflow-hidden flex flex-col bg-[#0C0C0E] text-[#F1F2F4]"
     >
       {/* 1. Top Control Bar & Hardware LCD Display */}
+      <StudioNavigation />
+      <div className="studio-console">
       <TopControlBar />
 
       {/* 1b. Active Live Multiplayer Session Ribbon (in-flow, zero panel overlap) */}
@@ -193,6 +197,7 @@ export function App() {
 
       {/* 4. Bottom Dockable Multi-Editor Drawer (The Desk / Waveform / KeyMatrix / Master Rack) */}
       <BottomDrawer />
+      </div>
 
       {/* Floating Native DSP Plugin Suite & 3rd-Party VST3/CLAP Windows */}
       <PluginWindowLayer />

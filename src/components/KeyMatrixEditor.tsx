@@ -277,7 +277,7 @@ export const KeyMatrixEditor: React.FC = () => {
 
   if (!region) {
     return (
-      <div className="h-full flex items-center justify-center text-[12px] text-[#7A7F8C]">
+      <div className="h-full flex items-center justify-center text-[12px] text-studio-muted">
         No MIDI region available. Add a MIDI / Instrument track to open KeyMatrix.
       </div>
     );
@@ -431,7 +431,7 @@ export const KeyMatrixEditor: React.FC = () => {
 
   return (
     <div
-      className="h-full flex flex-col bg-[#0C0C0E] overflow-hidden outline-none"
+      className="h-full flex flex-col bg-studio-base overflow-hidden outline-none"
       data-testid="keymatrix-editor"
       tabIndex={-1}
       onKeyDown={(e) => {
@@ -449,13 +449,13 @@ export const KeyMatrixEditor: React.FC = () => {
       }}
     >
       {/* Piano Roll + Hardware MIDI Routing Toolbar */}
-      <div className="h-[34px] bg-[#111216] border-b border-white/[0.06] px-3 flex items-center justify-between gap-2 shrink-0 overflow-x-auto">
+      <div className="h-[34px] bg-studio-surface border-b border-white/[0.06] px-3 flex items-center justify-between gap-2 shrink-0 overflow-x-auto">
         <div className="flex items-center gap-1.5 shrink-0">
           <select
             aria-label="Select MIDI region"
             value={region.id}
             onChange={(e) => selectRegion(e.target.value)}
-            className="hw-well h-6 border border-white/[0.07] rounded-[4px] text-[10.5px] text-[#ECEEF2] px-2"
+            className="hw-well h-6 border border-white/[0.07] rounded-[4px] text-[10.5px] text-studio-ink px-2"
           >
             {midiRegions.map((r) => (
               <option key={r.id} value={r.id}>
@@ -464,13 +464,13 @@ export const KeyMatrixEditor: React.FC = () => {
             ))}
           </select>
 
-          <label className="flex items-center gap-1 text-[10px] text-[#8E93A0]">
-            <Grid className="w-3 h-3 text-[#6C707C]" />
+          <label className="flex items-center gap-1 text-[10px] text-studio-muted">
+            <Grid className="w-3 h-3 text-studio-muted" />
             <select
               aria-label="MIDI grid division"
               value={gridBeats}
               onChange={(e) => setGridBeats(parseFloat(e.target.value))}
-              className="hw-well h-6 border border-white/[0.07] rounded-[4px] font-mono text-[10px] text-[#ECEEF2] px-1.5"
+              className="hw-well h-6 border border-white/[0.07] rounded-[4px] font-mono text-[10px] text-studio-ink px-1.5"
             >
               <option value={1}>1/4</option>
               <option value={0.5}>1/8</option>
@@ -485,7 +485,7 @@ export const KeyMatrixEditor: React.FC = () => {
             className={`h-6 px-2.5 text-[10px] font-medium rounded-[4px] transition-colors whitespace-nowrap ${
               scaleHighlight
                 ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)]'
-                : 'hw-well text-[#8E93A0] hover:text-white'
+                : 'hw-well text-studio-muted hover:text-white'
             }`}
           >
             Scale · {keyRoot} {keyScale}
@@ -495,7 +495,7 @@ export const KeyMatrixEditor: React.FC = () => {
             <button
               type="button"
               onClick={() => quantizeRegionMidi(region.id, gridBeats)}
-              className="h-5 px-2 flex items-center gap-1 text-[10px] rounded-[3px] text-[#ECEEF2] hover:bg-white/[0.07] active:scale-[0.96] transition-colors whitespace-nowrap"
+              className="h-5 px-2 flex items-center gap-1 text-[10px] rounded-[3px] text-studio-ink hover:bg-white/[0.07] active:scale-[0.96] transition-colors whitespace-nowrap"
             >
               <Grid className="w-2.5 h-2.5 text-[#E59A3C]" />
               <span>Quantize</span>
@@ -541,13 +541,13 @@ export const KeyMatrixEditor: React.FC = () => {
 
         {/* Live Hardware midir Routing Controls & Monitor */}
         <div className="flex items-center gap-1.5 text-[10px] shrink-0">
-          <label className="flex items-center gap-1 text-[#7A7F8C]">
+          <label className="flex items-center gap-1 text-studio-muted">
             <span className="hidden xl:inline">midir</span>
             <select
               aria-label="Active MIDI Instrument Track"
               value={activeMidiTrack?.id ?? ''}
               onChange={(e) => updateMidiRouting({ activeTrackId: e.target.value })}
-              className="hw-well h-6 border border-white/[0.07] rounded-[4px] text-[10px] text-[#ECEEF2] px-1.5 max-w-[144px]"
+              className="hw-well h-6 border border-white/[0.07] rounded-[4px] text-[10px] text-studio-ink px-1.5 max-w-[144px]"
             >
               {midiTracks.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -602,7 +602,7 @@ export const KeyMatrixEditor: React.FC = () => {
               type="button"
               title="Smaller KeyMatrix rows"
               onClick={() => setRowHeight((v) => clamp(v - 2, 10, 26))}
-              className="h-5 px-1.5 text-[9px] font-mono text-[#8E93A0] hover:text-white rounded-[2px]"
+              className="h-5 px-1.5 text-[9px] font-mono text-studio-muted hover:text-white rounded-[2px]"
             >
               H−
             </button>
@@ -610,7 +610,7 @@ export const KeyMatrixEditor: React.FC = () => {
               type="button"
               title="Taller KeyMatrix rows"
               onClick={() => setRowHeight((v) => clamp(v + 2, 10, 26))}
-              className="h-5 px-1.5 text-[9px] font-mono text-[#8E93A0] hover:text-white rounded-[2px]"
+              className="h-5 px-1.5 text-[9px] font-mono text-studio-muted hover:text-white rounded-[2px]"
             >
               H+
             </button>
@@ -618,7 +618,7 @@ export const KeyMatrixEditor: React.FC = () => {
               type="button"
               title="Zoom out MIDI grid"
               onClick={() => setPxPerBeat((v) => clamp(v - 6, 22, 84))}
-              className="h-5 px-1.5 text-[9px] font-mono text-[#8E93A0] hover:text-white rounded-[2px]"
+              className="h-5 px-1.5 text-[9px] font-mono text-studio-muted hover:text-white rounded-[2px]"
             >
               W−
             </button>
@@ -626,7 +626,7 @@ export const KeyMatrixEditor: React.FC = () => {
               type="button"
               title="Zoom in MIDI grid"
               onClick={() => setPxPerBeat((v) => clamp(v + 6, 22, 84))}
-              className="h-5 px-1.5 text-[9px] font-mono text-[#8E93A0] hover:text-white rounded-[2px]"
+              className="h-5 px-1.5 text-[9px] font-mono text-studio-muted hover:text-white rounded-[2px]"
             >
               W+
             </button>
@@ -643,7 +643,7 @@ export const KeyMatrixEditor: React.FC = () => {
         <div className="flex shrink-0">
           {/* Sticky Interactive Vertical Keyboard */}
           <div
-            className="sticky left-0 z-10 bg-[#141519] border-r border-white/[0.08] shrink-0 select-none relative"
+            className="sticky left-0 z-10 bg-studio-surface border-r border-white/[0.08] shrink-0 select-none relative"
             style={{ width: keyWidth, height: gridHeight }}
           >
             {PITCH_ROWS.map((pitch) => {
@@ -667,7 +667,7 @@ export const KeyMatrixEditor: React.FC = () => {
                     isLivePressed
                       ? 'bg-[#E59A3C] text-[#0C0C0E] font-semibold'
                       : isBlack
-                        ? 'bg-[#0C0C0E] text-[#666B77] hover:bg-[#1C1E24]'
+                        ? 'bg-studio-base text-[#666B77] hover:bg-[#1C1E24]'
                         : 'bg-[#212329] text-[#C8CCD6] hover:bg-[#2E313A]'
                   } ${scaleHighlight && inScale ? 'border-r-2 border-r-[#38B2C4]/75' : ''}`}
                 >
@@ -772,7 +772,7 @@ export const KeyMatrixEditor: React.FC = () => {
                     scaleHighlight && inScale
                       ? 'bg-[#121419]'
                       : isBlack
-                        ? 'bg-[#090A0C]'
+                        ? 'bg-studio-base'
                         : 'bg-[#0C0D10]'
                   }`}
                 />
@@ -960,9 +960,9 @@ export const KeyMatrixEditor: React.FC = () => {
       <section
         aria-label="Velocity Curve Lane"
         data-testid="velocity-lane"
-        className="border-t border-white/[0.08] bg-[#090A0C] flex flex-col shrink-0"
+        className="border-t border-white/[0.08] bg-studio-base flex flex-col shrink-0"
       >
-        <div className="h-[28px] bg-[#111216] border-b border-white/[0.06] px-2.5 flex items-center justify-between gap-2 overflow-x-auto shrink-0">
+        <div className="h-[28px] bg-studio-surface border-b border-white/[0.06] px-2.5 flex items-center justify-between gap-2 overflow-x-auto shrink-0">
           <div className="flex items-center gap-2 shrink-0">
             <span className="text-[9.5px] font-semibold text-[#E8EAEF] flex items-center gap-1">
               <Activity className="w-3 h-3 text-[#E59A3C]" />
@@ -986,7 +986,7 @@ export const KeyMatrixEditor: React.FC = () => {
                   className={`h-[18px] px-2 flex items-center gap-1 text-[9px] rounded-[2.5px] whitespace-nowrap transition-colors ${
                     velTool === mode
                       ? 'bg-[#E59A3C]/22 text-[#F2B15B] font-medium'
-                      : 'text-[#858A96] hover:text-[#ECEEF2]'
+                      : 'text-studio-muted hover:text-studio-ink'
                   }`}
                 >
                   <Icon className="w-2.5 h-2.5" />
@@ -1074,7 +1074,7 @@ export const KeyMatrixEditor: React.FC = () => {
 
           <div className="flex items-center gap-2 shrink-0 text-[9.5px]">
             {selectedNote && (
-              <label className="flex items-center gap-1.5 text-[#8E93A0]">
+              <label className="flex items-center gap-1.5 text-studio-muted">
                 <span className="font-mono text-[#F2B15B]">{midiPitchToName(selectedNote.pitch)}</span>
                 <input
                   type="range"
@@ -1093,7 +1093,7 @@ export const KeyMatrixEditor: React.FC = () => {
             )}
             <span
               data-testid="velocity-readout"
-              className="hardware-lcd font-mono tabular-nums text-[#ECEEF2] border border-white/[0.06] rounded-[4px] px-2 py-0.5"
+              className="hardware-lcd font-mono tabular-nums text-studio-ink border border-white/[0.06] rounded-[4px] px-2 py-0.5"
             >
               {hoverVel !== null
                 ? `Draw v${hoverVel}`
@@ -1107,7 +1107,7 @@ export const KeyMatrixEditor: React.FC = () => {
         {/* Synchronized Velocity Scale + Interactive Curve Canvas */}
         <div className="flex shrink-0" style={{ height: VEL_LANE_CANVAS_H }}>
           <div
-            className="border-r border-white/[0.07] bg-[#111216] px-1.5 py-1 flex flex-col justify-between items-end font-mono tabular-nums text-[7.5px] text-[#7A7F8C] shrink-0 select-none"
+            className="border-r border-white/[0.07] bg-studio-surface px-1.5 py-1 flex flex-col justify-between items-end font-mono tabular-nums text-[7.5px] text-studio-muted shrink-0 select-none"
             style={{ width: keyWidth }}
           >
             <span className="text-[#E59A3C]">127</span>

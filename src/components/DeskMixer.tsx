@@ -65,23 +65,23 @@ export const DeskMixer: React.FC = () => {
         }}
         className={`relative h-full flex flex-col shrink-0 border-r border-white/[0.06] select-none transition-colors overflow-hidden ${
           pinnedMaster
-            ? 'bg-[#111216] border-l border-white/[0.11] border-r-0 shadow-[-8px_0_20px_rgba(0,0,0,0.35)]'
+            ? 'bg-studio-surface border-l border-white/[0.11] border-r-0 shadow-[-8px_0_20px_rgba(0,0,0,0.35)]'
             : ''
         } ${
           isPrimary && !pinnedMaster
-            ? 'bg-[#1D2028] shadow-[inset_0_2px_0_#E59A3C]'
+            ? 'bg-studio-raised shadow-[inset_0_2px_0_#E59A3C]'
             : isSelected && !pinnedMaster
               ? 'bg-[#181B22] shadow-[inset_0_2px_0_#38B2C4]'
               : pinnedMaster
                 ? ''
-                : 'bg-[#131418] hover:bg-[#16181D]'
+                : 'bg-studio-surface hover:bg-studio-surface'
         }`}
       >
         {/* Top strip identifier + color bar */}
-        <div className="px-2 py-1 border-b border-white/[0.05] bg-[#17191E] shrink-0">
+        <div className="px-2 py-1 border-b border-white/[0.05] bg-studio-surface shrink-0">
           <div className="h-[2px] w-full rounded-full mb-1 opacity-90" style={{ backgroundColor: track.color }} />
           <div className="flex items-center justify-between gap-1">
-            <span className="text-[8.5px] font-mono text-[#787D8A]">
+            <span className="text-[8.5px] font-mono text-studio-muted">
               {track.kind === 'audio'
                 ? 'AUD'
                 : track.kind === 'midi'
@@ -118,7 +118,7 @@ export const DeskMixer: React.FC = () => {
         {!isVca ? (
           <div className="px-2 py-1 border-b border-white/[0.05] flex items-center justify-between gap-1 shrink-0">
             <div className="flex items-center gap-1">
-              <span className="text-[8px] text-[#787D8A]">Trim</span>
+              <span className="text-[8px] text-studio-muted">Trim</span>
               <button
                 type="button"
                 aria-label={`Reset trim on ${track.name}`}
@@ -144,7 +144,7 @@ export const DeskMixer: React.FC = () => {
               className={`w-4 h-4 text-[9px] font-mono rounded-[3px] flex items-center justify-center transition-colors ${
                 track.phaseInvert
                   ? 'bg-[#E59A3C]/24 text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.45)]'
-                  : 'hw-well text-[#787D8A] hover:text-white'
+                  : 'hw-well text-studio-muted hover:text-white'
               }`}
               title="Polarity Invert (Ø)"
             >
@@ -160,7 +160,7 @@ export const DeskMixer: React.FC = () => {
         {/* Drag-and-Drop Plugin Inserts Rack */}
         <div className="px-1.5 py-1 border-b border-white/[0.05] flex flex-col gap-0.5 h-[64px] shrink-0 overflow-y-auto relative">
           <div className="flex items-center justify-between px-0.5 mb-0.5">
-            <span className="text-[8px] text-[#6C707C]">FX ({track.inserts.length})</span>
+            <span className="text-[8px] text-studio-muted">FX ({track.inserts.length})</span>
             {!isVca && (
               <button
                 type="button"
@@ -192,8 +192,8 @@ export const DeskMixer: React.FC = () => {
                 plg.bypass
                   ? 'bg-[#0C0D10] text-[#555A66]'
                   : plg.kind === 'external'
-                    ? 'bg-[#221F2D] text-[#ECEEF2] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
-                    : 'bg-[#1E2026] hover:bg-[#252830] text-[#ECEEF2] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
+                    ? 'bg-[#221F2D] text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                    : 'bg-studio-raised hover:bg-studio-raised text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
               }`}
             >
               <GripVertical className="w-2.5 h-2.5 text-[#505562] cursor-grab shrink-0" />
@@ -225,7 +225,7 @@ export const DeskMixer: React.FC = () => {
                   e.stopPropagation();
                   removePlugin(track.id, plg.id);
                 }}
-                className="hidden group-hover:flex px-0.5 text-[#6C707C] hover:text-[#F06C76] shrink-0"
+                className="hidden group-hover:flex px-0.5 text-studio-muted hover:text-[#F06C76] shrink-0"
               >
                 <Trash2 className="w-2 h-2" />
               </button>
@@ -234,7 +234,7 @@ export const DeskMixer: React.FC = () => {
           {addMenuTrackId === track.id && (
             <div
               onClick={(e) => e.stopPropagation()}
-              className="absolute inset-x-1 top-5 bg-[#181A1F]/95 backdrop-blur-md border border-white/[0.12] rounded-[5px] py-1 z-30 shadow-[0_12px_28px_rgba(0,0,0,0.75)] max-h-[180px] overflow-y-auto"
+              className="absolute inset-x-1 top-5 bg-studio-surface/95 backdrop-blur-md border border-white/[0.12] rounded-[5px] py-1 z-30 shadow-[0_12px_28px_rgba(0,0,0,0.75)] max-h-[180px] overflow-y-auto"
             >
               <div className="px-1.5 pb-1">
                 <input
@@ -242,7 +242,7 @@ export const DeskMixer: React.FC = () => {
                   value={menuQuery}
                   onChange={(e) => setMenuQuery(e.target.value)}
                   placeholder="Filter..."
-                  className="hw-well w-full h-5 px-1.5 rounded-[3px] border border-white/[0.08] text-[8.5px] text-[#ECEEF2] placeholder:text-[#5E6472] outline-none"
+                  className="hw-well w-full h-5 px-1.5 rounded-[3px] border border-white/[0.08] text-[8.5px] text-studio-ink placeholder:text-[#5E6472] outline-none"
                 />
               </div>
               {STOCK_PLUGIN_CATALOG.filter(
@@ -256,7 +256,7 @@ export const DeskMixer: React.FC = () => {
                     setAddMenuTrackId(null);
                     setMenuQuery('');
                   }}
-                  className="w-full px-2 py-1 text-left text-[8.5px] text-[#ECEEF2] hover:bg-white/[0.08] truncate transition-colors"
+                  className="w-full px-2 py-1 text-left text-[8.5px] text-studio-ink hover:bg-white/[0.08] truncate transition-colors"
                 >
                   {item.name}
                 </button>
@@ -306,7 +306,7 @@ export const DeskMixer: React.FC = () => {
         <div className="px-2 py-0.5 border-b border-white/[0.05] h-[21px] shrink-0 flex items-center justify-between text-[8px]">
           {track.sends[0] ? (
             <>
-              <span className="text-[#8E93A0] truncate">
+              <span className="text-studio-muted truncate">
                 {auxTracks.find((a) => a.id === track.sends[0].targetBusId)?.name.slice(0, 7) ?? 'Bus'}
               </span>
               <button
@@ -318,7 +318,7 @@ export const DeskMixer: React.FC = () => {
                   });
                 }}
                 className={`font-mono px-1 rounded-[2px] transition-colors ${
-                  track.sends[0].preFader ? 'text-[#69CDDC] bg-[#38B2C4]/18' : 'text-[#787D8A] hover:text-[#D5D8E0]'
+                  track.sends[0].preFader ? 'text-[#69CDDC] bg-[#38B2C4]/18' : 'text-studio-muted hover:text-[#D5D8E0]'
                 }`}
               >
                 {track.sends[0].preFader ? 'PRE' : 'PST'}
@@ -355,7 +355,7 @@ export const DeskMixer: React.FC = () => {
             ) : (
               <span className="text-[8.5px] font-mono text-[#E59A3C]">VCA</span>
             )}
-            <span className="hardware-lcd font-mono tabular-nums text-[9px] text-[#ECEEF2] border border-white/[0.06] px-1.5 py-0.5 rounded-[3px]">
+            <span className="hardware-lcd font-mono tabular-nums text-[9px] text-studio-ink border border-white/[0.06] px-1.5 py-0.5 rounded-[3px]">
               {formatDb(track.faderDb)}
             </span>
           </div>
@@ -393,7 +393,7 @@ export const DeskMixer: React.FC = () => {
               className={`w-[19px] h-[17px] text-[8.5px] font-semibold rounded-[2.5px] transition-colors ${
                 track.mute
                   ? 'bg-[#38B2C4]/25 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.45)]'
-                  : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
+                  : 'text-studio-muted hover:text-white hover:bg-white/[0.06]'
               }`}
             >
               M
@@ -410,7 +410,7 @@ export const DeskMixer: React.FC = () => {
                 className={`w-[19px] h-[17px] text-[8.5px] font-semibold rounded-[2.5px] transition-colors ${
                   track.solo
                     ? 'bg-[#E59A3C]/28 text-[#F5C075] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.48)]'
-                    : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
+                    : 'text-studio-muted hover:text-white hover:bg-white/[0.06]'
                 }`}
               >
                 S
@@ -429,7 +429,7 @@ export const DeskMixer: React.FC = () => {
                 className={`w-[19px] h-[17px] flex items-center justify-center rounded-[2.5px] transition-colors ${
                   track.soloSafe
                     ? 'bg-[#34B37E]/22 text-[#52D19A] shadow-[inset_0_0_0_1px_rgba(52,179,126,0.4)]'
-                    : 'text-[#6C707C] hover:text-white hover:bg-white/[0.06]'
+                    : 'text-studio-muted hover:text-white hover:bg-white/[0.06]'
                 }`}
               >
                 <Shield className="w-2.5 h-2.5" />
@@ -447,7 +447,7 @@ export const DeskMixer: React.FC = () => {
                 className={`w-[19px] h-[17px] text-[8.5px] font-semibold rounded-[2.5px] transition-colors ${
                   track.recordArm
                     ? 'bg-[#D64550]/28 text-[#F47F88] shadow-[inset_0_0_0_1px_rgba(214,69,80,0.5)]'
-                    : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
+                    : 'text-studio-muted hover:text-white hover:bg-white/[0.06]'
                 }`}
               >
                 R
@@ -459,7 +459,7 @@ export const DeskMixer: React.FC = () => {
         {/* Bottom Track Name Plate */}
         <div
           className={`px-2 h-[24px] leading-[23px] shrink-0 border-t border-white/[0.06] text-center text-[9.5px] font-medium truncate ${
-            pinnedMaster ? 'bg-[#1A1C22] text-[#F2B15B]' : 'bg-[#0F1014] text-[#DFE2EA]'
+            pinnedMaster ? 'bg-[#1A1C22] text-[#F2B15B]' : 'bg-studio-base text-[#DFE2EA]'
           }`}
           title={track.name}
         >
@@ -497,7 +497,7 @@ export const DeskMixer: React.FC = () => {
   return (
     <div className="studio-mixer h-full flex flex-col overflow-hidden" data-testid="desk-mixer">
       {/* Mixer Filter Bar */}
-      <div className="h-[30px] bg-[#111216] border-b border-white/[0.06] px-3 flex items-center justify-between shrink-0">
+      <div className="h-[30px] bg-studio-surface border-b border-white/[0.06] px-3 flex items-center justify-between shrink-0">
         <div className="hw-well flex items-center p-[2px] gap-[2px] rounded-[5px]">
           {(
             [
@@ -513,7 +513,7 @@ export const DeskMixer: React.FC = () => {
               onClick={() => setFilter(id)}
               className={`px-2 py-0.5 text-[10px] rounded-[3px] transition-colors whitespace-nowrap shrink-0 ${
                 filter === id
-                  ? 'bg-[#23262D] text-[#F1F2F4] font-medium shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                  ? 'bg-studio-raised text-studio-ink font-medium shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
                   : 'text-[#7E8391] hover:text-[#D5D8E0]'
               }`}
             >
@@ -521,8 +521,8 @@ export const DeskMixer: React.FC = () => {
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-2 text-[10px] text-[#787D8A]">
-          <label className="hidden lg:flex items-center gap-1.5 text-[9.5px] text-[#8E93A0]">
+        <div className="flex items-center gap-2 text-[10px] text-studio-muted">
+          <label className="hidden lg:flex items-center gap-1.5 text-[9.5px] text-studio-muted">
             <span>Strip W</span>
             <input
               type="range"

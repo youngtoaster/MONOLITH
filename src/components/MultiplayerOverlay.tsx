@@ -97,7 +97,7 @@ export const MultiplayerPresenceBar: React.FC = () => {
             <div className="w-px h-3.5 bg-white/[0.08] shrink-0" />
             <span
               data-testid="multiplayer-last-activity"
-              className="text-[10px] text-[#9BA3B4] truncate min-w-0"
+              className="text-[10px] text-studio-muted truncate min-w-0"
             >
               <strong className="text-[#69CDDC] font-medium">
                 {collabLastActivity.senderName}:
@@ -136,7 +136,7 @@ export const MultiplayerPresenceBar: React.FC = () => {
           className={`h-[22px] px-2 rounded-[4px] border text-[9.5px] font-medium flex items-center gap-1 transition-colors ${
             collabMultiplayerView
               ? 'bg-[#45C486]/12 border-[#45C486]/35 text-[#88ECC0] hover:bg-[#45C486]/20'
-              : 'bg-white/[0.04] border-white/[0.08] text-[#9BA3B4] hover:text-white'
+              : 'bg-white/[0.04] border-white/[0.08] text-studio-muted hover:text-white'
           }`}
         >
           {collabMultiplayerView ? (

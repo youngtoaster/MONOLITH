@@ -90,11 +90,11 @@ export const StudioModalShell: React.FC<StudioModalShellProps> = ({
               </div>
             )}
             <div className="min-w-0">
-              <div className="text-[12.5px] font-bold tracking-[0.07em] uppercase text-[#F4F6FA] truncate flex items-center gap-2">
+              <div className="dialog-heading text-[17px] font-semibold tracking-tight text-studio-ink truncate flex items-center gap-2">
                 {title}
               </div>
               {subtitle && (
-                <div className="text-[11px] font-mono text-[#8E96A8] truncate mt-0.5">
+                <div className="text-[12px] text-[#8E96A8] leading-snug mt-0.5">
                   {subtitle}
                 </div>
               )}

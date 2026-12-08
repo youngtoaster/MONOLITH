@@ -223,7 +223,7 @@ export const YouTubeImportModal: React.FC = () => {
       closeDisabled={busy}
       maxWidthClass="max-w-[700px]"
       heightClass="max-h-[90vh]"
-      ariaLabel="Audio & Beat Importer"
+      ariaLabel="Import audio"
       accent={tab === 'local' ? 'cyan' : 'amber'}
       icon={
         tab === 'local' ? (
@@ -232,8 +232,8 @@ export const YouTubeImportModal: React.FC = () => {
           <Youtube size={15} className="text-[#E59A3C]" />
         )
       }
-      title="Audio & Beat Importer"
-      subtitle="Decode offline stems or import & analyze YouTube beats directly inside MONOLITH"
+      title="Import audio"
+      subtitle="Choose local audio files or import a beat from a link."
       bodyClassName="flex-1 min-h-0 flex flex-col overflow-hidden text-[12px]"
     >
       {/* Mode Tabs */}
@@ -279,8 +279,8 @@ export const YouTubeImportModal: React.FC = () => {
 
           {tab === 'local' ? (
             <div className="space-y-4">
-              <div className="p-4 rounded bg-[#0E1014] border border-[#252830] space-y-2">
-                <div className="text-[13px] font-semibold text-[#F1F2F4]">
+              <div className="p-4 rounded bg-studio-base border border-studio-line space-y-2">
+                <div className="text-[13px] font-semibold text-studio-ink">
                   Decode &amp; Copy Any Local Audio File into Your Session
                 </div>
                 <p className="text-[12px] text-[#949AA8] leading-relaxed">
@@ -314,10 +314,10 @@ export const YouTubeImportModal: React.FC = () => {
           ) : (
             <div className="space-y-4">
               {/* Embedded In-App Tool Status & Installer (Zero CMD/PowerShell popups) */}
-              <div className="p-3.5 rounded bg-[#0E1014] border border-[#252830] space-y-2.5">
+              <div className="p-3.5 rounded bg-studio-base border border-studio-line space-y-2.5">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-[11.5px] font-semibold text-[#F1F2F4] flex items-center gap-1.5">
+                    <div className="text-[11.5px] font-semibold text-studio-ink flex items-center gap-1.5">
                       {toolsReady ? (
                         <>
                           <CheckCircle2 size={13} className="text-[#45C486]" />
@@ -339,8 +339,8 @@ export const YouTubeImportModal: React.FC = () => {
                     disabled={busy || !isTauriRuntime()}
                     className={`h-8 px-3 rounded border text-[11px] font-semibold flex items-center gap-1.5 shrink-0 disabled:opacity-45 ${
                       toolsReady
-                        ? 'bg-[#1D2028] hover:bg-[#252935] border-[#313644] text-[#C8CDD8]'
-                        : 'bg-[#232732] hover:bg-[#2C3140] border-[#E59A3C]/45 text-[#F2B15B]'
+                        ? 'bg-studio-raised hover:bg-[#252935] border-[#313644] text-[#C8CDD8]'
+                        : 'bg-studio-raised hover:bg-[#2C3140] border-[#E59A3C]/45 text-[#F2B15B]'
                     }`}
                   >
                     {toolsReady ? <RefreshCw size={12} /> : <DownloadCloud size={13} />}
@@ -353,14 +353,14 @@ export const YouTubeImportModal: React.FC = () => {
                 </div>
 
                 <div className="grid grid-cols-2 gap-2 text-[10.5px] font-mono">
-                  <div className="px-2.5 py-1.5 rounded bg-[#14171D] border border-[#232630] flex items-center justify-between">
-                    <span className="text-[#8B91A0]">yt-dlp.exe</span>
+                  <div className="px-2.5 py-1.5 rounded bg-[#14171D] border border-studio-line flex items-center justify-between">
+                    <span className="text-studio-muted">yt-dlp.exe</span>
                     <span className={ytTools?.yt_dlp_found ? 'text-[#45C486]' : 'text-[#E59A3C]'}>
                       {ytTools?.yt_dlp_found ? 'Installed' : 'Required'}
                     </span>
                   </div>
-                  <div className="px-2.5 py-1.5 rounded bg-[#14171D] border border-[#232630] flex items-center justify-between">
-                    <span className="text-[#8B91A0]">ffmpeg.exe</span>
+                  <div className="px-2.5 py-1.5 rounded bg-[#14171D] border border-studio-line flex items-center justify-between">
+                    <span className="text-studio-muted">ffmpeg.exe</span>
                     <span className={ytTools?.ffmpeg_found ? 'text-[#45C486]' : 'text-[#E59A3C]'}>
                       {ytTools?.ffmpeg_found ? 'Installed' : 'Required'}
                     </span>
@@ -370,7 +370,7 @@ export const YouTubeImportModal: React.FC = () => {
 
               {/* URL + Inspect Info + Import Actions */}
               <div>
-                <label className="block text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0] mb-1.5">
+                <label className="block text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted mb-1.5">
                   YouTube Video URL
                 </label>
                 <div className="flex items-center gap-2">
@@ -388,7 +388,7 @@ export const YouTubeImportModal: React.FC = () => {
                       }
                     }}
                     placeholder="https://www.youtube.com/watch?v=..."
-                    className="flex-1 h-9 px-3 rounded bg-[#0E1014] border border-[#2C303A] text-[12px] font-mono text-[#F1F2F4] focus:outline-none focus:border-[#E59A3C] disabled:opacity-50"
+                    className="flex-1 h-9 px-3 rounded bg-studio-base border border-studio-line text-[12px] font-mono text-studio-ink focus:outline-none focus:border-[#E59A3C] disabled:opacity-50"
                   />
                   <button
                     type="button"
@@ -415,7 +415,7 @@ export const YouTubeImportModal: React.FC = () => {
                 <div className="p-3 rounded bg-[#161920] border border-[#2A2E39] space-y-1.5">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-[12.5px] font-semibold text-[#F1F2F4] truncate">
+                      <div className="text-[12.5px] font-semibold text-studio-ink truncate">
                         {videoInfo.title}
                       </div>
                       <div className="flex flex-wrap items-center gap-3 mt-1 text-[10.5px] text-[#9BA1B0]">
@@ -432,7 +432,7 @@ export const YouTubeImportModal: React.FC = () => {
                         )}
                       </div>
                     </div>
-                    <span className="px-2 py-0.5 rounded bg-[#232732] font-mono text-[10px] text-[#38B2C4] shrink-0">
+                    <span className="px-2 py-0.5 rounded bg-studio-raised font-mono text-[10px] text-[#38B2C4] shrink-0">
                       {videoInfo.format_note || 'AUDIO'}
                     </span>
                   </div>
@@ -448,7 +448,7 @@ export const YouTubeImportModal: React.FC = () => {
                         size={12}
                         className={busy ? 'text-[#E59A3C] shrink-0' : 'text-[#45C486] shrink-0'}
                       />
-                      <span className="text-[11.5px] font-semibold text-[#F1F2F4] truncate">
+                      <span className="text-[11.5px] font-semibold text-studio-ink truncate">
                         {statusText || 'Pipeline telemetry ready'}
                       </span>
                     </div>
@@ -465,7 +465,7 @@ export const YouTubeImportModal: React.FC = () => {
                   </div>
 
                   {statusDetail && (
-                    <div className="text-[10.5px] font-mono text-[#8B91A0] truncate">
+                    <div className="text-[10.5px] font-mono text-studio-muted truncate">
                       {statusDetail}
                     </div>
                   )}
@@ -494,22 +494,22 @@ export const YouTubeImportModal: React.FC = () => {
               )}
 
               {result && (
-                <div className="p-3.5 rounded bg-[#161920] border border-[#323746] space-y-3">
+                <div className="p-3.5 rounded bg-[#161920] border border-studio-line space-y-3">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-[13px] font-semibold text-[#F1F2F4] truncate">
+                      <div className="text-[13px] font-semibold text-studio-ink truncate">
                         {result.videoTitle}
                       </div>
-                      <div className="text-[11px] text-[#8E93A0]">
+                      <div className="text-[11px] text-studio-muted">
                         {result.channelName} · {result.durationSeconds.toFixed(1)}s · 24-bit/
                         {result.sampleRate / 1000}kHz WAV
                       </div>
                     </div>
                     <div className="flex flex-col items-end gap-1 shrink-0">
-                      <div className="px-2 py-0.5 rounded bg-[#232732] font-mono text-[11.5px] font-bold text-[#E59A3C]">
+                      <div className="px-2 py-0.5 rounded bg-studio-raised font-mono text-[11.5px] font-bold text-[#E59A3C]">
                         {result.detectedBpm.toFixed(1)} BPM
                       </div>
-                      <div className="text-[9.5px] font-mono text-[#8B91A0]">
+                      <div className="text-[9.5px] font-mono text-studio-muted">
                         0.5x {result.halfTimeBpm.toFixed(1)} · 2x {result.doubleTimeBpm.toFixed(1)}
                       </div>
                     </div>
@@ -529,7 +529,7 @@ export const YouTubeImportModal: React.FC = () => {
                     </div>
                   )}
 
-                  <div className="flex items-center gap-2 text-[10.5px] font-mono text-[#8B91A0]">
+                  <div className="flex items-center gap-2 text-[10.5px] font-mono text-studio-muted">
                     <Tag size={12} className="text-[#38B2C4] shrink-0" />
                     <span className="truncate">
                       {result.wavRelativePath} (BWF + ID3v2 tags embedded ·{' '}
@@ -603,7 +603,7 @@ export const FindBpmModal: React.FC = () => {
       accent="amber"
       icon={<Activity size={15} className="text-[#E59A3C]" />}
       title="BPM & Key Finder"
-      subtitle="Real PCM onset envelope & Krumhansl chromagram key analysis"
+      subtitle="Analyze the tempo and key of an audio file."
       footer={
         <>
           <button
@@ -640,7 +640,7 @@ export const FindBpmModal: React.FC = () => {
       }
     >
       <div>
-        <div className="text-[13.5px] font-semibold text-[#F4F6FA] truncate">
+        <div className="text-[13.5px] font-semibold text-studio-ink truncate">
           {bpmModal.regionName}
         </div>
         <div className="text-[11px] font-mono text-[#8E96A8] mt-0.5">
@@ -670,7 +670,7 @@ export const FindBpmModal: React.FC = () => {
                 <span className="text-[9.5px] uppercase tracking-wide text-[#8890A2]">
                   {c.label}
                 </span>
-                <span className="text-[16px] font-mono font-bold mt-0.5 tabular-nums text-[#F4F6FA]">
+                <span className="text-[16px] font-mono font-bold mt-0.5 tabular-nums text-studio-ink">
                   {c.bpm.toFixed(1)}
                 </span>
               </button>

@@ -41,7 +41,6 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import brandEmblem from '../assets/brand/monolith-emblem.png';
 import brandWordmark from '../assets/brand/monolith-wordmark.png';
 import { engineBridge } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
@@ -292,16 +291,10 @@ export const TopControlBar: React.FC = () => {
       {/* Left Zone: Precision Brand, Portalized File Menu, Panel Toggles, Sculpted Transport */}
       <div className="flex items-center gap-2 min-w-0 shrink-0">
         <div className="flex items-center gap-2 pr-3 border-r border-white/[0.07]">
-          <img
-            src={brandEmblem}
-            alt=""
-            className="w-7 h-7 rounded-[6px] object-contain shrink-0"
-          />
-          <img
-            src={brandWordmark}
-            alt="MONOLITH"
-            className="h-[14px] w-auto object-contain shrink-0 select-none"
-          />
+          <div className="session-nameplate">
+            <img src={brandWordmark} alt="MONOLITH" />
+            <span title={projectTitle}>{projectTitle}</span>
+          </div>
         </div>
 
         {/* File Dropdown Menu + Quick Save / Save As Strip */}
@@ -314,15 +307,15 @@ export const TopControlBar: React.FC = () => {
               onClick={() => setFileMenuOpen((v) => !v)}
               className={`h-7 px-2.5 flex items-center gap-1.5 text-[11.5px] font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 ${
                 fileMenuOpen
-                  ? 'bg-white/[0.09] text-[#F1F2F4]'
-                  : 'text-[#C8CDD6] hover:text-[#F1F2F4] hover:bg-white/[0.06]'
+                  ? 'bg-white/[0.09] text-studio-ink'
+                  : 'text-[#C8CDD6] hover:text-studio-ink hover:bg-white/[0.06]'
               }`}
             >
               <span>File</span>
               {hasUnsavedChanges && (
                 <span className="w-1.5 h-1.5 rounded-full bg-[#E59A3C]" title="Unsaved changes" />
               )}
-              <ChevronDown className="w-3 h-3 text-[#6C707C]" />
+              <ChevronDown className="w-3 h-3 text-studio-muted" />
             </button>
             {fileMenuOpen &&
               typeof document !== 'undefined' &&
@@ -366,7 +359,7 @@ export const TopControlBar: React.FC = () => {
                     <FolderOpen className="w-3.5 h-3.5 text-[#E59A3C]" />
                     Open project…
                   </span>
-                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-[#9BA3B4]">
+                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-studio-muted">
                     Ctrl+O
                   </span>
                 </button>
@@ -396,7 +389,7 @@ export const TopControlBar: React.FC = () => {
                     <Save className="w-3.5 h-3.5 text-[#45C486]" />
                     Save
                   </span>
-                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-[#9BA3B4]">
+                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-studio-muted">
                     Ctrl+S
                   </span>
                 </button>
@@ -413,7 +406,7 @@ export const TopControlBar: React.FC = () => {
                     <FilePlus2 className="w-3.5 h-3.5 text-[#38B2C4]" />
                     Save As...
                   </span>
-                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-[#9BA3B4]">
+                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-studio-muted">
                     Ctrl+Shift+S
                   </span>
                 </button>
@@ -430,7 +423,7 @@ export const TopControlBar: React.FC = () => {
                     <CopyPlus className="w-3.5 h-3.5 text-[#E59A3C]" />
                     Save As Copy...
                   </span>
-                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-[#9BA3B4]">
+                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-studio-muted">
                     Ctrl+Alt+S
                   </span>
                 </button>
@@ -464,7 +457,7 @@ export const TopControlBar: React.FC = () => {
                     <FileAudio className="w-3.5 h-3.5 text-[#38B2C4]" />
                     Import Audio (WAV/MP3)...
                   </span>
-                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-[#9BA3B4]">
+                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-studio-muted">
                     Ctrl+I
                   </span>
                 </button>
@@ -587,8 +580,8 @@ export const TopControlBar: React.FC = () => {
             onClick={() => setInspectorOpen(!inspectorOpen)}
             className={`w-6 h-6 flex items-center justify-center rounded-[3px] transition-colors duration-150 ${
               inspectorOpen
-                ? 'bg-[#23262D] text-[#5CC5D6] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
-                : 'text-[#6C707C] hover:text-[#D5D8E0]'
+                ? 'bg-studio-raised text-[#5CC5D6] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                : 'text-studio-muted hover:text-[#D5D8E0]'
             }`}
           >
             <PanelLeft className="w-3.5 h-3.5" />
@@ -601,8 +594,8 @@ export const TopControlBar: React.FC = () => {
             onClick={() => setDrawerOpen(!drawerOpen)}
             className={`w-6 h-6 flex items-center justify-center rounded-[3px] transition-colors duration-150 ${
               drawerOpen
-                ? 'bg-[#23262D] text-[#5CC5D6] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
-                : 'text-[#6C707C] hover:text-[#D5D8E0]'
+                ? 'bg-studio-raised text-[#5CC5D6] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                : 'text-studio-muted hover:text-[#D5D8E0]'
             }`}
           >
             <PanelBottom className="w-3.5 h-3.5" />
@@ -616,7 +609,7 @@ export const TopControlBar: React.FC = () => {
             aria-label="Rewind to Start"
             title="Rewind (Return)"
             onClick={rewind}
-            className="w-7 h-7 flex items-center justify-center rounded-[4px] text-[#B4B8C4] hover:bg-white/[0.06] hover:text-[#F1F2F4] active:scale-[0.95] transition-colors duration-150"
+            className="w-7 h-7 flex items-center justify-center rounded-[4px] text-[#B4B8C4] hover:bg-white/[0.06] hover:text-studio-ink active:scale-[0.95] transition-colors duration-150"
           >
             <SkipBack className="w-3.5 h-3.5" />
           </button>
@@ -625,7 +618,7 @@ export const TopControlBar: React.FC = () => {
             aria-label="Stop"
             title="Stop"
             onClick={stop}
-            className="w-7 h-7 flex items-center justify-center rounded-[4px] text-[#B4B8C4] hover:bg-white/[0.06] hover:text-[#F1F2F4] active:scale-[0.95] transition-colors duration-150"
+            className="w-7 h-7 flex items-center justify-center rounded-[4px] text-[#B4B8C4] hover:bg-white/[0.06] hover:text-studio-ink active:scale-[0.95] transition-colors duration-150"
           >
             <Square className="w-3 h-3 fill-current" />
           </button>
@@ -667,7 +660,7 @@ export const TopControlBar: React.FC = () => {
             className={`w-7 h-7 flex items-center justify-center rounded-[4px] active:scale-[0.95] transition-colors duration-150 ${
               loopEnabled
                 ? 'bg-[#E59A3C]/20 text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.38)]'
-                : 'text-[#6C707C] hover:bg-white/[0.06] hover:text-[#D5D8E0]'
+                : 'text-studio-muted hover:bg-white/[0.06] hover:text-[#D5D8E0]'
             }`}
           >
             <Repeat className="w-3.5 h-3.5" />
@@ -681,7 +674,7 @@ export const TopControlBar: React.FC = () => {
             className={`h-7 px-1.5 text-[10px] font-mono tabular-nums rounded-[4px] transition-colors duration-150 whitespace-nowrap shrink-0 ${
               countInEnabled
                 ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)]'
-                : 'text-[#6C707C] hover:text-[#D5D8E0]'
+                : 'text-studio-muted hover:text-[#D5D8E0]'
             }`}
           >
             1234
@@ -695,7 +688,7 @@ export const TopControlBar: React.FC = () => {
             className={`h-7 px-2 text-[10px] font-medium rounded-[4px] transition-colors duration-150 whitespace-nowrap shrink-0 ${
               metronomeEnabled
                 ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)]'
-                : 'text-[#6C707C] hover:text-[#D5D8E0]'
+                : 'text-studio-muted hover:text-[#D5D8E0]'
             }`}
           >
             Click
@@ -744,7 +737,7 @@ export const TopControlBar: React.FC = () => {
                   if (e.key === 'Enter') commitBpm();
                   if (e.key === 'Escape') setEditingBpm(false);
                 }}
-                className="w-14 bg-[#16181D] border border-[#E59A3C]/60 text-[#F2B15B] font-mono tabular-nums text-[12px] px-1 py-0 rounded-[3px] text-right"
+                className="w-14 bg-studio-surface border border-[#E59A3C]/60 text-[#F2B15B] font-mono tabular-nums text-[12px] px-1 py-0 rounded-[3px] text-right"
               />
             ) : (
               <button
@@ -756,7 +749,7 @@ export const TopControlBar: React.FC = () => {
                 {bpm.toFixed(1)}
               </button>
             )}
-            <span className="text-[8.5px] font-medium text-[#6C707C] leading-tight mt-0.5">BPM</span>
+            <span className="text-[8.5px] font-medium text-studio-muted leading-tight mt-0.5">BPM</span>
           </div>
           <button
             type="button"
@@ -777,7 +770,7 @@ export const TopControlBar: React.FC = () => {
               const [n, d] = e.target.value.split('/').map(Number);
               setTimeSignature(n, d);
             }}
-            className="bg-transparent font-mono tabular-nums text-[12px] font-medium text-[#ECEEF2] leading-none cursor-pointer focus:bg-[#16181D]"
+            className="bg-transparent font-mono tabular-nums text-[12px] font-medium text-studio-ink leading-none cursor-pointer focus:bg-studio-surface"
           >
             <option value="4/4">4/4</option>
             <option value="3/4">3/4</option>
@@ -785,7 +778,7 @@ export const TopControlBar: React.FC = () => {
             <option value="5/4">5/4</option>
             <option value="7/8">7/8</option>
           </select>
-          <span className="text-[8.5px] font-medium text-[#6C707C] leading-tight mt-0.5">Meter</span>
+          <span className="text-[8.5px] font-medium text-studio-muted leading-tight mt-0.5">Meter</span>
         </div>
 
         {/* Project Key */}
@@ -795,7 +788,7 @@ export const TopControlBar: React.FC = () => {
               aria-label="Project Key Root"
               value={keyRoot}
               onChange={(e) => setProjectKey(e.target.value, keyScale)}
-              className="bg-transparent font-mono text-[11.5px] font-medium text-[#ECEEF2] leading-none cursor-pointer focus:bg-[#16181D]"
+              className="bg-transparent font-mono text-[11.5px] font-medium text-studio-ink leading-none cursor-pointer focus:bg-studio-surface"
             >
               {NOTE_NAMES.map((n) => (
                 <option key={n} value={n}>
@@ -812,7 +805,7 @@ export const TopControlBar: React.FC = () => {
                   e.target.value as 'Major' | 'Minor' | 'Dorian' | 'Phrygian' | 'Harmonic Minor',
                 )
               }
-              className="bg-transparent text-[11px] text-[#8E93A0] leading-none cursor-pointer focus:bg-[#16181D]"
+              className="bg-transparent text-[11px] text-studio-muted leading-none cursor-pointer focus:bg-studio-surface"
             >
               <option value="Minor">min</option>
               <option value="Major">maj</option>
@@ -821,13 +814,13 @@ export const TopControlBar: React.FC = () => {
               <option value="Harmonic Minor">hmin</option>
             </select>
           </div>
-          <span className="text-[8.5px] font-medium text-[#6C707C] leading-tight mt-0.5">Key</span>
+          <span className="text-[8.5px] font-medium text-studio-muted leading-tight mt-0.5">Key</span>
         </div>
 
         {/* DSP CPU % */}
         <div className="hidden lg:flex flex-col justify-center w-16 shrink-0">
           <div className="flex items-center justify-between text-[9.5px] leading-none">
-            <span className="text-[#6C707C] font-medium">DSP</span>
+            <span className="text-studio-muted font-medium">DSP</span>
             <span ref={cpuRef} className="font-mono tabular-nums text-[#C8CCD6]">
               4.2%
             </span>
@@ -859,7 +852,7 @@ export const TopControlBar: React.FC = () => {
             className={`h-7 px-2 flex items-center gap-1 text-[10.5px] font-medium rounded-[4px] transition-colors duration-150 whitespace-nowrap shrink-0 ${
               lowLatencyMode
                 ? 'bg-[#E59A3C]/20 text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.4)]'
-                : 'text-[#8E93A0] hover:text-[#ECEEF2] hover:bg-white/[0.05]'
+                : 'text-studio-muted hover:text-studio-ink hover:bg-white/[0.05]'
             }`}
           >
             <Zap className="w-3 h-3" />
@@ -876,7 +869,7 @@ export const TopControlBar: React.FC = () => {
             className={`h-7 px-2 text-[10.5px] font-medium rounded-[4px] transition-colors duration-150 whitespace-nowrap shrink-0 ${
               monoCheck
                 ? 'bg-[#38B2C4]/20 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.4)]'
-                : 'text-[#8E93A0] hover:text-[#ECEEF2] hover:bg-white/[0.05]'
+                : 'text-studio-muted hover:text-studio-ink hover:bg-white/[0.05]'
             }`}
           >
             Mono
@@ -917,7 +910,7 @@ export const TopControlBar: React.FC = () => {
       {/* Row 2: Main Menu Timeline Quick-Edit Ribbon */}
       <div
         data-testid="main-menu-quick-edit"
-        className="h-[34px] px-3.5 bg-[#0F1014] border-t border-white/[0.06] flex items-center justify-between gap-2 overflow-x-auto"
+        className="h-[34px] px-3.5 bg-studio-base border-t border-white/[0.06] flex items-center justify-between gap-2 overflow-x-auto"
       >
         <div className="flex items-center gap-2 shrink-0">
           {/* Recessed Undo / Redo / Command History Cluster */}
@@ -957,8 +950,8 @@ export const TopControlBar: React.FC = () => {
               onClick={() => setHistoryMenuOpen((v) => !v)}
               className={`h-5 px-1.5 flex items-center gap-1 rounded-[3px] text-[10px] font-mono tabular-nums transition-colors whitespace-nowrap ${
                 historyMenuOpen
-                  ? 'bg-[#23262D] text-[#69CDDC]'
-                  : 'text-[#8E93A0] hover:bg-white/[0.08] hover:text-white'
+                  ? 'bg-studio-raised text-[#69CDDC]'
+                  : 'text-studio-muted hover:bg-white/[0.08] hover:text-white'
               }`}
             >
               <History className="w-3 h-3" />
@@ -1000,7 +993,7 @@ export const TopControlBar: React.FC = () => {
                             clearCommandHistory();
                             setHistoryMenuOpen(false);
                           }}
-                          className="text-[9.5px] text-[#8E93A0] hover:text-[#F47F88] transition-colors"
+                          className="text-[9.5px] text-studio-muted hover:text-[#F47F88] transition-colors"
                         >
                           Clear
                         </button>
@@ -1027,7 +1020,7 @@ export const TopControlBar: React.FC = () => {
                         className={`w-full px-2.5 py-1.5 rounded-[6px] text-left text-[11px] flex items-center justify-between gap-2 transition-colors ${
                           commandHistory.past.length === 0
                             ? 'bg-[#38B2C4]/16 text-[#8EE2EE] border border-[#38B2C4]/30'
-                            : 'text-[#9BA3B4] hover:bg-white/[0.06] hover:text-[#EEF1F6]'
+                            : 'text-studio-muted hover:bg-white/[0.06] hover:text-[#EEF1F6]'
                         }`}
                       >
                         <span className="truncate font-medium">Initial Session State</span>
@@ -1211,13 +1204,13 @@ export const TopControlBar: React.FC = () => {
 
             <div className="w-px h-3.5 bg-white/[0.07]" />
 
-            <label className="flex items-center gap-1 px-1 text-[10px] text-[#8E93A0]">
+            <label className="flex items-center gap-1 px-1 text-[10px] text-studio-muted">
               <Magnet className={`w-2.5 h-2.5 ${snap === 'Off' ? 'text-[#5C6270]' : 'text-[#E59A3C]'}`} />
               <select
                 aria-label="Quick Edit Snap Grid"
                 value={snap}
                 onChange={(e) => setSnap(e.target.value as SnapResolution)}
-                className="bg-transparent font-mono text-[10px] text-[#E8EAEF] cursor-pointer focus:bg-[#16181D]"
+                className="bg-transparent font-mono text-[10px] text-[#E8EAEF] cursor-pointer focus:bg-studio-surface"
               >
                 {(['Bar', '1/2', '1/4', '1/8', '1/16', 'Off'] as SnapResolution[]).map((opt) => (
                   <option key={opt} value={opt}>
@@ -1251,7 +1244,7 @@ export const TopControlBar: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <span className="hidden md:inline font-mono text-[10px] text-[#8E93A0] truncate max-w-[200px]">
+          <span className="hidden md:inline font-mono text-[10px] text-studio-muted truncate max-w-[200px]">
             {activeSelectionCount > 1
               ? `${activeSelectionCount} clips selected`
               : selectedRegion

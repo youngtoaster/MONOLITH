@@ -957,7 +957,7 @@ export const ArrangeTimeline: React.FC = () => {
               aria-expanded={addTrackOpen}
               aria-haspopup="menu"
               onClick={() => setAddTrackOpen((v) => !v)}
-              className="hw-keycap h-6 px-2.5 flex items-center gap-1 text-[10.5px] font-medium border border-white/[0.07] rounded-[5px] text-[#ECEEF2] active:scale-[0.97] transition-colors whitespace-nowrap shrink-0"
+              className="hw-keycap h-6 px-2.5 flex items-center gap-1 text-[10.5px] font-medium border border-white/[0.07] rounded-[5px] text-studio-ink active:scale-[0.97] transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-3 h-3 text-[#E59A3C]" />
               <span>Track</span>
@@ -966,7 +966,7 @@ export const ArrangeTimeline: React.FC = () => {
               <div
                 role="menu"
                 aria-label="Add track type"
-                className="absolute left-0 top-full mt-1.5 w-48 bg-[#181A1F]/95 backdrop-blur-md border border-white/[0.1] rounded-[6px] py-1 shadow-[0_18px_48px_rgba(0,0,0,0.75)] z-50"
+                className="absolute left-0 top-full mt-1.5 w-48 bg-studio-surface/95 backdrop-blur-md border border-white/[0.1] rounded-[6px] py-1 shadow-[0_18px_48px_rgba(0,0,0,0.75)] z-50"
               >
                 {(
                   [
@@ -981,7 +981,7 @@ export const ArrangeTimeline: React.FC = () => {
                     type="button"
                     role="menuitem"
                     onClick={() => handleAddTrackChoice(kind)}
-                    className="w-full px-3 py-1.5 text-left text-[11px] text-[#ECEEF2] hover:bg-white/[0.07] flex items-center justify-between transition-colors"
+                    className="w-full px-3 py-1.5 text-left text-[11px] text-studio-ink hover:bg-white/[0.07] flex items-center justify-between transition-colors"
                   >
                     <span>{label}</span>
                     <span className="font-mono text-[9px] text-[#6E7380] uppercase">{kind}</span>
@@ -1008,7 +1008,7 @@ export const ArrangeTimeline: React.FC = () => {
             className={`h-6 px-2.5 text-[10.5px] font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 ${
               showTempoTrack
                 ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.38)]'
-                : 'hw-well text-[#8E93A0] hover:text-[#ECEEF2]'
+                : 'hw-well text-studio-muted hover:text-studio-ink'
             }`}
           >
             Global Tempo
@@ -1042,7 +1042,7 @@ export const ArrangeTimeline: React.FC = () => {
                 type="button"
                 title="Delete selected tracks"
                 onClick={() => deleteSelectedTracks()}
-                className="h-5 px-1.5 rounded-[3px] text-[9.5px] text-[#8E93A0] hover:bg-[#D64550]/20 hover:text-[#F06C76] transition-colors"
+                className="h-5 px-1.5 rounded-[3px] text-[9.5px] text-studio-muted hover:bg-[#D64550]/20 hover:text-[#F06C76] transition-colors"
               >
                 Del
               </button>
@@ -1050,7 +1050,7 @@ export const ArrangeTimeline: React.FC = () => {
                 type="button"
                 title="Clear multi-track selection"
                 onClick={() => clearTrackSelection()}
-                className="h-5 px-1.5 rounded-[3px] text-[9px] text-[#7A7F8C] hover:text-white transition-colors"
+                className="h-5 px-1.5 rounded-[3px] text-[9px] text-studio-muted hover:text-white transition-colors"
               >
                 Clear
               </button>
@@ -1111,7 +1111,7 @@ export const ArrangeTimeline: React.FC = () => {
                       ? deleteSelectedRegions()
                       : deleteRegion(selectedRegion.id)
                   }
-                  className="h-5 px-1.5 flex items-center justify-center rounded-[3px] text-[#858A96] hover:bg-[#D64550]/20 hover:text-[#F06C76] active:scale-[0.96] transition-colors shrink-0"
+                  className="h-5 px-1.5 flex items-center justify-center rounded-[3px] text-studio-muted hover:bg-[#D64550]/20 hover:text-[#F06C76] active:scale-[0.96] transition-colors shrink-0"
                 >
                   <Trash2 className="w-3 h-3" />
                 </button>
@@ -1127,7 +1127,7 @@ export const ArrangeTimeline: React.FC = () => {
                     <Activity className="w-3 h-3" />
                     <span>Find BPM &amp; Key</span>
                   </button>
-                  <label className="hidden xl:flex items-center gap-1.5 text-[9.5px] text-[#8E93A0] ml-1 whitespace-nowrap shrink-0">
+                  <label className="hidden xl:flex items-center gap-1.5 text-[9.5px] text-studio-muted ml-1 whitespace-nowrap shrink-0">
                     <span>Gain</span>
                     <input
                       type="range"
@@ -1169,7 +1169,7 @@ export const ArrangeTimeline: React.FC = () => {
         <div className="flex items-center gap-2.5 shrink-0">
           <div className="flex items-center gap-1.5 shrink-0">
             <Magnet className={`w-3 h-3 ${snap === 'Off' ? 'text-[#555A66]' : 'text-[#E59A3C]'}`} />
-            <label htmlFor="snap-select" className="text-[10px] text-[#858A96]">
+            <label htmlFor="snap-select" className="text-[10px] text-studio-muted">
               Snap
             </label>
             <select
@@ -1197,7 +1197,7 @@ export const ArrangeTimeline: React.FC = () => {
                 type="button"
                 aria-label="Zoom out timeline horizontally"
                 onClick={() => setZoom(zoomPxPerBeat - 8)}
-                className="w-4 h-4 flex items-center justify-center text-[#858A96] hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
+                className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
               >
                 <ZoomOut className="w-3 h-3" />
               </button>
@@ -1217,13 +1217,13 @@ export const ArrangeTimeline: React.FC = () => {
                 type="button"
                 aria-label="Zoom in timeline horizontally"
                 onClick={() => setZoom(zoomPxPerBeat + 8)}
-                className="w-4 h-4 flex items-center justify-center text-[#858A96] hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
+                className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
               >
                 <ZoomIn className="w-3 h-3" />
               </button>
               <span
                 data-testid="horizontal-zoom-readout"
-                className="font-mono tabular-nums text-[9px] text-[#8E93A0] w-7 text-right select-none"
+                className="font-mono tabular-nums text-[9px] text-studio-muted w-7 text-right select-none"
               >
                 {horizontalZoomPercent(zoomPxPerBeat)}%
               </span>
@@ -1237,7 +1237,7 @@ export const ArrangeTimeline: React.FC = () => {
                 type="button"
                 aria-label="Zoom out timeline vertically"
                 onClick={() => setVerticalZoom(verticalZoom - 0.15)}
-                className="w-4 h-4 flex items-center justify-center text-[#858A96] hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
+                className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
               >
                 <ChevronsDownUp className="w-3 h-3" />
               </button>
@@ -1257,13 +1257,13 @@ export const ArrangeTimeline: React.FC = () => {
                 type="button"
                 aria-label="Zoom in timeline vertically"
                 onClick={() => setVerticalZoom(verticalZoom + 0.15)}
-                className="w-4 h-4 flex items-center justify-center text-[#858A96] hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
+                className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
               >
                 <ChevronsUpDown className="w-3 h-3" />
               </button>
               <span
                 data-testid="vertical-zoom-readout"
-                className="font-mono tabular-nums text-[9px] text-[#8E93A0] w-7 text-right select-none"
+                className="font-mono tabular-nums text-[9px] text-studio-muted w-7 text-right select-none"
               >
                 {verticalZoomPercent(verticalZoom)}%
               </span>
@@ -1293,7 +1293,7 @@ export const ArrangeTimeline: React.FC = () => {
         data-testid="tracks-scroll-container"
         onWheel={handleTimelineWheel}
         onPointerMove={handleTimelinePointerMove}
-        className="flex-1 min-h-0 overflow-auto relative z-0 isolate bg-[#0C0C0E]"
+        className="flex-1 min-h-0 overflow-auto relative z-0 isolate bg-studio-base"
       >
         <div
           className="relative flex flex-col"
@@ -1313,7 +1313,7 @@ export const ArrangeTimeline: React.FC = () => {
               <span className="text-[10.5px] font-semibold text-[#C8CCD6] truncate">
                 Tracks ({arrangeTracks.length})
               </span>
-              <span className="font-mono text-[9.5px] text-[#7A7F8C] tabular-nums shrink-0 pr-1">
+              <span className="font-mono text-[9.5px] text-studio-muted tabular-nums shrink-0 pr-1">
                 {keyRoot} {keyScale}
               </span>
               <div
@@ -1428,8 +1428,8 @@ export const ArrangeTimeline: React.FC = () => {
                 className="relative z-20 shrink-0 bg-[#0A0B0D] border-b border-white/[0.07] flex items-center gap-2.5 px-3"
               >
                 <div className="absolute left-0 right-0 top-1/2 h-px bg-[#E59A3C]/28 pointer-events-none" />
-                <div className="relative z-10 flex items-center gap-1 bg-[#16181D] border border-[#E59A3C]/35 rounded-[4px] px-1.5 h-5">
-                  <span className="font-mono text-[9px] text-[#858A96]">Bar 1:</span>
+                <div className="relative z-10 flex items-center gap-1 bg-studio-surface border border-[#E59A3C]/35 rounded-[4px] px-1.5 h-5">
+                  <span className="font-mono text-[9px] text-studio-muted">Bar 1:</span>
                   <button
                     type="button"
                     aria-label="Decrease project BPM by 1"
@@ -1469,7 +1469,7 @@ export const ArrangeTimeline: React.FC = () => {
                         className={`h-4 px-1.5 font-mono text-[9px] rounded-[2px] transition-colors ${
                           active
                             ? 'bg-[#38B2C4]/22 text-[#69CDDC]'
-                            : 'text-[#7A7F8C] hover:text-[#ECEEF2]'
+                            : 'text-studio-muted hover:text-studio-ink'
                         }`}
                       >
                         {num}/{den}
@@ -1590,10 +1590,10 @@ export const ArrangeTimeline: React.FC = () => {
                     style={{ width: trackHeaderWidthPx }}
                     className={`sticky left-0 z-20 shrink-0 border-b border-r border-white/[0.07] flex flex-col cursor-pointer transition-colors relative ${
                       isPrimary
-                        ? 'bg-[#1D2028] shadow-[inset_2px_0_0_#E59A3C,inset_0_1px_0_rgba(255,255,255,0.05)]'
+                        ? 'bg-studio-raised shadow-[inset_2px_0_0_#E59A3C,inset_0_1px_0_rgba(255,255,255,0.05)]'
                         : isSelected
                           ? 'bg-[#181B22] shadow-[inset_2px_0_0_#38B2C4,inset_0_1px_0_rgba(255,255,255,0.04)]'
-                          : 'bg-[#131418] hover:bg-[#17191E]'
+                          : 'bg-studio-surface hover:bg-studio-surface'
                     }`}
                   >
                     {/* Right Column Resize Splitter */}
@@ -1632,7 +1632,7 @@ export const ArrangeTimeline: React.FC = () => {
                               if (e.key === 'Enter') commitTrackRename(track.id);
                               if (e.key === 'Escape') setEditingTrackId(null);
                             }}
-                            className="flex-1 min-w-0 h-[18px] bg-[#090A0C] border border-[#E59A3C]/60 rounded-[3px] px-1.5 text-[11px] text-[#F1F2F4] outline-none"
+                            className="flex-1 min-w-0 h-[18px] bg-studio-base border border-[#E59A3C]/60 rounded-[3px] px-1.5 text-[11px] text-studio-ink outline-none"
                           />
                         ) : (
                           <span
@@ -1701,7 +1701,7 @@ export const ArrangeTimeline: React.FC = () => {
                             className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-colors ${
                               track.mute
                                 ? 'bg-[#38B2C4]/25 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.45)]'
-                                : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
+                                : 'text-studio-muted hover:text-white hover:bg-white/[0.06]'
                             }`}
                           >
                             M
@@ -1717,7 +1717,7 @@ export const ArrangeTimeline: React.FC = () => {
                             className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-colors ${
                               track.solo
                                 ? 'bg-[#E59A3C]/28 text-[#F5C075] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.48)]'
-                                : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
+                                : 'text-studio-muted hover:text-white hover:bg-white/[0.06]'
                             }`}
                           >
                             S
@@ -1733,7 +1733,7 @@ export const ArrangeTimeline: React.FC = () => {
                             className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-colors ${
                               track.recordArm
                                 ? 'bg-[#D64550]/28 text-[#F47F88] shadow-[inset_0_0_0_1px_rgba(214,69,80,0.5)]'
-                                : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
+                                : 'text-studio-muted hover:text-white hover:bg-white/[0.06]'
                             }`}
                           >
                             R
@@ -1749,7 +1749,7 @@ export const ArrangeTimeline: React.FC = () => {
                             className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-colors ${
                               track.inputMonitor
                                 ? 'bg-[#E59A3C]/20 text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.4)]'
-                                : 'text-[#6C707C] hover:text-white hover:bg-white/[0.06]'
+                                : 'text-studio-muted hover:text-white hover:bg-white/[0.06]'
                             }`}
                           >
                             I
@@ -1766,7 +1766,7 @@ export const ArrangeTimeline: React.FC = () => {
                             className={`w-[20px] h-[18px] text-[9px] font-semibold rounded-[2.5px] transition-colors ${
                               track.showAutomation
                                 ? 'bg-[#38B2C4]/22 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.4)]'
-                                : 'text-[#6C707C] hover:text-white hover:bg-white/[0.06]'
+                                : 'text-studio-muted hover:text-white hover:bg-white/[0.06]'
                             }`}
                           >
                             A
@@ -1825,7 +1825,7 @@ export const ArrangeTimeline: React.FC = () => {
                       <div
                         data-testid={`track-auto-header-${track.id}`}
                         style={{ height: AUTO_LANE_HEIGHT }}
-                        className="px-2.5 border-t border-white/[0.05] bg-[#101114] flex items-center justify-between gap-2 shrink-0 box-border"
+                        className="px-2.5 border-t border-white/[0.05] bg-studio-base flex items-center justify-between gap-2 shrink-0 box-border"
                       >
                         <span className="text-[9.5px] font-medium text-[#5CC5D6] whitespace-nowrap">
                           Vol Auto
@@ -1947,7 +1947,7 @@ export const ArrangeTimeline: React.FC = () => {
                     }}
                     style={{ width: timelineWidth }}
                     className={`relative z-0 shrink-0 border-b border-white/[0.05] flex flex-col transition-colors ${
-                      isSelected ? 'bg-[#12151B]' : 'bg-[#0C0C0E]'
+                      isSelected ? 'bg-[#12151B]' : 'bg-studio-base'
                     }`}
                   >
                     {/* Subtle Vertical Bar Grid Lines */}
@@ -1998,7 +1998,7 @@ export const ArrangeTimeline: React.FC = () => {
                               createRegionOnTrack(track.id, 0);
                             }
                           }}
-                          className="absolute left-3 top-1/2 -translate-y-1/2 h-6 px-2.5 flex items-center gap-1 rounded-[5px] border border-dashed border-white/[0.12] bg-[#141519]/80 hover:border-[#E59A3C]/50 hover:text-[#F2B15B] text-[10px] text-[#7A7F8C] transition-colors"
+                          className="absolute left-3 top-1/2 -translate-y-1/2 h-6 px-2.5 flex items-center gap-1 rounded-[5px] border border-dashed border-white/[0.12] bg-studio-surface/80 hover:border-[#E59A3C]/50 hover:text-[#F2B15B] text-[10px] text-studio-muted transition-colors"
                         >
                           <Plus className="w-3 h-3" />
                           <span>
@@ -2175,7 +2175,7 @@ export const ArrangeTimeline: React.FC = () => {
                         onPointerUp={handleAutoPointerUp}
                         title="Click or drag to edit volume automation · Right-click a node to remove"
                         style={{ height: AUTO_LANE_HEIGHT }}
-                        className={`w-full shrink-0 bg-[#090A0C] border-t border-white/[0.05] relative cursor-crosshair box-border transition-opacity ${
+                        className={`w-full shrink-0 bg-studio-base border-t border-white/[0.05] relative cursor-crosshair box-border transition-opacity ${
                           track.automationMode === 'Off' ? 'opacity-40' : 'opacity-100'
                         }`}
                       >
@@ -2231,7 +2231,7 @@ export const ArrangeTimeline: React.FC = () => {
                 top: Math.min(contextMenu.y, window.innerHeight - 220),
               }}
               onMouseDown={(e) => e.stopPropagation()}
-              className="fixed w-52 bg-[#181A1F]/95 backdrop-blur-md border border-white/[0.1] rounded-[6px] py-1 shadow-[0_18px_48px_rgba(0,0,0,0.75)] z-50 text-[11px]"
+              className="fixed w-52 bg-studio-surface/95 backdrop-blur-md border border-white/[0.1] rounded-[6px] py-1 shadow-[0_18px_48px_rgba(0,0,0,0.75)] z-50 text-[11px]"
             >
               <div className="px-3 py-1.5 text-[9.5px] font-mono text-[#7E8391] border-b border-white/[0.07] truncate">
                 {reg.name}
@@ -2258,7 +2258,7 @@ export const ArrangeTimeline: React.FC = () => {
                   seekToBeat(beat);
                   if (!isPlaying) togglePlay();
                 }}
-                className="w-full px-3 py-1.5 text-left text-[#ECEEF2] hover:bg-white/[0.07] transition-colors"
+                className="w-full px-3 py-1.5 text-left text-studio-ink hover:bg-white/[0.07] transition-colors"
               >
                 Play from Clip Start
               </button>
@@ -2283,7 +2283,7 @@ export const ArrangeTimeline: React.FC = () => {
                   setContextMenu(null);
                   setActiveEditorTab(reg.kind === 'midi' ? 'keymatrix' : 'waveform');
                 }}
-                className="w-full px-3 py-1.5 text-left text-[#ECEEF2] hover:bg-white/[0.07] transition-colors"
+                className="w-full px-3 py-1.5 text-left text-studio-ink hover:bg-white/[0.07] transition-colors"
               >
                 Open in {reg.kind === 'midi' ? 'KeyMatrix' : 'Waveform'}
               </button>
@@ -2294,7 +2294,7 @@ export const ArrangeTimeline: React.FC = () => {
                   setContextMenu(null);
                   splitRegionAtBeat(reg.id, reg.startBeat + reg.durationBeats / 2);
                 }}
-                className="w-full px-3 py-1.5 text-left text-[#ECEEF2] hover:bg-white/[0.07] transition-colors"
+                className="w-full px-3 py-1.5 text-left text-studio-ink hover:bg-white/[0.07] transition-colors"
               >
                 Split Region at Midpoint
               </button>
@@ -2305,7 +2305,7 @@ export const ArrangeTimeline: React.FC = () => {
                   setContextMenu(null);
                   duplicateRegion(reg.id);
                 }}
-                className="w-full px-3 py-1.5 text-left text-[#ECEEF2] hover:bg-white/[0.07] transition-colors"
+                className="w-full px-3 py-1.5 text-left text-studio-ink hover:bg-white/[0.07] transition-colors"
               >
                 Duplicate Region
               </button>
@@ -2316,7 +2316,7 @@ export const ArrangeTimeline: React.FC = () => {
                   setContextMenu(null);
                   updateRegion(reg.id, { muted: !reg.muted });
                 }}
-                className="w-full px-3 py-1.5 text-left text-[#ECEEF2] hover:bg-white/[0.07] transition-colors"
+                className="w-full px-3 py-1.5 text-left text-studio-ink hover:bg-white/[0.07] transition-colors"
               >
                 {reg.muted ? 'Unmute Region' : 'Mute Region'}
               </button>

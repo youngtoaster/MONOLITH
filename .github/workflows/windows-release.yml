@@ -99,5 +99,5 @@ jobs:
         run: |
           gh release view "v$env:MONOLITH_VERSION" --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) { exit 0 }
-          gh release create "v$env:MONOLITH_VERSION" $env:MONOLITH_INSTALLER --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "MONOLITH DAW v$env:MONOLITH_VERSION" --generate-notes
+          gh release create "v$env:MONOLITH_VERSION" $env:MONOLITH_INSTALLER monolith-studio.png --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "MONOLITH DAW v$env:MONOLITH_VERSION" --generate-notes
           exit $LASTEXITCODE

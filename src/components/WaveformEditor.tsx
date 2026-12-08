@@ -261,7 +261,7 @@ export const WaveformEditor: React.FC = () => {
 
   if (!region) {
     return (
-      <div className="h-full flex items-center justify-center text-[12px] text-[#7A7F8C]">
+      <div className="h-full flex items-center justify-center text-[12px] text-studio-muted">
         Select an audio region on the timeline to inspect its waveform or vocal Take Folder.
       </div>
     );
@@ -272,15 +272,15 @@ export const WaveformEditor: React.FC = () => {
     : 0;
 
   return (
-    <div className="h-full flex flex-col bg-[#0C0C0E] overflow-hidden" data-testid="waveform-editor">
+    <div className="h-full flex flex-col bg-studio-base overflow-hidden" data-testid="waveform-editor">
       {/* Waveform & Vocal Cleanup Toolbar */}
-      <div className="h-[34px] bg-[#111216] border-b border-white/[0.06] px-3 flex items-center justify-between gap-2 shrink-0 overflow-x-auto">
+      <div className="h-[34px] bg-studio-surface border-b border-white/[0.06] px-3 flex items-center justify-between gap-2 shrink-0 overflow-x-auto">
         <div className="flex items-center gap-2 shrink-0">
           <select
             aria-label="Select audio region to edit"
             value={region.id}
             onChange={(e) => selectRegion(e.target.value)}
-            className="hw-well h-6 border border-white/[0.07] rounded-[4px] text-[10.5px] text-[#ECEEF2] px-2 max-w-[215px]"
+            className="hw-well h-6 border border-white/[0.07] rounded-[4px] text-[10.5px] text-studio-ink px-2 max-w-[215px]"
           >
             {audioRegions.map((r) => (
               <option key={r.id} value={r.id}>
@@ -296,7 +296,7 @@ export const WaveformEditor: React.FC = () => {
             className={`h-6 px-2.5 text-[10px] font-medium rounded-[4px] transition-colors whitespace-nowrap ${
               showTransients
                 ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)]'
-                : 'hw-well text-[#8E93A0] hover:text-white'
+                : 'hw-well text-studio-muted hover:text-white'
             }`}
           >
             Transients ({region.transients?.length ?? 0})
@@ -313,7 +313,7 @@ export const WaveformEditor: React.FC = () => {
         </div>
 
         {/* Clip Gain, Slip Edit, Fades & Strip Silence */}
-        <div className="flex items-center gap-3 text-[9.5px] text-[#8E93A0] shrink-0">
+        <div className="flex items-center gap-3 text-[9.5px] text-studio-muted shrink-0">
           <label className="flex items-center gap-1.5 whitespace-nowrap">
             <span>Clip Gain</span>
             <input
@@ -326,7 +326,7 @@ export const WaveformEditor: React.FC = () => {
               onChange={(e) => updateRegion(region.id, { clipGainDb: parseFloat(e.target.value) })}
               className="mono-slider w-14"
             />
-            <span className="font-mono tabular-nums text-[#ECEEF2] w-8">
+            <span className="font-mono tabular-nums text-studio-ink w-8">
               {formatDb(region.clipGainDb)}
             </span>
           </label>
@@ -384,7 +384,7 @@ export const WaveformEditor: React.FC = () => {
             <button
               type="button"
               onClick={() => applyStripSilence(region.id, stripThresh)}
-              className="hw-keycap h-6 px-2.5 flex items-center gap-1 text-[10px] font-medium border border-white/[0.07] rounded-[4px] text-[#F1F2F4] active:scale-[0.97] transition-colors whitespace-nowrap"
+              className="hw-keycap h-6 px-2.5 flex items-center gap-1 text-[10px] font-medium border border-white/[0.07] rounded-[4px] text-studio-ink active:scale-[0.97] transition-colors whitespace-nowrap"
             >
               <SlidersHorizontal className="w-2.5 h-2.5 text-[#E59A3C]" />
               <span>Strip Silence ({detectedPhraseCount})</span>
@@ -397,9 +397,9 @@ export const WaveformEditor: React.FC = () => {
       <div className="flex-1 min-h-0 flex flex-col overflow-y-auto p-2.5 gap-2">
         {/* Composite Master Lane */}
         <div className="border border-white/[0.07] rounded-[6px] overflow-hidden bg-[#07080A] shrink-0">
-          <div className="h-[26px] px-2.5 bg-[#141519] border-b border-white/[0.06] flex items-center justify-between gap-2 text-[10px]">
+          <div className="h-[26px] px-2.5 bg-studio-surface border-b border-white/[0.06] flex items-center justify-between gap-2 text-[10px]">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="font-medium text-[#ECEEF2] truncate">
+              <span className="font-medium text-studio-ink truncate">
                 {region.takeFolder ? `Active Composite — ${region.takeFolder.activeCompName}` : region.name}
               </span>
               {waveDetail && (
@@ -409,7 +409,7 @@ export const WaveformEditor: React.FC = () => {
               )}
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <span className="font-mono tabular-nums text-[#7A7F8C] hidden sm:inline">
+              <span className="font-mono tabular-nums text-studio-muted hidden sm:inline">
                 Slip {region.offsetBeats.toFixed(2)} b
               </span>
               {waveZoom > 1 && (
@@ -430,7 +430,7 @@ export const WaveformEditor: React.FC = () => {
                   title="Zoom out waveform"
                   onClick={() => setWaveZoom((z) => clamp(z / 1.5, 1, 32))}
                   disabled={waveZoom <= 1}
-                  className="p-0.5 text-[#8E93A0] hover:text-white disabled:opacity-35"
+                  className="p-0.5 text-studio-muted hover:text-white disabled:opacity-35"
                 >
                   <ZoomOut className="w-3 h-3" />
                 </button>
@@ -442,7 +442,7 @@ export const WaveformEditor: React.FC = () => {
                   title="Zoom in waveform"
                   onClick={() => setWaveZoom((z) => clamp(z * 1.5, 1, 32))}
                   disabled={waveZoom >= 32}
-                  className="p-0.5 text-[#8E93A0] hover:text-white disabled:opacity-35"
+                  className="p-0.5 text-studio-muted hover:text-white disabled:opacity-35"
                 >
                   <ZoomIn className="w-3 h-3" />
                 </button>
@@ -504,7 +504,7 @@ export const WaveformEditor: React.FC = () => {
         {/* Take Folders (Swipe-to-Comp) */}
         {region.takeFolder && (
           <div
-            className="border border-white/[0.07] rounded-[6px] overflow-hidden bg-[#111216] flex flex-col"
+            className="border border-white/[0.07] rounded-[6px] overflow-hidden bg-studio-surface flex flex-col"
             data-testid="take-folder-comp"
           >
             <div className="h-[24px] px-3 bg-[#15171C] border-b border-white/[0.06] flex items-center justify-between text-[10px]">
@@ -512,7 +512,7 @@ export const WaveformEditor: React.FC = () => {
                 <Layers className="w-3 h-3" />
                 <span>Take Folder — Quick Swipe Comping ({region.takeFolder.takes.length} Takes)</span>
               </div>
-              <span className="text-[9.5px] text-[#7A7F8C]">
+              <span className="text-[9.5px] text-studio-muted">
                 Click or drag across any take lane to assign that phrase to the composite
               </span>
             </div>
@@ -526,7 +526,7 @@ export const WaveformEditor: React.FC = () => {
                     key={seg.id}
                     className="px-2.5 py-1 border-r last:border-r-0 border-white/[0.06] flex items-center justify-between"
                   >
-                    <span className="text-[#787D8A]">
+                    <span className="text-studio-muted">
                       Bar {Math.floor(seg.startBeat / 4) + 1}–{Math.ceil(seg.endBeat / 4)}
                     </span>
                     <button
@@ -538,7 +538,7 @@ export const WaveformEditor: React.FC = () => {
                         const nextTake = takes[(curIdx + 1) % takes.length];
                         setCompSegmentTake(region.id, seg.id, nextTake.id);
                       }}
-                      className="text-[#ECEEF2] hover:text-[#F2B15B] truncate ml-1 transition-colors"
+                      className="text-studio-ink hover:text-[#F2B15B] truncate ml-1 transition-colors"
                     >
                       {tk?.name.split('—')[0].trim()}
                     </button>
@@ -553,7 +553,7 @@ export const WaveformEditor: React.FC = () => {
                 const activeSegs = region.takeFolder!.segments.filter((s) => s.takeId === take.id);
                 return (
                   <div key={take.id} className="flex h-[28px] items-stretch">
-                    <div className="w-[164px] shrink-0 px-2.5 bg-[#141519] border-r border-white/[0.06] flex items-center justify-between gap-1">
+                    <div className="w-[164px] shrink-0 px-2.5 bg-studio-surface border-r border-white/[0.06] flex items-center justify-between gap-1">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span
                           className="w-1.5 h-3.5 rounded-full shrink-0"
@@ -590,7 +590,7 @@ export const WaveformEditor: React.FC = () => {
                         const blockStart = Math.floor(beat / 4) * 4;
                         swipeCompRange(region.id, take.id, blockStart, Math.min(region.durationBeats, blockStart + 4));
                       }}
-                      className="flex-1 relative bg-[#090A0C] cursor-crosshair overflow-hidden"
+                      className="flex-1 relative bg-studio-base cursor-crosshair overflow-hidden"
                     >
                       <svg viewBox="0 0 220 32" preserveAspectRatio="none" className="w-full h-full opacity-55">
                         <path

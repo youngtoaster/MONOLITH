@@ -100,7 +100,7 @@ export const UpdateModal: React.FC = () => {
     >
       <div className="p-3.5 rounded-[9px] hw-well border border-white/[0.08] flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-[13px] font-semibold text-[#F4F6FA] truncate">
+          <div className="text-[13px] font-semibold text-studio-ink truncate">
             {info.release_name}
           </div>
           <div className="text-[10.5px] font-mono text-[#8A92A3] truncate mt-0.5">
@@ -135,7 +135,7 @@ export const UpdateModal: React.FC = () => {
               <RefreshCw size={12} className="animate-spin" />
               {statusText || 'Downloading installer...'}
             </span>
-            <span className="text-[#F4F6FA] tabular-nums">{Math.round(progressPct)}%</span>
+            <span className="text-studio-ink tabular-nums">{Math.round(progressPct)}%</span>
           </div>
           <div className="w-full h-2 rounded-full bg-[#151820] overflow-hidden border border-white/[0.07]">
             <div

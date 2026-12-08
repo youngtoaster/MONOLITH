@@ -1,5 +1,5 @@
-import React, { useRef } from 'react';
-import { AudioWaveform, ChevronDown, Gauge, Piano, Sliders } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { AudioWaveform, ChevronDown, Maximize2, Minimize2, Gauge, Piano, Sliders } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import type { EditorTab } from '../types/daw';
 import { DeskMixer } from './DeskMixer';
@@ -8,13 +8,14 @@ import { MasterRackView } from './MasterRackView';
 import { WaveformEditor } from './WaveformEditor';
 
 const TABS: Array<{ id: EditorTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { id: 'desk', label: 'The Desk', icon: Sliders },
+  { id: 'desk', label: 'Mixer', icon: Sliders },
   { id: 'waveform', label: 'Waveform', icon: AudioWaveform },
-  { id: 'keymatrix', label: 'KeyMatrix', icon: Piano },
+  { id: 'keymatrix', label: 'Piano roll', icon: Piano },
   { id: 'master', label: 'Master Rack', icon: Gauge },
 ];
 
 export const BottomDrawer: React.FC = () => {
+  const [expanded, setExpanded] = useState(false);
   const activeTab = useDawStore((s) => s.activeEditorTab);
   const drawerOpen = useDawStore((s) => s.drawerOpen);
   const drawerHeightPx = useDawStore((s) => s.drawerHeightPx);
@@ -26,12 +27,13 @@ export const BottomDrawer: React.FC = () => {
 
   return (
     <section
+      data-expanded={drawerOpen && expanded}
       aria-label="Multi-Editor Drawer"
       style={{ height: drawerOpen ? drawerHeightPx : 34 }}
       className="studio-drawer w-full border-t border-white/[0.08] flex flex-col shrink-0 z-20"
     >
       {/* Precision Drag-to-Resize Handle */}
-      {drawerOpen && (
+      {drawerOpen && !expanded && (
         <div
           role="separator"
           aria-orientation="horizontal"
@@ -70,7 +72,7 @@ export const BottomDrawer: React.FC = () => {
                 onClick={() => setActiveTab(tab.id)}
                 className={`relative px-3 flex items-center gap-1.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                   active
-                    ? 'text-[#F1F2F4]'
+                    ? 'text-studio-ink'
                     : 'text-[#7E8391] hover:text-[#D5D8E0]'
                 }`}
               >
@@ -87,17 +89,20 @@ export const BottomDrawer: React.FC = () => {
           })}
         </div>
 
+        <div className="flex items-center gap-1">
+          {drawerOpen && <button className="editor-expand" aria-label={expanded ? 'Restore split view' : 'Expand editor'} title={expanded ? 'Restore split view' : 'Expand editor'} onClick={() => setExpanded(v => !v)}>{expanded ? <Minimize2 size={14}/> : <Maximize2 size={14}/>}</button>}
         <button
           type="button"
           aria-label={drawerOpen ? 'Collapse Editor Drawer' : 'Expand Editor Drawer'}
           onClick={() => setDrawerOpen(!drawerOpen)}
-          className="h-6 px-2 flex items-center gap-1 text-[10px] font-medium text-[#7A7F8C] hover:text-[#ECEEF2] hover:bg-white/[0.05] rounded-[4px] transition-colors"
+          className="h-6 px-2 flex items-center gap-1 text-[10px] font-medium text-studio-muted hover:text-studio-ink hover:bg-white/[0.05] rounded-[4px] transition-colors"
         >
           <span>{drawerOpen ? 'Hide' : 'Show'}</span>
           <ChevronDown
             className={`w-3.5 h-3.5 transition-transform duration-150 ${drawerOpen ? '' : 'rotate-180'}`}
           />
         </button>
+        </div>
       </div>
 
       {/* Active Editor Body */}

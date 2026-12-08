@@ -119,8 +119,8 @@ export const ExportBounceModal: React.FC = () => {
       ariaLabel="Offline Mixdown and Stems Bounce"
       accent="amber"
       icon={<Download size={15} className="text-[#E59A3C]" />}
-      title="Offline Mixdown & Stems Bounce"
-      subtitle="Zero-clipping 64-bit summing export to WAV, FLAC lossless, or MP3"
+      title="Export audio"
+      subtitle="Export your mix or individual tracks as WAV, FLAC, or MP3."
     >
       {errorMsg && (
         <div className="px-3.5 py-2.5 rounded-[7px] bg-[#D64550]/14 border border-[#D64550]/45 text-[#FCA5A5]">
@@ -130,7 +130,7 @@ export const ExportBounceModal: React.FC = () => {
 
           {/* Export Scope */}
           <div>
-            <label className="block text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0] mb-1.5">
+            <label className="block text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted mb-1.5">
               Bounce Scope
             </label>
             <div className="grid grid-cols-3 gap-2">
@@ -149,8 +149,8 @@ export const ExportBounceModal: React.FC = () => {
                     onClick={() => setScope(item.id)}
                     className={`p-2.5 rounded border text-left transition-colors ${
                       active
-                        ? 'bg-[#20242E] border-[#E59A3C] text-[#F1F2F4]'
-                        : 'bg-[#0E1014] border-[#252830] text-[#9BA1AF] hover:border-[#363B48]'
+                        ? 'bg-[#20242E] border-[#E59A3C] text-studio-ink'
+                        : 'bg-studio-base border-studio-line text-[#9BA1AF] hover:border-[#363B48]'
                     }`}
                   >
                     <div className="font-semibold text-[11.5px]">{item.label}</div>
@@ -164,13 +164,13 @@ export const ExportBounceModal: React.FC = () => {
           {/* Format + Sample Rate */}
           <div className="grid grid-cols-2 gap-3">
             <label className="flex flex-col gap-1.5">
-              <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0]">
+              <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
                 Output Format
               </span>
               <select
                 value={format}
                 onChange={(e) => setFormat(e.target.value as ExportFormat)}
-                className="hw-well h-9 px-2.5 rounded border border-white/[0.08] text-[#F1F2F4]"
+                className="hw-well h-9 px-2.5 rounded border border-white/[0.08] text-studio-ink"
               >
                 <option value="wav-24">WAV 24-bit PCM (Studio Standard)</option>
                 <option value="wav-16">WAV 16-bit PCM (CD / Release)</option>
@@ -181,13 +181,13 @@ export const ExportBounceModal: React.FC = () => {
             </label>
 
             <label className="flex flex-col gap-1.5">
-              <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0]">
+              <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
                 Render Sample Rate
               </span>
               <select
                 value={exportSr}
                 onChange={(e) => setExportSr(Number(e.target.value) as 44100 | 48000 | 96000)}
-                className="hw-well h-9 px-2.5 rounded border border-white/[0.08] text-[#F1F2F4]"
+                className="hw-well h-9 px-2.5 rounded border border-white/[0.08] text-studio-ink"
               >
                 <option value={44100}>44.1 kHz</option>
                 <option value={48000}>48.0 kHz</option>
@@ -197,16 +197,16 @@ export const ExportBounceModal: React.FC = () => {
           </div>
 
           {/* Dither + Normalization */}
-          <div className="grid grid-cols-2 gap-3 p-3 rounded bg-[#0E1014] border border-[#252830]">
+          <div className="grid grid-cols-2 gap-3 p-3 rounded bg-studio-base border border-studio-line">
             <label className="flex flex-col gap-1.5">
-              <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0]">
+              <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
                 16-Bit Dither
               </span>
               <select
                 value={is16Bit ? dither : 'none'}
                 disabled={!is16Bit}
                 onChange={(e) => setDither(e.target.value as DitherMode)}
-                className="hw-well h-8 px-2 rounded border border-white/[0.08] text-[#F1F2F4] disabled:opacity-45"
+                className="hw-well h-8 px-2 rounded border border-white/[0.08] text-studio-ink disabled:opacity-45"
               >
                 <option value="noise-shaped">Noise-Shaped POW-R</option>
                 <option value="tpdf">TPDF Triangular</option>
@@ -215,7 +215,7 @@ export const ExportBounceModal: React.FC = () => {
             </label>
 
             <div className="flex flex-col gap-1.5">
-              <label className="flex items-center gap-2 text-[#F1F2F4] cursor-pointer">
+              <label className="flex items-center gap-2 text-studio-ink cursor-pointer">
                 <input
                   type="checkbox"
                   checked={normalizeLoudness}
@@ -233,7 +233,7 @@ export const ExportBounceModal: React.FC = () => {
                   disabled={!normalizeLoudness}
                   value={targetLufs}
                   onChange={(e) => setTargetLufs(Number(e.target.value))}
-                  className="w-16 h-7 px-2 rounded bg-[#15181F] border border-[#2C303A] text-[#F1F2F4] disabled:opacity-40"
+                  className="w-16 h-7 px-2 rounded bg-[#15181F] border border-studio-line text-studio-ink disabled:opacity-40"
                 />
                 <span className="text-[#7C8292]">LUFS</span>
                 <input
@@ -244,7 +244,7 @@ export const ExportBounceModal: React.FC = () => {
                   disabled={!normalizeLoudness}
                   value={ceilingDbtp}
                   onChange={(e) => setCeilingDbtp(Number(e.target.value))}
-                  className="w-16 h-7 px-2 rounded bg-[#15181F] border border-[#2C303A] text-[#F1F2F4] disabled:opacity-40"
+                  className="w-16 h-7 px-2 rounded bg-[#15181F] border border-studio-line text-studio-ink disabled:opacity-40"
                 />
                 <span className="text-[#7C8292]">dBTP</span>
               </div>
@@ -254,18 +254,18 @@ export const ExportBounceModal: React.FC = () => {
           {/* Output Name + Folder */}
           <div className="space-y-2.5">
             <label className="flex flex-col gap-1">
-              <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0]">
+              <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
                 File Prefix
               </span>
               <input
                 type="text"
                 value={baseName}
                 onChange={(e) => setBaseName(e.target.value)}
-                className="h-8 px-2.5 rounded bg-[#0E1014] border border-[#2A2E38] font-mono text-[#F1F2F4]"
+                className="h-8 px-2.5 rounded bg-studio-base border border-studio-line font-mono text-studio-ink"
               />
             </label>
             <div className="flex flex-col gap-1">
-              <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0]">
+              <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
                 Output Directory
               </span>
               <div className="flex items-center gap-2">
@@ -274,13 +274,13 @@ export const ExportBounceModal: React.FC = () => {
                   value={outputDir}
                   onChange={(e) => setOutputDir(e.target.value)}
                   placeholder="Select output folder..."
-                  className="flex-1 h-8 px-2.5 rounded bg-[#0E1014] border border-[#2A2E38] font-mono text-[11px] text-[#F1F2F4]"
+                  className="flex-1 h-8 px-2.5 rounded bg-studio-base border border-studio-line font-mono text-[11px] text-studio-ink"
                 />
                 <button
                   type="button"
                   onClick={handleBrowseOutput}
                   disabled={!isTauriRuntime()}
-                  className="h-8 px-3 rounded bg-[#21252F] hover:bg-[#2A2F3C] border border-[#343948] text-[11px] font-medium text-[#E4E7EE] flex items-center gap-1.5 disabled:opacity-40"
+                  className="h-8 px-3 rounded bg-[#21252F] hover:bg-[#2A2F3C] border border-studio-line text-[11px] font-medium text-[#E4E7EE] flex items-center gap-1.5 disabled:opacity-40"
                 >
                   <FolderOpen size={13} className="text-[#E59A3C]" />
                   Browse...
@@ -453,8 +453,8 @@ export const AudioSettingsModal: React.FC = () => {
       ariaLabel="Studio Settings"
       accent="cyan"
       icon={<Sliders size={15} className="text-[#38B2C4]" />}
-      title="Studio Settings — Audio, Multiplayer & Updates"
-      subtitle="WASAPI low-latency routing, live multiplayer invites, MIDI & auto-updater"
+      title="Studio settings"
+      subtitle="Audio devices, appearance, collaboration, and updates"
       headerRight={
         <button
           type="button"
@@ -501,7 +501,7 @@ export const AudioSettingsModal: React.FC = () => {
                 ? 'bg-[#45C486]/18 text-[#7CE7B2] border border-[#45C486]/35'
                 : collabStatus === 'reconnecting' || collabStatus === 'connecting'
                   ? 'bg-[#E59A3C]/18 text-[#F2B15B] border border-[#E59A3C]/35'
-                  : 'bg-white/[0.05] text-[#8E93A0] border border-white/[0.08]'
+                  : 'bg-white/[0.05] text-studio-muted border border-white/[0.08]'
             }`}
           >
             <Radio size={10} />
@@ -517,7 +517,7 @@ export const AudioSettingsModal: React.FC = () => {
           </span>
         </div>
 
-        <p className="text-[11px] text-[#9BA3B4] leading-relaxed">
+        <p className="text-[11px] text-studio-muted leading-relaxed">
           Collaborate in real time over WebSockets. Invited producers see your live cursor on the
           timeline and receive instant project updates across tracks, clips, mixer faders, and MIDI.
         </p>
@@ -533,7 +533,7 @@ export const AudioSettingsModal: React.FC = () => {
 
         <div className="flex flex-wrap items-end gap-2">
           <label className="flex-1 min-w-[160px] flex flex-col gap-1">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.07em] text-[#8B91A0]">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.07em] text-studio-muted">
               Your Studio Name
             </span>
             <input
@@ -544,7 +544,7 @@ export const AudioSettingsModal: React.FC = () => {
               onChange={(e) => setNameDraft(e.target.value)}
               onBlur={() => setCollabDisplayName(nameDraft)}
               placeholder="Producer"
-              className="hw-well h-8 px-2.5 rounded-[5px] border border-white/[0.09] text-[11.5px] text-[#F1F2F4]"
+              className="hw-well h-8 px-2.5 rounded-[5px] border border-white/[0.09] text-[11.5px] text-studio-ink"
             />
           </label>
 
@@ -580,13 +580,13 @@ export const AudioSettingsModal: React.FC = () => {
               value={joinInput}
               onChange={(e) => setJoinInput(e.target.value)}
               placeholder="Paste session invite link or code (e.g. MONO-4F9A1C2E)"
-              className="hw-well flex-1 h-8 px-2.5 rounded-[5px] border border-white/[0.08] font-mono text-[11px] text-[#ECEEF2] placeholder:text-[#5C6270]"
+              className="hw-well flex-1 h-8 px-2.5 rounded-[5px] border border-white/[0.08] font-mono text-[11px] text-studio-ink placeholder:text-[#5C6270]"
             />
             <button
               type="submit"
               data-testid="join-session-btn"
               disabled={collabBusy || !joinInput.trim()}
-              className="h-8 px-3.5 rounded-[6px] hw-keycap border border-white/[0.1] text-[11px] font-semibold text-[#F1F2F4] hover:text-white disabled:opacity-40 whitespace-nowrap"
+              className="h-8 px-3.5 rounded-[6px] hw-keycap border border-white/[0.1] text-[11px] font-semibold text-studio-ink hover:text-white disabled:opacity-40 whitespace-nowrap"
             >
               Join Session
             </button>
@@ -630,7 +630,7 @@ export const AudioSettingsModal: React.FC = () => {
                   {copiedTarget === 'code' ? (
                     <Check size={11} className="text-[#45C486]" />
                   ) : (
-                    <Copy size={11} className="text-[#8E93A0]" />
+                    <Copy size={11} className="text-studio-muted" />
                   )}
                 </button>
               </div>
@@ -650,7 +650,7 @@ export const AudioSettingsModal: React.FC = () => {
                 <span>Multiplayer View (show live remote cursors &amp; presence dock)</span>
               </label>
 
-              <div className="flex items-center gap-1 text-[10px] text-[#8E93A0]">
+              <div className="flex items-center gap-1 text-[10px] text-studio-muted">
                 <Users size={11} />
                 <span>
                   {collabPeers.length} {collabPeers.length === 1 ? 'member' : 'members'}
@@ -686,13 +686,13 @@ export const AudioSettingsModal: React.FC = () => {
 
           <div className="grid grid-cols-2 gap-3">
             <label className="flex flex-col gap-1.5">
-              <span className="text-[#8E93A0]">Windows Audio Backend</span>
+              <span className="text-studio-muted">Windows Audio Backend</span>
               <select
                 value={settings.driver}
                 onChange={(e) =>
                   update({ driver: e.target.value as 'WASAPI' | 'WASAPI Shared' })
                 }
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-[#F1F2F4]"
+                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
               >
                 <option value="WASAPI">Windows WASAPI</option>
                 <option value="WASAPI Shared">WASAPI Shared Low-Latency</option>
@@ -700,13 +700,13 @@ export const AudioSettingsModal: React.FC = () => {
             </label>
 
             <label className="flex flex-col gap-1.5">
-              <span className="text-[#8E93A0]">Sample Rate</span>
+              <span className="text-studio-muted">Sample Rate</span>
               <select
                 value={settings.sampleRate}
                 onChange={(e) =>
                   update({ sampleRate: Number(e.target.value) as 44100 | 48000 | 96000 })
                 }
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-[#F1F2F4]"
+                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
               >
                 <option value={44100}>44,100 Hz</option>
                 <option value={48000}>48,000 Hz</option>
@@ -717,11 +717,11 @@ export const AudioSettingsModal: React.FC = () => {
 
           <div className="grid grid-cols-2 gap-3">
             <label className="flex flex-col gap-1.5">
-              <span className="text-[#8E93A0]">Output Device</span>
+              <span className="text-studio-muted">Output Device</span>
               <select
                 value={settings.outputDevice}
                 onChange={(e) => update({ outputDevice: e.target.value })}
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-[#F1F2F4]"
+                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
               >
                 {outputOptions.length === 0 ? (
                   <option value="">No output device detected</option>
@@ -736,11 +736,11 @@ export const AudioSettingsModal: React.FC = () => {
             </label>
 
             <label className="flex flex-col gap-1.5">
-              <span className="text-[#8E93A0]">Input Device (Mic / Interface)</span>
+              <span className="text-studio-muted">Input Device (Mic / Interface)</span>
               <select
                 value={settings.inputDevice}
                 onChange={(e) => update({ inputDevice: e.target.value })}
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-[#F1F2F4]"
+                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
               >
                 {inputOptions.length === 0 ? (
                   <option value="">No input device detected</option>
@@ -757,7 +757,7 @@ export const AudioSettingsModal: React.FC = () => {
 
           <div className="grid grid-cols-2 gap-3 items-center">
             <label className="flex flex-col gap-1.5">
-              <span className="text-[#8E93A0]">Buffer Size (Samples)</span>
+              <span className="text-studio-muted">Buffer Size (Samples)</span>
               <select
                 value={settings.bufferSize}
                 onChange={(e) =>
@@ -765,7 +765,7 @@ export const AudioSettingsModal: React.FC = () => {
                     bufferSize: Number(e.target.value) as 64 | 128 | 256 | 512 | 1024,
                   })
                 }
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-[#F1F2F4]"
+                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
               >
                 {[64, 128, 256, 512, 1024].map((sz) => (
                   <option key={sz} value={sz}>
@@ -788,12 +788,12 @@ export const AudioSettingsModal: React.FC = () => {
           </div>
 
           {/* Hardware MIDI Inputs */}
-          <div className="pt-2 border-t border-[#242730] space-y-2">
-            <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0]">
+          <div className="pt-2 border-t border-studio-line space-y-2">
+            <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
               Detected MIDI Controllers ({settings.midiInputs.length})
             </div>
             {settings.midiInputs.length === 0 ? (
-              <div className="px-3 py-3 rounded bg-[#0E1014] border border-dashed border-[#272B35] text-[11.5px] text-[#7D8494]">
+              <div className="px-3 py-3 rounded bg-studio-base border border-dashed border-studio-line text-[11.5px] text-[#7D8494]">
                 No USB/DIN MIDI hardware controllers detected. Connect a keyboard and click{' '}
                 <strong className="text-[#C8CDD8]">Refresh Hardware</strong>, or play using KeyMatrix Virtual Keyboard.
               </div>
@@ -802,9 +802,9 @@ export const AudioSettingsModal: React.FC = () => {
                 {settings.midiInputs.map((port) => (
                   <label
                     key={port.id}
-                    className="flex items-center justify-between px-3 py-2 rounded bg-[#0E1014] border border-[#252830] cursor-pointer hover:border-[#343948]"
+                    className="flex items-center justify-between px-3 py-2 rounded bg-studio-base border border-studio-line cursor-pointer hover:border-studio-line"
                   >
-                    <span className="font-mono text-[11.5px] text-[#F1F2F4]">{port.name}</span>
+                    <span className="font-mono text-[11.5px] text-studio-ink">{port.name}</span>
                     <input
                       type="checkbox"
                       checked={port.enabled}
@@ -818,9 +818,9 @@ export const AudioSettingsModal: React.FC = () => {
           </div>
 
           {/* Appearance Mode (Light / Dark) & Studio Themes */}
-          <div className="pt-3 border-t border-[#242730] space-y-3">
+          <div className="pt-3 border-t border-studio-line space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0] flex items-center gap-1.5">
+              <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted flex items-center gap-1.5">
                 <Palette size={12} className="text-[#E59A3C]" />
                 <span>Appearance &amp; Studio Theme</span>
               </div>
@@ -885,7 +885,7 @@ export const AudioSettingsModal: React.FC = () => {
                       />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-[11.5px] font-semibold text-[#F1F2F4] truncate flex items-center gap-1.5">
+                      <div className="text-[11.5px] font-semibold text-studio-ink truncate flex items-center gap-1.5">
                         <span>{t.name}</span>
                         {active && (
                           <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-[#E59A3C]/20 text-[#F2B15B]">
@@ -902,9 +902,9 @@ export const AudioSettingsModal: React.FC = () => {
           </div>
 
           {/* Software Updates & GitHub Releases */}
-          <div className="pt-3 border-t border-[#242730] space-y-2.5">
+          <div className="pt-3 border-t border-studio-line space-y-2.5">
             <div className="flex items-center justify-between">
-              <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0]">
+              <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
                 Software Updates (GitHub Releases)
               </div>
               <span className="font-mono text-[10px] text-[#38B2C4]">
@@ -912,9 +912,9 @@ export const AudioSettingsModal: React.FC = () => {
               </span>
             </div>
 
-            <div className="px-3 py-2.5 rounded bg-[#0E1014] border border-[#252830] flex flex-wrap items-center justify-between gap-2.5">
+            <div className="px-3 py-2.5 rounded bg-studio-base border border-studio-line flex flex-wrap items-center justify-between gap-2.5">
               <div className="min-w-0">
-                <div className="text-[11.5px] font-medium text-[#ECEEF2]">
+                <div className="text-[11.5px] font-medium text-studio-ink">
                   {updateInfo?.update_available
                     ? `Update Available: v${updateInfo.latest_version}`
                     : autoUpdatesEnabled
@@ -934,7 +934,7 @@ export const AudioSettingsModal: React.FC = () => {
                   onClick={() => void setAutoCheckUpdates(!autoUpdatesEnabled)}
                   className={`h-8 px-3 rounded border text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
                     autoUpdatesEnabled
-                      ? 'bg-[#1D2029] hover:bg-[#282B36] border-[#343948] text-[#D8DCE6] hover:text-[#F47F88]'
+                      ? 'bg-[#1D2029] hover:bg-[#282B36] border-studio-line text-[#D8DCE6] hover:text-[#F47F88]'
                       : 'bg-[#38B2C4]/18 hover:bg-[#38B2C4]/28 border-[#38B2C4]/40 text-[#69CDDC]'
                   }`}
                 >
@@ -1016,14 +1016,14 @@ export const PluginManagerModal: React.FC = () => {
     >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 flex-wrap">
-              <div className="flex items-center gap-1 bg-[#0E1014] p-1 rounded border border-[#252830]">
+              <div className="flex items-center gap-1 bg-studio-base p-1 rounded border border-studio-line">
                 {(['ALL', 'VST3', 'CLAP'] as const).map((f) => (
                   <button
                     key={f}
                     onClick={() => setFormatFilter(f)}
                     className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
                       formatFilter === f
-                        ? 'bg-[#222631] text-[#F1F2F4]'
+                        ? 'bg-[#222631] text-studio-ink'
                         : 'text-[#848A98] hover:text-[#D5DAE4]'
                     }`}
                   >
@@ -1036,7 +1036,7 @@ export const PluginManagerModal: React.FC = () => {
                   aria-label="Filter plugins by vendor"
                   value={vendorFilter}
                   onChange={(e) => setVendorFilter(e.target.value)}
-                  className="h-8 bg-[#0E1014] border border-[#252830] rounded px-2 text-[11px] text-[#ECEEF2] outline-none"
+                  className="h-8 bg-studio-base border border-studio-line rounded px-2 text-[11px] text-studio-ink outline-none"
                 >
                   <option value="ALL">All Vendors ({plugins.length})</option>
                   {vendors.map((v) => (
@@ -1051,7 +1051,7 @@ export const PluginManagerModal: React.FC = () => {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search Waves, EQ, Reverb..."
-                className="hw-well h-8 w-44 border border-[#252830] rounded px-2.5 text-[11px] text-[#ECEEF2] placeholder:text-[#5C6270] outline-none"
+                className="hw-well h-8 w-44 border border-studio-line rounded px-2.5 text-[11px] text-studio-ink placeholder:text-[#5C6270] outline-none"
               />
             </div>
             <div className="flex items-center gap-2">
@@ -1060,7 +1060,7 @@ export const PluginManagerModal: React.FC = () => {
               </span>
               <button
                 disabled={scanning} onClick={() => scanPlugins('')}
-                className="h-8 px-3 rounded bg-[#21252F] hover:bg-[#2A2F3C] border border-[#343948] text-[11px] font-semibold text-[#F1F2F4] flex items-center gap-1.5"
+                className="h-8 px-3 rounded bg-[#21252F] hover:bg-[#2A2F3C] border border-studio-line text-[11px] font-semibold text-studio-ink flex items-center gap-1.5"
               >
                 <RefreshCw size={12} className="text-[#38B2C4]" />
                 {scanning ? 'Scanning…' : 'Rescan all'}
@@ -1075,7 +1075,7 @@ export const PluginManagerModal: React.FC = () => {
 
           <div className="max-h-[45vh] overflow-y-auto divide-y divide-white/10 rounded-lg border border-white/10">
             {filtered.length === 0 ? (
-              <div className="py-10 text-center text-[#7D8494] border border-dashed border-[#272B35] rounded">
+              <div className="py-10 text-center text-[#7D8494] border border-dashed border-studio-line rounded">
                 No {formatFilter === 'ALL' ? 'VST3 / CLAP' : formatFilter} plugins match your filter.
               </div>
             ) : (
@@ -1085,9 +1085,9 @@ export const PluginManagerModal: React.FC = () => {
                   className="px-4 py-3 bg-[#131b22] hover:bg-[#1b2932] flex items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
-                    <div className="text-[12px] font-semibold text-[#F1F2F4] truncate flex items-center gap-2">
+                    <div className="text-[12px] font-semibold text-studio-ink truncate flex items-center gap-2">
                       {pl.name}
-                      <span className="px-1.5 py-0.5 rounded bg-[#232732] font-mono text-[9.5px] text-[#E59A3C]">
+                      <span className="px-1.5 py-0.5 rounded bg-studio-raised font-mono text-[9.5px] text-[#E59A3C]">
                         {pl.format}
                       </span>
                       <span className="text-[10px] font-normal text-[#8E95A4]">
@@ -1192,10 +1192,10 @@ export const MonoBundleModal: React.FC = () => {
       open={open}
       onClose={() => setOpen(false)}
       maxWidthClass="max-w-[560px]"
-      ariaLabel=".mono Project Bundle Manager"
+      ariaLabel="Project files"
       accent="amber"
       icon={<FolderArchive size={15} className="text-[#E59A3C]" />}
-      title=".mono Project Bundle Manager"
+      title="Project files"
       subtitle="Inspect active session bundle, import manifests, or save portable copies"
     >
       {loadError && (
@@ -1205,18 +1205,18 @@ export const MonoBundleModal: React.FC = () => {
       )}
 
           <label className="flex flex-col gap-1.5">
-            <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[#8B91A0]">
+            <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
               Session Title
             </span>
             <input
               type="text"
               value={projectTitle}
               onChange={(e) => setProjectTitle(e.target.value)}
-              className="h-8 px-2.5 rounded bg-[#0E1014] border border-[#2A2E38] text-[#F1F2F4]"
+              className="h-8 px-2.5 rounded bg-studio-base border border-studio-line text-studio-ink"
             />
           </label>
 
-          <div className="p-3 rounded bg-[#0E1014] border border-[#252830] font-mono text-[11px] text-[#9BA1AF] space-y-1">
+          <div className="p-3 rounded bg-studio-base border border-studio-line font-mono text-[11px] text-[#9BA1AF] space-y-1">
             <div>Bundle Directory: {currentBundleDir ?? 'Unsaved (Scratch Memory)'}</div>
             <div>
               Tracks: {bundle.tracks.length} · Regions: {bundle.regions.length} ·{' '}
@@ -1231,7 +1231,7 @@ export const MonoBundleModal: React.FC = () => {
                 setOpen(false);
                 setWorkspaceModalOpen(true, 'hub');
               }}
-              className="h-9 px-3 rounded bg-[#20242E] hover:bg-[#2A2F3C] border border-[#343948] text-[#F1F2F4] flex items-center justify-center gap-1.5"
+              className="h-9 px-3 rounded bg-[#20242E] hover:bg-[#2A2F3C] border border-studio-line text-studio-ink flex items-center justify-center gap-1.5"
             >
               <HardDrive size={14} className="text-[#E59A3C]" />
               Open Workspace Hub
@@ -1273,12 +1273,12 @@ export const MonoBundleModal: React.FC = () => {
               type="button"
               onClick={handleOpenDiskBundle}
               disabled={!isTauriRuntime()}
-              className="h-9 px-3 rounded bg-[#1E2129] hover:bg-[#272B35] border border-[#323746] text-[#D8DCE6] flex items-center justify-center gap-1.5 disabled:opacity-40"
+              className="h-9 px-3 rounded bg-[#1E2129] hover:bg-[#272B35] border border-studio-line text-[#D8DCE6] flex items-center justify-center gap-1.5 disabled:opacity-40"
             >
               <FolderOpen size={14} className="text-[#38B2C4]" />
               Open Folder Bundle...
             </button>
-            <label className="h-9 px-3 rounded bg-[#1E2129] hover:bg-[#272B35] border border-[#323746] text-[#D8DCE6] flex items-center justify-center gap-1.5 cursor-pointer">
+            <label className="h-9 px-3 rounded bg-[#1E2129] hover:bg-[#272B35] border border-studio-line text-[#D8DCE6] flex items-center justify-center gap-1.5 cursor-pointer">
               <Upload size={14} className="text-[#E59A3C]" />
               Import JSON Manifest
               <input

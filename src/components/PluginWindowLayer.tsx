@@ -265,7 +265,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       return (
         <div className="flex flex-col gap-2.5">
           <div className="flex items-center justify-between text-[10px]">
-            <span className="text-[#8E94A0]">
+            <span className="text-studio-muted">
               {plugin.kind === 'linear-eq'
                 ? `Linear-Phase FIR (${num('phaseLatencySamples', 2048)} smp)`
                 : '8-Band Parametric & Dynamic EQ (rustfft)'}
@@ -281,7 +281,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                     className={`px-1.5 py-0.5 font-mono text-[9px] rounded-[3px] transition-colors ${
                       scaleDb === sc
                         ? 'bg-[#E59A3C]/20 text-[#F3B96A] font-medium'
-                        : 'text-[#8E94A0] hover:text-[#EAECEF]'
+                        : 'text-studio-muted hover:text-studio-ink'
                     }`}
                   >
                     ±{sc}dB
@@ -311,7 +311,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                     ? 'bg-[#E59A3C]/20 text-[#F3B96A] font-semibold ring-1 ring-inset ring-[#E59A3C]/45'
                     : b.enabled
                       ? 'text-[#C8CDD6] hover:bg-white/[0.04]'
-                      : 'text-[#5A5F6B] hover:text-[#8E94A0]'
+                      : 'text-[#5A5F6B] hover:text-studio-muted'
                 }`}
               >
                 B{b.id}
@@ -321,7 +321,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
 
           {/* Active band precision controls */}
           {band && (
-            <div className="bg-[#0F1014] border border-white/[0.07] rounded-[6px] p-2.5 flex items-center justify-between gap-2 flex-wrap shadow-[inset_0_1px_4px_rgba(0,0,0,0.45)]">
+            <div className="bg-studio-base border border-white/[0.07] rounded-[6px] p-2.5 flex items-center justify-between gap-2 flex-wrap shadow-[inset_0_1px_4px_rgba(0,0,0,0.45)]">
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center gap-1.5">
                   <button
@@ -331,7 +331,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                     className={`px-2 py-0.5 text-[9.5px] font-medium rounded-[4px] border transition-colors ${
                       band.enabled
                         ? 'bg-[#38B2C4]/20 border-[#38B2C4]/50 text-[#7ADCE9]'
-                        : 'bg-[#17191E] border-white/[0.08] text-[#6A6E7A]'
+                        : 'bg-studio-surface border-white/[0.08] text-[#6A6E7A]'
                     }`}
                   >
                     {band.enabled ? 'Active' : 'Off'}
@@ -342,7 +342,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                     onChange={(e) =>
                       updateEqBand(trackId, plugin.id, band.id, { type: e.target.value as EqBand['type'] })
                     }
-                    className="h-6 bg-[#17191E] border border-white/[0.08] rounded-[4px] text-[9.5px] text-[#EAECEF] px-1.5 outline-none"
+                    className="h-6 bg-studio-surface border border-white/[0.08] rounded-[4px] text-[9.5px] text-studio-ink px-1.5 outline-none"
                   >
                     <option value="hp">High-Pass</option>
                     <option value="ls">Low Shelf</option>
@@ -356,7 +356,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                     onChange={(e) =>
                       updateEqBand(trackId, plugin.id, band.id, { routing: e.target.value as EqBand['routing'] })
                     }
-                    className="h-6 bg-[#17191E] border border-white/[0.08] rounded-[4px] text-[9.5px] text-[#7ADCE9] px-1.5 outline-none"
+                    className="h-6 bg-studio-surface border border-white/[0.08] rounded-[4px] text-[9.5px] text-[#7ADCE9] px-1.5 outline-none"
                   >
                     <option value="Stereo">Stereo</option>
                     <option value="Mid">Mid</option>
@@ -364,7 +364,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                   </select>
                 </div>
                 {(band.type === 'hp' || band.type === 'lp') ? (
-                  <div className="flex items-center gap-1 text-[9px] text-[#8E94A0]">
+                  <div className="flex items-center gap-1 text-[9px] text-studio-muted">
                     <span>Slope:</span>
                     {([6, 12, 24, 48] as const).map((sl) => (
                       <button
@@ -374,7 +374,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                         className={`px-1.5 py-0.5 rounded-[3px] font-mono border transition-colors ${
                           (band.slope ?? 12) === sl
                             ? 'bg-[#E59A3C]/20 border-[#E59A3C]/50 text-[#F3B96A]'
-                            : 'border-white/[0.08] text-[#7A808D] hover:text-[#EAECEF]'
+                            : 'border-white/[0.08] text-studio-muted hover:text-studio-ink'
                         }`}
                       >
                         {sl}
@@ -394,7 +394,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                       className={`text-left px-2 py-0.5 text-[9.5px] rounded-[4px] border w-fit transition-colors ${
                         band.dynamicEnabled
                           ? 'bg-[#38B2C4]/15 border-[#38B2C4]/45 text-[#7ADCE9]'
-                          : 'border-white/[0.08] text-[#7A808D] hover:text-[#EAECEF]'
+                          : 'border-white/[0.08] text-studio-muted hover:text-studio-ink'
                       }`}
                     >
                       Dynamic EQ: {band.dynamicEnabled ? `${band.dynamicRange.toFixed(1)} dB` : 'Off'}
@@ -481,7 +481,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                   className={`px-2.5 py-1 text-[10px] font-semibold rounded-[4px] transition-colors ${
                     circuit === c
                       ? 'bg-[#E59A3C]/20 text-[#F3B96A] ring-1 ring-inset ring-[#E59A3C]/45'
-                      : 'text-[#8E94A0] hover:text-[#EAECEF]'
+                      : 'text-studio-muted hover:text-studio-ink'
                   }`}
                 >
                   {c}
@@ -522,26 +522,26 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       ];
       return (
         <div className="flex flex-col gap-2.5">
-          <div className="grid grid-cols-3 gap-2 text-[9.5px] bg-[#0F1014] border border-white/[0.07] rounded-[5px] p-2">
+          <div className="grid grid-cols-3 gap-2 text-[9.5px] bg-studio-base border border-white/[0.07] rounded-[5px] p-2">
             <label className="flex items-center justify-between gap-1">
-              <span className="text-[#7A808D]">X1</span>
+              <span className="text-studio-muted">X1</span>
               <input type="range" min={60} max={320} value={num('xover1Hz', 140)} onChange={(e) => setPluginParam(trackId, plugin.id, 'xover1Hz', Number(e.target.value))} className="mono-slider flex-1" />
-              <span className="font-mono text-[#EAECEF] w-10 text-right">{Math.round(num('xover1Hz', 140))}</span>
+              <span className="font-mono text-studio-ink w-10 text-right">{Math.round(num('xover1Hz', 140))}</span>
             </label>
             <label className="flex items-center justify-between gap-1">
-              <span className="text-[#7A808D]">X2</span>
+              <span className="text-studio-muted">X2</span>
               <input type="range" min={400} max={2400} value={num('xover2Hz', 1100)} onChange={(e) => setPluginParam(trackId, plugin.id, 'xover2Hz', Number(e.target.value))} className="mono-slider flex-1" />
-              <span className="font-mono text-[#EAECEF] w-10 text-right">{Math.round(num('xover2Hz', 1100))}</span>
+              <span className="font-mono text-studio-ink w-10 text-right">{Math.round(num('xover2Hz', 1100))}</span>
             </label>
             <label className="flex items-center justify-between gap-1">
-              <span className="text-[#7A808D]">X3</span>
+              <span className="text-studio-muted">X3</span>
               <input type="range" min={2600} max={10000} value={num('xover3Hz', 5200)} onChange={(e) => setPluginParam(trackId, plugin.id, 'xover3Hz', Number(e.target.value))} className="mono-slider flex-1" />
-              <span className="font-mono text-[#EAECEF] w-10 text-right">{Math.round(num('xover3Hz', 5200))}</span>
+              <span className="font-mono text-studio-ink w-10 text-right">{Math.round(num('xover3Hz', 5200))}</span>
             </label>
           </div>
           <div className="grid grid-cols-4 gap-2">
             {bands.map((b) => (
-              <div key={b.id} className="bg-[#0F1014] border border-white/[0.07] rounded-[6px] p-2 flex flex-col items-center gap-2">
+              <div key={b.id} className="bg-studio-base border border-white/[0.07] rounded-[6px] p-2 flex flex-col items-center gap-2">
                 <div className="w-full flex items-center justify-between text-[9px]">
                   <span className="text-[#C8CDD6] font-medium truncate">{b.label}</span>
                   <button
@@ -570,7 +570,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       return (
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between gap-1.5 flex-wrap">
-            <span className="text-[10px] text-[#8E94A0]">4× Oversampled True-Peak · ebur128 Target:</span>
+            <span className="text-[10px] text-studio-muted">4× Oversampled True-Peak · ebur128 Target:</span>
             <div className="hw-well flex gap-0.5 p-0.5 rounded-[5px]">
               {STREAMING_LUFS_PRESETS.map((p) => (
                 <button
@@ -584,7 +584,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                   className={`px-2 py-0.5 font-mono text-[9px] rounded-[4px] transition-colors ${
                     preset === p.id
                       ? 'bg-[#E59A3C]/20 text-[#F3B96A] ring-1 ring-inset ring-[#E59A3C]/45'
-                      : 'text-[#8E94A0] hover:text-[#EAECEF]'
+                      : 'text-studio-muted hover:text-studio-ink'
                   }`}
                 >
                   {p.label} ({p.targetLufs})
@@ -592,7 +592,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
               ))}
             </div>
           </div>
-          <div className="grid grid-cols-4 gap-3 bg-[#0F1014] border border-white/[0.07] rounded-[6px] p-3">
+          <div className="grid grid-cols-4 gap-3 bg-studio-base border border-white/[0.07] rounded-[6px] p-3">
             <RotaryKnob label="Drive / Gain" size={40} value={num('driveDb', 4.2)} min={0} max={18} defaultValue={4.2} step={0.1} displayValue={`+${num('driveDb', 4.2).toFixed(1)} dB`} onChange={(v) => setPluginParam(trackId, plugin.id, 'driveDb', v)} />
             <RotaryKnob label="Ceiling" size={40} accent="cyan" value={num('ceilingDbtp', -1.0)} min={-2.0} max={-0.1} defaultValue={-1.0} step={0.1} displayValue={`${num('ceilingDbtp', -1.0).toFixed(1)} dBTP`} onChange={(v) => setPluginParam(trackId, plugin.id, 'ceilingDbtp', v)} />
             <RotaryKnob label="Lookahead" size={40} accent="neutral" value={num('lookaheadMs', 1.5)} min={0} max={5} defaultValue={1.5} step={0.1} displayValue={`${num('lookaheadMs', 1.5).toFixed(1)} ms`} onChange={(v) => setPluginParam(trackId, plugin.id, 'lookaheadMs', v)} />
@@ -637,14 +637,14 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
     if (plugin.kind === 'vocal-tune') {
       return (
         <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2 bg-[#0F1014] border border-white/[0.07] rounded-[6px] p-2">
+          <div className="flex items-center justify-between gap-2 bg-studio-base border border-white/[0.07] rounded-[6px] p-2">
             <div className="flex items-center gap-2 text-[10px]">
               <label className="flex items-center gap-1.5">
-                <span className="text-[#7A808D]">Root</span>
+                <span className="text-studio-muted">Root</span>
                 <select
                   value={str('root', 'F')}
                   onChange={(e) => setPluginParam(trackId, plugin.id, 'root', e.target.value)}
-                  className="bg-[#17191E] border border-white/[0.08] rounded-[4px] px-1.5 h-6 font-mono text-[#F3B96A] outline-none"
+                  className="bg-studio-surface border border-white/[0.08] rounded-[4px] px-1.5 h-6 font-mono text-[#F3B96A] outline-none"
                 >
                   {NOTE_NAMES.map((n) => (
                     <option key={n} value={n}>{n}</option>
@@ -652,11 +652,11 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                 </select>
               </label>
               <label className="flex items-center gap-1.5">
-                <span className="text-[#7A808D]">Scale</span>
+                <span className="text-studio-muted">Scale</span>
                 <select
                   value={str('scale', 'Minor')}
                   onChange={(e) => setPluginParam(trackId, plugin.id, 'scale', e.target.value)}
-                  className="bg-[#17191E] border border-white/[0.08] rounded-[4px] px-1.5 h-6 text-[#EAECEF] outline-none"
+                  className="bg-studio-surface border border-white/[0.08] rounded-[4px] px-1.5 h-6 text-studio-ink outline-none"
                 >
                   <option value="Minor">Minor</option>
                   <option value="Major">Major</option>
@@ -673,7 +673,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
               className={`px-2 py-1 text-[9.5px] rounded-[4px] border transition-colors ${
                 bool('preserveFormant', true)
                   ? 'bg-[#38B2C4]/20 border-[#38B2C4]/50 text-[#7ADCE9]'
-                  : 'border-white/[0.08] text-[#7A808D]'
+                  : 'border-white/[0.08] text-studio-muted'
               }`}
             >
               Preserve Formant
@@ -702,7 +702,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                   className={`px-2 py-0.5 text-[10px] rounded-[4px] transition-colors ${
                     str('circuit', 'Tape') === c
                       ? 'bg-[#E59A3C]/20 text-[#F3B96A] ring-1 ring-inset ring-[#E59A3C]/45'
-                      : 'text-[#8E94A0] hover:text-[#EAECEF]'
+                      : 'text-studio-muted hover:text-studio-ink'
                   }`}
                 >
                   {c}
@@ -713,13 +713,13 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
               type="button"
               onClick={() => setPluginParam(trackId, plugin.id, 'autoGain', !bool('autoGain', true))}
               className={`px-2 py-0.5 text-[9.5px] rounded-[4px] border transition-colors ${
-                bool('autoGain', true) ? 'bg-[#38B2C4]/15 border-[#38B2C4]/45 text-[#7ADCE9]' : 'border-white/[0.08] text-[#7A808D]'
+                bool('autoGain', true) ? 'bg-[#38B2C4]/15 border-[#38B2C4]/45 text-[#7ADCE9]' : 'border-white/[0.08] text-studio-muted'
               }`}
             >
               Auto-Gain: {bool('autoGain', true) ? 'ON' : 'OFF'}
             </button>
           </div>
-          <div className="grid grid-cols-3 gap-4 bg-[#0F1014] border border-white/[0.07] rounded-[6px] p-3">
+          <div className="grid grid-cols-3 gap-4 bg-studio-base border border-white/[0.07] rounded-[6px] p-3">
             <RotaryKnob label="Drive" size={40} value={num('drivePct', 28)} min={0} max={100} defaultValue={28} step={1} displayValue={`${Math.round(num('drivePct', 28))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'drivePct', v)} />
             <RotaryKnob label="Bias (Even/Odd)" size={40} bipolar accent="cyan" value={num('bias', 0.12)} min={-0.5} max={0.5} defaultValue={0} step={0.02} displayValue={num('bias', 0.12).toFixed(2)} onChange={(v) => setPluginParam(trackId, plugin.id, 'bias', v)} />
             <RotaryKnob label="Mix" size={40} accent="neutral" value={num('mixPct', 42)} min={0} max={100} defaultValue={42} step={1} displayValue={`${Math.round(num('mixPct', 42))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'mixPct', v)} />
@@ -741,7 +741,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                   className={`px-2 py-0.5 text-[10px] rounded-[4px] transition-colors ${
                     str('topology', 'Split-Band') === t
                       ? 'bg-[#38B2C4]/20 text-[#7ADCE9] ring-1 ring-inset ring-[#38B2C4]/45'
-                      : 'text-[#8E94A0] hover:text-[#EAECEF]'
+                      : 'text-studio-muted hover:text-studio-ink'
                   }`}
                 >
                   {t}
@@ -752,13 +752,13 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
               type="button"
               onClick={() => setPluginParam(trackId, plugin.id, 'listen', !bool('listen', false))}
               className={`px-2 py-0.5 text-[9.5px] rounded-[4px] border transition-colors ${
-                bool('listen', false) ? 'bg-[#E59A3C]/20 border-[#E59A3C]/50 text-[#F3B96A]' : 'border-white/[0.08] text-[#8E94A0]'
+                bool('listen', false) ? 'bg-[#E59A3C]/20 border-[#E59A3C]/50 text-[#F3B96A]' : 'border-white/[0.08] text-studio-muted'
               }`}
             >
               Listen Sibilance
             </button>
           </div>
-          <div className="grid grid-cols-3 gap-4 bg-[#0F1014] border border-white/[0.07] rounded-[6px] p-3">
+          <div className="grid grid-cols-3 gap-4 bg-studio-base border border-white/[0.07] rounded-[6px] p-3">
             <RotaryKnob label="Frequency" size={38} accent="cyan" value={num('freqHz', 6850)} min={2000} max={12000} defaultValue={6850} step={50} displayValue={`${(num('freqHz', 6850) / 1000).toFixed(2)}k`} onChange={(v) => setPluginParam(trackId, plugin.id, 'freqHz', v)} />
             <RotaryKnob label="Threshold" size={38} value={num('thresholdDb', -24)} min={-48} max={0} defaultValue={-24} step={0.5} displayValue={`${num('thresholdDb', -24).toFixed(1)}dB`} onChange={(v) => setPluginParam(trackId, plugin.id, 'thresholdDb', v)} />
             <RotaryKnob label="Max Range" size={38} value={num('rangeDb', -7.5)} min={-18} max={0} defaultValue={-7.5} step={0.5} displayValue={`${num('rangeDb', -7.5).toFixed(1)}dB`} onChange={(v) => setPluginParam(trackId, plugin.id, 'rangeDb', v)} />
@@ -779,14 +779,14 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                 className={`px-2.5 py-0.5 text-[10px] rounded-[4px] transition-colors ${
                   str('algorithm', 'Plate') === alg
                     ? 'bg-[#38B2C4]/20 text-[#7ADCE9] ring-1 ring-inset ring-[#38B2C4]/45'
-                    : 'text-[#8E94A0] hover:text-[#EAECEF]'
+                    : 'text-studio-muted hover:text-studio-ink'
                 }`}
               >
                 {alg}
               </button>
             ))}
           </div>
-          <div className="grid grid-cols-5 gap-2 bg-[#0F1014] border border-white/[0.07] rounded-[6px] p-3">
+          <div className="grid grid-cols-5 gap-2 bg-studio-base border border-white/[0.07] rounded-[6px] p-3">
             <RotaryKnob label="Pre-Delay" value={num('preDelayMs', 24)} min={0} max={150} defaultValue={24} step={1} displayValue={`${Math.round(num('preDelayMs', 24))}ms`} onChange={(v) => setPluginParam(trackId, plugin.id, 'preDelayMs', v)} />
             <RotaryKnob label="Decay" accent="cyan" value={num('decaySec', 2.15)} min={0.2} max={10} defaultValue={2.15} step={0.05} displayValue={`${num('decaySec', 2.15).toFixed(2)}s`} onChange={(v) => setPluginParam(trackId, plugin.id, 'decaySec', v)} />
             <RotaryKnob label="Damping" accent="neutral" value={num('dampingHz', 6400)} min={800} max={16000} defaultValue={6400} step={100} displayValue={`${(num('dampingHz', 6400) / 1000).toFixed(1)}k`} onChange={(v) => setPluginParam(trackId, plugin.id, 'dampingHz', v)} />
@@ -810,7 +810,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                   className={`px-2 py-0.5 text-[10px] rounded-[4px] transition-colors ${
                     str('style', 'Ping-Pong') === st
                       ? 'bg-[#E59A3C]/20 text-[#F3B96A] ring-1 ring-inset ring-[#E59A3C]/45'
-                      : 'text-[#8E94A0] hover:text-[#EAECEF]'
+                      : 'text-studio-muted hover:text-studio-ink'
                   }`}
                 >
                   {st}
@@ -821,7 +821,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
               aria-label="Delay tempo sync division"
               value={str('syncDiv', '1/8D')}
               onChange={(e) => setPluginParam(trackId, plugin.id, 'syncDiv', e.target.value)}
-              className="h-6 bg-[#17191E] border border-white/[0.08] rounded-[4px] font-mono text-[10px] text-[#7ADCE9] px-1.5 outline-none"
+              className="h-6 bg-studio-surface border border-white/[0.08] rounded-[4px] font-mono text-[10px] text-[#7ADCE9] px-1.5 outline-none"
             >
               <option value="1/4">1/4 Sync</option>
               <option value="1/8">1/8 Sync</option>
@@ -830,7 +830,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
               <option value="1/16">1/16 Sync</option>
             </select>
           </div>
-          <div className="grid grid-cols-4 gap-3 bg-[#0F1014] border border-white/[0.07] rounded-[6px] p-3">
+          <div className="grid grid-cols-4 gap-3 bg-studio-base border border-white/[0.07] rounded-[6px] p-3">
             <RotaryKnob label="Feedback" value={num('feedbackPct', 36)} min={0} max={92} defaultValue={36} step={1} displayValue={`${Math.round(num('feedbackPct', 36))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'feedbackPct', v)} />
             <RotaryKnob label="Low Cut" accent="cyan" value={num('lowCutHz', 240)} min={20} max={1200} defaultValue={240} step={10} displayValue={`${Math.round(num('lowCutHz', 240))}Hz`} onChange={(v) => setPluginParam(trackId, plugin.id, 'lowCutHz', v)} />
             <RotaryKnob label="High Cut" accent="cyan" value={num('highCutHz', 4800)} min={1000} max={18000} defaultValue={4800} step={100} displayValue={`${(num('highCutHz', 4800) / 1000).toFixed(1)}k`} onChange={(v) => setPluginParam(trackId, plugin.id, 'highCutHz', v)} />
@@ -848,7 +848,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       role="dialog"
       aria-label={`${plugin.name} plugin editor`}
       style={{ right: 24 + offsetIndex * 28, top: 68 + offsetIndex * 24 }}
-      className="fixed w-[554px] max-w-[94vw] bg-[#141519] border border-white/[0.11] rounded-[8px] shadow-[0_24px_64px_rgba(0,0,0,0.78)] z-40 overflow-hidden"
+      className="fixed w-[554px] max-w-[94vw] bg-studio-surface border border-white/[0.11] rounded-[8px] shadow-[0_24px_64px_rgba(0,0,0,0.78)] z-40 overflow-hidden"
     >
       {/* Header Bar with Stereo / Dual-Mono / Mid-Side & Sidechain Key Input */}
       <div className="h-[40px] bg-[#191B20] border-b border-white/[0.07] px-3.5 flex items-center justify-between gap-2">
@@ -860,7 +860,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
             onClick={() => togglePluginBypass(trackId, plugin.id)}
             className={`w-6 h-6 flex items-center justify-center rounded-[4px] border transition-colors ${
               plugin.bypass
-                ? 'bg-[#0F1014] border-white/[0.08] text-[#555A66]'
+                ? 'bg-studio-base border-white/[0.08] text-[#555A66]'
                 : 'bg-[#38B2C4]/20 border-[#38B2C4]/50 text-[#7ADCE9]'
             }`}
           >
@@ -869,7 +869,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
           <span className="text-[12px] font-semibold text-[#F4F5F7] truncate tracking-[-0.01em]">
             {plugin.name}
           </span>
-          <span className="text-[10.5px] text-[#7A808D] truncate">
+          <span className="text-[10.5px] text-studio-muted truncate">
             · {track?.name}
           </span>
         </div>
@@ -893,7 +893,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                 className={`px-1.5 py-0.5 font-mono text-[8.5px] rounded-[3px] transition-colors ${
                   plugin.mode === mode
                     ? 'bg-[#E59A3C]/22 text-[#F3B96A] font-semibold'
-                    : 'text-[#7A808D] hover:text-[#EAECEF]'
+                    : 'text-studio-muted hover:text-studio-ink'
                 }`}
               >
                 {lbl}
@@ -907,7 +907,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
             value={plugin.sidechainSourceId ?? ''}
             onChange={(e) => setPluginSidechain(trackId, plugin.id, e.target.value || null)}
             title="External Sidechain Key Input"
-            className="h-6 bg-[#0F1014] border border-white/[0.08] rounded-[4px] text-[9.5px] text-[#C8CDD6] px-1.5 max-w-[112px] outline-none"
+            className="h-6 bg-studio-base border border-white/[0.08] rounded-[4px] text-[9.5px] text-[#C8CDD6] px-1.5 max-w-[112px] outline-none"
           >
             <option value="">SC: Internal</option>
             {scSources.map((src) => (
@@ -921,7 +921,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
             type="button"
             aria-label={`Close ${plugin.name}`}
             onClick={() => closePluginWindow(plugin.id)}
-            className="w-6 h-6 flex items-center justify-center rounded-[4px] text-[#8E94A0] hover:bg-white/[0.07] hover:text-white transition-colors"
+            className="w-6 h-6 flex items-center justify-center rounded-[4px] text-studio-muted hover:bg-white/[0.07] hover:text-white transition-colors"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -929,7 +929,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       </div>
 
       {/* Plugin Body */}
-      <div className="p-3.5 bg-[#141519]">{renderBody()}</div>
+      <div className="p-3.5 bg-studio-surface">{renderBody()}</div>
     </div>
   );
 };

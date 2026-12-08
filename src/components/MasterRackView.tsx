@@ -192,15 +192,15 @@ export const MasterRackView: React.FC = () => {
 
   return (
     <div
-      className="h-full bg-[#0C0C0E] p-2.5 grid grid-cols-12 gap-2.5 overflow-auto"
+      className="h-full bg-studio-base p-2.5 grid grid-cols-12 gap-2.5 overflow-auto"
       data-testid="master-rack-view"
     >
       {/* Left 3 cols: Master Bus FX Chain + Reference Track A/B */}
       <div className="col-span-12 lg:col-span-3 flex flex-col gap-2 min-w-0">
-        <div className="bg-[#131418] border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col gap-1.5">
+        <div className="bg-studio-surface border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
-            <span className="text-[10.5px] font-semibold text-[#F1F2F4]">Master Bus Chain</span>
-            <span className="font-mono text-[9px] text-[#787D8A]">32-bit Float Rust</span>
+            <span className="text-[10.5px] font-semibold text-studio-ink">Master Bus Chain</span>
+            <span className="font-mono text-[9px] text-studio-muted">32-bit Float Rust</span>
           </div>
           <div className="hw-well rounded-[4px] p-1 flex flex-col gap-1">
             {masterTrack.inserts.map((plg) => (
@@ -208,8 +208,8 @@ export const MasterRackView: React.FC = () => {
                 key={plg.id}
                 className={`flex items-center h-[23px] px-2 rounded-[3px] text-[10.5px] gap-1.5 transition-colors ${
                   plg.bypass
-                    ? 'bg-[#101114] text-[#5C616E]'
-                    : 'bg-[#1E2026] hover:bg-[#252830] text-[#ECEEF2] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
+                    ? 'bg-studio-base text-[#5C616E]'
+                    : 'bg-studio-raised hover:bg-studio-raised text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
                 }`}
               >
                 <button
@@ -238,9 +238,9 @@ export const MasterRackView: React.FC = () => {
         </div>
 
         {/* Reference Track A/B Comparator */}
-        <div className="bg-[#131418] border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col gap-2">
+        <div className="bg-studio-surface border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col gap-2">
           <div className="flex items-center justify-between">
-            <span className="text-[10.5px] font-semibold text-[#F1F2F4]">Reference A/B</span>
+            <span className="text-[10.5px] font-semibold text-studio-ink">Reference A/B</span>
             <button
               type="button"
               aria-pressed={referenceTrack.autoLoudnessMatch}
@@ -248,7 +248,7 @@ export const MasterRackView: React.FC = () => {
               className={`px-2 py-0.5 text-[9px] font-mono rounded-[4px] transition-colors ${
                 referenceTrack.autoLoudnessMatch
                   ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)]'
-                  : 'hw-well text-[#787D8A] hover:text-white'
+                  : 'hw-well text-studio-muted hover:text-white'
               }`}
             >
               Auto LUFS {referenceTrack.autoLoudnessMatch ? `${referenceTrack.gainOffsetDb.toFixed(1)}dB` : 'Off'}
@@ -264,7 +264,7 @@ export const MasterRackView: React.FC = () => {
               className={`h-7 text-[10.5px] font-semibold rounded-[3px] transition-colors ${
                 !referenceTrack.activeB
                   ? 'bg-[#38B2C4]/22 text-[#7ED9E8] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.42)]'
-                  : 'text-[#787D8A] hover:text-[#ECEEF2]'
+                  : 'text-studio-muted hover:text-studio-ink'
               }`}
             >
               A · Active Mix
@@ -278,7 +278,7 @@ export const MasterRackView: React.FC = () => {
               className={`h-7 text-[10.5px] font-semibold rounded-[3px] transition-colors ${
                 referenceTrack.activeB
                   ? 'bg-[#E59A3C]/24 text-[#F5C075] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.45)]'
-                  : 'text-[#787D8A] hover:text-[#ECEEF2]'
+                  : 'text-studio-muted hover:text-studio-ink'
               }`}
             >
               B · Reference
@@ -309,12 +309,12 @@ export const MasterRackView: React.FC = () => {
       </div>
 
       {/* Center 4 cols: Real-Time FFT Spectrum Analyzer */}
-      <div className="col-span-12 lg:col-span-4 bg-[#131418] border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col min-w-0">
+      <div className="col-span-12 lg:col-span-4 bg-studio-surface border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col min-w-0">
         <div className="flex items-center justify-between mb-1.5">
-          <span className="text-[10.5px] font-semibold text-[#F1F2F4]">
+          <span className="text-[10.5px] font-semibold text-studio-ink">
             Spectrum Analyzer · 20Hz–20kHz
           </span>
-          <span className="font-mono text-[9px] text-[#858A96]">
+          <span className="font-mono text-[9px] text-studio-muted">
             {referenceTrack.activeB ? 'Ref B' : 'Master A'}
           </span>
         </div>
@@ -323,7 +323,7 @@ export const MasterRackView: React.FC = () => {
         </div>
         {/* Quick Streaming Target Presets */}
         <div className="mt-2 flex items-center justify-between gap-1.5 flex-wrap">
-          <span className="text-[9.5px] text-[#7A7F8C]">Target</span>
+          <span className="text-[9.5px] text-studio-muted">Target</span>
           <div className="hw-well flex items-center p-[2px] gap-[2px] rounded-[4px]">
             {STREAMING_LUFS_PRESETS.map((preset) => (
               <button
@@ -340,7 +340,7 @@ export const MasterRackView: React.FC = () => {
                 className={`px-2 py-0.5 text-[9px] font-mono rounded-[2.5px] transition-colors whitespace-nowrap ${
                   activePresetId === preset.id
                     ? 'bg-[#E59A3C]/22 text-[#F2B15B]'
-                    : 'text-[#858A96] hover:text-white'
+                    : 'text-studio-muted hover:text-white'
                 }`}
               >
                 {preset.label} {preset.targetLufs}
@@ -351,9 +351,9 @@ export const MasterRackView: React.FC = () => {
       </div>
 
       {/* Mid-Right 2 cols: Goniometer / Vectorscope & Phase Correlation */}
-      <div className="col-span-12 lg:col-span-2 bg-[#131418] border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col min-w-0">
+      <div className="col-span-12 lg:col-span-2 bg-studio-surface border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col min-w-0">
         <div className="flex items-center justify-between mb-1.5">
-          <span className="text-[10.5px] font-semibold text-[#F1F2F4]">Goniometer</span>
+          <span className="text-[10.5px] font-semibold text-studio-ink">Goniometer</span>
           <span ref={corrRef} className="font-mono tabular-nums text-[9.5px] text-[#66CCDC]">
             +0.86
           </span>
@@ -381,16 +381,16 @@ export const MasterRackView: React.FC = () => {
       </div>
 
       {/* Right 3 cols: ITU-R BS.1770 / EBU R128 LUFS Loudness Meter */}
-      <div className="col-span-12 lg:col-span-3 bg-[#131418] border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col justify-between min-w-0">
+      <div className="col-span-12 lg:col-span-3 bg-studio-surface border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col justify-between min-w-0">
         <div className="flex items-center justify-between mb-1.5">
-          <span className="text-[10.5px] font-semibold text-[#F1F2F4]">EBU R128 Loudness</span>
-          <span className="font-mono text-[8.5px] text-[#787D8A]">BS.1770-4</span>
+          <span className="text-[10.5px] font-semibold text-studio-ink">EBU R128 Loudness</span>
+          <span className="font-mono text-[8.5px] text-studio-muted">BS.1770-4</span>
         </div>
 
         <div className="flex gap-2.5 flex-1 min-h-0">
           <div className="flex-1 grid grid-cols-2 gap-1.5">
             <div className="hardware-lcd border border-white/[0.07] rounded-[4px] p-2 flex flex-col justify-between">
-              <span className="text-[8.5px] text-[#7A7F8C]">Integrated (I)</span>
+              <span className="text-[8.5px] text-studio-muted">Integrated (I)</span>
               <div>
                 <span ref={iRef} className="font-mono tabular-nums text-[19px] font-semibold text-[#F0AD54] leading-none">
                   -13.6
@@ -399,7 +399,7 @@ export const MasterRackView: React.FC = () => {
               </div>
             </div>
             <div className="hardware-lcd border border-white/[0.07] rounded-[4px] p-2 flex flex-col justify-between">
-              <span className="text-[8.5px] text-[#7A7F8C]">True Peak</span>
+              <span className="text-[8.5px] text-studio-muted">True Peak</span>
               <div>
                 <span ref={tpRef} className="font-mono tabular-nums text-[19px] font-semibold text-[#66CCDC] leading-none">
                   -1.0
@@ -408,23 +408,23 @@ export const MasterRackView: React.FC = () => {
               </div>
             </div>
             <div className="hardware-lcd border border-white/[0.07] rounded-[4px] p-2 flex flex-col justify-between">
-              <span className="text-[8.5px] text-[#7A7F8C]">Short-Term (S)</span>
-              <span ref={sRef} className="font-mono tabular-nums text-[14px] font-medium text-[#ECEEF2]">
+              <span className="text-[8.5px] text-studio-muted">Short-Term (S)</span>
+              <span ref={sRef} className="font-mono tabular-nums text-[14px] font-medium text-studio-ink">
                 -∞
               </span>
             </div>
             <div className="hardware-lcd border border-white/[0.07] rounded-[4px] p-2 flex flex-col justify-between">
-              <span className="text-[8.5px] text-[#7A7F8C]">Momentary (M)</span>
-              <span ref={mRef} className="font-mono tabular-nums text-[14px] font-medium text-[#ECEEF2]">
+              <span className="text-[8.5px] text-studio-muted">Momentary (M)</span>
+              <span ref={mRef} className="font-mono tabular-nums text-[14px] font-medium text-studio-ink">
                 -∞
               </span>
             </div>
             <div className="hw-well rounded-[4px] px-2 py-1 flex items-center justify-between text-[9.5px]">
-              <span className="text-[#7A7F8C]">LRA</span>
+              <span className="text-studio-muted">LRA</span>
               <span ref={lraRef} className="font-mono tabular-nums text-[#C8CCD6]">5.4 LU</span>
             </div>
             <div className="hw-well rounded-[4px] px-2 py-1 flex items-center justify-between text-[9.5px]">
-              <span className="text-[#7A7F8C]">Lim GR</span>
+              <span className="text-studio-muted">Lim GR</span>
               <span ref={grRef} className="font-mono tabular-nums text-[#F2B15B]">0.0 dB</span>
             </div>
           </div>

@@ -66,16 +66,16 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
   return (
     <div
       className={`flex-1 min-w-0 flex flex-col ${
-        isDestination ? 'border-l border-white/[0.06] bg-[#101114]' : 'bg-[#131417]'
+        isDestination ? 'border-l border-white/[0.06] bg-studio-base' : 'bg-[#131417]'
       }`}
     >
       {/* Strip top header */}
-      <div className="px-2 py-1.5 border-b border-white/[0.06] bg-[#181A1F]">
+      <div className="px-2 py-1.5 border-b border-white/[0.06] bg-studio-surface">
         <div className="h-[2px] w-full mb-1.5 rounded-full opacity-90" style={{ backgroundColor: track.color }} />
-        <div className="text-[10.5px] font-semibold text-[#F1F2F4] truncate" title={track.name}>
+        <div className="text-[10.5px] font-semibold text-studio-ink truncate" title={track.name}>
           {track.name}
         </div>
-        <div className="text-[9px] text-[#7A7F8C] truncate mt-0.5">
+        <div className="text-[9px] text-studio-muted truncate mt-0.5">
           {isDestination ? 'Output Dest' : track.inputSource}
         </div>
         {!isDestination && track.kind === 'midi' && (
@@ -83,7 +83,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
             aria-label={`Synth patch for ${track.name}`}
             value={track.synthPatch ?? 'analog-pad'}
             onChange={(e) => setTrackSynthPatch(track.id, e.target.value as SynthPatch)}
-            className="mt-1.5 w-full h-5 px-1.5 rounded bg-[#0E1014] border border-white/[0.08] text-[9.5px] font-mono text-[#E59A3C]"
+            className="mt-1.5 w-full h-5 px-1.5 rounded bg-studio-base border border-white/[0.08] text-[9.5px] font-mono text-[#E59A3C]"
           >
             {SYNTH_PATCH_CATALOG.map((p) => (
               <option key={p.kind} value={p.kind}>
@@ -127,7 +127,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
           className={`w-6 h-6 text-[11px] font-mono rounded-[4px] transition-colors ${
             track.phaseInvert
               ? 'bg-[#E59A3C]/22 text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.45)]'
-              : 'hw-well text-[#8A8F9D] hover:text-[#F1F2F4]'
+              : 'hw-well text-[#8A8F9D] hover:text-studio-ink'
           }`}
         >
           Ø
@@ -137,7 +137,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
       {/* Inserts (Audio FX / Mastering Chain) */}
       <div className="px-1.5 py-2 border-b border-white/[0.05] flex flex-col gap-1.5">
         <div className="flex items-center justify-between px-0.5">
-          <span className="text-[9px] text-[#7A7F8C] font-medium">Inserts</span>
+          <span className="text-[9px] text-studio-muted font-medium">Inserts</span>
           {track.kind !== 'vca' && (
             <div className="relative">
               <button
@@ -155,14 +155,14 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                 <Plus className="w-2.5 h-2.5" />
               </button>
               {showAddMenu && createPortal(
-                <div ref={menu} style={position} className="fixed w-[336px] max-w-[96vw] max-h-72 overflow-y-auto bg-[#181A1F]/95 backdrop-blur-md border border-white/[0.12] rounded-[6px] py-1 shadow-[0_14px_36px_rgba(0,0,0,0.75)] z-50">
+                <div ref={menu} style={position} className="fixed w-[336px] max-w-[96vw] max-h-72 overflow-y-auto bg-studio-surface/95 backdrop-blur-md border border-white/[0.12] rounded-[6px] py-1 shadow-[0_14px_36px_rgba(0,0,0,0.75)] z-50">
                   <div className="px-2 py-1 border-b border-white/[0.06]">
                     <input
                       type="text"
                       value={pluginFilter}
                       onChange={(e) => setPluginFilter(e.target.value)}
                       placeholder="Filter stock or Waves/VST3..."
-                      className="hw-well w-full h-6 px-2 rounded-[4px] border border-white/[0.08] text-[9.5px] text-[#ECEEF2] placeholder:text-[#5E6472] outline-none"
+                      className="hw-well w-full h-6 px-2 rounded-[4px] border border-white/[0.08] text-[9.5px] text-studio-ink placeholder:text-[#5E6472] outline-none"
                     />
                   </div>
                   <div className="px-2.5 pt-1.5 pb-0.5 text-[8.5px] uppercase tracking-wider text-[#6F7585]">
@@ -179,7 +179,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                         setShowAddMenu(false);
                         setPluginFilter('');
                       }}
-                      className="w-full px-2.5 py-1 text-left text-[10.5px] text-[#ECEEF2] hover:bg-white/[0.07] flex items-center justify-between transition-colors"
+                      className="w-full px-2.5 py-1 text-left text-[10.5px] text-studio-ink hover:bg-white/[0.07] flex items-center justify-between transition-colors"
                     >
                       <span className="truncate">{item.name}</span>
                       <span className="text-[8.5px] text-[#6E7380] ml-1 shrink-0">{item.category}</span>
@@ -228,7 +228,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                             setShowAddMenu(false);
                             setPluginFilter('');
                           }}
-                          className="w-full px-2.5 py-1 text-left text-[10.5px] text-[#ECEEF2] hover:bg-white/[0.07] flex items-center justify-between transition-colors"
+                          className="w-full px-2.5 py-1 text-left text-[10.5px] text-studio-ink hover:bg-white/[0.07] flex items-center justify-between transition-colors"
                         >
                           <span className="truncate">{pl.name}</span>
                           <span className="text-[8.5px] text-[#E59A3C] ml-1 shrink-0">{pl.vendor}</span>
@@ -262,7 +262,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                 className={`group flex items-center h-[20px] rounded-[3px] text-[9.5px] overflow-hidden transition-colors ${
                   plg.bypass
                     ? 'bg-[#121317] text-[#636874]'
-                    : 'bg-[#1E2026] hover:bg-[#252830] text-[#ECEEF2] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
+                    : 'bg-studio-raised hover:bg-studio-raised text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
                 }`}
               >
                 <button
@@ -288,7 +288,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                   type="button"
                   aria-label={`Remove ${plg.name}`}
                   onClick={() => removePlugin(track.id, plg.id)}
-                  className="w-3.5 h-full hidden group-hover:flex items-center justify-center text-[#6C707C] hover:text-[#F06C76] shrink-0"
+                  className="w-3.5 h-full hidden group-hover:flex items-center justify-center text-studio-muted hover:text-[#F06C76] shrink-0"
                 >
                   <Trash2 className="w-2.5 h-2.5" />
                 </button>
@@ -302,7 +302,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
       {(track.kind === 'audio' || track.kind === 'midi') && (
         <div className="px-1.5 py-2 border-b border-white/[0.05] flex flex-col gap-1.5">
           <div className="flex items-center justify-between px-0.5">
-            <span className="text-[9px] text-[#7A7F8C] font-medium">Sends</span>
+            <span className="text-[9px] text-studio-muted font-medium">Sends</span>
             {auxTracks.length > 0 && (
               <button
                 type="button"
@@ -326,7 +326,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                       aria-label={`Toggle pre/post fader on ${bus?.name ?? 'Aux'} send`}
                       onClick={() => updateSend(track.id, snd.id, { preFader: !snd.preFader })}
                       className={`px-1 rounded-[2px] font-mono text-[7.5px] transition-colors ${
-                        snd.preFader ? 'bg-[#38B2C4]/22 text-[#69CDDC]' : 'bg-white/[0.06] text-[#8E93A0]'
+                        snd.preFader ? 'bg-[#38B2C4]/22 text-[#69CDDC]' : 'bg-white/[0.06] text-studio-muted'
                       }`}
                     >
                       {snd.preFader ? 'PRE' : 'PST'}
@@ -335,7 +335,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                       type="button"
                       aria-label="Remove send"
                       onClick={() => removeSend(track.id, snd.id)}
-                      className="text-[#6C707C] hover:text-[#F06C76] px-0.5"
+                      className="text-studio-muted hover:text-[#F06C76] px-0.5"
                     >
                       ×
                     </button>
@@ -360,7 +360,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
       {/* Sidechain Source Selector */}
       {primaryDyn && (
         <div className="px-1.5 py-1.5 border-b border-white/[0.05]">
-          <label className="block text-[8.5px] text-[#7A7F8C] mb-1 px-0.5">
+          <label className="block text-[8.5px] text-studio-muted mb-1 px-0.5">
             SC Key · {primaryDyn.name.split(' ')[0]}
           </label>
           <select
@@ -450,7 +450,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
             className={`w-5 h-5 text-[9px] font-semibold rounded-[3px] transition-colors ${
               track.mute
                 ? 'bg-[#38B2C4]/25 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.45)]'
-                : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
+                : 'text-studio-muted hover:text-white hover:bg-white/[0.06]'
             }`}
           >
             M
@@ -464,7 +464,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
               className={`w-5 h-5 text-[9px] font-semibold rounded-[3px] transition-colors ${
                 track.solo
                   ? 'bg-[#E59A3C]/28 text-[#F5C075] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.48)]'
-                  : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
+                  : 'text-studio-muted hover:text-white hover:bg-white/[0.06]'
               }`}
             >
               S
@@ -479,7 +479,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
               className={`w-5 h-5 text-[9px] font-semibold rounded-[3px] transition-colors ${
                 track.recordArm
                   ? 'bg-[#D64550]/28 text-[#F47F88] shadow-[inset_0_0_0_1px_rgba(214,69,80,0.5)]'
-                  : 'text-[#858A96] hover:text-white hover:bg-white/[0.06]'
+                  : 'text-studio-muted hover:text-white hover:bg-white/[0.06]'
               }`}
             >
               R
@@ -582,7 +582,7 @@ export const InspectorPanel: React.FC = () => {
         <section
           aria-label="Project Beat Info"
           data-testid="inspector-beat-info"
-          className="relative z-10 border-t border-white/[0.07] bg-[#101114] p-3 shrink-0"
+          className="relative z-10 border-t border-white/[0.07] bg-studio-base p-3 shrink-0"
         >
           <div className="flex items-center justify-between mb-1 gap-1">
             <span className="text-[10px] font-semibold text-[#D8DCE3]">
@@ -594,10 +594,10 @@ export const InspectorPanel: React.FC = () => {
                 : '24b WAV Audio'}
             </span>
           </div>
-          <p className="text-[10.5px] text-[#F1F2F4] font-medium leading-snug line-clamp-2" title={beatTitle}>
+          <p className="text-[10.5px] text-studio-ink font-medium leading-snug line-clamp-2" title={beatTitle}>
             {beatTitle}
           </p>
-          <div className="flex items-center justify-between text-[9.5px] text-[#858A96] mt-1 gap-1.5">
+          <div className="flex items-center justify-between text-[9.5px] text-studio-muted mt-1 gap-1.5">
             <span className="truncate">{beatSubtitle}</span>
             {activeYoutubeBeat?.youtubeUrl && (
               <div className="flex items-center gap-1 shrink-0">
@@ -608,7 +608,7 @@ export const InspectorPanel: React.FC = () => {
                     void navigator.clipboard?.writeText(activeYoutubeBeat.youtubeUrl);
                     showToast('Copied YouTube link to clipboard');
                   }}
-                  className="p-0.5 rounded text-[#858A96] hover:text-[#F1F2F4] transition-colors"
+                  className="p-0.5 rounded text-studio-muted hover:text-studio-ink transition-colors"
                 >
                   <Copy className="w-2.5 h-2.5" />
                 </button>

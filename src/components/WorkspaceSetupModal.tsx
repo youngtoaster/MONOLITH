@@ -263,7 +263,7 @@ export const WorkspaceSetupModal: React.FC = () => {
               setOpen(false);
               showToast('Working in scratch session — set Projects Folder anytime via Projects');
             }}
-            className="h-8 px-3 rounded-[6px] hw-well border border-white/[0.08] text-[11px] font-medium text-[#9BA3B4] hover:text-white transition-colors"
+            className="h-8 px-3 rounded-[6px] hw-well border border-white/[0.08] text-[11px] font-medium text-studio-muted hover:text-white transition-colors"
           >
             Skip Setup
           </button>
@@ -294,7 +294,7 @@ export const WorkspaceSetupModal: React.FC = () => {
               <div className="text-[10px] font-mono uppercase tracking-[0.14em] text-[#E59A3C] mb-1">
                 Offline-First Production Vault
               </div>
-              <h2 className="text-[16px] font-semibold text-[#F4F6FA] leading-snug">
+              <h2 className="text-[16px] font-semibold text-studio-ink leading-snug">
                 Choose where MONOLITH stores your projects, templates, and audio stems
               </h2>
               <p className="mt-1.5 text-[12px] text-[#A2AAB8] leading-relaxed">
@@ -320,14 +320,14 @@ export const WorkspaceSetupModal: React.FC = () => {
                   value={folderInput}
                   onChange={(e) => setFolderInput(e.target.value)}
                   placeholder="C:\Users\...\Documents\Monolith Projects"
-                  className="flex-1 bg-transparent text-[12px] font-mono text-[#F4F6FA] focus:outline-none"
+                  className="flex-1 bg-transparent text-[12px] font-mono text-studio-ink focus:outline-none"
                 />
               </div>
               <button
                 type="button"
                 onClick={handleBrowseFolder}
                 disabled={!isTauriRuntime()}
-                className="h-10 px-4 rounded-[7px] hw-keycap border border-white/[0.09] text-[12px] font-semibold text-[#F1F2F4] flex items-center gap-2 disabled:opacity-40 shrink-0"
+                className="h-10 px-4 rounded-[7px] hw-keycap border border-white/[0.09] text-[12px] font-semibold text-studio-ink flex items-center gap-2 disabled:opacity-40 shrink-0"
               >
                 <FolderOpen size={14} className="text-[#E59A3C]" />
                 <span>Browse...</span>
@@ -360,7 +360,7 @@ export const WorkspaceSetupModal: React.FC = () => {
               className="mt-1 accent-[#E59A3C] w-4 h-4"
             />
             <div>
-              <div className="text-[12.5px] font-semibold text-[#F4F6FA]">
+              <div className="text-[12.5px] font-semibold text-studio-ink">
                 Install 4 Offline Starter Templates (Recommended)
               </div>
               <div className="text-[11.5px] text-[#9BA3B5] mt-1 leading-relaxed">
@@ -436,7 +436,7 @@ export const WorkspaceSetupModal: React.FC = () => {
                       label: 'All Sessions',
                       count: projects.length + templates.length,
                       icon: Layers,
-                      accentClass: 'text-[#ECEEF2]',
+                      accentClass: 'text-studio-ink',
                     },
                     {
                       id: 'projects',
@@ -486,7 +486,7 @@ export const WorkspaceSetupModal: React.FC = () => {
               {/* New Project Launcher */}
               <div className="p-3.5 rounded-[9px] bg-[#13161D] border border-white/[0.08] space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[10.5px] font-bold uppercase tracking-[0.09em] text-[#F1F2F4]">
+                  <span className="text-[10.5px] font-bold uppercase tracking-[0.09em] text-studio-ink">
                     New Session
                   </span>
                   <button
@@ -506,7 +506,7 @@ export const WorkspaceSetupModal: React.FC = () => {
                     if (e.key === 'Enter' && !busy) void handleCreateProject();
                   }}
                   placeholder="Untitled Session"
-                  className="w-full h-9 px-3 rounded-[6px] hw-well border border-white/[0.09] focus:border-[#E59A3C] text-[12px] font-medium text-[#F4F6FA] focus:outline-none"
+                  className="w-full h-9 px-3 rounded-[6px] hw-well border border-white/[0.09] focus:border-[#E59A3C] text-[12px] font-medium text-studio-ink focus:outline-none"
                 />
                 <div className="px-2.5 py-1.5 rounded-[6px] hw-well border border-white/[0.06] flex items-center justify-between text-[10.5px]">
                   <span className="text-[#868E9F]">Base:</span>
@@ -571,7 +571,7 @@ export const WorkspaceSetupModal: React.FC = () => {
                     value={templateSaveName}
                     onChange={(e) => setTemplateSaveName(e.target.value)}
                     placeholder={`${projectTitle} Template`}
-                    className="flex-1 min-w-0 h-8 px-2.5 rounded-[6px] hw-well border border-white/[0.08] focus:border-[#38B2C4] text-[11px] text-[#F1F2F4] focus:outline-none"
+                    className="flex-1 min-w-0 h-8 px-2.5 rounded-[6px] hw-well border border-white/[0.08] focus:border-[#38B2C4] text-[11px] text-studio-ink focus:outline-none"
                   />
                   <button
                     type="button"
@@ -635,7 +635,7 @@ export const WorkspaceSetupModal: React.FC = () => {
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search projects, templates, key, or BPM..."
-                  className="flex-1 bg-transparent text-[12px] text-[#F1F2F4] placeholder-[#6B7385] focus:outline-none"
+                  className="flex-1 bg-transparent text-[12px] text-studio-ink placeholder-[#6B7385] focus:outline-none"
                 />
               </div>
 
@@ -714,7 +714,7 @@ export const WorkspaceSetupModal: React.FC = () => {
                                   </span>
                                 )}
                               </div>
-                              <h3 className="text-[14px] font-semibold text-[#F4F6FA] truncate">
+                              <h3 className="text-[14px] font-semibold text-studio-ink truncate">
                                 {item.title}
                               </h3>
                             </div>

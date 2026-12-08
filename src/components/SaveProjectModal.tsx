@@ -218,7 +218,7 @@ export const SaveProjectModal: React.FC = () => {
             }
           }}
           placeholder="e.g. Late Night 808 Session"
-          className="w-full h-10 px-3.5 rounded-[7px] hw-well border border-white/[0.09] text-[13px] font-medium text-[#F4F6FA] placeholder-[#5A606E] focus:outline-none focus:border-[#38B2C4]"
+          className="w-full h-10 px-3.5 rounded-[7px] hw-well border border-white/[0.09] text-[13px] font-medium text-studio-ink placeholder-[#5A606E] focus:outline-none focus:border-[#38B2C4]"
         />
       </div>
 
@@ -253,7 +253,7 @@ export const SaveProjectModal: React.FC = () => {
               type="button"
               onClick={() => void handleBrowseFolder()}
               disabled={saving}
-              className="h-9 px-3.5 rounded-[7px] hw-keycap border border-white/[0.09] text-[11.5px] font-semibold text-[#F1F2F4] flex items-center gap-1.5 shrink-0 disabled:opacity-40"
+              className="h-9 px-3.5 rounded-[7px] hw-keycap border border-white/[0.09] text-[11.5px] font-semibold text-studio-ink flex items-center gap-1.5 shrink-0 disabled:opacity-40"
             >
               <FolderOpen size={13} className="text-[#E59A3C]" />
               Browse
@@ -300,7 +300,7 @@ export const SaveProjectModal: React.FC = () => {
                     inputRef.current?.focus();
                     inputRef.current?.select();
                   }}
-                  className="h-7 px-2.5 rounded-[5px] hw-keycap border border-white/[0.09] text-[#F1F2F4] text-[11px]"
+                  className="h-7 px-2.5 rounded-[5px] hw-keycap border border-white/[0.09] text-studio-ink text-[11px]"
                 >
                   Rename
                 </button>
