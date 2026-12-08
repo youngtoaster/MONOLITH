@@ -50,7 +50,11 @@ export function StudioNavigation() {
         onChange={e => { setQuery(e.target.value); setHighlight(0); }}
         onKeyDown={e => {
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setHighlight(h => Math.max(0, Math.min(results.length - 1, h + (e.key === 'ArrowDown' ? 1 : -1)))); }
-          if (e.key === 'Enter' && results[highlight]) execute(results[highlight].run);
+          if (e.key === 'Enter' && results[highlight]) {
+            e.preventDefault();
+            e.stopPropagation();
+            execute(results[highlight].run);
+          }
         }}/><button aria-label="Close commands" onClick={() => dialog.current?.close()}><X size={16}/></button></div>
       <div className="command-results">{results.map((action, i) => <button key={action.label} data-highlight={i === highlight} onClick={() => execute(action.run)}>
         <action.icon size={16}/><span>{action.label}</span><small>{action.group}</small></button>)}
