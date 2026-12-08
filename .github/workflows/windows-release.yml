@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - tools/logic-reader/**
       - src-tauri/Cargo.toml
       - .github/workflows/windows-release.yml
   workflow_dispatch:
@@ -77,7 +78,7 @@ jobs:
           $manifest = & "$env:CARGO_TARGET_DIR/release/monolith-logic-reader.exe" $fixture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $clip = ($manifest | ConvertFrom-Json).Clips[0]
-          if ($clip.Name -ne 'Audio' -or $clip.Beat -ne 0) { throw 'Incorrect Logic fixture placement' }
+          if ($clip.Name -ne 'Audio' -or $clip.Beat -ne 0) { throw "Incorrect Logic fixture placement: $($clip | ConvertTo-Json -Compress)" }
       - name: Package Windows installer
         shell: pwsh
         run: |

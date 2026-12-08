@@ -9,6 +9,10 @@ import (
  "strings"
  "github.com/loov/logicx"
 )
+// Logic stores bar one ten 4/4 bars into its absolute tick timeline.
+const logicBarOneTick = 38_400
+const ticksPerQuarter = 960
+
 type clip struct { Name, Track, Path string; Beat, OffsetSeconds, Seconds, Gain, FadeIn, FadeOut float64; Mute bool }
 type strip struct { Name string; FX []logicx.AudioUnit; Volume, Pan float64; Mute, Solo bool }
 type session struct { Name string; BPM float64; Meter [2]uint64; Tracks []strip; Clips []clip; Warnings []string }
@@ -36,7 +40,7 @@ func read(root string) (*session,error) {
  r:=p.AudioRegions[v.Region]; paths:=candidates[strings.ToLower(f.Name)]
  if len(paths)!=1{return nil,fmt.Errorf("expected one local copy of %q, found %d; include the original Audio Files folder",f.Name,len(paths))}
  if v.Loop!=0{return nil,fmt.Errorf("looped region %q requires rendering or unrolling in Logic",r.Name)}
- beat:=(float64(v.Position)-3840+float64(v.Fraction)/65536)/960
+ beat:=(float64(v.Position)-logicBarOneTick+float64(v.Fraction)/65536)/ticksPerQuarter
  if beat<0{return nil,fmt.Errorf("region before project start: %s",r.Name)}
  s.Clips=append(s.Clips,clip{r.Name,v.Track,paths[0],beat,float64(r.Offset)/float64(f.SampleRate),float64(r.Frames)/float64(f.SampleRate),float64(v.Gain),float64(v.FadeIn)/1000,float64(v.FadeOut)/1000,v.Mute})
  }
