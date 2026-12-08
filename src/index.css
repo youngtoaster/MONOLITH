@@ -1,11 +1,11 @@
 @import "tailwindcss";
 
 :root {
-  --mono-accent: #E59A3C;
-  --mono-accent-hover: #EEAA54;
-  --mono-accent-2: #38B2C4;
-  --mono-accent-rgb: 229, 154, 60;
-  --mono-accent2-rgb: 56, 178, 196;
+  --mono-accent: #94A3B8;
+  --mono-accent-hover: #CBD5E1;
+  --mono-accent-2: #2DD4BF;
+  --mono-accent-rgb: 148, 163, 184;
+  --mono-accent2-rgb: 45, 212, 191;
 }
 
 @theme {

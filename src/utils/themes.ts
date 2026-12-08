@@ -71,17 +71,18 @@ export const STUDIO_THEMES: StudioThemeSpec[] = [
   },
 ];
 
+const DEFAULT_THEME: StudioThemeId = 'graphite-mono';
 const STORAGE_MODE_KEY = 'monolith.theme.mode';
 const STORAGE_THEME_KEY = 'monolith.theme.id';
 
 export function getStudioThemeSpec(themeId: StudioThemeId): StudioThemeSpec {
-  return STUDIO_THEMES.find((t) => t.id === themeId) ?? STUDIO_THEMES[0];
+  return STUDIO_THEMES.find((t) => t.id === themeId) ?? STUDIO_THEMES.find((t) => t.id === DEFAULT_THEME)!;
 }
 
 export function loadSavedThemePrefs(): { mode: ThemeMode; themeId: StudioThemeId } {
   try {
     if (typeof localStorage === 'undefined') {
-      return { mode: 'dark', themeId: 'obsidian-amber' };
+      return { mode: 'dark', themeId: DEFAULT_THEME };
     }
     const rawMode = localStorage.getItem(STORAGE_MODE_KEY);
     const rawTheme = localStorage.getItem(STORAGE_THEME_KEY);
@@ -89,10 +90,10 @@ export function loadSavedThemePrefs(): { mode: ThemeMode; themeId: StudioThemeId
     const validTheme = STUDIO_THEMES.some((t) => t.id === rawTheme);
     const themeId: StudioThemeId = validTheme
       ? (rawTheme as StudioThemeId)
-      : 'obsidian-amber';
+      : DEFAULT_THEME;
     return { mode, themeId };
   } catch {
-    return { mode: 'dark', themeId: 'obsidian-amber' };
+    return { mode: 'dark', themeId: DEFAULT_THEME };
   }
 }
 
