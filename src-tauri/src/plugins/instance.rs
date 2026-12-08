@@ -274,6 +274,24 @@ fn decode_valid_state_chunk(b64: &str) -> Option<Vec<u8>> {
 // Hosted Instance (VST3 & CLAP)
 // =========================================================================
 
+// VST3 orders the channels of a bus by ascending speaker bit.
+fn speaker_mix(layout: u64, input: bool) -> Vec<(f32, f32)> {
+    if layout.count_ones() == 1 {
+        return vec![if input { (0.5, 0.5) } else { (1.0, 1.0) }];
+    }
+    let side = std::f32::consts::FRAC_1_SQRT_2;
+    (0..64).filter(|bit| layout & (1u64 << bit) != 0).map(|bit| match bit {
+        0 => (1.0, 0.0),
+        1 => (0.0, 1.0),
+        // Send stereo to front speakers. Leave additional input channels silent.
+        _ if input => (0.0, 0.0),
+        3 | 18 => (0.0, 0.0), // LFE
+        4 | 6 | 9 | 12 | 15 => (side, 0.0),
+        5 | 7 | 10 | 14 | 17 => (0.0, side),
+        _ => (side, side),
+    }).collect()
+}
+
 #[cfg(target_os = "windows")]
 struct Vst3Runtime {
     _module: Arc<LoadedModule>,
@@ -284,6 +302,11 @@ struct Vst3Runtime {
     comp_conn_pt: Option<*mut c_void>,
     ctrl_conn_pt: Option<*mut c_void>,
     handler: *mut c_void,
+    sample_size: i32,
+    input_mix: Vec<(f32, f32)>,
+    output_mix: Vec<(f32, f32)>,
+    inputs64: Vec<Vec<f64>>,
+    outputs64: Vec<Vec<f64>>,
     in_channels: usize,
     out_channels: usize,
     num_in_buses: usize,
@@ -421,15 +444,14 @@ impl Vst3Runtime {
                 proc_ptr, in_arr.as_mut_ptr(), raw_in_buses as i32,
                 out_arr.as_mut_ptr(), raw_out_buses as i32,
             );
-            let desired_in_ch = arrangements(DIR_INPUT, raw_in_buses)
-                .first().map_or(0, |arr| arr.count_ones() as usize);
+            let input_layout = arrangements(DIR_INPUT, raw_in_buses).first().copied().unwrap_or(0);
+            let desired_in_ch = input_layout.count_ones() as usize;
             let output_layout = arrangements(DIR_OUTPUT, raw_out_buses).first().copied().unwrap_or(0);
             let desired_out_ch = output_layout.count_ones() as usize;
             let num_in_buses = usize::from(desired_in_ch > 0);
             let num_out_buses = usize::from(desired_out_ch > 0);
-            if desired_in_ch > 2 || !(desired_out_ch == 1 || output_layout == SPEAKER_STEREO || output_layout == 0x37 || output_layout == 0x3f)
-                || (p_vtbl.canProcessSampleSize)(proc_ptr, SAMPLE_32) != K_RESULT_OK
-            {
+            let sample_size = if (p_vtbl.canProcessSampleSize)(proc_ptr, SAMPLE_32) == K_RESULT_OK { SAMPLE_32 } else { 1 };
+            if desired_out_ch == 0 || (sample_size == 1 && (p_vtbl.canProcessSampleSize)(proc_ptr, 1) != K_RESULT_OK) {
                 com_release(proc_ptr);
                 let _ = (c_vtbl.terminate)(comp_ptr);
                 com_release(comp_ptr);
@@ -465,7 +487,7 @@ impl Vst3Runtime {
                 } else {
                     PROCESS_REALTIME
                 },
-                symbolic_sample_size: SAMPLE_32,
+                symbolic_sample_size: sample_size,
                 max_samples_per_block: MAX_BLOCK_FRAMES as i32,
                 sample_rate: sample_rate.max(22050.0),
             };
@@ -550,6 +572,11 @@ impl Vst3Runtime {
                 comp_conn_pt,
                 ctrl_conn_pt,
                 handler,
+                sample_size,
+                input_mix: speaker_mix(input_layout, true),
+                output_mix: speaker_mix(output_layout, false),
+                inputs64: vec![vec![0.0; MAX_BLOCK_FRAMES]; if sample_size == 1 { desired_in_ch } else { 0 }],
+                outputs64: vec![vec![0.0; MAX_BLOCK_FRAMES]; if sample_size == 1 { desired_out_ch } else { 0 }],
                 in_channels: desired_in_ch,
                 out_channels: desired_out_ch,
                 num_in_buses,
@@ -557,7 +584,7 @@ impl Vst3Runtime {
                 sample_rate: sample_rate.max(22050.0),
                 offline,
                 param_changes: ParameterChangesObj::new_boxed(),
-                in_scratch: vec![vec![0.0_f32; MAX_BLOCK_FRAMES]; 2],
+                in_scratch: vec![vec![0.0_f32; MAX_BLOCK_FRAMES]; desired_in_ch],
                 out_scratch: vec![vec![0.0_f32; MAX_BLOCK_FRAMES]; desired_out_ch],
                 pending_edits,
                 _restart_flags: restart_flags,
@@ -694,13 +721,8 @@ impl Vst3Runtime {
         if n == 0 || n > MAX_BLOCK_FRAMES {
             return;
         }
-        if self.in_channels == 1 {
-            for i in 0..n {
-                self.in_scratch[0][i] = (l[i] + r[i]) * 0.5;
-            }
-        } else {
-            self.in_scratch[0][..n].copy_from_slice(&l[..n]);
-            self.in_scratch[1][..n].copy_from_slice(&r[..n]);
+        for (buffer, &(left, right)) in self.in_scratch.iter_mut().zip(&self.input_mix) {
+            for i in 0..n { buffer[i] = left * l[i] + right * r[i]; }
         }
         for channel in &mut self.out_scratch {
             channel[..n].fill(0.0);
@@ -717,13 +739,20 @@ impl Vst3Runtime {
             self.param_changes.active_len = 0;
         }
 
-        let mut in_ptrs = [
-            self.in_scratch[0].as_mut_ptr(),
-            self.in_scratch[1].as_mut_ptr(),
-        ];
-        let mut out_ptrs = [std::ptr::null_mut(); 6];
-        for (ptr, channel) in out_ptrs.iter_mut().zip(&mut self.out_scratch) {
-            *ptr = channel.as_mut_ptr();
+        let mut in_ptrs = [std::ptr::null_mut(); 64];
+        let mut out_ptrs = [std::ptr::null_mut(); 64];
+        if self.sample_size == SAMPLE_32 {
+            for (ptr, ch) in in_ptrs.iter_mut().zip(&mut self.in_scratch) { *ptr = ch.as_mut_ptr(); }
+            for (ptr, ch) in out_ptrs.iter_mut().zip(&mut self.out_scratch) { *ptr = ch.as_mut_ptr(); }
+        } else {
+            for (i, ch) in self.inputs64.iter_mut().enumerate() {
+                for (dst, src) in ch[..n].iter_mut().zip(&self.in_scratch[i]) { *dst = f64::from(*src); }
+                in_ptrs[i] = ch.as_mut_ptr().cast();
+            }
+            for (i, ch) in self.outputs64.iter_mut().enumerate() {
+                ch[..n].fill(0.0);
+                out_ptrs[i] = ch.as_mut_ptr().cast();
+            }
         }
         let mut in_bus = AudioBusBuffers {
             num_channels: self.in_channels as i32,
@@ -751,7 +780,7 @@ impl Vst3Runtime {
             } else {
                 PROCESS_REALTIME
             },
-            symbolic_sample_size: SAMPLE_32,
+            symbolic_sample_size: self.sample_size,
             num_samples: n as i32,
             num_inputs: self.num_in_buses as i32,
             num_outputs: self.num_out_buses as i32,
@@ -777,20 +806,13 @@ impl Vst3Runtime {
             let p_vtbl = &*(*(self.processor as *mut *const IAudioProcessorVtbl));
             let res = (p_vtbl.process)(self.processor, &mut pdata);
             if res == K_RESULT_OK && self.num_out_buses > 0 {
-                if self.out_channels == 1 {
-                    l[..n].copy_from_slice(&self.out_scratch[0][..n]);
-                    r[..n].copy_from_slice(&self.out_scratch[0][..n]);
-                } else {
-                    l[..n].copy_from_slice(&self.out_scratch[0][..n]);
-                    r[..n].copy_from_slice(&self.out_scratch[1][..n]);
-                    if self.out_channels >= 5 {
-                        // VST3 5.0/5.1 order: L, R, C, optional LFE, Ls, Rs.
-                        let surround = self.out_channels - 2;
-                        for i in 0..n {
-                            let center = self.out_scratch[2][i];
-                            l[i] += std::f32::consts::FRAC_1_SQRT_2 * (center + self.out_scratch[surround][i]);
-                            r[i] += std::f32::consts::FRAC_1_SQRT_2 * (center + self.out_scratch[surround + 1][i]);
-                        }
+                l[..n].fill(0.0);
+                r[..n].fill(0.0);
+                for (ch, &(left, right)) in self.output_mix.iter().enumerate() {
+                    for i in 0..n {
+                        let value = if self.sample_size == SAMPLE_32 { self.out_scratch[ch][i] } else { self.outputs64[ch][i] as f32 };
+                        l[i] += left * value;
+                        r[i] += right * value;
                     }
                 }
             }
@@ -2055,6 +2077,13 @@ unsafe fn open_single_editor_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn five_channel_reverb_accepts_stereo_and_returns_center_and_surrounds() {
+        let side = std::f32::consts::FRAC_1_SQRT_2;
+        assert_eq!(speaker_mix(0x37, true), [(1.,0.),(0.,1.),(0.,0.),(0.,0.),(0.,0.)]);
+        assert_eq!(speaker_mix(0x37, false), [(1.,0.),(0.,1.),(side,side),(side,0.),(0.,side)]);
+    }
 
     #[test]
     fn instantiates_and_processes_waveshell_plugin_if_present() {

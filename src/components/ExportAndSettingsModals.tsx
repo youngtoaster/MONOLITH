@@ -1070,11 +1070,7 @@ export const PluginManagerModal: React.FC = () => {
 
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#17272d] px-4 py-3">
             <strong className="text-sm text-[#c6eeea]" aria-live="polite">{scanning ? 'Scanning plug-in folders…' : `${filtered.length} of ${plugins.length} plug-ins`}</strong>
-            <label className="flex items-center gap-2 text-xs text-[#bed1d5]">Insert on
-              <select value={targetTrack?.id ?? ''} onChange={(e) => setOpen(true, e.target.value)} className="bg-[#101a20] rounded px-2 py-1">
-                {tracks.filter(t => t.kind !== 'vca').map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
-              </select>
-            </label>
+
           </div>
 
           <div className="max-h-[45vh] overflow-y-auto divide-y divide-white/10 rounded-lg border border-white/10">

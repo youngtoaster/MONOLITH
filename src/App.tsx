@@ -186,7 +186,7 @@ export function App() {
           aria-expanded={inspectorOpen} title={inspectorOpen ? 'Collapse inspector' : 'Expand inspector'}
           onClick={() => useDawStore.getState().setInspectorOpen(!inspectorOpen)}
           className="inspector-handle shrink-0 w-3 flex items-center justify-center bg-[#161a20] hover:bg-[#28333d] text-[#a7bac3]">
-          {inspectorOpen ? '‹' : '›'}
+          <span className="inspector-grip">{inspectorOpen ? '‹' : '›'}</span>
         </button>
         <ArrangeTimeline />
       </main>

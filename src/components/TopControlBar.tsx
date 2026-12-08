@@ -207,7 +207,7 @@ export const TopControlBar: React.FC = () => {
       const rect = menuRef.current?.getBoundingClientRect();
       if (rect) {
         setFileMenuPos({
-          left: Math.max(8, Math.min(rect.left, window.innerWidth - 300)),
+          left: Math.max(8, Math.min(rect.left, window.innerWidth - Math.min(360, window.innerWidth - 16) - 8)),
           top: rect.bottom + 6,
         });
       }
@@ -318,7 +318,7 @@ export const TopControlBar: React.FC = () => {
                   : 'text-[#C8CDD6] hover:text-[#F1F2F4] hover:bg-white/[0.06]'
               }`}
             >
-              <span>Project</span>
+              <span>File</span>
               {hasUnsavedChanges && (
                 <span className="w-1.5 h-1.5 rounded-full bg-[#E59A3C]" title="Unsaved changes" />
               )}
@@ -335,9 +335,9 @@ export const TopControlBar: React.FC = () => {
                   position: 'fixed',
                   left: fileMenuPos.left,
                   top: fileMenuPos.top,
-                  maxHeight: 'calc(100vh - 64px)',
+                  maxHeight: `calc(100dvh - ${fileMenuPos.top + 8}px)`,
                 }}
-                className="w-[310px] overflow-y-auto rounded-[10px] bg-gradient-to-b from-[#1A1D24] to-[#121419] border border-white/[0.14] py-2 shadow-[0_28px_72px_rgba(0,0,0,0.92),inset_0_1px_0_rgba(255,255,255,0.08)] z-[9990]"
+                className="studio-file-menu w-[360px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-[10px] bg-gradient-to-b from-[#1A1D24] to-[#121419] border border-white/[0.14] py-2 shadow-[0_28px_72px_rgba(0,0,0,0.92),inset_0_1px_0_rgba(255,255,255,0.08)] z-[9990]"
               >
                 <div className="mx-3 mb-1.5 px-2.5 py-2 rounded-[6px] hw-well border border-white/[0.06] flex items-center justify-between gap-2 text-[10.5px] font-mono text-[#9098AA]">
                   <span className="truncate font-semibold text-[#E8ECF4]">{projectTitle}.mono</span>
@@ -364,7 +364,7 @@ export const TopControlBar: React.FC = () => {
                 >
                   <span className="flex items-center gap-2.5">
                     <FolderOpen className="w-3.5 h-3.5 text-[#E59A3C]" />
-                    Open Project Menu…
+                    Open project…
                   </span>
                   <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-[#9BA3B4]">
                     Ctrl+O

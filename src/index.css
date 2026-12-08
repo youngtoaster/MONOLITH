@@ -555,3 +555,11 @@ input[type="range"].mono-slider:hover::-webkit-slider-thumb {
   .studio-transport-row button, .studio-panel-bar button { min-height: 28px; }
   .studio-drawer [role=tab] { padding-inline: 20px; font-size: 13px; }
 }
+.studio-file-menu { background: #132126; border: 1px solid #3e565c; border-radius: 14px; padding-block: 9px; }
+.studio-file-menu > :first-child { background: linear-gradient(110deg,#24454a,#1b3035); padding: 14px 12px; margin-bottom: 10px; }
+.studio-file-menu [role=menuitem] { min-height: 33px; padding-inline: 14px; }
+.studio-file-menu [role=menuitem]:is(:hover,:focus-visible) { background: #284046; }
+:root[data-theme-mode=light] .studio-file-menu { background: #f2f7f8; }
+:root[data-theme-mode=light] .studio-file-menu > :first-child { background: #d3e7e7; }
+:root[data-theme-mode=light] .studio-file-menu [role=menuitem]:is(:hover,:focus-visible) { background: #daebec; }
+.inspector-grip { display: grid; place-items: center; width: 100%; height: 46px; border-radius: 5px; background: var(--studio-raised); border: 1px solid var(--studio-edge); font-size: 19px; }
