@@ -24,6 +24,13 @@ import { applyThemeToDocument } from './utils/themes';
 
 export function App() {
   const inspectorOpen = useDawStore((s) => s.inspectorOpen);
+  useEffect(() => {
+    const compact = window.matchMedia('(max-width: 920px)');
+    const fitInspector = () => useDawStore.getState().setInspectorOpen(!compact.matches);
+    if (compact.matches) fitInspector();
+    compact.addEventListener('change', fitInspector);
+    return () => compact.removeEventListener('change', fitInspector);
+  }, []);
   const isPlaying = useDawStore((s) => s.isPlaying);
   const isRecording = useDawStore((s) => s.isRecording);
   const themeMode = useDawStore((s) => s.themeMode);
@@ -178,7 +185,7 @@ export function App() {
         <button type="button" aria-label={inspectorOpen ? 'Collapse inspector' : 'Expand inspector'}
           aria-expanded={inspectorOpen} title={inspectorOpen ? 'Collapse inspector' : 'Expand inspector'}
           onClick={() => useDawStore.getState().setInspectorOpen(!inspectorOpen)}
-          className="shrink-0 w-3 flex items-center justify-center bg-[#161a20] hover:bg-[#28333d] text-[#a7bac3]">
+          className="inspector-handle shrink-0 w-3 flex items-center justify-center bg-[#161a20] hover:bg-[#28333d] text-[#a7bac3]">
           {inspectorOpen ? '‹' : '›'}
         </button>
         <ArrangeTimeline />

@@ -420,7 +420,7 @@ export const WorkspaceSetupModal: React.FC = () => {
             </section>
           </div>
         ) : (
-        <div className="flex-1 min-h-0 flex flex-col md:flex-row">
+        <div className="project-browser flex-1 min-h-0 flex flex-col md:flex-row">
           {/* LEFT WORKSTATION RAIL */}
           <aside className="w-full md:w-[300px] shrink-0 bg-[#0D0F13] border-b md:border-b-0 md:border-r border-white/[0.08] p-4 flex flex-col justify-between gap-4 overflow-y-auto">
             <div className="space-y-4">
