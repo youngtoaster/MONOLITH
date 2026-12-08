@@ -631,3 +631,19 @@ input[type="range"].mono-slider:hover::-webkit-slider-thumb {
  .studio-nav .command-trigger { margin:0 0 0 auto; }
 }
 @media(max-width:580px) { .studio-nav {gap:0;} .studio-nav button {padding:5px;} .studio-nav img {display:none;} }
+.launch-stage { position:fixed; inset:0; z-index:10000; display:grid; place-items:center; overflow:hidden; isolation:isolate; background:radial-gradient(ellipse at 50% 53%,#203239 0,#12171e 38%,#080a10 77%); color:#dfe8ea; transition:opacity .32s ease; }
+.launch-stage[data-leaving=true] { opacity:0; pointer-events:none; }
+.launch-halo { position:absolute; width:min(115vmin,900px); aspect-ratio:1; border-radius:50%; border:1px solid #91ded71c; box-shadow:0 0 0 4vmin #95ebeb04,0 0 0 12vmin #95ebeb03,inset 0 0 100px #69d9ca09; transform:perspective(600px) rotateX(61deg); animation:launch-orbit 5s ease-in-out infinite alternate; }
+.launch-brand { position:relative; width:min(360px,74vw); text-align:center; }
+.launch-emblem img { margin:auto;width:clamp(70px,13vmin,112px);filter:drop-shadow(0 12px 26px #0caaa53b); animation:launch-rise .9s cubic-bezier(.16,1,.3,1) both; }
+.launch-type { position:relative; width:84%; margin:22px auto 36px; animation:launch-letters 1s cubic-bezier(.25,.8,.24,1) both; }
+.launch-type img { width:100%; }
+.launch-type::after { content:'';position:absolute;inset:0;mask:url('./assets/brand/monolith-wordmark.png') center / contain no-repeat;background:linear-gradient(110deg,transparent 40%,#eaffff 50%,transparent 60%) 135% 0 / 320% 100%;animation:launch-glint 2.4s ease-in-out infinite; }
+.launch-meter { height:2px;background:#ffffff16;overflow:hidden; }
+.launch-meter i { display:block;height:100%;background:linear-gradient(90deg,#79899d,#83f1d6);transform-origin:left;transition:transform .45s ease-out; }
+.launch-status { display:flex;align-items:center;justify-content:space-between;gap:12px;text-align:left;margin-top:11px;font:10px var(--font-mono);color:#b0c3c6; }
+@keyframes launch-rise { from {opacity:0;transform:perspective(600px) translateY(18px) rotateY(-42deg) scale(.82);} to {opacity:1;transform:none;} }
+@keyframes launch-letters { from {opacity:0;clip-path:inset(0 50%);transform:scaleX(.88);} to {opacity:1;clip-path:inset(0);transform:none;} }
+@keyframes launch-glint { to {background-position:-35% 0;} }
+@keyframes launch-orbit { to {transform:perspective(600px) rotateX(68deg) scale(1.12);} }
+@media(prefers-reduced-motion:reduce){.launch-stage,.launch-stage *,.launch-stage *::after{animation:none!important;transition:none!important;}}

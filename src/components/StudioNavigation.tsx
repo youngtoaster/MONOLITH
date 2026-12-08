@@ -12,6 +12,8 @@ const actions = [
   { label: 'Settings', group: 'Studio', icon: Settings2, run: () => state().setAudioSettingsModalOpen(true) },
   { label: 'Save project', group: 'Session', icon: Save, run: () => state().requestSaveProject() },
   { label: 'Add audio track', group: 'Tracks', icon: Plus, run: () => state().addTrack('audio') },
+  { label: 'Prepare vocal recording', group: 'Tracks', icon: AudioLines, run: () => state().prepareRecordingTrack() },
+  { label: 'Add effects bus', group: 'Tracks', icon: Cable, run: () => state().addTrack('aux') },
   { label: 'Add MIDI track', group: 'Tracks', icon: Piano, run: () => state().addTrack('midi') },
   { label: 'Open mixer', group: 'Editors', icon: SlidersHorizontal, run: () => state().setActiveEditorTab('desk') },
   { label: 'Open piano roll', group: 'Editors', icon: Piano, run: () => state().setActiveEditorTab('keymatrix') },
@@ -42,7 +44,7 @@ export function StudioNavigation() {
   return <>
     <nav className="studio-nav" aria-label="Studio navigation">
       <img src={emblem} alt="Monolith" />
-      {actions.slice(0, 5).map(({label, icon: Icon, run}) => <button key={label} onClick={() => execute(run)} title={label}><Icon size={18}/><span>{label}</span></button>)}
+      {[actions[0], ...actions.filter(a => a.label === 'Prepare vocal recording'), ...actions.slice(1, 5)].map(({label, icon: Icon, run}) => <button key={label} onClick={() => execute(run)} title={label} aria-label={label}><Icon size={18}/><span>{label === 'Prepare vocal recording' ? 'Vocal track' : label}</span></button>)}
       <button className="command-trigger" onClick={open} title="Find a command (Ctrl+K)"><Command size={18}/><span>Commands</span></button>
     </nav>
     <dialog ref={dialog} className="command-search" aria-label="Find a studio command" onClick={e => { if (e.target === dialog.current) dialog.current.close(); }}>

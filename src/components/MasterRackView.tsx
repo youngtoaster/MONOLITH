@@ -56,6 +56,9 @@ export const MasterRackView: React.FC = () => {
       gCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
     resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(specCanvas);
+    observer.observe(gonioCanvas);
 
     const unsub = engineBridge.subscribe((frame) => {
       if (mRef.current) mRef.current.textContent = frame.lufsMomentary <= -69 ? '-∞' : frame.lufsMomentary.toFixed(1);
@@ -185,7 +188,7 @@ export const MasterRackView: React.FC = () => {
       gCtx.stroke();
     });
 
-    return unsub;
+    return () => { observer.disconnect(); unsub(); };
   }, []);
 
   const activePresetId = typeof limiter?.params.targetPreset === 'string' ? limiter.params.targetPreset : 'spotify';
@@ -201,6 +204,10 @@ export const MasterRackView: React.FC = () => {
           <div className="flex items-center justify-between">
             <span className="text-[10.5px] font-semibold text-studio-ink">Master Bus Chain</span>
             <span className="font-mono text-[9px] text-studio-muted">32-bit Float Rust</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button className="hw-keycap rounded px-2 py-1 text-xs" onClick={() => useDawStore.getState().setPluginManagerModalOpen(true, masterTrack.id)}>Add plug-in</button>
+            <button className="hw-keycap rounded px-2 py-1 text-xs" onClick={() => useDawStore.getState().setExportModalOpen(true)}>Export mix…</button>
           </div>
           <div className="hw-well rounded-[4px] p-1 flex flex-col gap-1">
             {masterTrack.inserts.map((plg) => (
@@ -330,11 +337,17 @@ export const MasterRackView: React.FC = () => {
                 key={preset.id}
                 type="button"
                 onClick={() => {
-                  if (!limiter) return;
-                  setPluginParam('master', limiter.id, 'targetPreset', preset.id);
-                  setPluginParam('master', limiter.id, 'ceilingDbtp', preset.ceilingDbtp);
+                  let slot = limiter;
+                  if (!slot) {
+                    useDawStore.getState().addStockPlugin(masterTrack.id, 'clamp-limiter');
+                    slot = useDawStore.getState().tracks.find(t => t.id === masterTrack.id)?.inserts.find(p => p.kind === 'clamp-limiter');
+                  }
+                  if (!slot) return;
+                  if (slot.bypass) togglePluginBypass(masterTrack.id, slot.id);
+                  setPluginParam(masterTrack.id, slot.id, 'targetPreset', preset.id);
+                  setPluginParam(masterTrack.id, slot.id, 'ceilingDbtp', preset.ceilingDbtp);
                   const drive = preset.id === 'club' ? 8.2 : preset.id === 'apple' ? 2.4 : 4.2;
-                  setPluginParam('master', limiter.id, 'driveDb', drive);
+                  setPluginParam(masterTrack.id, slot.id, 'driveDb', drive);
                   showToast(`Applied ${preset.label} mastering target (${preset.targetLufs} LUFS / ${preset.ceilingDbtp} dBTP)`);
                 }}
                 className={`px-2 py-0.5 text-[9px] font-mono rounded-[2.5px] transition-colors whitespace-nowrap ${

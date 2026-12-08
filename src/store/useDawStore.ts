@@ -318,6 +318,7 @@ interface DawState {
   setAutoCheckUpdates: (enabled: boolean) => Promise<void>;
 
   // Actions — Tracks & Mixer
+  prepareRecordingTrack: () => void;
   addTrack: (kind: Exclude<TrackKind, 'master'>) => void;
   deleteTrack: (trackId: string) => void;
   updateTrack: (trackId: string, patch: Partial<Track>) => void;
@@ -403,6 +404,7 @@ interface DawState {
   clearToast: () => void;
 }
 
+let recordingTransition = false;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1397,18 +1399,20 @@ export const useDawStore = create<DawState>((set, get) => {
       engineBridge.setPlayheadBeats(0);
     }
 
-    if (wasRecording && isTauriRuntime() && bundleDir && recTrackId) {
+    if (wasRecording && state.activeRecordWavRel && isTauriRuntime() && bundleDir && recTrackId) {
+      recordingTransition = true;
       void engineBridge.stopRecordingTake(bundleDir).then((rec) => {
-        if (!rec) return;
+        if (!rec || get().currentBundleDir !== bundleDir) return;
         const curr = get();
-        const durBeats = Math.max(0.5, (rec.duration_seconds * curr.bpm) / 60);
+        const durBeats = (rec.duration_seconds * state.bpm) / 60;
+        if (durBeats <= 0) return;
         const recTrack = curr.tracks.find((t) => t.id === recTrackId);
         if (!recTrack) return;
         const beforeRecord = captureSnapshot();
         const idSuffix = Date.now().toString(36);
         const stamp = new Date().toTimeString().slice(0, 5);
         const existingTakeFolder = curr.regions.find(
-          (r) => r.trackId === recTrackId && r.takeFolder
+          (r) => r.trackId === recTrackId && r.takeFolder && Math.abs(r.startBeat - recStartBeat) < 0.001 && Math.abs(r.durationBeats - durBeats) < 0.05
         );
         if (existingTakeFolder && existingTakeFolder.takeFolder) {
           const takeNum = existingTakeFolder.takeFolder.takes.length + 1;
@@ -1506,7 +1510,8 @@ export const useDawStore = create<DawState>((set, get) => {
         recordSnapshotTransition(`Record Take on ${recTrack.name}`, beforeRecord);
         scheduleEngineSync(true);
         get().showToast(`Recorded ${rec.duration_seconds.toFixed(1)}s 24-bit WAV take`);
-      });
+      }).catch(err => get().showToast(`Could not finalize recording: ${String(err)}`))
+        .finally(() => { recordingTransition = false; });
     }
   },
 
@@ -1516,6 +1521,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   toggleRecord: () => {
+    if (recordingTransition) return;
     const state = get();
     if (state.isRecording) {
       get().stop();
@@ -1536,7 +1542,8 @@ export const useDawStore = create<DawState>((set, get) => {
 
     const startBeat = engineBridge.getLatestFrame().playheadBeats;
 
-    if (armedAudio && isTauriRuntime()) {
+    if (armedAudio && isTauriRuntime() && !(armedMidi?.recordArm && !armedAudio.recordArm)) {
+      recordingTransition = true;
       void (async () => {
         try {
           const bundleDir = await get().ensureWorkingBundleDir();
@@ -1572,7 +1579,7 @@ export const useDawStore = create<DawState>((set, get) => {
           );
         } catch (err) {
           get().showToast(`Record start failed: ${err instanceof Error ? err.message : String(err)}`);
-        }
+        } finally { recordingTransition = false; }
       })();
       return;
     }
@@ -2030,6 +2037,20 @@ export const useDawStore = create<DawState>((set, get) => {
   setInspectorWidth: (px) => set({ inspectorWidthPx: clamp(px, 196, 440) }),
   setTrackHeaderWidth: (px) => set({ trackHeaderWidthPx: clamp(px, 180, 440) }),
   setMixerStripWidth: (px) => set({ mixerStripWidthPx: clamp(px, 96, 200) }),
+
+  prepareRecordingTrack: () => {
+    if (get().isRecording || recordingTransition) return;
+    get().addTrack('audio');
+    const { selectedTrackId, audioSettings } = get();
+    withHistory('Prepare vocal recording', () => set(s => ({
+      tracks: s.tracks.map(t => t.id === selectedTrackId ? {
+        ...t, name: 'Vocal ' + (1 + s.tracks.filter(track => track.name.startsWith('Vocal ')).length),
+        recordArm: true, inputMonitor: false, inputSource: audioSettings.inputDevice || 'Audio input',
+      } : t.recordArm ? { ...t, recordArm: false } : t),
+      inspectorOpen: true,
+    })));
+    get().showToast('Vocal track armed. Press R to record, then Stop to keep the take.');
+  },
 
   addTrack: (kind) => {
     const state = get();

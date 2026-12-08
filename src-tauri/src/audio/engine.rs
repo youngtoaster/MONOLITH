@@ -390,6 +390,7 @@ pub struct RtProcessor {
     sustain_down: bool,
     pitch_bend_semitones: f32,
 
+    sidechain_keys: Vec<Vec<f32>>,
     track_bufs_l: Vec<Vec<f32>>,
     track_bufs_r: Vec<Vec<f32>>,
     track_gr: [f32; MAX_TELEMETRY_TRACKS],
@@ -485,6 +486,7 @@ impl RtProcessor {
             synth: SynthBank::new(),
             sustain_down: false,
             pitch_bend_semitones: 0.0,
+            sidechain_keys: (0..MAX_TELEMETRY_TRACKS).map(|_| vec![0.0; max_block]).collect(),
             track_bufs_l: (0..MAX_TELEMETRY_TRACKS).map(|_| vec![0.0; max_block]).collect(),
             track_bufs_r: (0..MAX_TELEMETRY_TRACKS).map(|_| vec![0.0; max_block]).collect(),
             track_gr: [0.0; MAX_TELEMETRY_TRACKS],
@@ -532,6 +534,7 @@ impl RtProcessor {
             self.master_l.resize(n, 0.0);
             self.master_r.resize(n, 0.0);
             self.input_scratch.resize(n * 2, 0.0);
+            for b in &mut self.sidechain_keys { b.resize(n, 0.0); }
             for b in &mut self.track_bufs_l {
                 b.resize(n, 0.0);
             }
@@ -943,6 +946,8 @@ impl RtProcessor {
             }
         }
 
+        crate::dsp::plugins::capture_sidechain_keys(&self.track_bufs_l[..track_count], &self.track_bufs_r[..track_count], &mut self.sidechain_keys[..track_count], n);
+
         // 5. Compute VCA group offsets and Solo state
         let any_solo = self.graph.tracks[..track_count]
             .iter()
@@ -963,11 +968,11 @@ impl RtProcessor {
                 self.track_bufs_r[t][i] *= pre_gain;
             }
 
-            // Run track's native DSP rack (pass empty slice if no external SC to avoid borrow conflict)
+            // Use pre-insert keys independent of track order.
             let gr_db = self.racks[t].process_block(
                 &mut self.track_bufs_l[t][..n],
                 &mut self.track_bufs_r[t][..n],
-                &[],
+                &self.sidechain_keys[..track_count],
             );
             self.track_gr[t] = gr_db;
 
@@ -1056,10 +1061,11 @@ impl RtProcessor {
                 continue;
             }
             let muted = trk.mute || (any_solo && !trk.solo && !trk.solo_safe);
+            for i in 0..n { self.track_bufs_l[t][i] *= trk.trim_lin; self.track_bufs_r[t][i] *= trk.trim_lin; }
             let gr_db = self.racks[t].process_block(
                 &mut self.track_bufs_l[t][..n],
                 &mut self.track_bufs_r[t][..n],
-                &[],
+                &self.sidechain_keys[..track_count],
             );
             self.track_gr[t] = gr_db;
 
@@ -1129,7 +1135,7 @@ impl RtProcessor {
             .position(|t| t.kind == TrackKindRt::Master);
         let master_gr_db = if let Some(m_idx) = master_idx {
             let trk = &self.graph.tracks[m_idx];
-            let m_gain = if trk.mute { 0.0 } else { trk.fader_lin * trk.phase };
+            let m_gain = if trk.mute { 0.0 } else { trk.fader_lin * trk.phase * trk.trim_lin };
             for i in 0..n {
                 // Fold any direct buffer signal that landed on master track slot
                 self.master_l[i] = (self.master_l[i] + self.track_bufs_l[m_idx][i]) * m_gain;
@@ -1138,7 +1144,7 @@ impl RtProcessor {
             let gr = self.racks[m_idx].process_block(
                 &mut self.master_l[..n],
                 &mut self.master_r[..n],
-                &[],
+                &self.sidechain_keys[..track_count],
             );
             self.track_gr[m_idx] = gr;
             gr
@@ -2090,6 +2096,10 @@ impl AudioEngineHandle {
 
     pub fn start_recording_take(&self, bundle_dir: &Path, count_in: bool, time_sig_num: u32) -> Result<String, String> {
         let sr = self.current_sample_rate();
+        let inventory = self.get_device_inventory();
+        if !inventory.stream_active || inventory.active_input.is_empty() || inventory.active_input == "None" {
+            return Err("Choose an active input and output in Studio settings before recording.".into());
+        }
         let stamp = chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f");
         let wav_rel = format!("audio/rec_{stamp}.wav");
         let abs_wav = bundle_dir.join(&wav_rel);

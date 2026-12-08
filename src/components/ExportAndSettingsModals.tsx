@@ -29,7 +29,7 @@ import pkg from '../../package.json';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import type { DitherMode, ExportFormat, ExportResult, ExportScope } from '../types/daw';
-import { computeLatencyMs } from '../utils/dawMath';
+import { computeLatencyMs, STREAMING_LUFS_PRESETS } from '../utils/dawMath';
 import { STUDIO_THEMES } from '../utils/themes';
 import { StudioModalShell } from './StudioModalShell';
 
@@ -41,6 +41,16 @@ export const ExportBounceModal: React.FC = () => {
   const tracks = useDawStore((s) => s.tracks);
   const workspace = useDawStore((s) => s.workspace);
   const showToast = useDawStore((s) => s.showToast);
+
+  const limiter = tracks.find(t => t.kind === 'master')?.inserts.find(p => p.kind === 'clamp-limiter' && !p.bypass);
+  const target = STREAMING_LUFS_PRESETS.find(p => p.id === limiter?.params.targetPreset);
+  const initialCeiling = Number(limiter?.params.ceilingDbtp ?? -1);
+  useEffect(() => {
+    if (!open) return;
+    setTargetLufs(target?.targetLufs ?? -14);
+    setCeilingDbtp(Number.isFinite(initialCeiling) ? initialCeiling : -1);
+    setDoneResult(null);
+  }, [open, target, initialCeiling]);
 
   const [scope, setScope] = useState<ExportScope>('master');
   const [format, setFormat] = useState<ExportFormat>('wav-24');

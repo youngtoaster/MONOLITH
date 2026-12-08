@@ -224,6 +224,16 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
         })
         .collect();
 
+    for (region, source) in regions.iter().zip(&session.regions) {
+        if region.muted || region.is_midi { continue; }
+        if source.wav_path.is_some() && region.audio.is_none() {
+            return Err(format!("Cannot export region '{}': missing or unreadable audio file {:?}", source.id, source.wav_path));
+        }
+        if region.take_segments.iter().zip(&source.take_segments).any(|(segment, spec)| spec.wav_path.is_some() && segment.audio.is_none()) {
+            return Err(format!("Cannot export region '{}': a comp take is missing or unreadable", source.id));
+        }
+    }
+
     let bpm = session.bpm.clamp(30.0, 300.0);
     let max_region_beat = regions
         .iter()
@@ -266,7 +276,15 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
         .any(|t| t.solo && t.kind != TrackKindRt::Master);
 
     // Pre-allocate stereo render targets per track/bus/master
-    let mut track_rendered: Vec<Vec<f32>> = vec![vec![0.0_f32; total_frames * 2]; track_count];
+    let mut track_rendered: Vec<Vec<f32>> = tracks.iter().map(|track| {
+        let needed = match req.scope {
+            ExportScope::MasterMix => false,
+            ExportScope::TrackStems => matches!(track.kind, TrackKindRt::Audio | TrackKindRt::Midi),
+            ExportScope::BusStems => track.kind == TrackKindRt::Aux,
+        };
+        if needed { vec![0.0; total_frames * 2] } else { Vec::new() }
+    }).collect();
+    let mut sidechain_keys = vec![vec![0.0; block]; track_count];
     let mut master_pcm = vec![0.0_f32; total_frames * 2];
 
     let mut track_work_l = vec![vec![0.0_f32; block]; track_count];
@@ -375,6 +393,8 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
             }
         }
 
+        crate::dsp::plugins::capture_sidechain_keys(&track_work_l, &track_work_r, &mut sidechain_keys, n);
+
         for t in 0..track_count {
             let trk = &tracks[t];
             if trk.kind != TrackKindRt::Audio && trk.kind != TrackKindRt::Midi {
@@ -386,7 +406,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
                 track_work_l[t][i] *= pre;
                 track_work_r[t][i] *= pre;
             }
-            let _ = track_racks[t].process_block(&mut track_work_l[t][..n], &mut track_work_r[t][..n], &[]);
+            let _ = track_racks[t].process_block(&mut track_work_l[t][..n], &mut track_work_r[t][..n], &sidechain_keys);
 
             let vca_lin = trk
                 .group_id
@@ -427,8 +447,10 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
             for i in 0..n {
                 let fl = track_work_l[t][i] * post_gain * pan_l;
                 let fr = track_work_r[t][i] * post_gain * pan_r;
-                track_rendered[t][(frame_pos + i) * 2] = fl;
-                track_rendered[t][(frame_pos + i) * 2 + 1] = fr;
+                if !track_rendered[t].is_empty() {
+                    track_rendered[t][(frame_pos + i) * 2] = fl;
+                    track_rendered[t][(frame_pos + i) * 2 + 1] = fr;
+                }
                 if let Some(bus_idx) = trk.output_bus_index {
                     if bus_idx < track_count && bus_idx != t && tracks[bus_idx].kind == TrackKindRt::Aux {
                         track_work_l[bus_idx][i] += fl;
@@ -447,7 +469,8 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
                 continue;
             }
             let muted = trk.mute || (any_solo && !trk.solo && !trk.solo_safe);
-            let _ = track_racks[t].process_block(&mut track_work_l[t][..n], &mut track_work_r[t][..n], &[]);
+            for i in 0..n { track_work_l[t][i] *= trk.trim_lin; track_work_r[t][i] *= trk.trim_lin; }
+            let _ = track_racks[t].process_block(&mut track_work_l[t][..n], &mut track_work_r[t][..n], &sidechain_keys);
             let fader = if muted { 0.0 } else { trk.fader_lin * trk.phase };
             let pan_angle = (trk.pan + 1.0) * std::f32::consts::FRAC_PI_4;
             let pan_l = pan_angle.cos() * fader;
@@ -458,8 +481,10 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
             for i in 0..n {
                 let fl = track_work_l[t][i] * pan_l;
                 let fr = track_work_r[t][i] * pan_r;
-                track_rendered[t][(frame_pos + i) * 2] = fl;
-                track_rendered[t][(frame_pos + i) * 2 + 1] = fr;
+                if !track_rendered[t].is_empty() {
+                    track_rendered[t][(frame_pos + i) * 2] = fl;
+                    track_rendered[t][(frame_pos + i) * 2 + 1] = fr;
+                }
                 if let Some(dst) = downstream_aux {
                     track_work_l[dst][i] += fl;
                     track_work_r[dst][i] += fr;
@@ -472,12 +497,12 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
 
         if let Some(m_idx) = tracks.iter().position(|t| t.kind == TrackKindRt::Master) {
             let m_trk = &tracks[m_idx];
-            let m_gain = if m_trk.mute { 0.0 } else { m_trk.fader_lin * m_trk.phase };
+            let m_gain = if m_trk.mute { 0.0 } else { m_trk.fader_lin * m_trk.phase * m_trk.trim_lin };
             for i in 0..n {
                 master_work_l[i] = (master_work_l[i] + track_work_l[m_idx][i]) * m_gain;
                 master_work_r[i] = (master_work_r[i] + track_work_r[m_idx][i]) * m_gain;
             }
-            let _ = track_racks[m_idx].process_block(&mut master_work_l[..n], &mut master_work_r[..n], &[]);
+            let _ = track_racks[m_idx].process_block(&mut master_work_l[..n], &mut master_work_r[..n], &sidechain_keys);
         }
 
         for i in 0..n {
@@ -778,8 +803,9 @@ mod tests {
     }
 
     #[test]
-    fn master_mix_export_renders_nonzero_when_tracks_target_master_index() {
-        use super::super::decode::write_stereo_wav_24;
+    fn recorded_pcm_reaches_master_through_audio_track_and_bus() {
+        use super::super::recorder::DiskRecorder;
+        use ringbuf::traits::{Producer, Split};
         use super::super::engine::{EngineRegionSpec, EngineTrackSpec};
         use super::super::synth::SynthPatch;
 
@@ -797,7 +823,13 @@ mod tests {
         let sine: Vec<f32> = (0..sr as usize)
             .map(|i| ((i as f32 / sr as f32) * 330.0 * std::f32::consts::TAU).sin() * 0.35)
             .collect();
-        write_stereo_wav_24(&bundle.join("audio/clip.wav"), &sine, &sine, sr).expect("write wav");
+        let (mut producer, consumer) = ringbuf::HeapRb::<f32>::new(sine.len() * 2).split();
+        let capture = DiskRecorder::start(bundle.join("audio/clip.wav"), sr, 2, 24, consumer);
+        for sample in sine {
+            producer.try_push(sample).unwrap();
+            producer.try_push(sample).unwrap();
+        }
+        capture.stop().expect("finalize recorded take");
 
         let mk_track = |id: &str, index: usize, kind: &str, output_bus_index: Option<usize>| EngineTrackSpec {
             id: id.to_string(),
@@ -845,7 +877,8 @@ mod tests {
                     metronome_enabled: None,
                     tracks: vec![
                         mk_track("trk_a", 0, "audio", Some(1)),
-                        mk_track("master", 1, "master", None),
+                        mk_track("return", 1, "aux", Some(2)),
+                        mk_track("master", 2, "master", None),
                     ],
                     regions: vec![EngineRegionSpec {
                         id: "r1".to_string(),
