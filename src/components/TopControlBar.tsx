@@ -89,7 +89,7 @@ export const TopControlBar: React.FC = () => {
   const toggleRecord = useDawStore((s) => s.toggleRecord);
   const toggleLoop = useDawStore((s) => s.toggleLoop);
   const toggleMetronome = useDawStore((s) => s.toggleMetronome);
-  const toggleCountIn = useDawStore((s) => s.toggleCountIn);
+  const countInBars = useDawStore(s => s.countInBars);
   const toggleLowLatency = useDawStore((s) => s.toggleLowLatency);
   const toggleMonoCheck = useDawStore((s) => s.toggleMonoCheck);
   const toggleReferenceAB = useDawStore((s) => s.toggleReferenceAB);
@@ -675,20 +675,12 @@ export const TopControlBar: React.FC = () => {
           >
             <Repeat className="w-3.5 h-3.5" />
           </button>
-          <button
-            type="button"
-            aria-label="Count-In"
-            aria-pressed={countInEnabled}
-            title="1-Bar Count-In"
-            onClick={toggleCountIn}
-            className={`h-7 px-1.5 text-[10px] font-mono tabular-nums rounded-[4px] transition-colors duration-150 whitespace-nowrap shrink-0 ${
-              countInEnabled
-                ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)]'
-                : 'text-studio-muted hover:text-[#D5D8E0]'
-            }`}
-          >
-            1234
-          </button>
+          <select aria-label="Audio recording count-in" title="Count-in before audio recording"
+            className="hw-well rounded px-1 h-7 text-[10px]" value={countInEnabled ? countInBars : 0}
+            onChange={e=>useDawStore.getState().setCountInBars(Number(e.target.value))}>
+            <option value={0}>Count off</option>
+            {[1,2,4].map(bars=><option key={bars} value={bars}>Count {bars} {bars === 1 ? 'bar' : 'bars'}</option>)}
+          </select>
           <button
             type="button"
             aria-label="Metronome Click"

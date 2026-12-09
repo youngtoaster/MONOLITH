@@ -429,6 +429,7 @@ export const ArrangeTimeline: React.FC = () => {
   const bpm = useDawStore((s) => s.bpm);
   const keyRoot = useDawStore((s) => s.keyRoot);
   const keyScale = useDawStore((s) => s.keyScale);
+  const sections = useDawStore(s => s.notebook.sections);
   const loopEnabled = useDawStore((s) => s.loopEnabled);
   const loopStartBeat = useDawStore((s) => s.loopStartBeat);
   const loopEndBeat = useDawStore((s) => s.loopEndBeat);
@@ -1485,6 +1486,10 @@ export const ArrangeTimeline: React.FC = () => {
                   </div>
                 );
               })}
+
+              {sections.map(section => <button key={section.id} className="song-locator" title={'Jump to ' + section.name}
+                style={{left: section.start * zoomPxPerBeat, maxWidth: Math.max(10,(section.end-section.start)*zoomPxPerBeat)}}
+                onPointerDown={e=>e.stopPropagation()} onClick={()=>useDawStore.getState().launchSection(section,false)}>{section.name}</button>)}
 
               {/* Playhead Cap inside Ruler */}
               <div

@@ -28,6 +28,8 @@ export const MasterRackView: React.FC = () => {
   const sRef = useRef<HTMLSpanElement | null>(null);
   const iRef = useRef<HTMLSpanElement | null>(null);
   const lraRef = useRef<HTMLSpanElement | null>(null);
+  const highestPeak = useRef(-Infinity);
+  const peakDisplay = useRef<HTMLSpanElement>(null);
   const tpRef = useRef<HTMLSpanElement | null>(null);
   const grRef = useRef<HTMLSpanElement | null>(null);
   const corrRef = useRef<HTMLSpanElement | null>(null);
@@ -65,6 +67,10 @@ export const MasterRackView: React.FC = () => {
       if (sRef.current) sRef.current.textContent = frame.lufsShortTerm <= -69 ? '-∞' : frame.lufsShortTerm.toFixed(1);
       if (iRef.current) iRef.current.textContent = frame.lufsIntegrated.toFixed(1);
       if (lraRef.current) lraRef.current.textContent = `${frame.lraLu.toFixed(1)} LU`;
+      if (frame.isPlaying && Number.isFinite(frame.truePeakDbtp) && frame.truePeakDbtp > highestPeak.current) {
+        highestPeak.current = frame.truePeakDbtp;
+        if (peakDisplay.current) peakDisplay.current.textContent = highestPeak.current.toFixed(1) + ' dBTP';
+      }
       if (tpRef.current) tpRef.current.textContent = `${frame.truePeakDbtp.toFixed(1)}`;
       if (grRef.current) grRef.current.textContent = `${frame.masterGrDb.toFixed(1)} dB`;
       if (corrRef.current) corrRef.current.textContent = `${frame.phaseCorrelation >= 0 ? '+' : ''}${frame.phaseCorrelation.toFixed(2)}`;
@@ -397,7 +403,10 @@ export const MasterRackView: React.FC = () => {
       <div className="col-span-12 lg:col-span-3 bg-studio-surface border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col justify-between min-w-0">
         <div className="flex items-center justify-between mb-1.5">
           <span className="text-[10.5px] font-semibold text-studio-ink">EBU R128 Loudness</span>
-          <span className="font-mono text-[8.5px] text-studio-muted">BS.1770-4</span>
+          <button className="hw-keycap px-1 text-[9px]" title="Reset highest playback true peak" onClick={()=>{
+            highestPeak.current = -Infinity;
+            if (peakDisplay.current) peakDisplay.current.textContent = '—';
+          }}>Peak hold <span ref={peakDisplay}>—</span></button>
         </div>
 
         <div className="flex gap-2.5 flex-1 min-h-0">

@@ -302,6 +302,14 @@ export interface TempoEvent {
   timeSigDen: number;
 }
 
+export interface SongSection { id: string; name: string; start: number; end: number }
+export interface MixVersion {
+  id: string;
+  name: string;
+  channels: Array<Pick<Track, 'id' | 'faderDb' | 'pan' | 'mute' | 'solo'>>;
+}
+export interface SessionNotebook { sections: SongSection[]; mixes: MixVersion[] }
+
 export interface MonoProjectBundle {
   format: 'monolith.project.bundle';
   schemaVersion: 1;
@@ -309,6 +317,7 @@ export interface MonoProjectBundle {
   savedAt: string;
   session: {
     title: string;
+    notebook?: SessionNotebook;
     playheadBeat?: number;
     sampleRate: number;
     bitDepth: number;

@@ -15,6 +15,7 @@ export type ProjectKeyScale = 'Major' | 'Minor' | 'Dorian' | 'Phrygian' | 'Harmo
  * Undo/Redo cleanly reverts musical and mixing edits without jarring UI jumps.
  */
 export interface DawHistorySnapshot {
+  notebook?: import('../types/daw').SessionNotebook;
   projectTitle: string;
   bpm: number;
   timeSigNum: number;
@@ -85,6 +86,7 @@ export function createHistoryState(
 export function snapshotsAreEqual(a: DawHistorySnapshot, b: DawHistorySnapshot): boolean {
   if (a === b) return true;
   if (
+    (a.notebook !== b.notebook && JSON.stringify(a.notebook) !== JSON.stringify(b.notebook)) ||
     a.projectTitle !== b.projectTitle ||
     a.bpm !== b.bpm ||
     a.timeSigNum !== b.timeSigNum ||

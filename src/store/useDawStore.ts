@@ -1,3 +1,5 @@
+import { isSessionNotebook } from '../utils/sessionNotebook';
+import type { SessionNotebook, SongSection } from '../types/daw';
 import { create } from 'zustand';
 import {
   DEFAULT_AUDIO_SETTINGS,
@@ -128,8 +130,16 @@ interface DawState {
   loopEnabled: boolean;
   loopStartBeat: number;
   loopEndBeat: number;
+  notebook: SessionNotebook;
+  captureSection: (name: string, fromSelection: boolean) => void;
+  launchSection: (section: SongSection, cycle: boolean) => void;
+  snapshotMix: (name: string) => void;
+  recallMix: (id: string) => void;
+  removeNotebookItem: (kind: 'sections' | 'mixes', id: string) => void;
   metronomeEnabled: boolean;
   countInEnabled: boolean;
+  countInBars: number;
+  setCountInBars: (bars: number) => void;
   lowLatencyMode: boolean;
   monoCheck: boolean;
   snap: SnapResolution;
@@ -152,6 +162,9 @@ interface DawState {
   studioTheme: StudioThemeId;
   activeEditorTab: EditorTab;
   drawerOpen: boolean;
+  editorExpanded: boolean;
+  setEditorExpanded: (expanded: boolean) => void;
+  focusWorkspace: (view: 'arrange' | 'record' | 'mix' | 'master') => void;
   drawerHeightPx: number;
   inspectorOpen: boolean;
   inspectorWidthPx: number;
@@ -455,6 +468,7 @@ export const useDawStore = create<DawState>((set, get) => {
       loopEnabled: s.loopEnabled,
       loopStartBeat: s.loopStartBeat,
       loopEndBeat: s.loopEndBeat,
+      notebook: s.notebook,
       tracks: s.tracks,
       regions: s.regions,
       sourceBeats: s.sourceBeats,
@@ -535,6 +549,7 @@ export const useDawStore = create<DawState>((set, get) => {
       loopEnabled: snapshot.loopEnabled,
       loopStartBeat: snapshot.loopStartBeat,
       loopEndBeat: snapshot.loopEndBeat,
+      notebook: snapshot.notebook ?? { sections: [], mixes: [] },
       tracks: snapshot.tracks,
       regions: snapshot.regions,
       sourceBeats: snapshot.sourceBeats,
@@ -689,8 +704,10 @@ export const useDawStore = create<DawState>((set, get) => {
   loopEnabled: true,
   loopStartBeat: 0,
   loopEndBeat: 16,
+  notebook: { sections: [], mixes: [] },
   metronomeEnabled: false,
   countInEnabled: true,
+  countInBars: 1,
   lowLatencyMode: false,
   monoCheck: false,
   snap: '1/4',
@@ -712,6 +729,7 @@ export const useDawStore = create<DawState>((set, get) => {
   studioTheme: INITIAL_THEME_PREFS.themeId,
   activeEditorTab: 'desk',
   drawerOpen: true,
+  editorExpanded: false,
   drawerHeightPx: 366,
   inspectorOpen: true,
   inspectorWidthPx: 244,
@@ -836,6 +854,7 @@ export const useDawStore = create<DawState>((set, get) => {
       (useDawStore as unknown as { __monolithSubAttached?: boolean }).__monolithSubAttached = true;
       useDawStore.subscribe((curr, prev) => {
         if (
+          curr.notebook !== prev.notebook ||
           curr.tracks !== prev.tracks ||
           curr.regions !== prev.regions ||
           curr.bpm !== prev.bpm ||
@@ -1607,7 +1626,7 @@ export const useDawStore = create<DawState>((set, get) => {
           const wavRel = await engineBridge.startRecordingTake(
             bundleDir,
             countInOn,
-            get().timeSigNum
+            get().timeSigNum * get().countInBars
           );
           set({
             isPlaying: true,
@@ -1618,7 +1637,7 @@ export const useDawStore = create<DawState>((set, get) => {
           });
           get().showToast(
             countInOn
-              ? `Count-in (${get().timeSigNum} beats) -> Recording on ${armedAudio.name}`
+              ? `Count-in (${get().timeSigNum * get().countInBars} beats) -> Recording on ${armedAudio.name}`
               : `Recording 24-bit WAV on ${armedAudio.name}`,
           );
         } catch (err) {
@@ -1728,6 +1747,51 @@ export const useDawStore = create<DawState>((set, get) => {
     });
   },
 
+  captureSection: (name, fromSelection) => {
+    const s = get();
+    const selected = new Set(s.selectedRegionIds);
+    const clips = s.regions.filter(r => selected.has(r.id));
+    if (fromSelection && !clips.length) return s.showToast('Select clips to capture a section.');
+    const start = fromSelection ? Math.min(...clips.map(r => r.startBeat)) : s.loopStartBeat;
+    const end = fromSelection ? Math.max(...clips.map(r => r.startBeat + r.durationBeats)) : s.loopEndBeat;
+    if (end <= start) return;
+    const section = {id: crypto.randomUUID(), name: name.trim() || 'Section ' + (s.notebook.sections.length + 1), start, end};
+    withHistory('Capture song section', () => set({notebook: {...s.notebook, sections: [...s.notebook.sections, section].sort((a,b)=>a.start-b.start)}}));
+  },
+  launchSection: (section, cycle) => {
+    if (get().isRecording) return;
+    if (cycle) withHistory('Cycle song section', () => {
+      set({loopStartBeat: section.start, loopEndBeat: section.end, loopEnabled: true});
+      engineBridge.sendLoop(true, section.start, section.end);
+    });
+    get().seekToBeat(section.start);
+  },
+  snapshotMix: name => {
+    const {notebook, tracks} = get();
+    const mix = { id: crypto.randomUUID(), name: name.trim() || 'Mix ' + (notebook.mixes.length + 1),
+      channels: tracks.map(({id,faderDb,pan,mute,solo}) => ({id,faderDb,pan,mute,solo})) };
+    withHistory('Capture mix version', () => set({notebook: {...notebook, mixes: [...notebook.mixes, mix]}}));
+  },
+  recallMix: id => {
+    const s = get();
+    const mix = s.notebook.mixes.find(m => m.id === id);
+    if (!mix) return;
+    const channels = new Map(mix.channels.map(ch => [ch.id, ch]));
+    withHistory('Recall ' + mix.name, () => set({tracks:s.tracks.map(track => {
+      const channel = channels.get(track.id);
+      if (!channel) return track;
+      const {faderDb, pan, mute, solo} = channel;
+      const updated = {...track, faderDb, pan, mute, solo};
+      engineBridge.sendTrackChannel(updated);
+      return updated;
+    })}));
+    s.showToast('Recalled ' + mix.name);
+  },
+  removeNotebookItem: (kind, id) => withHistory('Remove saved ' + (kind === 'sections' ? 'section' : 'mix'), () => {
+    const {notebook} = get();
+    set({notebook: {...notebook, [kind]: notebook[kind].filter(item => item.id !== id)}});
+  }),
+
   setLoopRange: (startBeat, endBeat) => {
     const s = Math.max(0, startBeat);
     const e = Math.max(s + 2, endBeat);
@@ -1747,6 +1811,7 @@ export const useDawStore = create<DawState>((set, get) => {
     engineBridge.sendTransport('metronome', next ? 1 : 0);
   },
 
+  setCountInBars: bars => set(s => ({ countInEnabled: bars > 0, countInBars: [1,2,4].includes(bars) ? bars : s.countInBars })),
   toggleCountIn: () => set((s) => ({ countInEnabled: !s.countInEnabled })),
 
   toggleLowLatency: () => {
@@ -2075,6 +2140,12 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   setActiveEditorTab: (tab) => set({ activeEditorTab: tab, drawerOpen: true }),
+  setEditorExpanded: editorExpanded => set({editorExpanded}),
+  focusWorkspace: view => {
+    const fullscreen = view === 'mix' || view === 'master';
+    set({editorExpanded: fullscreen, drawerOpen: fullscreen, inspectorOpen: view === 'record',
+      activeEditorTab: view === 'master' ? 'master' : 'desk'});
+  },
   setDrawerOpen: (open) => set({ drawerOpen: open }),
   setDrawerHeight: (px) => set({ drawerHeightPx: clamp(px, 160, 640) }),
   setInspectorOpen: (open) => set({ inspectorOpen: open }),
@@ -3869,6 +3940,7 @@ export const useDawStore = create<DawState>((set, get) => {
       loopEnabled: s.loopEnabled,
       loopStartBeat: s.loopStartBeat,
       loopEndBeat: s.loopEndBeat,
+      notebook: s.notebook,
       tracks: s.tracks,
       regions: s.regions,
       sourceBeats: s.sourceBeats,
@@ -3891,6 +3963,7 @@ export const useDawStore = create<DawState>((set, get) => {
       loopEnabled: b.session.loopEnabled,
       loopStartBeat: b.session.loopStartBeat,
       loopEndBeat: b.session.loopEndBeat,
+      notebook: isSessionNotebook(b.session.notebook) ? b.session.notebook : {sections: [], mixes: []},
       tracks: b.tracks,
       regions: b.regions,
       regionClipboard: null,

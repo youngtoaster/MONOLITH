@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AudioLines, Cable, Command, Download, FolderOpen, Library, Piano, Plus, Save, Search, Settings2, SlidersHorizontal, X } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
+import { SessionWorkspace } from './SessionWorkspace';
 import emblem from '../assets/brand/monolith-emblem.png';
 
 const state = useDawStore.getState;
@@ -22,6 +23,11 @@ const actions = [
 ];
 
 export function StudioNavigation() {
+  const expanded = useDawStore(s=>s.editorExpanded && s.drawerOpen);
+  const drawer = useDawStore(s=>s.drawerOpen);
+  const inspector = useDawStore(s=>s.inspectorOpen);
+  const tab = useDawStore(s=>s.activeEditorTab);
+  const view = expanded ? (tab === 'desk' ? 'mix' : tab === 'master' ? 'master' : '') : drawer ? '' : inspector ? 'record' : 'arrange';
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState('');
   const [highlight, setHighlight] = useState(0);
@@ -44,7 +50,12 @@ export function StudioNavigation() {
   return <>
     <nav className="studio-nav" aria-label="Studio navigation">
       <img src={emblem} alt="Monolith" />
+      <div className="workspace-presets" role="group" aria-label="Workspace layouts">
+        {(['arrange','record','mix','master'] as const).map(key=><button key={key} aria-label={key+' workspace'} aria-pressed={view===key}
+          onClick={()=>state().focusWorkspace(key)}>{key}</button>)}
+      </div>
       {[actions[0], ...actions.filter(a => a.label === 'Prepare vocal recording'), ...actions.slice(1, 5)].map(({label, icon: Icon, run}) => <button key={label} onClick={() => execute(run)} title={label} aria-label={label}><Icon size={18}/><span>{label === 'Prepare vocal recording' ? 'Vocal track' : label}</span></button>)}
+      <SessionWorkspace />
       <button className="command-trigger" onClick={open} title="Find a command (Ctrl+K)"><Command size={18}/><span>Commands</span></button>
     </nav>
     <dialog ref={dialog} className="command-search" aria-label="Find a studio command" onClick={e => { if (e.target === dialog.current) dialog.current.close(); }}>

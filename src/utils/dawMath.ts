@@ -439,6 +439,7 @@ export function buildMonoProjectBundle(params: {
   keyRoot: string;
   keyScale: MonoProjectBundle['session']['keyScale'];
   loopEnabled: boolean;
+  notebook?: MonoProjectBundle['session']['notebook'];
   loopStartBeat: number;
   loopEndBeat: number;
   tracks: Track[];
@@ -465,6 +466,7 @@ export function buildMonoProjectBundle(params: {
     savedAt: new Date().toISOString(),
     session: {
       title: params.title,
+      notebook: params.notebook,
       playheadBeat: params.playheadBeat,
       sampleRate: params.sampleRate,
       bitDepth: params.bitDepth,

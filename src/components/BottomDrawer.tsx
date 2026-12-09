@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useRef } from 'react';
 import { AudioWaveform, ChevronDown, Maximize2, Minimize2, Gauge, Piano, Sliders } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import type { EditorTab } from '../types/daw';
@@ -15,7 +15,8 @@ const TABS: Array<{ id: EditorTab; label: string; icon: React.ComponentType<{ cl
 ];
 
 export const BottomDrawer: React.FC = () => {
-  const [expanded, setExpanded] = useState(false);
+  const expanded = useDawStore(s=>s.editorExpanded);
+  const setExpanded = useDawStore(s=>s.setEditorExpanded);
   const activeTab = useDawStore((s) => s.activeEditorTab);
   const drawerOpen = useDawStore((s) => s.drawerOpen);
   const drawerHeightPx = useDawStore((s) => s.drawerHeightPx);
@@ -90,7 +91,7 @@ export const BottomDrawer: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1">
-          {drawerOpen && <button className="editor-expand" aria-label={expanded ? 'Restore split view' : 'Expand editor'} title={expanded ? 'Restore split view' : 'Expand editor'} onClick={() => setExpanded(v => !v)}>{expanded ? <Minimize2 size={14}/> : <Maximize2 size={14}/>}</button>}
+          {drawerOpen && <button className="editor-expand" aria-label={expanded ? 'Restore split view' : 'Expand editor'} title={expanded ? 'Restore split view' : 'Expand editor'} onClick={() => setExpanded(!expanded)}>{expanded ? <Minimize2 size={14}/> : <Maximize2 size={14}/>}</button>}
         <button
           type="button"
           aria-label={drawerOpen ? 'Collapse Editor Drawer' : 'Expand Editor Drawer'}

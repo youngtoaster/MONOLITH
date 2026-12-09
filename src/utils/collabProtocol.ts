@@ -1,3 +1,4 @@
+import { isSessionNotebook } from './sessionNotebook';
 import type { DawHistorySnapshot } from './commandHistory';
 
 export const PEER_COLOR_PALETTE = [
@@ -134,6 +135,7 @@ const SNAPSHOT_ALLOWED_KEYS: ReadonlyArray<keyof DawHistorySnapshot> = [
   'loopEnabled',
   'loopStartBeat',
   'loopEndBeat',
+  'notebook',
   'tracks',
   'regions',
   'sourceBeats',
@@ -325,6 +327,9 @@ export function validateSnapshotDelta(raw: unknown): CollabSnapshotDelta | null 
           out[key] = val;
           count++;
         }
+        break;
+      case 'notebook':
+        if (isSessionNotebook(val)) { out[key] = val; count++; }
         break;
       case 'referenceTrack':
         if (val && typeof val === 'object' && !Array.isArray(val)) {

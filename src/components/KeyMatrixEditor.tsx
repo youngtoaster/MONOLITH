@@ -99,6 +99,15 @@ export const KeyMatrixEditor: React.FC = () => {
     setSelectedNoteIds((prev) => prev.filter((id) => notes.some((n) => n.id === id)));
   }, [region?.id, notes]);
 
+  const transpose = (semitones: number) => {
+    if (!region) return;
+    const moving = selectedNoteIds.length ? notes.filter(n => selectedNoteSet.has(n.id)) : notes;
+    if (!moving.length) return;
+    // Move chords as a unit at the boundaries of MIDI pitch.
+    const shift = Math.max(-Math.min(...moving.map(n=>n.pitch)), Math.min(semitones, 127-Math.max(...moving.map(n=>n.pitch))));
+    if (shift) updateMidiNotesBatch(region.id, notes.map(n=>!selectedNoteIds.length || selectedNoteSet.has(n.id) ? {...n, pitch:n.pitch+shift} : n));
+  };
+
   const deleteSelectedMidiNotes = () => {
     if (!region || selectedNoteIds.length === 0) return;
     const drop = new Set(selectedNoteIds);
@@ -435,6 +444,11 @@ export const KeyMatrixEditor: React.FC = () => {
       data-testid="keymatrix-editor"
       tabIndex={-1}
       onKeyDown={(e) => {
+        if (['ArrowUp','ArrowDown'].includes(e.key) && e.altKey && !(e.target as HTMLElement).closest('input,select,textarea')) {
+          e.preventDefault(); e.stopPropagation();
+          transpose((e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 12 : 1));
+          return;
+        }
         if ((e.key === 'Delete' || e.key === 'Backspace') && selectedNoteIds.length > 0) {
           const tag = (e.target as HTMLElement)?.tagName;
           if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
@@ -508,6 +522,9 @@ export const KeyMatrixEditor: React.FC = () => {
               <Shuffle className="w-2.5 h-2.5" />
               <span>Humanize</span>
             </button>
+          </div>
+          <div className="flex gap-1" role="group" aria-label="Transpose MIDI notes">
+            {[-12,-1,1,12].map(n=><button key={n} className="hw-keycap px-1 text-[10px]" title={'Transpose ' + (selectedNoteIds.length ? 'selected notes' : 'region') + ' by ' + n + ' semitones'} onClick={()=>transpose(n)}>{n>0?'+':''}{n}</button>)}
           </div>
           {selectedNoteIds.length > 0 && (
             <div className="hw-well flex items-center gap-1 px-2 h-6 rounded-[4px] border border-[#E59A3C]/35 text-[10px] text-[#F2B15B] shrink-0">

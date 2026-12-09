@@ -2,9 +2,11 @@
   <img src="./docs/brand/monolith-lockup.png" alt="MONOLITH DAW" width="640" />
 </div>
 
-# MONOLITH DAW `v2.16.1`
+# MONOLITH DAW `v2.17.0`
 
 **MONOLITH** is an offline-first, standalone Windows desktop Digital Audio Workstation built with **Rust** (real-time audio mixing, synthesis, DSP, EBU R128 loudness metering, multi-format decoding & offline bounce), **Tauri v2**, and **React / TypeScript**.
+
+Version 2.17 adds Arrange, Record, Mix and Master workspace layouts in the studio rail. Sections saves named cycle or clip ranges, and Mix versions captures channel faders, pans, mutes and solos in the project. In the piano roll, Alt+Up/Down transposes by a semitone, and Alt+Shift+Up/Down transposes by an octave. Audio recording supports one-, two- and four-bar count-ins.
 
 Every transport control, MIDI instrument, WASAPI audio stream, insert processor, project bundle, and export renderer works **100% locally with zero internet required**. Optional online features (such as importing YouTube backing tracks via `yt-dlp`) live behind explicit manual triggers.
 
