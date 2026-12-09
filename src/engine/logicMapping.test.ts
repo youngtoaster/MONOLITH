@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { autoLogicTarget, mapLogicInsert } from './logicMapping';
+import { autoLogicTarget, mapLogicInsert, replaceLogicAssignments } from './logicMapping';
 import { buildLogicMixer } from './logicProject';
 import type { LogicInsertSource, DiscoveredExternalPlugin } from '../types/daw';
 
@@ -37,4 +37,16 @@ test('Logic mixer retains sends, returns, master processing and original state',
   assert.equal(out.outputBusId,master.id);
   assert.equal(out.inserts[0].params.gainDb,-6);
   assert.equal(master.logicProjectData,'original');
+});
+
+test('one replacement across tracks keeps independent presets and excludes other shell components', () => {
+  const otherPreset = {...au, Setting:'Snare', Raw:'U05BUkU=', WavesState:'RElGRg=='};
+  const otherModel = {...au, WavesName:'CLA-2A'};
+  const tracks = [au, otherPreset, otherModel].map(source => ({
+    inserts:[mapLogicInsert(source,'',[])]
+  })) as import('../types/daw').Track[];
+  const result = replaceLogicAssignments(tracks, au, mono.id, [mono]);
+  assert.deepEqual(result.map(t=>t.inserts[0].externalUid),[mono.uid,mono.uid,undefined]);
+  assert.deepEqual(result.map(t=>t.inserts[0].logicSource),[au,otherPreset,otherModel]);
+  assert.notEqual(result[0].inserts[0].id,result[1].inserts[0].id);
 });

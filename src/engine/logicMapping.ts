@@ -30,3 +30,22 @@ export function mapLogicInsert(fx: LogicInsertSource, target: string, library: D
     bypass: !p, mode: 'Stereo', sidechainSourceId: null, params: { mixPct: 100, outputDb: 0 },
     logicSource: fx, logicRecall: p ? 'review' : 'unmatched' };
 }
+
+export function sameLogicPlugin(a: LogicInsertSource, b: LogicInsertSource) {
+  // Component codes are case-sensitive. Waves shells can also share a component code.
+  return a.Manufacturer === b.Manufacturer && a.Subtype === b.Subtype
+    && a.Role === b.Role && a.Name.trim().toLowerCase() === b.Name.trim().toLowerCase()
+    && (a.WavesName || '').trim().toLowerCase() === (b.WavesName || '').trim().toLowerCase();
+}
+
+export function replaceLogicAssignments(tracks: import('../types/daw').Track[], source: LogicInsertSource,
+  target: string, library: DiscoveredExternalPlugin[]) {
+  return tracks.map(track => ({ ...track, inserts: track.inserts.map(insert => {
+    const original = insert.logicSource;
+    if (!original || !sameLogicPlugin(original, source)) return insert;
+    const plugin = library.find(p => p.id === target);
+    if (plugin && insert.externalUid === plugin.uid && insert.externalPath === plugin.path &&
+        insert.externalFormat === plugin.format && insert.logicRecall === 'restored') return insert;
+    return mapLogicInsert(original, target, library);
+  }) }));
+}

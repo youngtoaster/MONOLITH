@@ -647,3 +647,25 @@ input[type="range"].mono-slider:hover::-webkit-slider-thumb {
 @keyframes launch-glint { to {background-position:-35% 0;} }
 @keyframes launch-orbit { to {transform:perspective(600px) rotateX(68deg) scale(1.12);} }
 @media(prefers-reduced-motion:reduce){.launch-stage,.launch-stage *,.launch-stage *::after{animation:none!important;transition:none!important;}}
+
+/* This native dialog is mounted on document.body, outside the themed workspace. */
+dialog.logic-review {
+  color-scheme: dark;
+  color: #eff3f8;
+  background: #1b2028;
+  border: 1px solid #596575;
+  box-shadow: 0 18px 72px #0009;
+}
+dialog.logic-review::backdrop { background: rgb(5 8 13 / 82%); }
+.logic-review button, .logic-review input {
+  color: #eff3f8;
+  background: #29313b;
+  border: 1px solid #566474;
+  border-radius: 5px;
+  padding: .4rem .65rem;
+}
+.logic-review button:hover, .logic-review button:focus-visible { background: #374653; }
+.logic-review button[aria-pressed=true] { background: #a5e6e1; color: #122329; }
+.logic-review small { display: block; color: #c0ccda; }
+.logic-review .logic-results { overflow: auto; max-height: 22vh; }
+.logic-results button { display: block; width: 100%; text-align: left; }
