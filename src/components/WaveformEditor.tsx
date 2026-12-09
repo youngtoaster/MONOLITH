@@ -1,3 +1,4 @@
+import { drawFadeEdges } from '../utils/waveformRenderer';
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, Layers, RotateCcw, Scissors, SlidersHorizontal, ZoomIn, ZoomOut } from 'lucide-react';
 import { engineBridge } from '../engine/tauriBridge';
@@ -172,7 +173,8 @@ export const WaveformEditor: React.FC = () => {
       height: h,
       durationBeats: beats,
       clipGainDb: region.clipGainDb,
-      fadeInBeats: region.fadeInBeats,
+      fadeInCurve: region.fadeInCurve, fadeOutCurve: region.fadeOutCurve,
+        fadeInBeats: region.fadeInBeats,
       fadeOutBeats: region.fadeOutBeats,
       baseColor: region.color,
       detail: waveDetail,
@@ -208,26 +210,7 @@ export const WaveformEditor: React.FC = () => {
       }
     }
 
-    // Fade curves mapped to visible window
-    if (region.fadeInBeats > 0 && region.fadeInBeats > beatMin) {
-      const fwEnd = clamp((region.fadeInBeats - beatMin) / (beatMax - beatMin), 0, 1) * w;
-      ctx.strokeStyle = '#E59A3C';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(0, h);
-      ctx.quadraticCurveTo(fwEnd * 0.35, h * 0.15, fwEnd, 0);
-      ctx.stroke();
-    }
-    if (region.fadeOutBeats > 0 && beats - region.fadeOutBeats < beatMax) {
-      const fadeStartBeat = beats - region.fadeOutBeats;
-      const fxStart = clamp((fadeStartBeat - beatMin) / (beatMax - beatMin), 0, 1) * w;
-      ctx.strokeStyle = '#E59A3C';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(fxStart, 0);
-      ctx.quadraticCurveTo(fxStart + (w - fxStart) * 0.65, h * 0.15, w, h);
-      ctx.stroke();
-    }
+    drawFadeEdges(ctx, region, w, h, beatMin, beatMax);
 
     // Live transport playhead tracker across the inspected waveform
     const relBeat = livePlayheadBeat - region.startBeat;
@@ -337,8 +320,8 @@ export const WaveformEditor: React.FC = () => {
               type="range"
               aria-label="Fade in beats"
               min={0}
-              max={4}
-              step={0.05}
+              max={region.durationBeats}
+              step={0.01}
               value={region.fadeInBeats}
               onChange={(e) => updateRegion(region.id, { fadeInBeats: parseFloat(e.target.value) })}
               className="mono-slider w-12"
@@ -351,8 +334,8 @@ export const WaveformEditor: React.FC = () => {
               type="range"
               aria-label="Fade out beats"
               min={0}
-              max={4}
-              step={0.05}
+              max={region.durationBeats}
+              step={0.01}
               value={region.fadeOutBeats}
               onChange={(e) => updateRegion(region.id, { fadeOutBeats: parseFloat(e.target.value) })}
               className="mono-slider w-12"

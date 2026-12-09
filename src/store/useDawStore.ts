@@ -345,6 +345,8 @@ interface DawState {
   prepareRecordingTrack: () => void;
   addTrack: (kind: Exclude<TrackKind, 'master'>) => void;
   deleteTrack: (trackId: string) => void;
+  colorTrack: (id: string, color: string) => void;
+  crossfadeClips: (from: string, to: string, beats: number, equalPower: boolean) => void;
   updateTrack: (trackId: string, patch: Partial<Track>) => void;
   setTrackFaderLinked: (trackId: string, faderDb: number) => void;
   toggleTrackMuteLinked: (trackId: string) => void;
@@ -2282,6 +2284,22 @@ export const useDawStore = create<DawState>((set, get) => {
     state.showToast(`Removed track "${target.name}"`);
   },
 
+  colorTrack: (id,color) => withHistory('Change track color', () => set(s => ({
+    tracks:s.tracks.map(t=>t.id===id ? {...t,color} : t),
+    regions:s.regions.map(r=>r.trackId===id ? {...r,color} : r),
+  }))),
+  crossfadeClips: (from,to,beats,equalPower) => {
+    const s = get();
+    const a=s.regions.find(r=>r.id===from), b=s.regions.find(r=>r.id===to);
+    if (!a || !b || a===b || a.kind!=='audio' || b.kind!=='audio' || !Number.isFinite(beats) ||
+        beats<=0 || beats>Math.min(a.durationBeats,b.durationBeats)) return;
+    const start = a.startBeat+a.durationBeats-beats;
+    const curve = equalPower ? -1 : 0;
+    withHistory('Crossfade stems',()=>set({regions:s.regions.map(r=>
+      r.id===from ? {...r, fadeOutBeats:beats,fadeOutCurve:curve,crossfadeOutBeats:beats} :
+      r.id===to ? {...r,startBeat:start,fadeInBeats:beats,fadeInCurve:curve} : r),
+      totalBars: Math.max(s.totalBars, Math.ceil((start+b.durationBeats)/s.timeSigNum))}));
+  },
   updateTrack: (trackId, patch) => {
     const keys = Object.keys(patch);
     const isVisualOnly = keys.length === 1 && keys[0] === 'showAutomation';

@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::decode::DecodedAudio;
 use super::engine::{
     db_to_lin, fader_norm_to_db, AudioEngineHandle, EngineAutoPoint, MixSessionSyncPayload,
     PreparedRegion, PreparedTakeSegment, PreparedTrack, TrackKindRt,
@@ -77,23 +76,6 @@ impl XorShift32 {
     fn tpdf(&mut self) -> f32 {
         self.next_unit() + self.next_unit()
     }
-}
-
-#[inline(always)]
-fn sample_audio_at(buf: &DecodedAudio, idx_f: f64) -> (f32, f32) {
-    if idx_f < 0.0 || buf.left.is_empty() {
-        return (0.0, 0.0);
-    }
-    let i0 = idx_f.floor() as usize;
-    if i0 >= buf.left.len() {
-        return (0.0, 0.0);
-    }
-    let i1 = (i0 + 1).min(buf.left.len() - 1);
-    let frac = (idx_f - i0 as f64) as f32;
-    (
-        buf.left[i0] * (1.0 - frac) + buf.left[i1] * frac,
-        buf.right[i0] * (1.0 - frac) + buf.right[i1] * frac,
-    )
 }
 
 fn eval_auto_db(points: &[EngineAutoPoint], beat: f64) -> Option<f32> {
@@ -213,6 +195,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
                 duration_beats: r.duration_beats.max(0.1),
                 offset_beats: r.offset_beats.max(0.0),
                 clip_gain_lin: db_to_lin(r.clip_gain_db),
+                fade_shape: r.fade_shape,
                 fade_in_beats: r.fade_in_beats.max(0.0),
                 fade_out_beats: r.fade_out_beats.max(0.0),
                 muted: r.muted,
@@ -342,18 +325,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
                     region.audio.as_ref()
                 };
                 let Some(buf) = buf_opt else { continue };
-                let media_sec = (rel_beat + region.offset_beats) * 60.0 / bpm;
-                let (mut sl, mut sr_s) = sample_audio_at(buf, media_sec * buf.sample_rate as f64);
-                let mut fade = 1.0_f32;
-                if region.fade_in_beats > 0.001 && rel_beat < region.fade_in_beats {
-                    fade *= (rel_beat / region.fade_in_beats) as f32;
-                }
-                if region.fade_out_beats > 0.001 && rel_beat > region.duration_beats - region.fade_out_beats {
-                    fade *= ((region.duration_beats - rel_beat) / region.fade_out_beats) as f32;
-                }
-                let g = region.clip_gain_lin * fade.clamp(0.0, 1.0);
-                sl *= g;
-                sr_s *= g;
+                let (sl,sr_s) = region.audio_sample(buf, rel_beat, bpm);
                 track_work_l[t_idx][i] += sl;
                 track_work_r[t_idx][i] += sr_s;
             }
@@ -902,6 +874,7 @@ mod tests {
                         duration_beats: 2.0,
                         offset_beats: 0.0,
                         clip_gain_db: 0.0,
+                        fade_shape: Default::default(),
                         fade_in_beats: 0.0,
                         fade_out_beats: 0.0,
                         muted: false,

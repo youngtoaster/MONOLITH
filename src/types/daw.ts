@@ -147,6 +147,10 @@ export interface TimelineRegion {
   clipGainDb: number; // -24..+12
   fadeInBeats: number;
   fadeOutBeats: number;
+  fadeInRate?: number;
+  fadeOutRate?: number;
+  fadeInPitch?: number;
+  fadeOutPitch?: number;
   fadeInCurve: number; // -1..1
   fadeOutCurve: number; // -1..1
   crossfadeOutBeats: number;

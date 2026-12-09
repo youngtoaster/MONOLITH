@@ -711,3 +711,14 @@ dialog.logic-review::backdrop { background: rgb(5 8 13 / 82%); }
   .workspace-presets { display:flex; }
   .studio-nav .workspace-presets button { padding:4px 7px; }
 }
+
+dialog.fade-editor { inset:0; margin:auto; width:min(540px,94vw); max-height:90dvh; overflow:auto; padding:20px; border-radius:14px; background:var(--desk-surface,#20252c); color:var(--desk-ink,#edf1f5); border:1px solid var(--desk-line,#53606e); }
+.fade-editor::backdrop {background:#04070bbd}
+.fade-editor h2 { font-size:19px; font-weight:700; }
+.fade-editor p { margin:8px 0; font-size:12px; }
+.fade-columns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+.fade-editor label { display:grid; gap:3px; margin-block:6px; font-size:12px; }
+.fade-editor input,.fade-editor select,.fade-editor button { background:var(--desk-raised); border:1px solid var(--desk-line); border-radius:5px; padding:4px 8px; min-width:0; }
+.fade-editor legend {font-weight:700}
+.fade-editor footer {display:flex; justify-content:flex-end; gap:8px; margin-top:12px;}
+.fade-editor button[type=submit] {background:var(--mono-accent);color:#111;}

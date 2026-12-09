@@ -9,6 +9,8 @@ export interface WaveformDrawOptions {
   clipGainDb: number;
   fadeInBeats: number;
   fadeOutBeats: number;
+  fadeInCurve?: number;
+  fadeOutCurve?: number;
   baseColor: string;
   detail?: RegionWaveformDetail | null;
   fallbackPeaks?: number[];
@@ -42,16 +44,17 @@ function computeFadeGain(
   beatPos: number,
   durationBeats: number,
   fadeInBeats: number,
-  fadeOutBeats: number
+  fadeOutBeats: number,
+  inCurve = 0, outCurve = 0
 ): number {
   let mult = 1;
   if (fadeInBeats > 0 && beatPos < fadeInBeats) {
     const t = clamp(beatPos / fadeInBeats, 0, 1);
-    mult *= Math.sqrt(t); // Equal-power perceptual fade curve
+    mult *= t ** (2 ** inCurve);
   }
   if (fadeOutBeats > 0 && beatPos > durationBeats - fadeOutBeats) {
     const t = clamp((durationBeats - beatPos) / fadeOutBeats, 0, 1);
-    mult *= Math.sqrt(t);
+    mult *= t ** (2 ** outCurve);
   }
   return mult;
 }
@@ -135,7 +138,7 @@ export function drawWaveformEnvelope(opts: WaveformDrawOptions): void {
       ? vStart + normX * (vEnd - vStart) // detail may already cover the visible view slice if extracted for vStart..vEnd
       : vStart + normX * (vEnd - vStart);
     const beatPos = clipRatio * beats;
-    const fade = computeFadeGain(beatPos, beats, fadeInBeats, fadeOutBeats);
+    const fade = computeFadeGain(beatPos, beats, fadeInBeats, fadeOutBeats, opts.fadeInCurve, opts.fadeOutCurve);
 
     let maxV: number;
     let minV: number;
@@ -285,4 +288,20 @@ export function buildWaveformSvgPath(peaks: number[], w: number, h: number): str
     lower.unshift(`L${x},${(midY + amp).toFixed(2)}`);
   }
   return `${upper.join(' ')} ${lower.join(' ')} Z`;
+}
+
+export function drawFadeEdges(ctx: CanvasRenderingContext2D, region: import('../types/daw').TimelineRegion,
+  width: number, height: number, left: number, right: number) {
+  for (const [start,end] of [[0,region.fadeInBeats],[region.durationBeats-region.fadeOutBeats,region.durationBeats]]) {
+    const lo = Math.max(left,start), hi = Math.min(right,end);
+    if (hi <= lo) continue;
+    ctx.beginPath();
+    for (let i=0; i<=48; i++) {
+      const beat = lo+(hi-lo)*i/48;
+      const gain = computeFadeGain(beat,region.durationBeats,region.fadeInBeats,region.fadeOutBeats,region.fadeInCurve,region.fadeOutCurve);
+      const x = width*(beat-left)/(right-left), y = height*(1-gain);
+      if (i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+    }
+    ctx.strokeStyle='#e9ab56'; ctx.lineWidth=1.4; ctx.stroke();
+  }
 }

@@ -1,3 +1,5 @@
+import { FadeEditor } from './FadeEditor';
+import { drawFadeEdges } from '../utils/waveformRenderer';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -99,6 +101,7 @@ const RegionWaveformCanvas: React.FC<RegionCanvasProps> = ({
         height: h,
         durationBeats: region.durationBeats,
         clipGainDb: region.clipGainDb,
+        fadeInCurve: region.fadeInCurve, fadeOutCurve: region.fadeOutCurve,
         fadeInBeats: region.fadeInBeats,
         fadeOutBeats: region.fadeOutBeats,
         baseColor: region.color,
@@ -137,41 +140,7 @@ const RegionWaveformCanvas: React.FC<RegionCanvasProps> = ({
         ctx.setLineDash([]);
       }
 
-      // Fade-in translucent curve overlay
-      if (region.fadeInBeats > 0) {
-        const fw = Math.min(w * 0.45, (region.fadeInBeats / region.durationBeats) * w);
-        ctx.fillStyle = 'rgba(7, 8, 10, 0.46)';
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(fw, 0);
-        ctx.quadraticCurveTo(fw * 0.35, h * 0.15, 0, h);
-        ctx.closePath();
-        ctx.fill();
-        ctx.strokeStyle = '#E59A3C';
-        ctx.lineWidth = 1.25;
-        ctx.beginPath();
-        ctx.moveTo(0, h);
-        ctx.quadraticCurveTo(fw * 0.35, h * 0.15, fw, 0);
-        ctx.stroke();
-      }
-
-      // Fade-out translucent curve overlay
-      if (region.fadeOutBeats > 0) {
-        const fw = Math.min(w * 0.45, (region.fadeOutBeats / region.durationBeats) * w);
-        ctx.fillStyle = 'rgba(7, 8, 10, 0.46)';
-        ctx.beginPath();
-        ctx.moveTo(w, 0);
-        ctx.lineTo(w - fw, 0);
-        ctx.quadraticCurveTo(w - fw * 0.35, h * 0.15, w, h);
-        ctx.closePath();
-        ctx.fill();
-        ctx.strokeStyle = '#E59A3C';
-        ctx.lineWidth = 1.25;
-        ctx.beginPath();
-        ctx.moveTo(w - fw, 0);
-        ctx.quadraticCurveTo(w - fw * 0.35, h * 0.15, w, h);
-        ctx.stroke();
-      }
+      drawFadeEdges(ctx, region, w, h, 0, region.durationBeats);
 
       // Equal-power crossfade X junction marker
       if (region.crossfadeOutBeats > 0) {
@@ -492,6 +461,7 @@ export const ArrangeTimeline: React.FC = () => {
     width: number;
     height: number;
   } | null>(null);
+  const [fadeIds,setFadeIds] = useState<string[]>([]);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -747,10 +717,10 @@ export const ArrangeTimeline: React.FC = () => {
       );
       trimRegionEdge(d.regionId, 'left', nextStart);
     } else if (d.mode === 'fade-in') {
-      const nextFade = Math.round(clamp(d.origFade + deltaBeats, 0, d.origDur * 0.45) * 100) / 100;
+      const nextFade = Math.round(clamp(d.origFade + deltaBeats, 0, d.origDur) * 100) / 100;
       updateRegion(d.regionId, { fadeInBeats: nextFade });
     } else if (d.mode === 'fade-out') {
-      const nextFade = Math.round(clamp(d.origFade - deltaBeats, 0, d.origDur * 0.45) * 100) / 100;
+      const nextFade = Math.round(clamp(d.origFade - deltaBeats, 0, d.origDur) * 100) / 100;
       updateRegion(d.regionId, { fadeOutBeats: nextFade });
     }
   };
@@ -969,6 +939,8 @@ export const ArrangeTimeline: React.FC = () => {
     { label: 'Nudge earlier', key: 'Alt+ArrowLeft', enabled: hasClips, run: () => state().nudgeSelectedRegions(-1) },
     { label: 'Nudge later', key: 'Alt+ArrowRight', enabled: hasClips, run: () => state().nudgeSelectedRegions(1) },
     { label: 'Mute / unmute clips', key: 'M', enabled: hasClips, run: () => state().toggleMuteSelectedRegions() },
+    { label: 'Edit clip fades…', key: 'Shift+F', enabled: activeClip?.kind === 'audio', run: ()=>activeClip && setFadeIds([activeClip.id]) },
+    { label: 'Crossfade two stems…', key: 'Alt+F', enabled: selected.length === 2 && selected.every(r=>r.kind === 'audio'), run: ()=>setFadeIds([...selected].sort((a,b)=>a.startBeat-b.startBeat).map(r=>r.id)) },
     { label: 'Toggle quick fades', key: 'F', enabled: selected.some(r => r.kind === 'audio'), run: () => state().toggleQuickFadeSelected() },
     { label: 'Set loop to selection', key: 'L', enabled: hasClips, run: () => {
       setLoopRange(Math.min(...selected.map(r => r.startBeat)), Math.max(...selected.map(r => r.startBeat + r.durationBeats)));
@@ -1711,11 +1683,11 @@ export const ArrangeTimeline: React.FC = () => {
                     >
                       {/* Row 1: Color Swatch + Name + Group + Delete */}
                       <div className="flex items-center gap-1.5 min-w-0 h-[18px]">
-                        <span
-                          className="w-1.5 h-3.5 rounded-full shrink-0"
-                          style={{ backgroundColor: track.color }}
-                          aria-hidden="true"
-                        />
+                        <label className="relative w-3 h-4 rounded shrink-0 overflow-hidden cursor-pointer" style={{backgroundColor:track.color}}
+                          title={'Change color for '+track.name} onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}>
+                          <input type="color" aria-label={'Track color for '+track.name} className="absolute inset-0 w-full h-full opacity-0"
+                            value={track.color} onChange={e=>state().colorTrack(track.id,e.target.value)}/>
+                        </label>
                         {isEditingName ? (
                           <input
                             type="text"
@@ -2318,6 +2290,7 @@ export const ArrangeTimeline: React.FC = () => {
         </div>
       </div>
 
+      {fadeIds.length>0 && fadeIds.every(id=>regions.some(r=>r.id===id)) && <FadeEditor clips={fadeIds.map(id=>regions.find(r=>r.id===id)!)} close={()=>setFadeIds([])}/>}
       {contextMenu && (
         <div role="menu" aria-label="Timeline commands"
           style={{

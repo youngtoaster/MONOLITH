@@ -118,6 +118,37 @@ pub struct EngineMidiNote {
     pub velocity: u8,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct FadeShape {
+    pub in_curve: f64,
+    pub out_curve: f64,
+    pub in_pitch: f64,
+    pub out_pitch: f64,
+    pub in_rate: f64,
+    pub out_rate: f64,
+}
+
+impl Default for FadeShape {
+    fn default() -> Self { Self { in_curve: 0.0, out_curve: 0.0, in_pitch: 0.0, out_pitch: 0.0, in_rate: 1.0, out_rate: 1.0 } }
+}
+
+impl FadeShape {
+    // Both ends of each edit stay pinned to their original source positions.
+    fn edge(distance: f64, length: f64, curve: f64, rate: f64) -> (f64, f64) {
+        if length <= 0.0 || distance >= length { return (1.0, 0.0); }
+        let t = (distance / length).clamp(0.0, 1.0);
+        let gain = if curve == 0.0 { t } else { t.powf(2.0_f64.powf(curve.clamp(-1.0, 1.0))) };
+        let shift = (rate.clamp(0.5, 2.0) - 1.0) * distance * (1.0 - t).powi(2);
+        (gain, shift)
+    }
+
+    pub fn sample(self, beat: f64, duration: f64, attack: f64, release: f64) -> (f64, f32) {
+        let (a, shift_a) = Self::edge(beat, attack.min(duration), self.in_curve, self.in_rate);
+        let (b, shift_b) = Self::edge(duration - beat, release.min(duration), self.out_curve, self.out_rate);
+        ((beat + shift_a - shift_b).clamp(0.0, duration), (a * b) as f32)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EngineRegionSpec {
     pub id: String,
@@ -127,6 +158,8 @@ pub struct EngineRegionSpec {
     pub duration_beats: f64,
     pub offset_beats: f64,
     pub clip_gain_db: f32,
+    #[serde(default)]
+    pub fade_shape: FadeShape,
     pub fade_in_beats: f64,
     pub fade_out_beats: f64,
     pub muted: bool,
@@ -175,6 +208,7 @@ pub struct PreparedRegion {
     pub duration_beats: f64,
     pub offset_beats: f64,
     pub clip_gain_lin: f32,
+    pub fade_shape: FadeShape,
     pub fade_in_beats: f64,
     pub fade_out_beats: f64,
     pub muted: bool,
@@ -348,6 +382,38 @@ fn sample_audio_at(buf: &DecodedAudio, idx_f: f64) -> (f32, f32) {
     let l = buf.left[i0] * (1.0 - frac) + buf.left[i1] * frac;
     let r = buf.right[i0] * (1.0 - frac) + buf.right[i1] * frac;
     (l, r)
+}
+
+impl PreparedRegion {
+    pub fn audio_sample(&self, buf: &DecodedAudio, beat: f64, bpm: f64) -> (f32, f32) {
+        let shape = self.fade_shape;
+        let (source, fade) = shape.sample(beat, self.duration_beats, self.fade_in_beats, self.fade_out_beats);
+        let spb = buf.sample_rate as f64 * 60.0 / bpm;
+        let origin = self.offset_beats * spb;
+        let pos = origin + source * spb;
+        let weight = |distance: f64, length: f64| if length > distance && length > 0.0 {
+            1.0 - distance / length
+        } else { 0.0 };
+        let pitch = shape.in_pitch * weight(beat, self.fade_in_beats.min(self.duration_beats))
+            + shape.out_pitch * weight(self.duration_beats-beat, self.fade_out_beats.min(self.duration_beats));
+        let (l,r) = if pitch.abs() < 1e-6 {
+            sample_audio_at(buf,pos)
+        } else {
+            // Two overlapping grains share phase across stereo channels. At zero shift
+            // both taps read the original sample, so the inner edge rejoins cleanly.
+            let window = (0.04 * buf.sample_rate as f64).max(1.0);
+            let phase = (beat * spb / window).fract();
+            let ratio = 2.0_f64.powf(pitch.clamp(-24.0,24.0)/12.0);
+            let tap = |p: f64| sample_audio_at(buf,(pos + (p-0.5)*window*(ratio-1.0))
+                .clamp(origin, origin+self.duration_beats*spb));
+            let (al,ar) = tap(phase);
+            let (bl,br) = tap((phase+0.5).fract());
+            let w = (std::f64::consts::PI * phase).sin().powi(2) as f32;
+            (al*w + bl*(1.0-w), ar*w + br*(1.0-w))
+        };
+        let gain = self.clip_gain_lin * fade;
+        (l*gain, r*gain)
+    }
 }
 
 /// Real-time audio processor executed strictly inside the `cpal` audio thread
@@ -873,21 +939,7 @@ impl RtProcessor {
                     };
 
                     let Some(buf) = buf_opt else { continue };
-                    let media_beat = rel_beat + region.offset_beats;
-                    let media_sec = media_beat * 60.0 / self.bpm;
-                    let media_sample = media_sec * buf.sample_rate as f64;
-                    let (mut sl, mut sr_s) = sample_audio_at(buf, media_sample);
-
-                    let mut fade = 1.0_f32;
-                    if region.fade_in_beats > 0.001 && rel_beat < region.fade_in_beats {
-                        fade *= (rel_beat / region.fade_in_beats) as f32;
-                    }
-                    if region.fade_out_beats > 0.001 && rel_beat > region.duration_beats - region.fade_out_beats {
-                        fade *= ((region.duration_beats - rel_beat) / region.fade_out_beats) as f32;
-                    }
-                    let gain = region.clip_gain_lin * fade.clamp(0.0, 1.0);
-                    sl *= gain;
-                    sr_s *= gain;
+                    let (sl, sr_s) = region.audio_sample(buf, rel_beat, self.bpm);
                     self.track_bufs_l[t_idx][i] += sl;
                     self.track_bufs_r[t_idx][i] += sr_s;
                 }
@@ -2046,6 +2098,7 @@ impl AudioEngineHandle {
                     duration_beats: r.duration_beats.max(0.1),
                     offset_beats: r.offset_beats.max(0.0),
                     clip_gain_lin: db_to_lin(r.clip_gain_db),
+                    fade_shape: r.fade_shape,
                     fade_in_beats: r.fade_in_beats.max(0.0),
                     fade_out_beats: r.fade_out_beats.max(0.0),
                     muted: r.muted,
@@ -2357,6 +2410,7 @@ mod tests {
                     duration_beats: 4.0,
                     offset_beats: 0.0,
                     clip_gain_lin: 1.0,
+                    fade_shape: Default::default(),
                     fade_in_beats: 0.0,
                     fade_out_beats: 0.0,
                     muted: false,
@@ -2373,6 +2427,7 @@ mod tests {
                     duration_beats: 4.0,
                     offset_beats: 0.0,
                     clip_gain_lin: 1.0,
+                    fade_shape: Default::default(),
                     fade_in_beats: 0.0,
                     fade_out_beats: 0.0,
                     muted: false,
@@ -2524,6 +2579,7 @@ mod tests {
                     duration_beats: 2.0,
                     offset_beats: 0.0,
                     clip_gain_lin: 1.0,
+                    fade_shape: Default::default(),
                     fade_in_beats: 0.0,
                     fade_out_beats: 0.0,
                     muted: false,
@@ -2540,6 +2596,7 @@ mod tests {
                     duration_beats: 2.0,
                     offset_beats: 0.0,
                     clip_gain_lin: 1.0,
+                    fade_shape: Default::default(),
                     fade_in_beats: 0.0,
                     fade_out_beats: 0.0,
                     muted: false,
@@ -2587,5 +2644,25 @@ mod tests {
             midi_peak > 0.02,
             "MIDI track targeting Master index produced silent output (peak {midi_peak})"
         );
+    }
+}
+
+#[cfg(test)]
+mod clip_fade_tests {
+    use super::FadeShape;
+    #[test]
+    fn equal_power_and_tape_edges_are_continuous_and_seekable() {
+        let shape = FadeShape {in_curve:-1.0, out_curve:-1.0, in_rate:2.0, out_rate:0.5, ..Default::default()};
+        for i in 0..=100 {
+            let beat = i as f64 / 100.0;
+            let (source,a) = shape.sample(beat,4.0,1.0,0.0);
+            let (_,b) = shape.sample(3.0+beat,4.0,0.0,1.0);
+            assert!((a*a+b*b-1.0).abs()<1e-5);
+            assert!((0.0..=1.0).contains(&source));
+        }
+        let dt = 1e-5;
+        assert!((shape.sample(dt,4.0,1.0,1.0).0/dt-2.0).abs()<0.001);
+        assert!(((4.0-shape.sample(4.0-dt,4.0,1.0,1.0).0)/dt-0.5).abs()<0.001);
+        assert_eq!(shape.sample(2.0,4.0,1.0,1.0),(2.0,1.0));
     }
 }
