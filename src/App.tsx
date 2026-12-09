@@ -152,9 +152,9 @@ export function App() {
       } else if (e.key === 'Enter') {
         e.preventDefault();
         useDawStore.getState().rewind();
-      } else if (e.key === 'c' || e.key === 'C') {
+      } else if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         useDawStore.getState().toggleLoop();
-      } else if (e.key === 'k' || e.key === 'K') {
+      } else if (e.key.toLowerCase() === 'k' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         useDawStore.getState().toggleMetronome();
       } else if ((e.key === 'r' || e.key === 'R') && !e.metaKey && !e.ctrlKey) {
         useDawStore.getState().toggleRecord();

@@ -103,7 +103,16 @@ import {
   type CollabConnectionStatus,
 } from '../engine/collabClient';
 
+interface RegionClipboard {
+  regions: TimelineRegion[];
+  sources: SourceBeatMetadata[];
+  bundle: string | null;
+}
+
 interface DawState {
+  regionClipboard: RegionClipboard | null;
+  copySelectedRegions: () => void;
+  pasteRegions: (beat: number, destinationId: string) => void;
   // Session metadata
   projectTitle: string;
   bpm: number;
@@ -2949,6 +2958,41 @@ export const useDawStore = create<DawState>((set, get) => {
     get().showToast(`Split "${target.name}" with equal-power crossfade`);
   },
 
+  regionClipboard: null,
+
+  copySelectedRegions: () => {
+    const state = get();
+    const regions = state.regions.filter(r => state.selectedRegionIds.includes(r.id));
+    if (!regions.length) return;
+    const sources = state.sourceBeats.filter(source => regions.some(r => r.sourceBeatId === source.id));
+    set({ regionClipboard: structuredClone({ regions, sources, bundle: state.currentBundleDir }) });
+  },
+
+  pasteRegions: (beat, destinationId) => {
+    const state = get();
+    const clipboard = state.regionClipboard;
+    if (!clipboard || clipboard.bundle !== state.currentBundleDir) return;
+    const singleLane = clipboard.regions.every(r => r.trackId === clipboard.regions[0].trackId);
+    const trackFor = (r: TimelineRegion) => singleLane ? destinationId : r.trackId;
+    if (clipboard.regions.some(r => !state.tracks.some(t => t.id === trackFor(r) && t.kind === r.kind))) {
+      state.showToast(singleLane ? 'Choose a track of the same type to paste clips' : 'The original tracks are needed for a multi-track paste');
+      return;
+    }
+    const firstBeat = Math.min(...clipboard.regions.map(r => r.startBeat));
+    const copies = structuredClone(clipboard.regions).map(r => ({
+      ...r, id: crypto.randomUUID(), trackId: trackFor(r),
+      startBeat: Math.max(0, beat) + r.startBeat - firstBeat,
+    }));
+    withHistory('Paste clips', () => {
+      set({
+        regions: [...state.regions, ...copies],
+        sourceBeats: [...state.sourceBeats, ...clipboard.sources.filter(source => !state.sourceBeats.some(s => s.id === source.id))],
+        totalBars: Math.max(state.totalBars, ...copies.map(r => Math.ceil((r.startBeat + r.durationBeats) / state.timeSigNum))),
+      });
+      get().setSelectedRegions(copies.map(r => r.id));
+    });
+  },
+
   duplicateRegion: (regionId) => {
     const state = get();
     const target = state.regions.find((r) => r.id === regionId);
@@ -3813,6 +3857,7 @@ export const useDawStore = create<DawState>((set, get) => {
       loopEndBeat: b.session.loopEndBeat,
       tracks: b.tracks,
       regions: b.regions,
+      regionClipboard: null,
       totalBars: b.regions.reduce((bars, r) => Math.max(bars, Math.ceil((r.startBeat + r.durationBeats) / b.session.timeSigNum) + 1), 16),
       sourceBeats: b.sourceBeats ?? [],
       referenceTrack: b.referenceTrack ?? DEFAULT_REFERENCE_TRACK,

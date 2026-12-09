@@ -494,10 +494,14 @@ export const ArrangeTimeline: React.FC = () => {
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
-    regionId: string;
+    regionId?: string;
+    trackId: string;
     clickBeat: number;
   } | null>(null);
 
+  const arrangeRef = useRef<HTMLElement>(null);
+  const clipboard = useDawStore(s => s.regionClipboard);
+  const bundle = useDawStore(s => s.currentBundleDir);
   const addMenuRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<{
     mode: 'move' | 'trim-right' | 'trim-left' | 'fade-in' | 'fade-out';
@@ -673,6 +677,8 @@ export const ArrangeTimeline: React.FC = () => {
   ) => {
     if (e.button !== 0) return;
     e.stopPropagation();
+    e.preventDefault();
+    arrangeRef.current?.focus({ preventScroll: true });
     if (mode === 'move' && (e.shiftKey || e.ctrlKey || e.metaKey)) {
       selectRegion(region.id, { toggle: true });
       return;
@@ -941,8 +947,94 @@ export const ArrangeTimeline: React.FC = () => {
     autoDragRef.current = null;
   };
 
+  const selected = regions.filter(r => selectedRegionIds.includes(r.id));
+  const trackId = contextMenu?.trackId ?? selectedTrackId;
+  const targetTrack = tracks.find(t => t.id === trackId);
+  const activeClip = regions.find(r => r.id === (contextMenu?.regionId ?? selectedRegionId));
+  const beat = () => contextMenu?.clickBeat ?? engineBridge.getLatestFrame().playheadBeats;
+  const state = useDawStore.getState;
+  const hasClips = selected.length > 0;
+  const commands: Array<{ label: string; key: string; enabled: boolean; run: () => void }> = [
+    { label: 'Select all clips', key: 'Mod+A', enabled: !!regions.length, run: () => setSelectedRegions(regions.map(r => r.id)) },
+    { label: 'Select clips on track', key: 'Mod+Shift+A', enabled: !!targetTrack, run: () => setSelectedRegions(regions.filter(r => r.trackId === trackId).map(r => r.id)) },
+    { label: 'Clear selection', key: 'Escape', enabled: hasClips, run: () => selectRegion(null) },
+    { label: 'Cut', key: 'Mod+X', enabled: hasClips, run: () => { state().copySelectedRegions(); deleteSelectedRegions(); } },
+    { label: 'Copy', key: 'Mod+C', enabled: hasClips, run: () => state().copySelectedRegions() },
+    { label: 'Paste', key: 'Mod+V', enabled: !!clipboard && clipboard.bundle === bundle, run: () => state().pasteRegions(beat(), trackId) },
+    { label: 'Duplicate', key: 'Mod+D', enabled: hasClips, run: duplicateSelectedRegions },
+    { label: 'Delete', key: 'Backspace', enabled: hasClips, run: deleteSelectedRegions },
+    { label: 'Undo', key: 'Mod+Z', enabled: true, run: () => state().undo() },
+    { label: 'Redo', key: 'Mod+Shift+Z', enabled: true, run: () => state().redo() },
+    { label: 'Nudge earlier', key: 'Alt+ArrowLeft', enabled: hasClips, run: () => state().nudgeSelectedRegions(-1) },
+    { label: 'Nudge later', key: 'Alt+ArrowRight', enabled: hasClips, run: () => state().nudgeSelectedRegions(1) },
+    { label: 'Mute / unmute clips', key: 'M', enabled: hasClips, run: () => state().toggleMuteSelectedRegions() },
+    { label: 'Toggle quick fades', key: 'F', enabled: selected.some(r => r.kind === 'audio'), run: () => state().toggleQuickFadeSelected() },
+    { label: 'Set loop to selection', key: 'L', enabled: hasClips, run: () => {
+      setLoopRange(Math.min(...selected.map(r => r.startBeat)), Math.max(...selected.map(r => r.startBeat + r.durationBeats)));
+    } },
+    { label: contextMenu ? 'Split clip here' : 'Split at playhead', key: 'Mod+T', enabled: !!activeClip, run: () => {
+      if (!activeClip) return;
+      const position = beat();
+      if (position <= activeClip.startBeat || position >= activeClip.startBeat + activeClip.durationBeats) {
+        state().showToast('Choose a position inside the clip to split'); return;
+      }
+      splitRegionAtBeat(activeClip.id, position);
+    } },
+    { label: 'Split at midpoint', key: 'Mod+Shift+T', enabled: !!activeClip, run: () => activeClip && splitRegionAtBeat(activeClip.id, activeClip.startBeat + activeClip.durationBeats / 2) },
+    { label: 'Open clip editor', key: 'Enter', enabled: !!activeClip, run: () => activeClip && setActiveEditorTab(activeClip.kind === 'midi' ? 'keymatrix' : 'waveform') },
+    { label: 'Find BPM and key', key: 'Shift+B', enabled: activeClip?.kind === 'audio', run: () => activeClip && void openFindBpmForRegion(activeClip.id) },
+    { label: targetTrack?.kind === 'midi' ? 'New MIDI clip' : 'Import audio clip', key: 'Shift+N', enabled: !!targetTrack, run: () => createRegionOnTrack(trackId, beat()) },
+    { label: 'Play from clip start', key: 'Shift+Space', enabled: !!activeClip, run: () => {
+      if (activeClip) { seekToBeat(activeClip.startBeat); if (!isPlaying) togglePlay(); }
+    } },
+    { label: 'Zoom in', key: '=', enabled: true, run: () => state().setZoom(zoomPxPerBeat * 1.25) },
+    { label: 'Zoom out', key: '-', enabled: true, run: () => state().setZoom(zoomPxPerBeat / 1.25) },
+  ];
+  const closeMenu = () => {
+    setContextMenu(null);
+    arrangeRef.current?.focus({ preventScroll: true });
+  };
+  const onTimelineKey = (e: React.KeyboardEvent<HTMLElement>) => {
+    const el = e.target as HTMLElement;
+    if (e.nativeEvent.isComposing || el.closest('input, textarea, select, [contenteditable="true"], [role="slider"]')) return;
+    if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+      e.preventDefault(); e.stopPropagation();
+      const rect = (el.closest('[data-region-id]') ?? arrangeRef.current)?.getBoundingClientRect();
+      if (rect) setContextMenu({ x: rect.left + 16, y: rect.top + 32, trackId, regionId: selectedRegionId ?? undefined, clickBeat: engineBridge.getLatestFrame().playheadBeats });
+      return;
+    }
+    if (contextMenu && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+      const items = Array.from(arrangeRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
+      if (!items.length) return;
+      e.preventDefault(); e.stopPropagation();
+      const index = items.indexOf(el as HTMLButtonElement);
+      const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (index + (e.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
+      items[next].focus(); return;
+    }
+    if (el.closest('button') && (e.key === 'Enter' || e.key === ' ')) {
+      e.stopPropagation();
+      return;
+    }
+    if (contextMenu && e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation(); closeMenu(); return;
+    }
+    let key = e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+    if (key === 'Delete') key = 'Backspace';
+    const chord = [e.ctrlKey || e.metaKey ? 'Mod' : '', e.altKey ? 'Alt' : '', e.shiftKey ? 'Shift' : '', key].filter(Boolean).join('+');
+    const command = commands.find(c => c.key === (chord === 'Mod+Y' ? 'Mod+Shift+Z' : chord));
+    if (!command) return;
+    e.preventDefault(); e.stopPropagation();
+    if (command.enabled && (!e.repeat || key.startsWith('Arrow'))) {
+      command.run();
+      if (contextMenu || ['Backspace', 'Mod+X'].includes(chord)) closeMenu();
+    }
+  };
+
   return (
     <section
+      ref={arrangeRef}
+      tabIndex={0}
+      onKeyDown={onTimelineKey}
       aria-label="Arrange Timeline"
       className="studio-arrange flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
     >
@@ -1853,8 +1945,18 @@ export const ArrangeTimeline: React.FC = () => {
                   {/* RIGHT TIMELINE LANE (z-0, exact 2-part height matching left header) */}
                   <div
                     data-testid={`track-lane-${track.id}`}
+                    onContextMenu={e => {
+                      e.preventDefault();
+                      selectTrack(track.id);
+                      selectRegion(null);
+                      arrangeRef.current?.focus({ preventScroll: true });
+                      const clickBeat = snapBeat(clamp((e.clientX - e.currentTarget.getBoundingClientRect().left) / zoomPxPerBeat, 0, totalBeats), snap, timeSigNum);
+                      setContextMenu({ x: e.clientX, y: e.clientY, trackId: track.id, clickBeat });
+                    }}
                     onPointerDown={(e) => {
                       if (e.button !== 0) return;
+                      e.preventDefault();
+                      arrangeRef.current?.focus({ preventScroll: true });
                       laneDownRef.current = { trackId: track.id, x: e.clientX, y: e.clientY };
                       const lanesEl = timelineLanesRef.current;
                       if (!lanesEl) return;
@@ -1937,6 +2039,7 @@ export const ArrangeTimeline: React.FC = () => {
                         return;
                       }
                       selectTrack(track.id);
+                      selectRegion(null);
                       const rect = e.currentTarget.getBoundingClientRect();
                       const clickBeat = snapBeat(
                         clamp((e.clientX - rect.left) / zoomPxPerBeat, 0, totalBeats),
@@ -2026,18 +2129,8 @@ export const ArrangeTimeline: React.FC = () => {
                             onPointerDown={(e) => handleRegionPointerDown(e, region, 'move')}
                             onPointerMove={handleRegionPointerMove}
                             onPointerUp={(e) => handleRegionPointerUp(e, region)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                selectRegion(region.id);
-                                setActiveEditorTab(region.kind === 'midi' ? 'keymatrix' : 'waveform');
-                              } else if (e.key === 'Delete' || e.key === 'Backspace') {
-                                e.preventDefault();
-                                if (selectedRegionIds.length > 1) {
-                                  deleteSelectedRegions();
-                                } else {
-                                  deleteRegion(region.id);
-                                }
-                              }
+                            onFocus={() => {
+                              if (!useDawStore.getState().selectedRegionIds.includes(region.id)) selectRegion(region.id);
                             }}
                             onDoubleClick={(e) => {
                               e.stopPropagation();
@@ -2046,14 +2139,16 @@ export const ArrangeTimeline: React.FC = () => {
                             }}
                             onContextMenu={(e) => {
                               e.preventDefault();
-                              selectRegion(region.id);
+                              e.stopPropagation();
+                              arrangeRef.current?.focus({ preventScroll: true });
+                              if (!selectedRegionIds.includes(region.id)) selectRegion(region.id);
                               const rect = e.currentTarget.getBoundingClientRect();
                               const clickBeat = snapBeat(
                                 region.startBeat + clamp(e.clientX - rect.left, 0, rect.width) / zoomPxPerBeat,
                                 snap,
                                 timeSigNum,
                               );
-                              setContextMenu({ x: e.clientX, y: e.clientY, regionId: region.id, clickBeat });
+                              setContextMenu({ x: e.clientX, y: e.clientY, regionId: region.id, trackId: track.id, clickBeat });
                             }}
                             style={{
                               left,
@@ -2218,123 +2313,30 @@ export const ArrangeTimeline: React.FC = () => {
         </div>
       </div>
 
-      {/* Right-Click Audio / MIDI Region Context Menu */}
-      {contextMenu &&
-        (() => {
-          const reg = regions.find((r) => r.id === contextMenu.regionId);
-          if (!reg) return null;
-          return (
-            <div
-              role="menu"
-              style={{
-                left: Math.min(contextMenu.x, window.innerWidth - 210),
-                top: Math.min(contextMenu.y, window.innerHeight - 220),
-              }}
-              onMouseDown={(e) => e.stopPropagation()}
-              className="fixed w-52 bg-studio-surface/95 backdrop-blur-md border border-white/[0.1] rounded-[6px] py-1 shadow-[0_18px_48px_rgba(0,0,0,0.75)] z-50 text-[11px]"
-            >
-              <div className="px-3 py-1.5 text-[9.5px] font-mono text-[#7E8391] border-b border-white/[0.07] truncate">
-                {reg.name}
-              </div>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  const beat = contextMenu.clickBeat;
-                  setContextMenu(null);
-                  seekToBeat(beat);
-                  if (!isPlaying) togglePlay();
-                }}
-                className="w-full px-3 py-1.5 text-left text-[#69CDDC] hover:bg-white/[0.07] font-medium transition-colors"
-              >
-                Play from Here (Bar {Math.floor(contextMenu.clickBeat / timeSigNum) + 1})
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  const beat = reg.startBeat;
-                  setContextMenu(null);
-                  seekToBeat(beat);
-                  if (!isPlaying) togglePlay();
-                }}
-                className="w-full px-3 py-1.5 text-left text-studio-ink hover:bg-white/[0.07] transition-colors"
-              >
-                Play from Clip Start
-              </button>
-              <div className="my-1 border-t border-white/[0.07]" />
-              {reg.kind === 'audio' && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setContextMenu(null);
-                    void openFindBpmForRegion(reg.id);
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-[#F2B15B] hover:bg-white/[0.07] font-medium transition-colors"
-                >
-                  Find BPM &amp; Key (Rust FFT)...
-                </button>
-              )}
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setContextMenu(null);
-                  setActiveEditorTab(reg.kind === 'midi' ? 'keymatrix' : 'waveform');
-                }}
-                className="w-full px-3 py-1.5 text-left text-studio-ink hover:bg-white/[0.07] transition-colors"
-              >
-                Open in {reg.kind === 'midi' ? 'KeyMatrix' : 'Waveform'}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setContextMenu(null);
-                  splitRegionAtBeat(reg.id, reg.startBeat + reg.durationBeats / 2);
-                }}
-                className="w-full px-3 py-1.5 text-left text-studio-ink hover:bg-white/[0.07] transition-colors"
-              >
-                Split Region at Midpoint
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setContextMenu(null);
-                  duplicateRegion(reg.id);
-                }}
-                className="w-full px-3 py-1.5 text-left text-studio-ink hover:bg-white/[0.07] transition-colors"
-              >
-                Duplicate Region
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setContextMenu(null);
-                  updateRegion(reg.id, { muted: !reg.muted });
-                }}
-                className="w-full px-3 py-1.5 text-left text-studio-ink hover:bg-white/[0.07] transition-colors"
-              >
-                {reg.muted ? 'Unmute Region' : 'Mute Region'}
-              </button>
-              <div className="my-1 border-t border-white/[0.07]" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setContextMenu(null);
-                  deleteRegion(reg.id);
-                }}
-                className="w-full px-3 py-1.5 text-left text-[#F06C76] hover:bg-[#D64550]/15 transition-colors"
-              >
-                Delete Region
-              </button>
-            </div>
-          );
-        })()}
+      {contextMenu && (
+        <div role="menu" aria-label="Timeline commands"
+          style={{
+            left: Math.max(4, Math.min(contextMenu.x, window.innerWidth - 256)),
+            top: Math.max(4, Math.min(contextMenu.y, window.innerHeight - Math.min(480, window.innerHeight - 8) - 4)),
+            maxHeight: 'min(480px, calc(100vh - 8px))',
+          }}
+          onMouseDown={e => e.stopPropagation()}
+          className="fixed z-50 w-64 overflow-y-auto rounded-lg border border-white/15 bg-studio-surface py-1 shadow-2xl text-xs">
+          <div className="sticky top-0 truncate bg-studio-surface px-3 py-2 font-semibold border-b border-white/10">
+            {selected.length > 1 ? selected.length + ' selected clips' : activeClip?.name ?? targetTrack?.name}
+          </div>
+          <button role="menuitem" className="w-full text-left px-3 py-2 hover:bg-white/10" onClick={() => {
+            seekToBeat(contextMenu.clickBeat); if (!isPlaying) togglePlay(); closeMenu();
+          }}>Play from here</button>
+          {commands.map(c => (
+            <button key={c.key} role="menuitem" disabled={!c.enabled}
+              className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-white/10 focus-visible:bg-white/10 disabled:opacity-35"
+              onClick={() => { c.run(); closeMenu(); }}>
+              {c.label}<kbd className="text-[10px] opacity-70">{c.key.replace('Mod', /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl').replace('ArrowLeft', '←').replace('ArrowRight', '→')}</kbd>
+            </button>
+          ))}
+        </div>
+      )}
     </section>
   );
 };

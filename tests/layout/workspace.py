@@ -32,6 +32,22 @@ with sync_playwright() as playwright:
         assert arrange.is_visible()
         if width == 1440:
             page.screenshot(path="monolith-studio.png")
+            clips = arrange.locator("[data-region-id]")
+            original = clips.count()
+            assert original > 1
+            clips.first.click()
+            page.keyboard.press("Control+a")
+            page.keyboard.press("Backspace")
+            assert clips.count() == 0
+            page.keyboard.press("Control+z")
+            assert clips.count() == original
+            clips.first.click(button="right")
+            arrange.get_by_role("menuitem", name="Select all clips").click()
+            page.keyboard.press("Control+c")
+            page.keyboard.press("Control+v")
+            assert clips.count() == original * 2
+            page.keyboard.press("Delete")
+            assert clips.count() == original
         nav.get_by_role("button", name="Plug-ins").click()
         page.get_by_role("dialog", name="System VST3 / CLAP Plugin Scanner").wait_for()
         page.keyboard.press("Escape")
