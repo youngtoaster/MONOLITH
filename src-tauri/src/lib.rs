@@ -502,12 +502,62 @@ async fn import_youtube_beat(
     Ok(asset)
 }
 
+fn logic_root(path: &std::path::Path) -> Result<PathBuf, String> {
+    let is_logic = |p: &std::path::Path| p.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("logicx"));
+    if !path.exists() { return Err(format!("Project path does not exist: {}", path.display())); }
+    if let Some(root) = path.ancestors().find(|p| is_logic(p) || p.join("Alternatives").is_dir()) {
+        return Ok(root.to_owned());
+    }
+    if path.is_dir() {
+        let candidates: Vec<_> = std::fs::read_dir(path).map_err(|e| e.to_string())?
+            .filter_map(Result::ok).map(|entry| entry.path()).filter(|p| is_logic(p)).collect();
+        if candidates.len() == 1 { return Ok(candidates[0].clone()); }
+        if candidates.len() > 1 { return Err("Several Logic projects are in this folder. Select the individual project file or package folder.".into()); }
+    }
+    Err("No Logic project found. Choose a .logicx file, its package folder, or the folder containing it.".into())
+}
+
+#[cfg(test)]
+#[test]
+fn logic_package_picker_resolves_windows_folder_layouts() {
+    let dir = std::env::temp_dir().join(format!("mono-logic-picker-{}", std::process::id()));
+    let pkg = dir.join("My Song.LOGICX");
+    let alt = pkg.join("Alternatives").join("000");
+    std::fs::create_dir_all(&alt).unwrap();
+    let data = alt.join("ProjectData");
+    std::fs::write(&data, []).unwrap();
+    assert_eq!(logic_root(&dir).unwrap(), pkg);
+    assert_eq!(logic_root(&pkg).unwrap(), pkg);
+    assert_eq!(logic_root(&data).unwrap(), pkg);
+    let file = dir.join("Other.logicx");
+    std::fs::write(&file, []).unwrap();
+    assert_eq!(logic_root(&file).unwrap(), file);
+    assert!(logic_root(&dir).unwrap_err().contains("Several"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tauri::command]
+fn launch_project_path() -> Option<String> {
+    std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn dialog_project_file(logic_only: bool) -> Option<String> {
+    let dialog = rfd::AsyncFileDialog::new();
+    let dialog = if logic_only { dialog.set_title("Open Logic project file").add_filter("Logic Pro project", &["logicx"]) }
+        else { dialog.set_title("Open project file").add_filter("MONOLITH and Logic projects", &["monolith", "logicx"]) };
+    dialog.add_filter("All files", &["*"]).pick_file().await.map(|p| p.path().to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn confirm_project_action(title: String, message: String) -> bool {
+    rfd::AsyncMessageDialog::new().set_title(title).set_description(&message)
+        .set_buttons(rfd::MessageButtons::OkCancel).show().await == rfd::MessageDialogResult::Ok
+}
+
 #[tauri::command]
 async fn read_logic_project(path: String) -> Result<serde_json::Value, String> {
-    let root = PathBuf::from(path);
-    if !root.is_dir() || !root.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("logicx")) {
-        return Err("Select the .logicx bundle inside your Logic project folder.".into());
-    }
+    let root = logic_root(std::path::Path::new(&path))?;
     let helper = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("monolith-logic-reader.exe");
     let output = tokio::process::Command::new(helper).arg(root).output().await.map_err(|e| e.to_string())?;
     if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).trim().to_string()); }
@@ -598,8 +648,10 @@ fn save_project_bundle(bundle_dir: String, project_json: String) -> Result<Strin
 
 #[tauri::command]
 fn load_project_bundle(bundle_dir: String) -> Result<String, String> {
-    let raw = load_mono_bundle(&PathBuf::from(&bundle_dir))?;
-    record_last_opened_bundle(&bundle_dir);
+    let path = std::path::Path::new(&bundle_dir);
+    let raw = load_mono_bundle(path)?;
+    let root = if path.is_file() { path.parent().unwrap_or(path) } else { path };
+    record_last_opened_bundle(&root.to_string_lossy());
     Ok(raw)
 }
 
@@ -855,6 +907,9 @@ pub fn run() {
             fetch_youtube_info,
             import_youtube_beat,
             read_logic_project,
+            launch_project_path,
+            dialog_project_file,
+            confirm_project_action,
             scan_plugins,
             snapshot_external_plugin,
             open_external_plugin_editor,

@@ -256,6 +256,8 @@ interface DawState {
   refreshWorkspaceStatus: () => Promise<void>;
   initializeProjectsFolder: (rootDir: string, installTemplates: boolean) => Promise<void>;
   createProjectFromTemplate: (templateBundleDir: string | null, projectName: string) => Promise<void>;
+  pendingLogicPath: string | null;
+  openProjectPath: (path: string, logicFolder?: boolean) => Promise<void>;
   openProjectBundle: (bundleDir: string) => Promise<void>;
   ensureWorkingBundleDir: () => Promise<string | null>;
   saveCurrentProject: (silent?: boolean) => Promise<boolean>;
@@ -880,6 +882,11 @@ export const useDawStore = create<DawState>((set, get) => {
           workspaceModalOpen: true,
           workspaceModalMode: get().workspace?.needs_setup ? 'setup' : 'hub',
         });
+        const launchPath = await engineBridge.launchProjectPath();
+        if (launchPath) {
+          try { await get().openProjectPath(launchPath); }
+          catch (error) { get().showToast(String(error)); }
+        }
         await scheduleEngineSync(true);
         // Background non-blocking startup check against GitHub Releases
         const prefs = get().updatePrefs;
@@ -909,6 +916,12 @@ export const useDawStore = create<DawState>((set, get) => {
       workspaceModalOpen: false,
       workspaceModalMode: 'hub',
     });
+    const pending = get().pendingLogicPath;
+    if (pending) {
+      set({ pendingLogicPath: null });
+      await get().openProjectPath(pending, true);
+      return;
+    }
     get().showToast(`Projects folder active: ${ws.projects_root ?? rootDir}`);
   },
 
@@ -936,8 +949,29 @@ export const useDawStore = create<DawState>((set, get) => {
     get().showToast(`Opened project "${projectName.trim()}"`);
   },
 
+  pendingLogicPath: null,
+  openProjectPath: async (path, logicFolder = false) => {
+    if (get().isRecording) throw new Error('Stop recording before opening a project.');
+    if (get().hasUnsavedChanges && !await engineBridge.confirmProjectSwitch()) return;
+    if (logicFolder || /\.logicx(?:[\\/]|$)|(?:^|[\\/])ProjectData$/i.test(path)) {
+      if (!get().workspace?.projects_root) {
+        set({ pendingLogicPath: path, workspaceModalOpen: true, workspaceModalMode: 'setup' });
+        return;
+      }
+      const { importLogicProject } = await import('../engine/logicProject');
+      const dir = await importLogicProject(path, get().externalPlugins);
+      if (dir) await get().openProjectBundle(dir);
+      return;
+    }
+    await get().openProjectBundle(path);
+  },
+
   openProjectBundle: async (bundleDir) => {
     const raw = await engineBridge.loadProjectBundle(bundleDir);
+    if (/\.monolith$|[\\/]project\.json$/i.test(bundleDir)) {
+      bundleDir = bundleDir.slice(0, Math.max(bundleDir.lastIndexOf('/'), bundleDir.lastIndexOf('\\')) + 1);
+      if (bundleDir.length > 3) bundleDir = bundleDir.replace(/[\\/]$/, '');
+    }
     const parsed = get().importMonoBundleJson(raw);
     if (!parsed.ok) {
       throw new Error(parsed.error ?? 'Corrupted .mono project manifest.');
@@ -945,7 +979,8 @@ export const useDawStore = create<DawState>((set, get) => {
     if (get().isPlaying) {
       get().stop();
     }
-    engineBridge.setPlayheadBeats(0);
+    const savedBeat = JSON.parse(raw).session?.playheadBeat;
+    engineBridge.setPlayheadBeats(Number.isFinite(savedBeat) ? Math.max(0, savedBeat) : 0);
     const cleanTitle = get().projectTitle.trim();
     const isAutoScratch =
       /[\\/]Untitled Session(?:\s+\d+)?\.mono$/i.test(bundleDir) &&
@@ -3823,6 +3858,7 @@ export const useDawStore = create<DawState>((set, get) => {
     const s = get();
     return buildMonoProjectBundle({
       title: titleOverride?.trim() || s.projectTitle,
+      playheadBeat: engineBridge.getLatestFrame().playheadBeats,
       sampleRate: s.audioSettings.sampleRate,
       bitDepth: s.audioSettings.bitDepth,
       bpm: s.bpm,

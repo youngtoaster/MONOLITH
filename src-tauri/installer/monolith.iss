@@ -3,7 +3,7 @@
 ;   ISCC.exe "/DMyAppReleaseDir=%LOCALAPPDATA%\monolith-target\release" monolith.iss
 
 #define MyAppName "MONOLITH"
-#define MyAppVersion "2.14.0"
+#define MyAppVersion "2.15.0"
 #define MyAppPublisher "Monolith Audio"
 #define MyAppURL "https://github.com/youngtoaster/MONOLITH"
 #define MyAppExeName "Monolith.exe"
@@ -43,6 +43,8 @@ RestartApplications=no
 UninstallDisplayIcon={app}\{#MyAppExeName}
 VersionInfoVersion={#MyAppVersion}.0
 
+ChangesAssociations=yes
+
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
@@ -56,6 +58,21 @@ Source: "{#MyAppReleaseDir}\logic-reader-source.tar.gz"; DestDir: "{app}\license
 ; %APPDATA%\com.monolith.daw, %LOCALAPPDATA%, Documents\Monolith Projects, or user folders.
 Source: "{#MyAppReleaseDir}\monolith-daw.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
 Source: "{#MyAppReleaseDir}\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+
+[Registry]
+Root: HKA; Subkey: "Software\Classes\.monolith"; ValueType: string; ValueName: ""; ValueData: "Monolith.Project"; Flags: createvalueifdoesntexist uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.monolith\OpenWithProgids"; ValueType: string; ValueName: "Monolith.Project"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\Monolith.Project"; ValueType: string; ValueName: ""; ValueData: "MONOLITH project"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Monolith.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
+Root: HKA; Subkey: "Software\Classes\Monolith.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\.logicx"; ValueType: string; ValueName: ""; ValueData: "Monolith.LogicProject"; Flags: createvalueifdoesntexist uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.logicx\OpenWithProgids"; ValueType: string; ValueName: "Monolith.LogicProject"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\Monolith.LogicProject"; ValueType: string; ValueName: ""; ValueData: "Logic Pro project"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Monolith.LogicProject\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
+Root: HKA; Subkey: "Software\Classes\Monolith.LogicProject\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\Directory\shell\MonolithLogic"; ValueType: string; ValueName: ""; ValueData: "Import into MONOLITH"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Directory\shell\MonolithLogic"; ValueType: string; ValueName: "AppliesTo"; ValueData: "System.FileName:~="".logicx"""
+Root: HKA; Subkey: "Software\Classes\Directory\shell\MonolithLogic\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

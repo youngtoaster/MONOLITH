@@ -17,7 +17,21 @@ type clip struct { Name, Track, Path string; Beat, OffsetSeconds, Seconds, Gain,
 type strip struct { Name string; FX []logicx.AudioUnit; Volume, Pan float64; Mute, Solo bool }
 type session struct { Name string; BPM float64; Meter [2]uint64; Tracks []strip; Clips []clip; Warnings []string }
 func read(root string) (*session,error) {
- b,err:=logicx.OpenBundle(root); if err!=nil{return nil,err}
+ info,err:=os.Stat(root); if err!=nil{return nil,err}
+ var b *logicx.Bundle
+ mediaRoot:=root
+ if info.IsDir() {
+  b,err=logicx.OpenBundle(root)
+ } else {
+  raw,e:=os.ReadFile(root);if e!=nil{return nil,e}
+  if len(raw)>=4 && string(raw[:4])=="PK\x03\x04"{return nil,fmt.Errorf("this project is a ZIP archive; extract the complete .logicx folder and import that folder")}
+  p,e:=logicx.ParseProjectData(raw);if e!=nil{return nil,fmt.Errorf("cannot decode this Logic project file: %w; for a package choose Import Logic project folder",e)}
+  mediaRoot=filepath.Dir(root)
+  metadata:=logicx.Metadata{TimeSignature:[2]uint64{4,4}}
+  if data,e:=os.ReadFile(filepath.Join(mediaRoot,"MetaData.plist"));e==nil{if m,e:=logicx.ParseMetadata(data);e==nil{metadata=m}}
+  b=&logicx.Bundle{Name:strings.TrimSuffix(info.Name(),filepath.Ext(root)), Alternatives:[]logicx.Alternative{{Metadata:metadata,Project:p}}}
+ }
+ if err!=nil{return nil,err}
  a:=b.Alternatives[0]; p:=a.Project
  s:=&session{Name:b.Name,BPM:a.Metadata.BPM,Meter:a.Metadata.TimeSignature,Tracks:[]strip{},Clips:[]clip{},Warnings:[]string{}}
  if len(b.Alternatives)>1 {s.Warnings=append(s.Warnings,"Reading project alternative "+a.Name)}
@@ -32,7 +46,9 @@ func read(root string) (*session,error) {
  }
  // Resolve local media only; never follow an absolute path stored on the originating Mac.
  candidates:=map[string][]string{}
- for _,dir:=range []string{root,filepath.Join(filepath.Dir(root),"Audio Files"),filepath.Join(filepath.Dir(root),"Media")} {
+ dirs:=[]string{mediaRoot}
+ if info.IsDir(){dirs=append(dirs,filepath.Join(filepath.Dir(root),"Audio Files"),filepath.Join(filepath.Dir(root),"Media"))}
+ for _,dir:=range dirs {
  filepath.WalkDir(dir,func(path string,d os.DirEntry,e error)error{if e==nil&&!d.IsDir()&&d.Type().IsRegular(){k:=strings.ToLower(d.Name());candidates[k]=append(candidates[k],path)};return nil})
  }
  for _,v:=range p.AudioPlacements{

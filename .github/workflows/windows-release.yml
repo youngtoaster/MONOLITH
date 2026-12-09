@@ -79,6 +79,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $clip = ($manifest | ConvertFrom-Json).Clips[0]
           if ($clip.Name -ne 'Audio' -or $clip.Beat -ne 0) { throw "Incorrect Logic fixture placement: $($clip | ConvertTo-Json -Compress)" }
+          $flat = Join-Path $env:RUNNER_TEMP "standalone-song"
+          New-Item -ItemType Directory -Force "$flat/Audio Files" | Out-Null
+          Copy-Item "$fixture/Alternatives/000/ProjectData" "$flat/Song.logicx"
+          Copy-Item "$fixture/Alternatives/000/MetaData.plist" $flat
+          Copy-Item "$fixture/Media/Audio Files/Audio.wav" "$flat/Audio Files/"
+          $flatManifest = & "$env:CARGO_TARGET_DIR/release/monolith-logic-reader.exe" "$flat/Song.logicx"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $flatClip = ($flatManifest | ConvertFrom-Json).Clips[0]
+          if ($flatClip.Beat -ne $clip.Beat -or !(Test-Path $flatClip.Path)) { throw "Standalone project media or position was lost" }
       - name: Package Windows installer
         shell: pwsh
         run: |

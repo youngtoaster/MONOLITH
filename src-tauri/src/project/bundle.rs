@@ -5,6 +5,17 @@
 
 use std::path::Path;
 
+fn project_entry(dir: &Path) -> Result<std::path::PathBuf, String> {
+    let default = dir.join("Project.monolith");
+    if default.exists() { return Ok(default); }
+    let mut entries = std::fs::read_dir(dir).map_err(|e| e.to_string())?
+        .filter_map(Result::ok).map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("monolith")));
+    let entry = entries.next().unwrap_or(default);
+    if entries.next().is_some() { return Err("Multiple .monolith files share this project folder. Keep each project with its media in its own folder.".into()); }
+    Ok(entry)
+}
+
 pub fn save_mono_bundle(bundle_dir: &Path, project_json: &str) -> Result<String, String> {
     std::fs::create_dir_all(bundle_dir.join("audio"))
         .map_err(|e| format!("Cannot create audio directory: {e}"))?;
@@ -12,23 +23,35 @@ pub fn save_mono_bundle(bundle_dir: &Path, project_json: &str) -> Result<String,
         .map_err(|e| format!("Cannot create peaks directory: {e}"))?;
 
     let manifest_path = bundle_dir.join("project.json");
-    let tmp_path = bundle_dir.join("project.json.tmp");
+    // Stage separately per process so concurrent app instances cannot share a temp file.
+    let stamp = format!("{}-{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
+    let tmp_path = bundle_dir.join(format!("project-{stamp}.tmp"));
+    let project_file = project_entry(bundle_dir)?;
+    let entry_tmp = bundle_dir.join(format!("entry-{stamp}.tmp"));
+    std::fs::write(&entry_tmp, project_json).map_err(|e| format!("Cannot stage project file: {e}"))?;
     let bak_path = bundle_dir.join("project.json.bak");
 
     std::fs::write(&tmp_path, project_json)
         .map_err(|e| format!("Cannot write temp project.json: {e}"))?;
     if manifest_path.exists() {
         let _ = std::fs::copy(&manifest_path, &bak_path);
-        #[cfg(target_os = "windows")]
-        let _ = std::fs::remove_file(&manifest_path);
+
     }
     std::fs::rename(&tmp_path, &manifest_path)
         .map_err(|e| format!("Cannot finalize project.json: {e}"))?;
 
-    Ok(manifest_path.to_string_lossy().to_string())
+    std::fs::rename(&entry_tmp, &project_file).map_err(|e| format!("Cannot save {}: {e}", project_file.display()))?;
+    Ok(project_file.to_string_lossy().to_string())
 }
 
 pub fn load_mono_bundle(bundle_dir: &Path) -> Result<String, String> {
+    if bundle_dir.is_file() {
+        return std::fs::read_to_string(bundle_dir).map_err(|e| format!("Cannot read {}: {e}", bundle_dir.display()));
+    }
+    let entry = project_entry(bundle_dir)?;
+    if entry.is_file() {
+        return std::fs::read_to_string(&entry).map_err(|e| format!("Cannot read {}: {e}", entry.display()));
+    }
     let manifest_path = bundle_dir.join("project.json");
     if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
         if !raw.trim().is_empty() {

@@ -429,6 +429,7 @@ export function computeCompTransferDb(
 
 /** Deterministic `.mono` self-contained project bundle builder. */
 export function buildMonoProjectBundle(params: {
+    playheadBeat?: number;
   title: string;
   sampleRate: number;
   bitDepth: number;
@@ -464,6 +465,7 @@ export function buildMonoProjectBundle(params: {
     savedAt: new Date().toISOString(),
     session: {
       title: params.title,
+      playheadBeat: params.playheadBeat,
       sampleRate: params.sampleRate,
       bitDepth: params.bitDepth,
       bpm: params.bpm,

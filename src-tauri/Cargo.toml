@@ -1,6 +1,6 @@
 [package]
 name = "monolith-daw"
-version = "2.14.0"
+version = "2.15.0"
 description = "Monolith — Standalone desktop Digital Audio Workstation for Windows with real-time Rust audio & DSP engine"
 edition = "2021"
 rust-version = "1.79"

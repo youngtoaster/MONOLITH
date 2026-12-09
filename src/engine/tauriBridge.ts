@@ -1205,6 +1205,19 @@ class NativeEngineBridge {
     await invoke('open_external_url', { url: clean });
   }
 
+  async pickProjectFile(logicOnly = false): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke('dialog_project_file', { logicOnly });
+  }
+
+  async confirmProjectSwitch(): Promise<boolean> {
+    return invoke('confirm_project_action', { title: 'Open project', message: 'Leave the current project and discard its unsaved changes?' });
+  }
+
+  async launchProjectPath(): Promise<string | null> {
+    return invoke('launch_project_path');
+  }
+
   async pickFolder(title: string, initialDir?: string | null): Promise<string | null> {
     if (!isTauriRuntime()) return null;
     return invoke<string | null>('dialog_pick_folder', {

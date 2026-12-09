@@ -292,6 +292,7 @@ export interface MonoProjectBundle {
   savedAt: string;
   session: {
     title: string;
+    playheadBeat?: number;
     sampleRate: number;
     bitDepth: number;
     bpm: number;

@@ -144,7 +144,7 @@ export const WorkspaceSetupModal: React.FC = () => {
     setErrorMsg(null);
     try {
       await initializeProjectsFolder(clean, installTemplates);
-      setOpen(true, 'hub');
+      if (!useDawStore.getState().currentBundleDir) setOpen(true, 'hub');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -184,13 +184,13 @@ export const WorkspaceSetupModal: React.FC = () => {
     }
   };
 
-  const handleBrowseAnyBundle = async () => {
-    const picked = await engineBridge.pickMonoBundle(workspace?.projects_root ?? undefined);
+  const handleBrowseAnyBundle = async (folder = false) => {
+    const picked = folder ? await engineBridge.pickMonoBundle(workspace?.projects_root ?? undefined) : await engineBridge.pickProjectFile();
     if (!picked) return;
     setBusy(true);
     setErrorMsg(null);
     try {
-      await openProjectBundle(picked);
+      await useDawStore.getState().openProjectPath(picked, folder && !/\.mono$/i.test(picked));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -247,6 +247,7 @@ export const WorkspaceSetupModal: React.FC = () => {
       }
       headerRight={
         !isSetupView ? (
+          <div className="flex gap-2"><button type="button" disabled={busy || !isTauriRuntime()} onClick={() => void handleBrowseAnyBundle(true)} className="hw-well rounded-md px-2 text-xs">Open folder…</button>
           <button
             type="button"
             onClick={() => void handleBrowseAnyBundle()}
@@ -254,8 +255,8 @@ export const WorkspaceSetupModal: React.FC = () => {
             className="h-8 px-3 rounded-[6px] hw-well border border-white/[0.08] hover:border-[#38B2C4]/50 text-[11px] font-medium text-[#D5DCE6] hover:text-white flex items-center gap-1.5 transition-colors disabled:opacity-40"
           >
             <FolderOpen size={13} className="text-[#38B2C4]" />
-            <span>Open .mono...</span>
-          </button>
+            <span>Open file…</span>
+          </button></div>
         ) : !workspace?.projects_root ? (
           <button
             type="button"

@@ -34,9 +34,10 @@ export async function importLogicProject(path: string, plugins: DiscoveredExtern
       color: TRACK_COLOR_PALETTE[index % TRACK_COLOR_PALETTE.length], recordArm: false,
       inputMonitor: false, pan: strip.Pan, faderDb: strip.Volume, mute: strip.Mute, solo: strip.Solo };
   });
-  if (!window.confirm([`Import ${logic.Clips.length} audio regions into a new MONOLITH project?`,
+  const message = [`Import ${logic.Clips.length} audio regions into a new MONOLITH project?`,
     'Audio-track insert matches use their Windows plug-in defaults. Bus routing and automation are omitted.',
-    ...warnings].join('\n'))) return null;
+    ...warnings].join('\n');
+  if (!await invoke<boolean>('confirm_project_action', { title: 'Import Logic project', message })) return null;
 
   const created = await engineBridge.createProject(null, logic.Name + ' (Logic import)');
   const bundle: MonoProjectBundle = JSON.parse(created.project_json);

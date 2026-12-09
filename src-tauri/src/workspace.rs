@@ -623,7 +623,7 @@ pub fn pick_audio_files_dialog(title: &str) -> Vec<String> {
 }
 
 pub fn pick_mono_bundle_dialog(initial_dir: Option<&str>) -> Option<String> {
-    let mut dlg = rfd::FileDialog::new().set_title("Open .mono Project Bundle Folder");
+    let mut dlg = rfd::FileDialog::new().set_title("Choose a MONOLITH .mono folder or a Logic project folder");
     if let Some(dir) = initial_dir {
         let p = PathBuf::from(dir);
         if p.exists() {
@@ -1195,6 +1195,13 @@ mod tests {
         .expect("save copy");
         let copy_path = PathBuf::from(&copy_dir);
         assert!(copy_path.join("audio/stem.wav").exists());
+        assert_eq!(load_mono_bundle(&copy_path.join("Project.monolith")).unwrap(), copy_json);
+        assert_eq!(load_mono_bundle(&proj_dir.join("Project.monolith")).unwrap(), r#"{"v":2}"#);
+        let renamed = proj_dir.join("Song.monolith");
+        std::fs::rename(proj_dir.join("Project.monolith"), &renamed).unwrap();
+        save_mono_bundle(&proj_dir, r#"{"v":3}"#).unwrap();
+        assert_eq!(load_mono_bundle(&renamed).unwrap(), r#"{"v":3}"#);
+        assert!(!proj_dir.join("Project.monolith").exists());
         assert!(proj_dir.exists());
         assert!(copy_json.contains("Track Remix Copy"));
 
