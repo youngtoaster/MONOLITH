@@ -502,10 +502,12 @@ pub fn import_audio_to_bundle_with_pcm(
         .and_then(|s| s.to_str())
         .unwrap_or("Imported Audio")
         .to_string();
+    static IMPORT_NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let stem = format!(
-        "{}_{}",
+        "{}_{}_{}_{}",
         sanitize_stem(&raw_title),
-        chrono::Utc::now().format("%H%M%S")
+        chrono::Utc::now().format("%Y%m%d%H%M%S%f"), std::process::id(),
+        IMPORT_NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
 
     let wav_rel = format!("audio/{stem}.wav");
@@ -559,6 +561,22 @@ pub fn import_audio_to_bundle_with_pcm(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decodes_logic_aiff_pcm() {
+        // Mono 16-bit big-endian PCM, 44100 Hz, four signed samples.
+        let file = std::env::temp_dir().join(format!("monolith-aiff-{}.aif", std::process::id()));
+        let mut aiff = b"FORM\0\0\0\x36AIFFCOMM\0\0\0\x12\0\x01\0\0\0\x04\0\x10".to_vec();
+        aiff.extend_from_slice(&[0x40, 0x0e, 0xac, 0x44, 0, 0, 0, 0, 0, 0]);
+        aiff.extend_from_slice(b"SSND\0\0\0\x10\0\0\0\0\0\0\0\0");
+        aiff.extend_from_slice(&[0, 0, 0x40, 0, 0xc0, 0, 0, 0]);
+        std::fs::write(&file, aiff).unwrap();
+        let pcm = decode_audio_file(&file, 44100).unwrap();
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(pcm.sample_rate, 44100);
+        assert_eq!(pcm.left.len(), 4);
+        assert!(pcm.left[1] > 0.49 && pcm.left[2] < -0.49);
+    }
 
     #[test]
     fn waveform_detail_preserves_signed_lobes_and_rms() {

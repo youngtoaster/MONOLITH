@@ -1,0 +1,31 @@
+diff --git a/tracks.go b/tracks.go
+index 3d12053..44d64b5 100644
+--- a/tracks.go
++++ b/tracks.go
+@@ -287,7 +287,7 @@ func (s *Send) fields(level7, pan *uint8, post *bool) []record.Field {
+ func findSends(chunks []*Chunk, routes *routes) map[uint16][]Send {
+ 	sends := make(map[uint16][]Send)
+ 	for _, chunk := range chunks {
+-		if chunk.Type != pluginChunk || !bytes.Equal(chunk.Header[4:8], pluginVariant) ||
++		if chunk.Type != pluginChunk || !(bytes.Equal(chunk.Header[4:8], pluginVariant) || ((chunk.Header[4] == 1 || chunk.Header[4] == 2) && bytes.Equal(chunk.Header[5:8], pluginVariant[1:]))) ||
+ 			len(chunk.Data) < sendMinimum || binary.LittleEndian.Uint16(chunk.Data[pluginChainOffset:]) != chainSend {
+ 			continue
+ 		}
+@@ -689,7 +689,7 @@ const (
+ func findAudioUnits(chunks []*Chunk) []AudioUnit {
+ 	var found []AudioUnit
+ 	for _, chunk := range chunks {
+-		if chunk.Type != pluginChunk || !bytes.Equal(chunk.Header[4:8], pluginVariant) ||
++		if chunk.Type != pluginChunk || !(bytes.Equal(chunk.Header[4:8], pluginVariant) || ((chunk.Header[4] == 1 || chunk.Header[4] == 2) && bytes.Equal(chunk.Header[5:8], pluginVariant[1:]))) ||
+ 			len(chunk.Data) < pluginRecordSize {
+ 			continue
+ 		}
+@@ -759,7 +759,7 @@ var channelStripVariant = []byte{0x07, 0x00, 0x0e, 0x00}
+ // isChannelStrip reports whether chunk is a channel strip.
+ func isChannelStrip(chunk *Chunk) bool {
+ 	v := chunk.Header[channelStripHeaderStart : channelStripHeaderStart+4]
+-	return chunk.Type == channelStripChunk && v[0] >= 5 && v[0] <= channelStripVariant[0] && bytes.Equal(v[1:], channelStripVariant[1:])
++	return chunk.Type == channelStripChunk && (v[0] == 1 || v[0] == 2 || (v[0] >= 5 && v[0] <= channelStripVariant[0])) && bytes.Equal(v[1:], channelStripVariant[1:])
+ }
+ 
+ // findTracks decodes one channel strip per chunk. The record is a leading

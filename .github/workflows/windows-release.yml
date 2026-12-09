@@ -68,6 +68,8 @@ jobs:
           mkdir cmd/monolith-reader
           Copy-Item "$env:GITHUB_WORKSPACE/tools/logic-reader/main.go" cmd/monolith-reader/
           Copy-Item "$env:GITHUB_WORKSPACE/tools/logic-reader/region_file.go" .
+          git apply "$env:GITHUB_WORKSPACE/tools/logic-reader/legacy-strips.patch"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go mod vendor
           go build -mod=vendor -o "$env:CARGO_TARGET_DIR/release/monolith-logic-reader.exe" ./cmd/monolith-reader
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

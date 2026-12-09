@@ -30,7 +30,7 @@ export async function importLogicProject(path: string, plugins: DiscoveredExtern
     for (const fx of (strip.FX ?? []).sort((a,b) => a.Slot - b.Slot)) {
       const matches = plugins.filter(p => p.format === 'VST3' && p.name.toLowerCase() === fx.Name.toLowerCase()
         && (fx.Manufacturer !== 'Waves' || p.vendor.toLowerCase().includes('waves')));
-      if (fx.Manufacturer === 'Emag' || matches.length !== 1) {
+      if (fx.Manufacturer.toUpperCase() === 'EMAG' || matches.length !== 1) {
         warnings.push(`${strip.Name} · slot ${fx.Slot}: ${fx.Name} unavailable or ambiguous`);
         continue;
       }
@@ -46,7 +46,8 @@ export async function importLogicProject(path: string, plugins: DiscoveredExtern
   });
   const message = [`Import ${logic.Clips.length} audio regions into a new MONOLITH project?`,
     'Audio-track insert matches use their Windows plug-in defaults. Bus routing and automation are omitted.',
-    ...warnings].join('\n');
+    ...warnings.slice(0, 8),
+    ...(warnings.length > 8 ? [`Plus ${warnings.length - 8} more import notices.`] : [])].join('\n');
   if (!await invoke<boolean>('confirm_project_action', { title: 'Import Logic project', message })) return null;
 
   const created = await engineBridge.createProject(null, logic.Name + ' (Logic import)');
