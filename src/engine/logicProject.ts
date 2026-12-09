@@ -1,3 +1,4 @@
+import { chooseLogicProject } from './chooseLogicProject';
 import { invoke } from '@tauri-apps/api/core';
 import { createInitialTracks, TRACK_COLOR_PALETTE } from '../data/defaultSession';
 import type { DiscoveredExternalPlugin, ImportedAudioAsset, MonoProjectBundle, PluginInstance } from '../types/daw';
@@ -12,7 +13,16 @@ interface LogicProject {
 }
 
 export async function importLogicProject(path: string, plugins: DiscoveredExternalPlugin[]) {
-  const logic = await invoke<LogicProject>('read_logic_project', { path });
+  const paths = await invoke<string[]>('list_logic_projects', { path });
+  const selected = paths.length === 1 ? paths[0] : await chooseLogicProject(paths);
+  if (!selected) return null;
+  let logic: LogicProject;
+  try {
+    logic = await invoke<LogicProject>('read_logic_project', { path: selected });
+  } catch (error) {
+    await invoke('show_logic_import_error', { message: selected + '\n\n' + String(error) });
+    return null;
+  }
   const warnings = [...logic.Warnings];
   const base = createInitialTracks().find(track => track.kind === 'audio')!;
   const tracks = logic.Tracks.map((strip, index) => {

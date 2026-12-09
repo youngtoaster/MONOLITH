@@ -502,37 +502,66 @@ async fn import_youtube_beat(
     Ok(asset)
 }
 
-fn logic_root(path: &std::path::Path) -> Result<PathBuf, String> {
-    let is_logic = |p: &std::path::Path| p.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("logicx"));
+fn is_logic_path(path: &std::path::Path) -> bool {
+    path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("logicx"))
+}
+
+fn logic_candidates(path: &std::path::Path) -> Result<Vec<PathBuf>, String> {
     if !path.exists() { return Err(format!("Project path does not exist: {}", path.display())); }
-    if let Some(root) = path.ancestors().find(|p| is_logic(p) || p.join("Alternatives").is_dir()) {
-        return Ok(root.to_owned());
+    // Finder stores resource-fork metadata as ._Song.logicx, sometimes in a
+    // parallel __MACOSX tree when the session has travelled in a ZIP.
+    if let Some(name) = path.file_name().and_then(|s| s.to_str()).and_then(|s| s.strip_prefix("._")) {
+        let mut companion = path.with_file_name(name);
+        if let Some(meta) = path.ancestors().find(|p| p.file_name().is_some_and(|n| n == "__MACOSX")) {
+            if let (Some(parent), Ok(relative)) = (meta.parent(), companion.strip_prefix(meta)) {
+                companion = parent.join(relative);
+            }
+        }
+        if companion.exists() && is_logic_path(&companion) { return logic_candidates(&companion); }
+        return Err(format!("{} contains Mac metadata. Copy or extract the matching {} project and its media, then try again.", path.display(), name));
     }
+    if let Some(root) = path.ancestors().find(|p| p.is_dir() && (is_logic_path(p) || p.join("Alternatives").is_dir())) {
+        return Ok(vec![root.to_owned()]);
+    }
+    if path.is_file() && is_logic_path(path) { return Ok(vec![path.to_owned()]); }
     if path.is_dir() {
-        let candidates: Vec<_> = std::fs::read_dir(path).map_err(|e| e.to_string())?
-            .filter_map(Result::ok).map(|entry| entry.path()).filter(|p| is_logic(p)).collect();
-        if candidates.len() == 1 { return Ok(candidates[0].clone()); }
-        if candidates.len() > 1 { return Err("Several Logic projects are in this folder. Select the individual project file or package folder.".into()); }
+        let mut projects: Vec<_> = std::fs::read_dir(path).map_err(|e| e.to_string())?
+            .filter_map(Result::ok).map(|entry| entry.path())
+            .filter(|p| is_logic_path(p) && !p.file_name().unwrap_or_default().to_string_lossy().starts_with("._"))
+            .collect();
+        projects.sort();
+        if !projects.is_empty() { return Ok(projects); }
     }
-    Err("No Logic project found. Choose a .logicx file, its package folder, or the folder containing it.".into())
+    Err("Choose a Logic package or a folder containing .logicx projects. If the folder is named __MACOSX, open the project beside it.".into())
+}
+
+#[tauri::command]
+fn list_logic_projects(path: String) -> Result<Vec<PathBuf>, String> {
+    logic_candidates(std::path::Path::new(&path))
 }
 
 #[cfg(test)]
 #[test]
-fn logic_package_picker_resolves_windows_folder_layouts() {
+fn logic_picker_handles_multiple_projects_and_finder_sidecars() {
     let dir = std::env::temp_dir().join(format!("mono-logic-picker-{}", std::process::id()));
     let pkg = dir.join("My Song.LOGICX");
     let alt = pkg.join("Alternatives").join("000");
     std::fs::create_dir_all(&alt).unwrap();
     let data = alt.join("ProjectData");
     std::fs::write(&data, []).unwrap();
-    assert_eq!(logic_root(&dir).unwrap(), pkg);
-    assert_eq!(logic_root(&pkg).unwrap(), pkg);
-    assert_eq!(logic_root(&data).unwrap(), pkg);
+    let sidecar = dir.join("._My Song.LOGICX");
+    std::fs::write(&sidecar, []).unwrap();
+    for path in [&dir, &pkg, &data, &sidecar] {
+        assert_eq!(logic_candidates(path).unwrap(), vec![pkg.clone()]);
+    }
+    let mac = dir.join("__MACOSX");
+    std::fs::create_dir(&mac).unwrap();
+    let archived = mac.join("._My Song.LOGICX");
+    std::fs::write(&archived, []).unwrap();
+    assert_eq!(logic_candidates(&archived).unwrap(), vec![pkg.clone()]);
     let file = dir.join("Other.logicx");
     std::fs::write(&file, []).unwrap();
-    assert_eq!(logic_root(&file).unwrap(), file);
-    assert!(logic_root(&dir).unwrap_err().contains("Several"));
+    assert_eq!(logic_candidates(&dir).unwrap(), vec![pkg, file]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -550,6 +579,12 @@ async fn dialog_project_file(logic_only: bool) -> Option<String> {
 }
 
 #[tauri::command]
+async fn show_logic_import_error(message: String) {
+    rfd::AsyncMessageDialog::new().set_title("Unable to import Logic project")
+        .set_description(message).show().await;
+}
+
+#[tauri::command]
 async fn confirm_project_action(title: String, message: String) -> bool {
     rfd::AsyncMessageDialog::new().set_title(title).set_description(&message)
         .set_buttons(rfd::MessageButtons::OkCancel).show().await == rfd::MessageDialogResult::Ok
@@ -557,7 +592,8 @@ async fn confirm_project_action(title: String, message: String) -> bool {
 
 #[tauri::command]
 async fn read_logic_project(path: String) -> Result<serde_json::Value, String> {
-    let root = logic_root(std::path::Path::new(&path))?;
+    let roots = logic_candidates(std::path::Path::new(&path))?;
+    let [root] = roots.as_slice() else { return Err("Choose one Logic project to import.".into()); };
     let helper = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("monolith-logic-reader.exe");
     let output = tokio::process::Command::new(helper).arg(root).output().await.map_err(|e| e.to_string())?;
     if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).trim().to_string()); }
@@ -907,6 +943,8 @@ pub fn run() {
             fetch_youtube_info,
             import_youtube_beat,
             read_logic_project,
+            list_logic_projects,
+            show_logic_import_error,
             launch_project_path,
             dialog_project_file,
             confirm_project_action,

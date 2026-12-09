@@ -2,6 +2,8 @@
 package main
 import (
  "encoding/json"
+ "encoding/binary"
+ "bytes"
  "fmt"
  "math"
  "os"
@@ -16,6 +18,29 @@ const ticksPerQuarter = 960
 type clip struct { Name, Track, Path string; Beat, OffsetSeconds, Seconds, Gain, FadeIn, FadeOut float64; Mute bool }
 type strip struct { Name string; FX []logicx.AudioUnit; Volume, Pan float64; Mute, Solo bool }
 type session struct { Name string; BPM float64; Meter [2]uint64; Tracks []strip; Clips []clip; Warnings []string }
+// AppleSingle transports the data fork in entry 1. AppleDouble metadata
+// travels separately from that fork and cannot reconstruct the arrangement.
+func projectPayload(raw []byte) ([]byte,error) {
+ if len(raw)<4 { return nil,fmt.Errorf("project contains only %d bytes; copy the complete project from the original Mac",len(raw)) }
+ switch binary.BigEndian.Uint32(raw[:4]) {
+ case 0x00051607:
+  return nil,fmt.Errorf("this is AppleDouble metadata; select the matching project without the ._ prefix")
+ case 0x00051600:
+  if len(raw)<26 {return nil,fmt.Errorf("truncated AppleSingle project header")}
+  count:=int(binary.BigEndian.Uint16(raw[24:26]))
+  if count>(len(raw)-26)/12 {return nil,fmt.Errorf("truncated AppleSingle entry table")}
+  for i:=0;i<count;i++{
+   entry:=raw[26+i*12:26+(i+1)*12]
+   if binary.BigEndian.Uint32(entry[:4])!=1 {continue}
+   start:=uint64(binary.BigEndian.Uint32(entry[4:8]))
+   end:=start+uint64(binary.BigEndian.Uint32(entry[8:12]))
+   if start<uint64(26+12*count)||end>uint64(len(raw)){return nil,fmt.Errorf("invalid AppleSingle data fork bounds")}
+   return raw[start:end],nil
+  }
+  return nil,fmt.Errorf("AppleSingle file has no project data fork")
+ }
+ return raw,nil
+}
 func read(root string) (*session,error) {
  info,err:=os.Stat(root); if err!=nil{return nil,err}
  var b *logicx.Bundle
@@ -25,7 +50,14 @@ func read(root string) (*session,error) {
  } else {
   raw,e:=os.ReadFile(root);if e!=nil{return nil,e}
   if len(raw)>=4 && string(raw[:4])=="PK\x03\x04"{return nil,fmt.Errorf("this project is a ZIP archive; extract the complete .logicx folder and import that folder")}
-  p,e:=logicx.ParseProjectData(raw);if e!=nil{return nil,fmt.Errorf("cannot decode this Logic project file: %w; for a package choose Import Logic project folder",e)}
+  raw,e=projectPayload(raw);if e!=nil{return nil,e}
+  if bytes.HasPrefix(raw,[]byte("bplist00"))||bytes.HasPrefix(bytes.TrimSpace(raw),[]byte("<?xml")) {
+   return nil,fmt.Errorf("this is a property list. Select the original Logic package containing Alternatives and ProjectData")
+  }
+  p,e:=logicx.ParseProjectData(raw);if e!=nil{
+   prefix:=raw;if len(prefix)>16{prefix=prefix[:16]}
+   return nil,fmt.Errorf("cannot decode %s (%d bytes, header % X): %w. If this is the original file, share these details or a project-only sample for format identification",info.Name(),len(raw),prefix,e)
+  }
   mediaRoot=filepath.Dir(root)
   metadata:=logicx.Metadata{TimeSignature:[2]uint64{4,4}}
   if data,e:=os.ReadFile(filepath.Join(mediaRoot,"MetaData.plist"));e==nil{if m,e:=logicx.ParseMetadata(data);e==nil{metadata=m}}

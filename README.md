@@ -2,7 +2,7 @@
   <img src="./docs/brand/monolith-lockup.png" alt="MONOLITH DAW" width="640" />
 </div>
 
-# MONOLITH DAW `v2.15.0`
+# MONOLITH DAW `v2.15.1`
 
 **MONOLITH** is an offline-first, standalone Windows desktop Digital Audio Workstation built with **Rust** (real-time audio mixing, synthesis, DSP, EBU R128 loudness metering, multi-format decoding & offline bounce), **Tauri v2**, and **React / TypeScript**.
 
@@ -12,7 +12,7 @@ Every transport control, MIDI instrument, WASAPI audio stream, insert processor,
 
 A saved project folder contains a clickable **Project.monolith** session file alongside its audio and waveform caches. Keep the folder together when moving a song. Older projects gain the file on their next save.
 
-In **File**, use **Import Logic project file** for a file and **Import Logic project folder** for a Windows folder. The folder picker accepts the package itself or a parent containing one package. In Explorer, right-click a .logicx folder and choose **Import into MONOLITH** (under **Show more options** on some Windows versions).
+In **File**, use **Import Logic project file** for a file and **Import Logic project folder** for a Windows folder. The folder picker accepts the package itself or a parent containing one or more projects. If several projects are present, choose the song by name. In Explorer, right-click a .logicx folder and choose **Import into MONOLITH** (under **Show more options** on some Windows versions).
 
 ## Core Architecture & Features
 
