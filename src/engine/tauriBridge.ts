@@ -223,7 +223,7 @@ export function buildSyncPayload(state: SessionEngineSnapshot): MixSessionSyncPa
           pre_fader: s.preFader,
           enabled: s.enabled,
         })),
-      inserts: t.inserts.map((ins) => ({
+      inserts: t.inserts.filter(ins => !(ins.logicSource && ins.logicRecall === 'unmatched')).map((ins) => ({
         id: ins.id,
         kind: ins.kind,
         bypass: ins.bypass,
@@ -686,6 +686,10 @@ class NativeEngineBridge {
       state_chunk_b64: ins.stateChunkB64 ?? '',
       param_overrides: ins.externalParams ?? {},
     };
+  }
+
+  async convertLogicPreset(ins: Parameters<typeof this.buildExternalSpec>[0], preset: string): Promise<string | null> {
+    return invoke('convert_logic_preset', { spec: this.buildExternalSpec(ins), preset });
   }
 
   async snapshotProjectPlugins(bundle: MonoProjectBundle): Promise<MonoProjectBundle> {

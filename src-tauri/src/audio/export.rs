@@ -471,7 +471,21 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
             let muted = trk.mute || (any_solo && !trk.solo && !trk.solo_safe);
             for i in 0..n { track_work_l[t][i] *= trk.trim_lin; track_work_r[t][i] *= trk.trim_lin; }
             let _ = track_racks[t].process_block(&mut track_work_l[t][..n], &mut track_work_r[t][..n], &sidechain_keys);
-            let fader = if muted { 0.0 } else { trk.fader_lin * trk.phase };
+            let level = if trk.automation_enabled {
+                eval_auto_db(&trk.automation_points, beat_start).map(db_to_lin).unwrap_or(trk.fader_lin)
+            } else { trk.fader_lin };
+            let fader = if muted { 0.0 } else { level * trk.phase };
+            for send in &trk.sends {
+                let dst = send.target_bus_index;
+                if muted || !send.enabled || dst <= t || dst >= track_count || tracks[dst].kind != TrackKindRt::Aux { continue; }
+                let gain = db_to_lin(send.level_db) * if send.pre_fader { 1.0 } else { fader };
+                for i in 0..n {
+                    let left = track_work_l[t][i] * gain;
+                    let right = track_work_r[t][i] * gain;
+                    track_work_l[dst][i] += left;
+                    track_work_r[dst][i] += right;
+                }
+            }
             let pan_angle = (trk.pan + 1.0) * std::f32::consts::FRAC_PI_4;
             let pan_l = pan_angle.cos() * fader;
             let pan_r = pan_angle.sin() * fader;

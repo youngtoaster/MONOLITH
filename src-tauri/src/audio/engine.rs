@@ -1069,7 +1069,21 @@ impl RtProcessor {
             );
             self.track_gr[t] = gr_db;
 
-            let fader = if muted { 0.0 } else { trk.fader_lin * trk.phase };
+            let level = if trk.automation_enabled {
+                eval_automation_db(&trk.automation_points, beat_start).map(db_to_lin).unwrap_or(trk.fader_lin)
+            } else { trk.fader_lin };
+            let fader = if muted { 0.0 } else { level * trk.phase };
+            for send in &trk.sends {
+                let dst = send.target_bus_index;
+                if muted || !send.enabled || dst <= t || dst >= track_count || self.graph.tracks[dst].kind != TrackKindRt::Aux { continue; }
+                let gain = db_to_lin(send.level_db) * if send.pre_fader { 1.0 } else { fader };
+                for i in 0..n {
+                    let left = self.track_bufs_l[t][i] * gain;
+                    let right = self.track_bufs_r[t][i] * gain;
+                    self.track_bufs_l[dst][i] += left;
+                    self.track_bufs_r[dst][i] += right;
+                }
+            }
             let pan_angle = (trk.pan + 1.0) * std::f32::consts::FRAC_PI_4;
             let pan_l = pan_angle.cos() * fader;
             let pan_r = pan_angle.sin() * fader;

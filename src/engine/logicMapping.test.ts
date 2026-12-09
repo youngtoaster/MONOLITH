@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { autoLogicTarget, mapLogicInsert } from './logicMapping';
+import { buildLogicMixer } from './logicProject';
+import type { LogicInsertSource, DiscoveredExternalPlugin } from '../types/daw';
+
+const au: LogicInsertSource = { Name:'CLA-76 (m)', Manufacturer:'ksWV', Slot:1, Setting:'Vocals',
+  Subtype:'76CM', Raw:'QUJD', WavesName:'CLA-76', WavesState:'QUJD' };
+const mono: DiscoveredExternalPlugin = {id:'mono',uid:'mono',path:'WaveShell.vst3',name:'CLA-76 Mono',
+  vendor:'Waves',category:'Dynamics',format:'VST3',sandboxed:true,hasNativeGui:true,version:'1'};
+test('Logic resolves variants and leaves ambiguous assignments recoverable', () => {
+  const stereo = {...mono,id:'stereo',name:'CLA-76 Stereo'};
+  assert.equal(autoLogicTarget(au,[stereo,mono]),'mono');
+  assert.equal(autoLogicTarget(au,[mono,{...mono,id:'other'}]),'');
+  const missing = mapLogicInsert(au,'',[]);
+  assert.equal(missing.bypass,true);
+  assert.deepEqual(JSON.parse(JSON.stringify(missing)).logicSource,au);
+  const manual = mapLogicInsert(au,'mono',[mono]);
+  assert.equal(manual.externalPath,mono.path);
+  assert.equal(manual.logicRecall,'review');
+  assert.deepEqual(manual.logicSource,au);
+});
+test('Logic mixer retains sends, returns, master processing and original state', () => {
+  const base = {Name:'Lead', Kind:'audio', Input:0, Output:2, Volume:-3, Pan:0.25,
+    Mute:false,Solo:false,FX:[au],Sends:[{Bus:2,Level:90*2**24,PreFader:true}],Automation:null};
+  const gain = {...au,Name:'Gain', Manufacturer:'EMAG',GainDb:-6,WavesState:undefined};
+  const {ordered} = buildLogicMixer({Name:'Demo',BPM:120,Meter:[4,4],Original:'original',Clips:[],Warnings:[],Tracks:[
+    base,{...base,Kind:'aux',Name:'Verb',Input:2,Output:0,Sends:null},
+    {...base,Kind:'output',Name:'Output 1-2',Output:0,Sends:null,FX:[gain]},
+    {...base,Kind:'master',Name:'Master',Output:0,Sends:null}]},[mono]);
+  const [lead,verb,out,master]=ordered;
+  assert.equal(lead.outputBusId,verb.id);
+  assert.equal(lead.sends[0].targetBusId,verb.id);
+  assert.equal(lead.sends[0].preFader,true);
+  assert.equal(lead.sends[0].levelDb,0);
+  assert.equal(verb.outputBusId,out.id);
+  assert.equal(out.outputBusId,master.id);
+  assert.equal(out.inserts[0].params.gainDb,-6);
+  assert.equal(master.logicProjectData,'original');
+});

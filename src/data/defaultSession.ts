@@ -19,6 +19,7 @@ export interface StockPluginCatalogEntry {
 }
 
 export const STOCK_PLUGIN_CATALOG: StockPluginCatalogEntry[] = [
+  { kind: 'gain', name: 'Gain', category: 'Dynamics', summary: 'Stereo gain trim in decibels' },
   { kind: 'sculpt-eq', name: 'Sculpt EQ', category: 'EQ', summary: '8-band parametric & dynamic EQ with M/S routing and FFT' },
   { kind: 'linear-eq', name: 'LinearEQ', category: 'Mastering', summary: 'Zero-phase 8-band mastering EQ with ±3/6/12 dB zoom scale' },
   { kind: 'glue-comp', name: 'GlueComp', category: 'Dynamics', summary: 'VCA / FET / Opto compressor with parallel mix & sidechain' },
@@ -73,6 +74,8 @@ let pluginSeq = 100;
 export function createStockPlugin(kind: StockPluginKind, idOverride?: string): PluginInstance {
   const id = idOverride ?? `plg_${kind}_${++pluginSeq}`;
   switch (kind) {
+    case 'gain':
+      return { id, kind, name: 'Gain', vendor: 'Monolith DSP', bypass: false, mode: 'Stereo', sidechainSourceId: null, params: { gainDb: 0 } };
     case 'sculpt-eq':
       return {
         id,

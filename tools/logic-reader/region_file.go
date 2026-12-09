@@ -82,3 +82,7 @@ func (p *ProjectData) ImportRows() []Track {
 	}
 	return rows
 }
+
+// Read-only AU record and channel identifiers used when translating mixer strips.
+func (u AudioUnit) SourceRecord() []byte { return u.chunk.Data }
+func (t Track) SourceStrip() uint16      { return t.strip }

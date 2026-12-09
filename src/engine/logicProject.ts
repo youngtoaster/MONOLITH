@@ -1,15 +1,82 @@
+import { autoLogicTarget, mapLogicInsert } from './logicMapping';
+import { reviewLogicInserts } from '../components/LogicInsertReview';
+import { dbToFaderNorm } from '../utils/dawMath';
 import { chooseLogicProject } from './chooseLogicProject';
 import { invoke } from '@tauri-apps/api/core';
 import { createInitialTracks, TRACK_COLOR_PALETTE } from '../data/defaultSession';
-import type { DiscoveredExternalPlugin, ImportedAudioAsset, MonoProjectBundle, PluginInstance } from '../types/daw';
+import type { DiscoveredExternalPlugin, ImportedAudioAsset, MonoProjectBundle, LogicInsertSource, Track } from '../types/daw';
 import { engineBridge } from './tauriBridge';
 
+interface Strip {
+  Name: string; Kind: string; Input: number; Output: number; Pan: number; Mute: boolean; Solo: boolean; Volume: number;
+  FX: LogicInsertSource[] | null;
+  Sends: { Bus: number; Level: number; PreFader: boolean }[] | null;
+  Automation: { Slot: number; Parameter: number; Position: number; Fraction: number; Value: number }[] | null;
+}
 interface LogicProject {
-  Name: string; BPM: number; Meter: [number, number]; Warnings: string[];
-  Tracks: { Name: string; Pan: number; Mute: boolean; Solo: boolean; Volume: number;
-    FX: { Name: string; Manufacturer: string; Slot: number }[] | null }[];
+  Original: string; Name: string; BPM: number; Meter: [number, number]; Warnings: string[];
+  Tracks: Strip[];
   Clips: { Name: string; Track: string; Path: string; Beat: number; OffsetSeconds: number;
     Seconds: number; Gain: number; FadeIn: number; FadeOut: number; Mute: boolean }[];
+}
+
+export function buildLogicMixer(logic: LogicProject, plugins: DiscoveredExternalPlugin[]) {
+  const warnings = [...logic.Warnings];
+  const template = createInitialTracks();
+  const base = template.find(t => t.kind === 'audio')!;
+  const db = (fixed: number) => fixed > 0 ? Math.max(-72, 40 * Math.log10(fixed / (90 * 2 ** 24))) : -72;
+  const toTrack = (strip: Strip): Track => {
+    const vol = (strip.Automation ?? []).filter(p => p.Slot === 0 && p.Parameter === 7);
+    const kind = strip.Kind === 'audio' ? 'audio' : 'aux';
+    return { ...base, kind, id: crypto.randomUUID(), name: strip.Name, inputSource: '',
+      inserts: (strip.FX ?? []).slice().sort((a,b) => a.Slot - b.Slot)
+        .map(fx => mapLogicInsert(fx, autoLogicTarget(fx, plugins), plugins)),
+      sends: [], automationMode: vol.length ? 'Read' : 'Off',
+      automationLanes: vol.length ? [{ param: 'volume', visible: true, points: vol.map(p => ({
+        id: crypto.randomUUID(), beat: Math.max(0, (p.Position - 38400 + p.Fraction / 65536) / 960), value: dbToFaderNorm(db(p.Value)),
+      })) }] : [],
+      groupId: null, soloSafe: kind === 'aux', recordArm: false, inputMonitor: false, pan: strip.Pan,
+      faderDb: strip.Volume, mute: strip.Mute, solo: strip.Solo, outputBusId: 'master' };
+  };
+  const masterStrip = logic.Tracks.find(t => t.Kind === 'master');
+  const master = masterStrip ? toTrack(masterStrip) : {...template.find(t=>t.kind==='master')!, inserts: []};
+  Object.assign(master, {kind:'master', id:'master', outputBusId:'hw_out', logicProjectData:logic.Original});
+  const strips = logic.Tracks.filter(t => t !== masterStrip);
+  const channels = strips.map(toTrack);
+  const bus = new Map<number,Track>();
+  const stereo = channels[strips.findIndex(s => s.Kind === 'output' && s.Name === 'Output 1-2')];
+  strips.forEach((s,i) => {
+    if (s.Kind === 'aux' && s.Input > 0 && !bus.has(s.Input)) bus.set(s.Input, channels[i]);
+  });
+  const needed = new Set(strips.flatMap(s => [s.Output, ...(s.Sends ?? []).map(send => send.Bus)]));
+  for (const number of needed) {
+    if (number <= 0 || bus.has(number)) continue;
+    const track: Track = {...base, id:crypto.randomUUID(), name:'Bus '+number, kind:'aux', inserts:[], sends:[],
+      automationLanes:[], faderDb:0, trimDb:0, pan:0, mute:false, solo:false, soloSafe:true, recordArm:false,
+      inputMonitor:false, groupId:null, outputBusId:stereo?.id ?? 'master'};
+    channels.push(track); bus.set(number,track);
+    warnings.push('Bus '+number+' has no decoded return strip. A unity-gain return was created.');
+  }
+  strips.forEach((s,i) => {
+    const t = channels[i];
+    t.outputBusId = s.Output > 0 ? bus.get(s.Output)!.id : (t !== stereo && s.Kind !== 'output' ? stereo?.id : undefined) ?? 'master';
+    if (s.Output === -1) t.mute = true;
+    t.sends = (s.Sends ?? []).flatMap(send => {
+      const dest = bus.get(send.Bus);
+      return dest ? [{id:crypto.randomUUID(), targetBusId:dest.id, levelDb:db(send.Level), preFader:send.PreFader, enabled:send.Level>0}] : [];
+    });
+  });
+  // The audio engine processes returns in mixer order. Put each source before its downstream buses.
+  const ordered = channels.filter(t => t.kind !== 'aux');
+  const pending = channels.filter(t => t.kind === 'aux');
+  while (pending.length) {
+    const i = pending.findIndex(t => !pending.some(other => other.outputBusId === t.id || other.sends.some(send => send.targetBusId === t.id)));
+    if (i < 0) { warnings.push('Feedback routing requires manual review.'); ordered.push(...pending); break; }
+    ordered.push(pending.splice(i,1)[0]);
+  }
+  ordered.push(master);
+  ordered.forEach((t,i)=>{ t.index=i; t.color=TRACK_COLOR_PALETTE[i%TRACK_COLOR_PALETTE.length]; });
+  return { ordered, warnings };
 }
 
 export async function importLogicProject(path: string, plugins: DiscoveredExternalPlugin[]) {
@@ -23,37 +90,12 @@ export async function importLogicProject(path: string, plugins: DiscoveredExtern
     await invoke('show_logic_import_error', { message: selected + '\n\n' + String(error) });
     return null;
   }
-  const warnings = [...logic.Warnings];
-  const base = createInitialTracks().find(track => track.kind === 'audio')!;
-  const tracks = logic.Tracks.map((strip, index) => {
-    const inserts: PluginInstance[] = [];
-    for (const fx of (strip.FX ?? []).sort((a,b) => a.Slot - b.Slot)) {
-      const matches = plugins.filter(p => p.format === 'VST3' && p.name.toLowerCase() === fx.Name.toLowerCase()
-        && (fx.Manufacturer !== 'Waves' || p.vendor.toLowerCase().includes('waves')));
-      if (fx.Manufacturer.toUpperCase() === 'EMAG' || matches.length !== 1) {
-        warnings.push(`${strip.Name} · slot ${fx.Slot}: ${fx.Name} unavailable or ambiguous`);
-        continue;
-      }
-      const p = matches[0];
-      inserts.push({ id: crypto.randomUUID(), kind: 'external', name: p.name, vendor: p.vendor,
-        externalUid: p.uid, externalPath: p.path, externalFormat: p.format, sandboxed: true,
-        bypass: false, mode: 'Stereo', sidechainSourceId: null, params: { mixPct: 100, outputDb: 0 } });
-      warnings.push(`${strip.Name} · slot ${fx.Slot}: ${p.name} will open with its default preset`);
-    }
-    return { ...base, id: crypto.randomUUID(), index, name: strip.Name, inserts, sends: [], automationLanes: [],
-      color: TRACK_COLOR_PALETTE[index % TRACK_COLOR_PALETTE.length], recordArm: false,
-      inputMonitor: false, pan: strip.Pan, faderDb: strip.Volume, mute: strip.Mute, solo: strip.Solo };
-  });
-  const message = [`Import ${logic.Clips.length} audio regions into a new MONOLITH project?`,
-    'Audio-track insert matches use their Windows plug-in defaults. Bus routing and automation are omitted.',
-    ...warnings.slice(0, 8),
-    ...(warnings.length > 8 ? [`Plus ${warnings.length - 8} more import notices.`] : [])].join('\n');
-  if (!await invoke<boolean>('confirm_project_action', { title: 'Import Logic project', message })) return null;
-
+  const { ordered, warnings } = buildLogicMixer(logic, plugins);
+  const tracks = await reviewLogicInserts(ordered, plugins, true, warnings);
+  if (!tracks) return null;
   const created = await engineBridge.createProject(null, logic.Name + ' (Logic import)');
   const bundle: MonoProjectBundle = JSON.parse(created.project_json);
-  const master = bundle.tracks.find(t => t.kind === 'master')!;
-  bundle.tracks = [...tracks, { ...master, inserts: [], index: tracks.length }];
+  bundle.tracks = tracks;
   const [timeSigNum, timeSigDen] = logic.Meter;
   Object.assign(bundle.session, { bpm: logic.BPM, loopEnabled: false, timeSigNum, timeSigDen, tempoMap: [{ beat: 0, bpm: logic.BPM, timeSigNum, timeSigDen }] });
   const assets = new Map<string, ImportedAudioAsset>();

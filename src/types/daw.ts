@@ -13,6 +13,7 @@ export type SnapResolution = 'Bar' | '1/2' | '1/4' | '1/8' | '1/16' | 'Off';
 export type EditorTab = 'desk' | 'waveform' | 'keymatrix' | 'master';
 
 export type StockPluginKind =
+  | 'gain'
   | 'sculpt-eq'
   | 'linear-eq'
   | 'glue-comp'
@@ -51,7 +52,21 @@ export interface ExternalPluginParamInfo {
   readOnly: boolean;
 }
 
+export interface LogicInsertSource {
+  Role?: string;
+  Name: string;
+  Manufacturer: string;
+  Slot: number;
+  Setting: string;
+  Subtype: string;
+  Raw: string;
+  WavesState?: string;
+  WavesName?: string;
+  GainDb?: number;
+}
 export interface PluginInstance {
+  logicSource?: LogicInsertSource;
+  logicRecall?: 'unmatched' | 'review' | 'restored';
   id: string;
   kind: StockPluginKind | 'external';
   name: string;
@@ -154,6 +169,8 @@ export interface TimelineRegion {
 }
 
 export interface Track {
+  logicProjectData?: string; // Original ProjectData, including opaque AU and mixer settings.
+
   id: string;
   index: number;
   name: string;

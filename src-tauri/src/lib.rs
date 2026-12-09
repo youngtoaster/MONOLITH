@@ -620,6 +620,20 @@ async fn scan_plugins(extra_paths: Vec<String>, rescan: Option<bool>) -> Result<
 }
 
 #[tauri::command]
+async fn save_logic_waves_preset(xml: String) -> Result<bool, String> {
+    let file = rfd::AsyncFileDialog::new().set_title("Export Waves preset")
+        .add_filter("Waves preset", &["xps"]).set_file_name("Logic preset.xps").save_file().await;
+    let Some(file) = file else { return Ok(false); };
+    tokio::fs::write(file.path(), xml.as_bytes()).await.map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+async fn convert_logic_preset(spec: plugins::instance::ExternalPluginSpec, preset: String) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || plugins::instance::convert_waves_preset(spec, preset)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn snapshot_external_plugin(
     slot_id: String,
     mut spec: plugins::instance::ExternalPluginSpec,
@@ -950,6 +964,8 @@ pub fn run() {
             confirm_project_action,
             scan_plugins,
             snapshot_external_plugin,
+            convert_logic_preset,
+            save_logic_waves_preset,
             open_external_plugin_editor,
             close_external_plugin_editor_cmd,
             get_external_plugin_params,

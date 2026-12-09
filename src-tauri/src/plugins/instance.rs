@@ -620,17 +620,18 @@ impl Vst3Runtime {
         }
     }
 
-    fn set_state_bytes(&self, bytes: &[u8]) {
+    fn set_state_bytes(&self, bytes: &[u8]) -> bool {
         unsafe {
             let stream = MemoryStreamObj::new_raw(bytes.to_vec());
             let c_vtbl = &*(*(self.component as *mut *const IComponentVtbl));
-            let _ = (c_vtbl.setState)(self.component, stream as *mut c_void);
+            let accepted = (c_vtbl.setState)(self.component, stream as *mut c_void) == K_RESULT_OK;
             if !self.controller.is_null() {
                 (*stream).cursor = 0;
                 let e_vtbl = &*(*(self.controller as *mut *const IEditControllerVtbl));
                 let _ = (e_vtbl.setComponentState)(self.controller, stream as *mut c_void);
             }
             com_release(stream as *mut c_void);
+            accepted
         }
     }
 
@@ -1411,8 +1412,7 @@ impl HostedExternalPlugin {
             RuntimeBackend::Worker(w) => return w.restore(b64),
             #[cfg(target_os = "windows")]
             RuntimeBackend::Vst3(v) => {
-                v.set_state_bytes(&bytes);
-                true
+                v.set_state_bytes(&bytes)
             }
             #[cfg(target_os = "windows")]
             RuntimeBackend::Clap(c) => {
@@ -1490,6 +1490,31 @@ fn registry() -> &'static Registry {
         loading: Mutex::new(()),
         gui_tx: Mutex::new(None),
     })
+}
+
+// Ask an isolated instance to read the vendor preset. Keep only state that
+// the target can serialize back with the original Waves parameter blocks.
+pub fn convert_waves_preset(spec: ExternalPluginSpec, preset: String) -> Result<Option<String>, String> {
+    fn parameters(bytes: &[u8]) -> Option<Vec<Vec<String>>> {
+        let text = String::from_utf8_lossy(bytes);
+        let blocks: Vec<_> = text.split("<Parameters ").skip(1).filter_map(|block| {
+            let (_, values) = block.split_once('>')?;
+            let (values, _) = values.split_once("</Parameters>")?;
+            Some(values.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+        }).collect();
+        (!blocks.is_empty()).then_some(blocks)
+    }
+    let source = decode_valid_state_chunk(&preset).ok_or("Missing Waves state")?;
+    let Some(wanted) = parameters(&source) else { return Ok(None); };
+    let host = HostedExternalPlugin::instantiate(spec, 48000.0, false)?;
+    let current = B64.decode(host.get_state_chunk_b64()).unwrap_or_default();
+    // The Waves subcomponent tag distinguishes mono/stereo and different processors.
+    let Some(tag) = source.get(12..20) else { return Ok(None); };
+    if !current.windows(tag.len()).any(|w| w == tag) { return Ok(None); }
+    if !host.set_state_chunk_b64(&preset) { return Ok(None); }
+    let saved = host.get_state_chunk_b64();
+    let roundtrip = B64.decode(&saved).unwrap_or_default();
+    Ok((parameters(&roundtrip).as_ref() == Some(&wanted)).then_some(saved))
 }
 
 pub fn acquire_slot_instance(

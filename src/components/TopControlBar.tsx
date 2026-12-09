@@ -363,6 +363,18 @@ export const TopControlBar: React.FC = () => {
                     Ctrl+O
                   </span>
                 </button>
+                {tracks.some(t => t.logicProjectData || t.inserts.some(i => i.logicSource)) && (
+                  <button type="button" role="menuitem" className="w-full px-4 py-2 text-left text-[11.5px] hover:bg-white/10"
+                    onClick={async () => {
+                      setFileMenuOpen(false);
+                      const st = useDawStore.getState();
+                      const { reviewLogicInserts } = await import('./LogicInsertReview');
+                      const edited = await reviewLogicInserts(st.tracks, st.externalPlugins, false);
+                      for (const t of edited ?? []) {
+                        if (t.inserts !== st.tracks.find(before => before.id === t.id)?.inserts) st.updateTrack(t.id, {inserts:t.inserts});
+                      }
+                    }}>Review Logic plug-in assignments…</button>
+                )}
                 {(['file', 'folder'] as const).map(kind => (
                   <button key={kind} type="button" role="menuitem" className="w-full px-4 py-2 text-left text-[11.5px] hover:bg-white/[0.07]"
                     onClick={async () => {

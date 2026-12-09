@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::plugins::instance::{get_live_slot_instance, ExternalPluginSpec, HostedExternalPlugin};
 
-pub const MAX_INSERTS_PER_TRACK: usize = 8;
+pub const MAX_INSERTS_PER_TRACK: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProcessingMode {
@@ -27,6 +27,7 @@ impl Default for ProcessingMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StockPluginKind {
+    Gain,
     SculptEq,
     LinearEq,
     GlueComp,
@@ -1180,6 +1181,7 @@ impl ExternalSlotProcessor {
 }
 
 pub enum PluginEngine {
+    Gain(f32),
     Eq(EqProcessor),
     GlueComp(GlueCompProcessor),
     MultiBand(MultiBandProcessor),
@@ -1205,6 +1207,7 @@ pub struct PluginSlotRuntime {
 impl PluginSlotRuntime {
     pub fn from_config(sr: f32, cfg: &PluginSlotConfig, bpm: f64, offline: bool) -> Self {
         let engine = match cfg.kind {
+            StockPluginKind::Gain => PluginEngine::Gain(10.0_f32.powf(cfg.param_f32("gainDb", 0.0).clamp(-96.0, 24.0) / 20.0)),
             StockPluginKind::SculptEq | StockPluginKind::LinearEq => PluginEngine::Eq(EqProcessor::new(sr, cfg)),
             StockPluginKind::GlueComp => PluginEngine::GlueComp(GlueCompProcessor::new(sr, cfg)),
             StockPluginKind::MultibandComp => PluginEngine::MultiBand(MultiBandProcessor::new(sr, cfg)),
@@ -1234,6 +1237,7 @@ impl PluginSlotRuntime {
         self.mode = cfg.mode;
         self.sidechain_track_index = cfg.sidechain_track_index;
         match &mut self.engine {
+            PluginEngine::Gain(scale) => *scale = 10.0_f32.powf(cfg.param_f32("gainDb", 0.0).clamp(-96.0, 24.0) / 20.0),
             PluginEngine::Eq(p) => p.update(sr, cfg),
             PluginEngine::GlueComp(p) => p.update(sr, cfg),
             PluginEngine::MultiBand(p) => p.update(sr, cfg),
@@ -1273,6 +1277,10 @@ impl PluginSlotRuntime {
             return 0.0;
         }
         match &mut self.engine {
+            PluginEngine::Gain(scale) => {
+                for sample in l.iter_mut().chain(r.iter_mut()) { *sample *= *scale; }
+                0.0
+            }
             PluginEngine::Eq(p) => {
                 p.process(l, r, self.mode);
                 0.0
@@ -1329,7 +1337,7 @@ impl TrackDspRack {
         Self {
             sample_rate,
             offline: false,
-            slots: Vec::with_capacity(MAX_INSERTS_PER_TRACK),
+            slots: Vec::new(),
         }
     }
 
@@ -1337,7 +1345,7 @@ impl TrackDspRack {
         Self {
             sample_rate,
             offline: true,
-            slots: Vec::with_capacity(MAX_INSERTS_PER_TRACK),
+            slots: Vec::new(),
         }
     }
 
@@ -1406,6 +1414,23 @@ impl TrackDspRack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gain_scales_both_channels_and_bypasses_in_live_and_offline_racks() {
+        let cfg = PluginSlotConfig { id:"gain".into(), kind:StockPluginKind::Gain, bypass:false,
+            mode:ProcessingMode::Stereo, sidechain_track_index:None, external:None, eq_bands:vec![],
+            params:HashMap::from([("gainDb".into(), serde_json::json!(6.0206))]) };
+        for offline in [false,true] {
+            let mut slot = PluginSlotRuntime::from_config(48000.0,&cfg,120.0,offline);
+            let (mut l,mut r) = ([0.25],[-0.125]);
+            slot.process(48000.0,&mut l,&mut r,None);
+            assert!((l[0]-0.5).abs()<0.0001 && (r[0]+0.25).abs()<0.0001);
+            slot.bypass=true;
+            let before=(l,r);
+            slot.process(48000.0,&mut l,&mut r,None);
+            assert_eq!((l,r),before);
+        }
+    }
 
     #[test]
     fn eq_and_limiter_process_finite_and_respect_ceiling() {

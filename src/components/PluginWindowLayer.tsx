@@ -565,6 +565,11 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       );
     }
 
+    if (plugin.kind === 'gain') {
+      return <RotaryKnob label="Gain" size={72} bipolar value={num('gainDb', 0)} min={-96} max={24} step={0.1} defaultValue={0}
+        displayValue={num('gainDb', 0).toFixed(1) + ' dB'} onChange={v => setPluginParam(trackId, plugin.id, 'gainDb', v)} />;
+    }
+
     if (plugin.kind === 'clamp-limiter') {
       const preset = str('targetPreset', 'spotify');
       return (

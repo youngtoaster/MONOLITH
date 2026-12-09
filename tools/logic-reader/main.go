@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"github.com/loov/logicx"
+	"howett.net/plist"
 	"math"
 	"os"
 	"path/filepath"
@@ -22,13 +24,56 @@ type clip struct {
 	Beat, OffsetSeconds, Seconds, Gain, FadeIn, FadeOut float64
 	Mute                                                bool
 }
+type effect struct {
+	Role string
+	logicx.AudioUnit
+	Raw        []byte
+	WavesName  string   `json:",omitempty"`
+	WavesState []byte   `json:",omitempty"`
+	GainDb     *float32 `json:",omitempty"`
+}
+
+func readEffect(unit logicx.AudioUnit) effect {
+	d := unit.SourceRecord()
+	fx := effect{AudioUnit: unit, Raw: d}
+	if unit.Manufacturer == "EMAG" && unit.Name == "Gain" && len(d) >= 220 && string(d[184:192]) == "GAMETSPP" {
+		gain := math.Float32frombits(binary.LittleEndian.Uint32(d[200:204]))
+		if gain >= -96 && gain <= 24 {
+			fx.GainDb = &gain
+		}
+	}
+	start, end := bytes.Index(d, []byte("<?xml")), bytes.Index(d, []byte("</plist>"))
+	if start >= 0 && end > start {
+		var state map[string]any
+		if _, err := plist.Unmarshal(d[start:end+8], &state); err == nil {
+			if chunk, ok := state["Waves_XPst"].([]byte); ok {
+				fx.WavesState = chunk
+				var tree struct {
+					Name string `xml:"Preset>PresetHeader>PluginName"`
+				}
+				a := bytes.Index(chunk, []byte("<PresetChunkXMLTree"))
+				z := bytes.Index(chunk, []byte("</PresetChunkXMLTree>"))
+				if a >= 0 && z > a && xml.Unmarshal(chunk[a:z+len("</PresetChunkXMLTree>")], &tree) == nil {
+					fx.WavesName = tree.Name
+				}
+			}
+		}
+	}
+	return fx
+}
+
 type strip struct {
-	Name        string
-	FX          []logicx.AudioUnit
-	Volume, Pan float64
-	Mute, Solo  bool
+	Kind          logicx.TrackKind
+	Input, Output int16
+	Sends         []logicx.Send
+	Automation    []logicx.AutomationPoint
+	Name          string
+	FX            []effect
+	Volume, Pan   float64
+	Mute, Solo    bool
 }
 type session struct {
+	Original []byte
 	Name     string
 	BPM      float64
 	Meter    [2]uint64
@@ -121,8 +166,12 @@ func read(root string) (*session, error) {
 	}
 	a := b.Alternatives[0]
 	p := a.Project
+	original, err := p.MarshalBinary()
+	if err != nil {
+		return nil, err
+	}
 	p.ReadLegacyRegions()
-	s := &session{Name: b.Name, BPM: a.Metadata.BPM, Meter: a.Metadata.TimeSignature, Tracks: []strip{}, Clips: []clip{}, Warnings: []string{}}
+	s := &session{Original: original, Name: b.Name, BPM: a.Metadata.BPM, Meter: a.Metadata.TimeSignature, Tracks: []strip{}, Clips: []clip{}, Warnings: []string{}}
 	if len(b.Alternatives) > 1 {
 		s.Warnings = append(s.Warnings, "Reading project alternative "+a.Name)
 	}
@@ -145,10 +194,22 @@ func read(root string) (*session, error) {
 	if len(p.ArrangeTracks) > 0 {
 		tracks = p.ImportRows()
 	}
-	for _, t := range tracks {
-		if t.Kind != logicx.TrackKindAudio {
-			continue
+	used := map[uint16]bool{}
+	if len(p.ArrangeTracks) > 0 {
+		for _, t := range tracks {
+			used[t.SourceStrip()] = true
 		}
+		for _, t := range p.Tracks {
+			if used[t.SourceStrip()] {
+				continue
+			}
+			keep := len(t.MIDIFX) > 0 || t.Instrument != nil || len(t.AudioFX) > 0 || t.Kind == logicx.TrackKindAux || t.Kind == logicx.TrackKindMaster || t.Kind == logicx.TrackKindOutput && t.Name == "Output 1-2"
+			if keep {
+				tracks = append(tracks, t)
+			}
+		}
+	}
+	for _, t := range tracks {
 		if seen[t.Name] {
 			return nil, fmt.Errorf("ambiguous channel strip %q", t.Name)
 		}
@@ -157,7 +218,25 @@ func read(root string) (*session, error) {
 		if math.IsInf(v, 0) {
 			v = -90
 		}
-		s.Tracks = append(s.Tracks, strip{t.Name, t.AudioFX, v, float64(t.Pan) / 64, t.Mute, t.Solo})
+		stripName := t.Name
+		if t.Kind == logicx.TrackKindAux && t.TrackName != "" {
+			stripName += " · " + t.TrackName
+		}
+		ch := strip{Name: stripName, Kind: t.Kind, Input: t.Input, Output: t.Output, Sends: t.Sends, Automation: t.Automation, Volume: v, Pan: float64(t.Pan) / 64, Mute: t.Mute, Solo: t.Solo}
+		if t.Instrument != nil {
+			fx := readEffect(*t.Instrument)
+			fx.Role = "instrument"
+			ch.FX = append(ch.FX, fx)
+		}
+		for _, unit := range t.MIDIFX {
+			fx := readEffect(unit)
+			fx.Role = "MIDI effect"
+			ch.FX = append(ch.FX, fx)
+		}
+		for _, fx := range t.AudioFX {
+			ch.FX = append(ch.FX, readEffect(fx))
+		}
+		s.Tracks = append(s.Tracks, ch)
 	}
 	// Resolve local media only; never follow an absolute path stored on the originating Mac.
 	candidates := map[string][]string{}
