@@ -634,7 +634,7 @@ pub fn pick_audio_files_dialog(title: &str) -> Vec<String> {
 }
 
 pub fn pick_mono_bundle_dialog(initial_dir: Option<&str>) -> Option<String> {
-    let mut dlg = rfd::FileDialog::new().set_title("Choose a MONOLITH .mono folder or a Logic project folder");
+    let mut dlg = rfd::FileDialog::new().set_title("Choose a MONOLITH, Logic Pro or FL Studio project folder");
     if let Some(dir) = initial_dir {
         let p = PathBuf::from(dir);
         if p.exists() {

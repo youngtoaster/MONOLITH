@@ -1212,9 +1212,9 @@ class NativeEngineBridge {
     await invoke('open_external_url', { url: clean });
   }
 
-  async pickProjectFile(logicOnly = false): Promise<string | null> {
+  async pickProjectFile(logicOnly = false, flOnly = false): Promise<string | null> {
     if (!isTauriRuntime()) return null;
-    return invoke('dialog_project_file', { logicOnly });
+    return invoke('dialog_project_file', { logicOnly, flOnly });
   }
 
   async confirmProjectSwitch(): Promise<boolean> {

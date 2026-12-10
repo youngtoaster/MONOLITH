@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod dsp;
 pub mod midi;
+mod flstudio;
 pub mod plugins;
 pub mod project;
 pub mod updater;
@@ -571,11 +572,17 @@ fn launch_project_path() -> Option<String> {
 }
 
 #[tauri::command]
-async fn dialog_project_file(logic_only: bool) -> Option<String> {
+async fn dialog_project_file(logic_only: bool, fl_only: Option<bool>) -> Option<String> {
     let dialog = rfd::AsyncFileDialog::new();
     let dialog = if logic_only { dialog.set_title("Open Logic project file").add_filter("Logic Pro project", &["logicx"]) }
-        else { dialog.set_title("Open project file").add_filter("MONOLITH and Logic projects", &["monolith", "logicx"]) };
+        else if fl_only == Some(true) { dialog.set_title("Import FL Studio project").add_filter("FL Studio project", &["flp"]) }
+        else { dialog.set_title("Open project file").add_filter("Studio projects", &["monolith", "logicx", "flp"]) };
     dialog.add_filter("All files", &["*"]).pick_file().await.map(|p| p.path().to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn show_project_import_message(message: String) {
+    rfd::AsyncMessageDialog::new().set_title("Project import").set_description(message).show().await;
 }
 
 #[tauri::command]
@@ -958,6 +965,9 @@ pub fn run() {
             import_youtube_beat,
             read_logic_project,
             list_logic_projects,
+            show_project_import_message,
+            flstudio::fl_files,
+            flstudio::read_fl_project,
             show_logic_import_error,
             launch_project_path,
             dialog_project_file,

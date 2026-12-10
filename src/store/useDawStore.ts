@@ -272,8 +272,8 @@ interface DawState {
   refreshWorkspaceStatus: () => Promise<void>;
   initializeProjectsFolder: (rootDir: string, installTemplates: boolean) => Promise<void>;
   createProjectFromTemplate: (templateBundleDir: string | null, projectName: string) => Promise<void>;
-  pendingLogicPath: string | null;
-  openProjectPath: (path: string, logicFolder?: boolean) => Promise<void>;
+  pendingImport: {path: string; format: true | 'fl'} | null;
+  openProjectPath: (path: string, logicFolder?: boolean | 'fl') => Promise<void>;
   openProjectBundle: (bundleDir: string) => Promise<void>;
   ensureWorkingBundleDir: () => Promise<string | null>;
   saveCurrentProject: (silent?: boolean) => Promise<boolean>;
@@ -950,10 +950,10 @@ export const useDawStore = create<DawState>((set, get) => {
       workspaceModalOpen: false,
       workspaceModalMode: 'hub',
     });
-    const pending = get().pendingLogicPath;
+    const pending = get().pendingImport;
     if (pending) {
-      set({ pendingLogicPath: null });
-      await get().openProjectPath(pending, true);
+      set({ pendingImport: null });
+      await get().openProjectPath(pending.path, pending.format);
       return;
     }
     get().showToast(`Projects folder active: ${ws.projects_root ?? rootDir}`);
@@ -983,17 +983,18 @@ export const useDawStore = create<DawState>((set, get) => {
     get().showToast(`Opened project "${projectName.trim()}"`);
   },
 
-  pendingLogicPath: null,
+  pendingImport: null,
   openProjectPath: async (path, logicFolder = false) => {
     if (get().isRecording) throw new Error('Stop recording before opening a project.');
     if (get().hasUnsavedChanges && !await engineBridge.confirmProjectSwitch()) return;
-    if (logicFolder || /\.logicx(?:[\\/]|$)|(?:^|[\\/])ProjectData$/i.test(path)) {
+    const fl = logicFolder === 'fl' || /\.flp$/i.test(path);
+    if (fl || logicFolder || /\.logicx(?:[\\/]|$)|(?:^|[\\/])ProjectData$/i.test(path)) {
       if (!get().workspace?.projects_root) {
-        set({ pendingLogicPath: path, workspaceModalOpen: true, workspaceModalMode: 'setup' });
+        set({ pendingImport: {path, format: fl ? 'fl' : true}, workspaceModalOpen: true, workspaceModalMode: 'setup' });
         return;
       }
-      const { importLogicProject } = await import('../engine/logicProject');
-      const dir = await importLogicProject(path, get().externalPlugins);
+      const dir = fl ? await (await import('../engine/flProject')).importFlProject(path,get().externalPlugins)
+        : await (await import('../engine/logicProject')).importLogicProject(path, get().externalPlugins);
       if (dir) await get().openProjectBundle(dir);
       return;
     }

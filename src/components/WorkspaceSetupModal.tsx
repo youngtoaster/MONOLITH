@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
@@ -184,7 +185,21 @@ export const WorkspaceSetupModal: React.FC = () => {
     setBusy(true);
     setErrorMsg(null);
     try {
-      await useDawStore.getState().openProjectPath(picked, folder && !/\.mono$/i.test(picked));
+      const browseFolder = folder && !/\.(mono|logicx)$/i.test(picked);
+      let format: boolean | 'fl' = browseFolder;
+      if (browseFolder) {
+        const [logic,fl] = await Promise.all([
+          invoke<string[]>('list_logic_projects',{path:picked}).catch(()=>[]),
+          invoke<string[]>('fl_files',{path:picked,media:false}),
+        ]);
+        if (fl.length && logic.length) {
+          const { chooseLogicProject } = await import('../engine/chooseLogicProject');
+          const choice = await chooseLogicProject(['fl','logic'],'Choose project format',['FL Studio','Logic Pro']);
+          if (!choice) return;
+          format = choice==='fl' ? 'fl' : true;
+        } else if (fl.length) format = 'fl';
+      }
+      await useDawStore.getState().openProjectPath(picked,format);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {

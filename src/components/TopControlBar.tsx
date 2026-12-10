@@ -372,18 +372,23 @@ export const TopControlBar: React.FC = () => {
                       for (const t of edited ?? []) {
                         if (t.inserts !== st.tracks.find(before => before.id === t.id)?.inserts) st.updateTrack(t.id, {inserts:t.inserts});
                       }
-                    }}>Review Logic plug-in assignments…</button>
+                    }}>Review Imported plug-in assignments…</button>
                 )}
-                {(['file', 'folder'] as const).map(kind => (
-                  <button key={kind} type="button" role="menuitem" className="w-full px-4 py-2 text-left text-[11.5px] hover:bg-white/[0.07]"
+                {(['Logic','FL Studio'] as const).map(format => (
+                  <button key={format} type="button" role="menuitem" className="w-full px-4 py-2 text-left text-[11.5px] hover:bg-white/10"
                     onClick={async () => {
                       setFileMenuOpen(false);
                       try {
-                        const path = kind === 'file' ? await engineBridge.pickProjectFile(true)
-                          : await engineBridge.pickFolder('Choose the Logic package folder or the folder containing it');
-                        if (path) await useDawStore.getState().openProjectPath(path, true);
+                        const { chooseLogicProject } = await import('../engine/chooseLogicProject');
+                        const kind = await chooseLogicProject(['file','folder'], 'Import '+format+' project',
+                          ['Choose project file…','Choose project folder…']);
+                        if (!kind) return;
+                        const fl = format === 'FL Studio';
+                        const path = kind === 'file' ? await engineBridge.pickProjectFile(!fl, fl)
+                          : await engineBridge.pickFolder('Choose the '+format+' project folder');
+                        if (path) await useDawStore.getState().openProjectPath(path, fl ? 'fl' : true);
                       } catch (error) { useDawStore.getState().showToast(String(error)); }
-                    }}>Import Logic project {kind}…</button>
+                    }}>Import {format} project…</button>
                 ))}
                 <button
                   type="button"

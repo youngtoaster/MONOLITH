@@ -65,9 +65,9 @@ function Review({ tracks, library, importing, warnings, finish }: Props) {
       finish(result);
     } finally { setBusy(''); }
   };
-  return <dialog ref={dialog} aria-label="Logic plug-in assignments" onCancel={e => {e.preventDefault(); if (!busy) finish(null);}}
+  return <dialog ref={dialog} aria-label="Imported plug-in assignments" onCancel={e => {e.preventDefault(); if (!busy) finish(null);}}
     className="logic-review studio-dialog m-auto w-[min(850px,95vw)] max-h-[90vh] overflow-y-auto rounded-xl border border-white/15 bg-studio-surface p-5 text-studio-ink backdrop:bg-black/70">
-    <h2 className="text-lg font-semibold">Logic plug-in assignments</h2>
+    <h2 className="text-lg font-semibold">Imported plug-in assignments</h2>
     <p className="my-2 text-sm">{rows.length - unmatched} matched · {unmatched} need a plug-in. Original settings stay with every slot.</p>
     {warnings.length > 0 && <details className="my-2 text-xs"><summary>Import notes ({warnings.length})</summary>{warnings.map((w,n) => <p key={n}>{w}</p>)}</details>}
     <fieldset disabled={!!busy}><div className="flex flex-wrap gap-2" role="group" aria-label="Filter assignments">

@@ -2,9 +2,11 @@
   <img src="./docs/brand/monolith-lockup.png" alt="MONOLITH DAW" width="640" />
 </div>
 
-# MONOLITH DAW `v2.22.0`
+# MONOLITH DAW `v2.23.0`
 
 **MONOLITH** is an offline-first, standalone Windows desktop Digital Audio Workstation built with **Rust** (real-time audio mixing, synthesis, DSP, EBU R128 loudness metering, multi-format decoding & offline bounce), **Tauri v2**, and **React / TypeScript**.
+
+Use **Project → Import FL Studio project…** to choose an FLP or a folder containing projects and samples. Pick an arrangement, review missing media and mixer effects, and save the imported session as a separate MONOLITH project. For a zipped project pack, extract it first. MIDI instruments, plug-in presets, sends, tempo automation and stretching need manual review. **Import Logic project…** accepts either a file or folder through one menu entry.
 
 Select an audio track and open **Track presets…** in the inspector to save its vocal chain, channel settings, automation and routed aux returns. In another project, choose a saved preset and apply it to the selected audio track. Each application creates independent plug-in instances and dedicated buses. Clips and recording inputs stay on their destination track.
 
