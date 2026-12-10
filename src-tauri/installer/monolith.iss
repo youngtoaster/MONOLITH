@@ -3,7 +3,7 @@
 ;   ISCC.exe "/DMyAppReleaseDir=%LOCALAPPDATA%\monolith-target\release" monolith.iss
 
 #define MyAppName "MONOLITH"
-#define MyAppVersion "2.21.0"
+#define MyAppVersion "2.22.0"
 #define MyAppPublisher "Monolith Audio"
 #define MyAppURL "https://github.com/youngtoaster/MONOLITH"
 #define MyAppExeName "Monolith.exe"

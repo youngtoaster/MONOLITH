@@ -201,7 +201,6 @@ pub fn record_last_opened_bundle(bundle_dir: &str) {
     settings.last_opened_bundle = Some(bundle_dir.to_string());
     settings.recent_bundles.retain(|b| b != bundle_dir);
     settings.recent_bundles.insert(0, bundle_dir.to_string());
-    settings.recent_bundles.truncate(12);
     let _ = save_app_settings(&settings);
 }
 
@@ -225,6 +224,42 @@ fn sanitize_bundle_slug(name: &str) -> String {
     }
 }
 
+fn summarize_bundle(p: &Path, is_template: bool) -> Option<WorkspaceBundleSummary> {
+    let manifest = p.join("project.json");
+    let raw = std::fs::read_to_string(&manifest).ok()?;
+    let val = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    let title = val["session"]["title"]
+        .as_str()
+        .unwrap_or_else(|| p.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled"))
+        .to_string();
+    let bundle_name = p
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("session.mono")
+        .to_string();
+    let modified_fallback = std::fs::metadata(&manifest)
+        .and_then(|m| m.modified())
+        .map(|t| {
+            let dt: DateTime<Utc> = t.into();
+            dt.to_rfc3339()
+        })
+        .unwrap_or_else(|_| Utc::now().to_rfc3339());
+
+    Some(WorkspaceBundleSummary {
+        name: bundle_name,
+        title,
+        bundle_dir: p.to_string_lossy().to_string(),
+        is_template,
+        bpm: val["session"]["bpm"].as_f64().unwrap_or(120.0),
+        sample_rate: val["session"]["sampleRate"].as_u64().unwrap_or(48000) as u32,
+        key_root: val["session"]["keyRoot"].as_str().unwrap_or("C").to_string(),
+        key_scale: val["session"]["keyScale"].as_str().unwrap_or("Minor").to_string(),
+        track_count: val["tracks"].as_array().map(|a| a.len()).unwrap_or(0),
+        region_count: val["regions"].as_array().map(|a| a.len()).unwrap_or(0),
+        saved_at: val["savedAt"].as_str().unwrap_or(&modified_fallback).to_string(),
+    })
+}
+
 fn scan_bundle_dir(dir: &Path, is_template: bool) -> Vec<WorkspaceBundleSummary> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -235,46 +270,9 @@ fn scan_bundle_dir(dir: &Path, is_template: bool) -> Vec<WorkspaceBundleSummary>
         if !p.is_dir() {
             continue;
         }
-        let manifest = p.join("project.json");
-        if !manifest.exists() {
-            continue;
+        if let Some(summary) = summarize_bundle(&p, is_template) {
+            items.push(summary);
         }
-        let Ok(raw) = std::fs::read_to_string(&manifest) else {
-            continue;
-        };
-        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            continue;
-        };
-        let title = val["session"]["title"]
-            .as_str()
-            .unwrap_or_else(|| p.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled"))
-            .to_string();
-        let bundle_name = p
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("session.mono")
-            .to_string();
-        let modified_fallback = std::fs::metadata(&manifest)
-            .and_then(|m| m.modified())
-            .map(|t| {
-                let dt: DateTime<Utc> = t.into();
-                dt.to_rfc3339()
-            })
-            .unwrap_or_else(|_| Utc::now().to_rfc3339());
-
-        items.push(WorkspaceBundleSummary {
-            name: bundle_name,
-            title,
-            bundle_dir: p.to_string_lossy().to_string(),
-            is_template,
-            bpm: val["session"]["bpm"].as_f64().unwrap_or(120.0),
-            sample_rate: val["session"]["sampleRate"].as_u64().unwrap_or(48000) as u32,
-            key_root: val["session"]["keyRoot"].as_str().unwrap_or("C").to_string(),
-            key_scale: val["session"]["keyScale"].as_str().unwrap_or("Minor").to_string(),
-            track_count: val["tracks"].as_array().map(|a| a.len()).unwrap_or(0),
-            region_count: val["regions"].as_array().map(|a| a.len()).unwrap_or(0),
-            saved_at: val["savedAt"].as_str().unwrap_or(&modified_fallback).to_string(),
-        });
     }
     items.sort_by(|a, b| b.saved_at.cmp(&a.saved_at));
     items
@@ -291,8 +289,20 @@ pub fn get_workspace_status() -> WorkspaceStatus {
 
     if let Some(root) = valid_root {
         let root_path = PathBuf::from(&root);
-        let projects = scan_bundle_dir(&root_path.join("Projects"), false);
+        let mut projects = scan_bundle_dir(&root_path.join("Projects"), false);
         let templates = scan_bundle_dir(&root_path.join("Templates"), true);
+        let mut known: std::collections::HashSet<PathBuf> = projects.iter().chain(&templates)
+            .filter_map(|item| std::fs::canonicalize(&item.bundle_dir).ok()).collect();
+        for path in &settings.recent_bundles {
+            let dir = Path::new(path);
+            if let Ok(identity) = dir.canonicalize() {
+                if known.insert(identity) {
+                    if let Some(item) = summarize_bundle(dir, false) {
+                        projects.push(item);
+                    }
+                }
+            }
+        }
         let last_opened_bundle = settings
             .last_opened_bundle
             .filter(|b| !b.trim().is_empty() && Path::new(b).join("project.json").exists());
@@ -378,18 +388,19 @@ pub fn create_project_from_template(
 
     if let Some(tpl_dir_str) = template_bundle_dir {
         let tpl_dir = PathBuf::from(tpl_dir_str);
-        if tpl_dir.exists() {
-            copy_dir_recursive(&tpl_dir, &target_dir)?;
-            let mut val: serde_json::Value =
-                serde_json::from_str(&load_mono_bundle(&target_dir)?).map_err(|e| e.to_string())?;
-            val["bundleName"] = json!(target_dir.file_name().and_then(|s| s.to_str()).unwrap_or("session.mono"));
-            val["savedAt"] = json!(Utc::now().to_rfc3339());
-            val["session"]["title"] = json!(project_name.trim());
-            let updated = serde_json::to_string_pretty(&val).map_err(|e| e.to_string())?;
-            save_mono_bundle(&target_dir, &updated)?;
-            record_last_opened_bundle(&target_dir.to_string_lossy());
-            return Ok((target_dir.to_string_lossy().to_string(), updated));
+        if !tpl_dir.is_dir() {
+            return Err("The selected template is no longer available.".into());
         }
+        copy_dir_recursive(&tpl_dir, &target_dir)?;
+        let mut val: serde_json::Value =
+            serde_json::from_str(&load_mono_bundle(&target_dir)?).map_err(|e| e.to_string())?;
+        val["bundleName"] = json!(target_dir.file_name().and_then(|s| s.to_str()).unwrap_or("session.mono"));
+        val["savedAt"] = json!(Utc::now().to_rfc3339());
+        val["session"]["title"] = json!(project_name.trim());
+        let updated = serde_json::to_string_pretty(&val).map_err(|e| e.to_string())?;
+        save_mono_bundle(&target_dir, &updated)?;
+        record_last_opened_bundle(&target_dir.to_string_lossy());
+        return Ok((target_dir.to_string_lossy().to_string(), updated));
     }
 
     // Fallback: create clean minimal Empty Studio bundle

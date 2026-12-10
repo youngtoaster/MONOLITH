@@ -356,7 +356,7 @@ export const TopControlBar: React.FC = () => {
                 >
                   <span className="flex items-center gap-2.5">
                     <FolderOpen className="w-3.5 h-3.5 text-[#E59A3C]" />
-                    Open project…
+                    Project library…
                   </span>
                   <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-studio-muted">
                     Ctrl+O
