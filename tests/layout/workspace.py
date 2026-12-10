@@ -32,6 +32,33 @@ with sync_playwright() as playwright:
         assert fl_icon.evaluate("image => image.naturalWidth < image.naturalHeight")
         page.keyboard.press("Escape")
         file_menu.wait_for(state="hidden")
+        if width in (640, 1440):
+            # An audio clip exposes additional actions and the wide layout adds clip gain.
+            lane = arrange.get_by_role("button", name="Import audio stem on", exact=False).first.locator("..")
+            lane.dispatch_event("dblclick", {"clientX": lane.bounding_box()["x"] + 20})
+            audio_clip = arrange.locator('[data-region-id^="reg_audio_"]')
+            audio_clip.click()
+            toolbar = arrange.locator(".arrange-toolbar")
+            toolbar.get_by_role("button", name="Find BPM & Key").wait_for()
+            assert toolbar.evaluate("""bar => {
+                const actions = bar.querySelector('[aria-label="Track and clip actions"]').getBoundingClientRect();
+                const view = bar.querySelector('[aria-label="Timeline view controls"]').getBoundingClientRect();
+                return bar.scrollWidth <= bar.clientWidth + 1
+                    && (actions.right <= view.left + 1 || actions.bottom <= view.top + 1);
+            }""")
+            follow = toolbar.get_by_role("button", name="Follow playhead")
+            pressed = follow.get_attribute("aria-pressed")
+            follow.click()
+            assert follow.get_attribute("aria-pressed") != pressed
+            follow.click()
+            toolbar.get_by_role("button", name="Fit selection").click()
+            toolbar.get_by_role("button", name="Fit song").click()
+            reset_zoom = toolbar.get_by_role("button", name="Reset timeline zoom to 100%")
+            if reset_zoom.is_enabled():
+                reset_zoom.click()
+            audio_clip.click()
+            page.keyboard.press("Delete")
+            audio_clip.wait_for(state="detached")
         if width == 640:
             assert page.get_by_role("button", name="Expand Editor Drawer", exact=True).is_visible()
             toolbar = arrange.locator(":scope > .studio-panel-bar")

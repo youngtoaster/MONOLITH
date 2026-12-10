@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.24.1
+
+- Prevented the Arrange toolbar’s selected-clip actions from overlapping snap and zoom. Controls wrap within the available workspace.
+- Replaced Follow Playhead, Fit Song, Fit Selection and Reset Zoom text with labeled icons. Follow Playhead shows its active state.
+
 ## 2.24.0
 
 - Adapted the transport, arrange toolbar, inspector, editor drawer, Master Rack and mixer to the space available in the window. The editor drawer starts collapsed in compact windows to leave room for the timeline.

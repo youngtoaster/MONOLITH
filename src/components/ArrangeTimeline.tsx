@@ -7,12 +7,15 @@ import {
   ChevronsUpDown,
   Copy,
   FileAudio,
+  Focus,
   Layers,
   Magnet,
+  Maximize,
   Minus,
   Music,
   Plus,
   RotateCcw,
+  ScanLine,
   Scissors,
   Trash2,
   ZoomIn,
@@ -1092,9 +1095,8 @@ export const ArrangeTimeline: React.FC = () => {
       aria-label="Arrange Timeline"
       className="studio-arrange flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
     >
-      {/* Arrange Sub-Toolbar (overflow-visible & z-40 strictly above isolated scroll container) */}
-      <div className="studio-panel-bar h-[42px] border-b border-white/[0.07] px-3 flex items-center justify-between gap-2 shrink-0 relative z-40">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="studio-panel-bar arrange-toolbar relative z-40 shrink-0 border-b border-white/[0.07]">
+        <div className="arrange-tool-group" role="group" aria-label="Track and clip actions">
           {/* Add Track Dropdown */}
           <div ref={addMenuRef} className="relative shrink-0">
             <button
@@ -1203,11 +1205,9 @@ export const ArrangeTimeline: React.FC = () => {
             </div>
           )}
 
-          <div className="w-px h-4 bg-white/[0.07] shrink-0" />
-
-          {/* Selected Region Actions grouped in sculpted recessed trough */}
-          {selectedRegion ? (
-            <div className="flex items-center gap-1.5 min-w-0">
+          {/* Selected clip actions can wrap without crossing into the view controls. */}
+          {selectedRegion && (
+            <div className="arrange-tool-group">
               {selectedRegionIds.length > 1 && (
                 <div className="flex items-center gap-1 px-2 h-6 rounded-[5px] bg-[#E59A3C]/16 shadow-[inset_0_0_0_1px_rgba(229,154,60,0.35)] text-[10px] font-medium text-[#F2B15B] shrink-0">
                   <span className="font-mono tabular-nums">{selectedRegionIds.length}</span>
@@ -1304,26 +1304,18 @@ export const ArrangeTimeline: React.FC = () => {
                 </button>
               )}
             </div>
-          ) : (
-            <span className="text-[10.5px] text-[#6E7380] truncate">
-              Select a region or double-click any lane to create a clip
-            </span>
           )}
         </div>
 
-        {/* Snap + Zoom */}
-        <div className="flex items-center gap-2.5 shrink-0">
-          <div className="flex items-center gap-1.5 shrink-0">
-            <Magnet className={`w-3 h-3 ${snap === 'Off' ? 'text-[#555A66]' : 'text-[#E59A3C]'}`} />
-            <label htmlFor="snap-select" className="text-[10px] text-studio-muted">
-              Snap
-            </label>
+        <div className="arrange-tool-group arrange-view-tools" role="group" aria-label="Timeline view controls">
+          <label className="arrange-snap" title="Magnetic snap resolution">
+            <Magnet aria-hidden="true" className={`size-3.5 ${snap === 'Off' ? 'text-studio-muted' : 'text-[#E59A3C]'}`} />
             <select
               id="snap-select"
               aria-label="Magnetic Snap Resolution"
               value={snap}
               onChange={(e) => setSnap(e.target.value as SnapResolution)}
-              className="hw-well h-6 rounded-[4px] border border-white/[0.06] font-mono text-[10px] text-[#E8EAEF] px-1.5"
+              className="hw-well rounded-[4px] font-mono text-[10px] text-studio-ink px-1"
             >
               {SNAP_OPTIONS.map((opt) => (
                 <option key={opt} value={opt}>
@@ -1331,111 +1323,117 @@ export const ArrangeTimeline: React.FC = () => {
                 </option>
               ))}
             </select>
+          </label>
+
+          <div className="arrange-view-buttons hw-well">
+            <button
+              type="button"
+              aria-label="Follow playhead"
+              aria-pressed={follow}
+              title="Follow playhead during playback and recording"
+              onClick={() => {
+                setFollow(!follow);
+                localStorage.setItem('monolith.followPlayhead', follow ? 'off' : 'on');
+              }}
+            >
+              <ScanLine aria-hidden="true" />
+            </button>
+            <button type="button" aria-label="Fit song" title="Fit song" onClick={() => fitClips(regions)}>
+              <Maximize aria-hidden="true" />
+            </button>
+            <button type="button" aria-label="Fit selection" title="Fit selection"
+              disabled={!selected.length} onClick={() => fitClips(selected)}>
+              <Focus aria-hidden="true" />
+            </button>
+            <button type="button" data-testid="reset-zoom-btn" aria-label="Reset timeline zoom to 100%"
+              title="Reset horizontal and vertical zoom to 100%"
+              disabled={zoomPxPerBeat === DEFAULT_HORIZONTAL_ZOOM && Math.abs(verticalZoom - DEFAULT_VERTICAL_ZOOM) <= 0.01}
+              onClick={resetTimelineZoom}
+            >
+              <RotateCcw aria-hidden="true" />
+            </button>
           </div>
 
-          {/* Horizontal & Vertical Zoom Sliders */}
-          <div className="studio-arrange-zoom flex items-center gap-2 pl-2.5 border-l border-white/[0.07] shrink-0 text-[11px]">
-            <button type="button" aria-pressed={follow} title="Follow playhead during playback and recording"
-              className={follow ? 'text-[#69CDDC]' : 'text-studio-muted'} onClick={() => {
-                setFollow(!follow); localStorage.setItem('monolith.followPlayhead', follow ? 'off' : 'on');
-              }}>Follow</button>
-            <button type="button" onClick={() => fitClips(regions)}>Fit song</button>
-            <button type="button" disabled={!selected.length} onClick={() => fitClips(selected)}>Fit selection</button>
-            <div
-              className="hw-well flex items-center gap-1 rounded-[5px] px-1.5 h-6 border border-white/[0.06]"
-              title="Horizontal Timeline Zoom (Ctrl + Mouse Wheel)"
+          <div
+            className="arrange-zoom-control hw-well"
+            title="Horizontal Timeline Zoom (Ctrl + Mouse Wheel)"
+          >
+            <button
+              type="button"
+              aria-label="Zoom out timeline horizontally"
+              onClick={() => zoomTo(zoomPxPerBeat / 1.35)}
+              className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
             >
-              <button
-                type="button"
-                aria-label="Zoom out timeline horizontally"
-                onClick={() => zoomTo(zoomPxPerBeat / 1.35)}
-                className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
-              >
-                <ZoomOut className="w-3 h-3" />
-              </button>
-              <input
-                type="range"
-                data-testid="horizontal-zoom-slider"
-                aria-label="Timeline horizontal zoom"
-                min={Math.log2(MIN_HORIZONTAL_ZOOM)}
-                max={Math.log2(MAX_HORIZONTAL_ZOOM)}
-                step={0.01}
-                value={Math.log2(zoomPxPerBeat)}
-                onChange={(e) => zoomTo(2 ** Number(e.target.value))}
-                onDoubleClick={() => setZoom(DEFAULT_HORIZONTAL_ZOOM)}
-                className="mono-slider w-16"
-              />
-              <button
-                type="button"
-                aria-label="Zoom in timeline horizontally"
-                onClick={() => zoomTo(zoomPxPerBeat * 1.35)}
-                className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
-              >
-                <ZoomIn className="w-3 h-3" />
-              </button>
-              <span
-                data-testid="horizontal-zoom-readout"
-                className="font-mono tabular-nums text-[9px] text-studio-muted w-7 text-right select-none"
-              >
-                {horizontalZoomPercent(zoomPxPerBeat)}%
-              </span>
-            </div>
-
-            <div
-              className="hw-well flex items-center gap-1 rounded-[5px] px-1.5 h-6 border border-white/[0.06]"
-              title="Vertical Track, Waveform & MIDI Zoom (Alt + Mouse Wheel)"
+              <ZoomOut className="w-3 h-3" />
+            </button>
+            <input
+              type="range"
+              data-testid="horizontal-zoom-slider"
+              aria-label="Timeline horizontal zoom"
+              min={Math.log2(MIN_HORIZONTAL_ZOOM)}
+              max={Math.log2(MAX_HORIZONTAL_ZOOM)}
+              step={0.01}
+              value={Math.log2(zoomPxPerBeat)}
+              onChange={(e) => zoomTo(2 ** Number(e.target.value))}
+              onDoubleClick={() => setZoom(DEFAULT_HORIZONTAL_ZOOM)}
+              className="mono-slider w-16"
+            />
+            <button
+              type="button"
+              aria-label="Zoom in timeline horizontally"
+              onClick={() => zoomTo(zoomPxPerBeat * 1.35)}
+              className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
             >
-              <button
-                type="button"
-                aria-label="Zoom out timeline vertically"
-                onClick={() => setVerticalZoom(verticalZoom - 0.15)}
-                className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
-              >
-                <ChevronsDownUp className="w-3 h-3" />
-              </button>
-              <input
-                type="range"
-                data-testid="vertical-zoom-slider"
-                aria-label="Timeline vertical zoom"
-                min={Math.round(MIN_VERTICAL_ZOOM * 100)}
-                max={Math.round(MAX_VERTICAL_ZOOM * 100)}
-                step={5}
-                value={verticalZoomPercent(verticalZoom)}
-                onChange={(e) => setVerticalZoom(parseInt(e.target.value, 10) / 100)}
-                onDoubleClick={() => setVerticalZoom(DEFAULT_VERTICAL_ZOOM)}
-                className="mono-slider w-16"
-              />
-              <button
-                type="button"
-                aria-label="Zoom in timeline vertically"
-                onClick={() => setVerticalZoom(verticalZoom + 0.15)}
-                className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
-              >
-                <ChevronsUpDown className="w-3 h-3" />
-              </button>
-              <span
-                data-testid="vertical-zoom-readout"
-                className="font-mono tabular-nums text-[9px] text-studio-muted w-7 text-right select-none"
-              >
-                {verticalZoomPercent(verticalZoom)}%
-              </span>
-            </div>
-
-            {(zoomPxPerBeat !== DEFAULT_HORIZONTAL_ZOOM ||
-              Math.abs(verticalZoom - DEFAULT_VERTICAL_ZOOM) > 0.01) && (
-              <button
-                type="button"
-                data-testid="reset-zoom-btn"
-                aria-label="Reset timeline zoom to 100%"
-                title="Reset Horizontal & Vertical Zoom to 100%"
-                onClick={resetTimelineZoom}
-                className="h-6 px-1.5 flex items-center gap-1 rounded-[4px] bg-white/[0.05] hover:bg-white/[0.1] text-[9px] font-mono text-[#B8BECB] hover:text-white transition-colors"
-              >
-                <RotateCcw className="w-2.5 h-2.5 text-[#38B2C4]" />
-                <span>1:1</span>
-              </button>
-            )}
+              <ZoomIn className="w-3 h-3" />
+            </button>
+            <span
+              data-testid="horizontal-zoom-readout"
+              className="font-mono tabular-nums text-[9px] text-studio-muted w-7 text-right select-none"
+            >
+              {horizontalZoomPercent(zoomPxPerBeat)}%
+            </span>
           </div>
+
+          <div
+            className="arrange-zoom-control hw-well"
+            title="Vertical Track, Waveform & MIDI Zoom (Alt + Mouse Wheel)"
+          >
+            <button
+              type="button"
+              aria-label="Zoom out timeline vertically"
+              onClick={() => setVerticalZoom(verticalZoom - 0.15)}
+              className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
+            >
+              <ChevronsDownUp className="w-3 h-3" />
+            </button>
+            <input
+              type="range"
+              data-testid="vertical-zoom-slider"
+              aria-label="Timeline vertical zoom"
+              min={Math.round(MIN_VERTICAL_ZOOM * 100)}
+              max={Math.round(MAX_VERTICAL_ZOOM * 100)}
+              step={5}
+              value={verticalZoomPercent(verticalZoom)}
+              onChange={(e) => setVerticalZoom(parseInt(e.target.value, 10) / 100)}
+              onDoubleClick={() => setVerticalZoom(DEFAULT_VERTICAL_ZOOM)}
+              className="mono-slider w-16"
+            />
+            <button
+              type="button"
+              aria-label="Zoom in timeline vertically"
+              onClick={() => setVerticalZoom(verticalZoom + 0.15)}
+              className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
+            >
+              <ChevronsUpDown className="w-3 h-3" />
+            </button>
+            <span
+              data-testid="vertical-zoom-readout"
+              className="font-mono tabular-nums text-[9px] text-studio-muted w-7 text-right select-none"
+            >
+              {verticalZoomPercent(verticalZoom)}%
+            </span>
+          </div>
+
         </div>
       </div>
 
