@@ -1,3 +1,4 @@
+import {TrackPresetLibrary} from './TrackPresetLibrary';
 import { createPortal } from 'react-dom';
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, Copy, ExternalLink, Plus, Power, Trash2 } from 'lucide-react';
@@ -78,6 +79,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
         <div className="text-[9px] text-studio-muted truncate mt-0.5">
           {isDestination ? 'Output Dest' : track.inputSource}
         </div>
+        {!isDestination && track.kind === 'audio' && <TrackPresetLibrary key={track.id} track={track}/>}
         {!isDestination && track.kind === 'midi' && (
           <select
             aria-label={`Synth patch for ${track.name}`}

@@ -736,3 +736,13 @@ dialog.fade-editor { inset:0; margin:auto; width:min(540px,94vw); max-height:90d
 .pitch-console small {font-size:12px;}
 .pitch-console > div {display:flex;justify-content:space-around;margin-top:10px;}
 .effect-time {font-size:11px;}.effect-time input {flex:1;}
+
+dialog.track-presets { inset:0;margin:auto;width:min(490px,94vw);max-height:85dvh;overflow:auto;padding:18px;background:var(--desk-surface,#20242a);color:var(--desk-ink,#f3f4f5);border:1px solid var(--desk-line);border-radius:12px; }
+.track-presets::backdrop {background:#080a10b8;}
+.track-presets header,.track-presets form { display:flex;align-items:end;justify-content:space-between;gap:8px; }
+.track-presets h2 {font-size:20px;font-weight:700;}
+.track-presets label {display:grid;gap:4px;flex:1;min-width:0;margin-top:12px;font-size:12px;}
+.track-presets :is(input,select,button) {background:var(--desk-raised);color:var(--desk-ink);border:1px solid var(--desk-line);border-radius:6px;padding:5px 8px;font-size:12px;}
+.track-presets section {margin-top:12px;border-top:1px solid var(--desk-line);padding-top:10px;}
+.track-presets p {font-size:12px;margin:8px 0;}
+.track-presets section button+button {margin-left:8px;}

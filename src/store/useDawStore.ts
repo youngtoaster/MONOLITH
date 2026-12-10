@@ -1,3 +1,4 @@
+import { applyTrackPreset, type TrackPreset } from '../engine/trackPresets';
 import { isSessionNotebook } from '../utils/sessionNotebook';
 import type { SessionNotebook, SongSection } from '../types/daw';
 import { create } from 'zustand';
@@ -345,6 +346,7 @@ interface DawState {
   prepareRecordingTrack: () => void;
   addTrack: (kind: Exclude<TrackKind, 'master'>) => void;
   deleteTrack: (trackId: string) => void;
+  loadTrackPreset: (id: string, preset: TrackPreset) => string[];
   colorTrack: (id: string, color: string) => void;
   crossfadeClips: (from: string, to: string, beats: number, equalPower: boolean) => void;
   updateTrack: (trackId: string, patch: Partial<Track>) => void;
@@ -2284,6 +2286,15 @@ export const useDawStore = create<DawState>((set, get) => {
     state.showToast(`Removed track "${target.name}"`);
   },
 
+  loadTrackPreset: (id,preset) => {
+    const s=get();
+    const result=applyTrackPreset(preset,s.tracks,id,s.externalPlugins);
+    withHistory('Apply track preset '+preset.name,()=>set({
+      tracks:result.tracks,
+      openPluginWindows:s.openPluginWindows.filter(w=>w.trackId!==id),
+    }));
+    return result.notes;
+  },
   colorTrack: (id,color) => withHistory('Change track color', () => set(s => ({
     tracks:s.tracks.map(t=>t.id===id ? {...t,color} : t),
     regions:s.regions.map(r=>r.trackId===id ? {...r,color} : r),
