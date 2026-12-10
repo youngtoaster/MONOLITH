@@ -2,11 +2,11 @@
   <img src="./docs/brand/monolith-lockup.png" alt="MONOLITH DAW" width="640" />
 </div>
 
-# MONOLITH DAW `v2.23.0`
+# MONOLITH DAW `v2.23.1`
 
 **MONOLITH** is an offline-first, standalone Windows desktop Digital Audio Workstation built with **Rust** (real-time audio mixing, synthesis, DSP, EBU R128 loudness metering, multi-format decoding & offline bounce), **Tauri v2**, and **React / TypeScript**.
 
-Use **Project → Import FL Studio project…** to choose an FLP or a folder containing projects and samples. Pick an arrangement, review missing media and mixer effects, and save the imported session as a separate MONOLITH project. For a zipped project pack, extract it first. MIDI instruments, plug-in presets, sends, tempo automation and stretching need manual review. **Import Logic project…** accepts either a file or folder through one menu entry.
+Use **Project → Import FL Studio project…** to choose an FLP or a folder containing projects and samples. Pick an arrangement, review missing media and mixer effects, and save the imported session as a separate MONOLITH project. For a zipped project pack, extract it first. MIDI instruments, plug-in presets, sends, tempo automation and stretching need manual review. **Import Logic Pro project…** accepts either a file or folder through one menu entry.
 
 Select an audio track and open **Track presets…** in the inspector to save its vocal chain, channel settings, automation and routed aux returns. In another project, choose a saved preset and apply it to the selected audio track. Each application creates independent plug-in instances and dedicated buses. Clips and recording inputs stay on their destination track.
 
@@ -18,7 +18,7 @@ Every transport control, MIDI instrument, WASAPI audio stream, insert processor,
 
 A saved project folder contains a clickable session file named after the project (for example, **tacos.monolith** for **Tacos**) alongside its audio and waveform caches. Keep the folder together when moving a song. Older projects gain the file on their next save.
 
-In **File**, use **Import Logic project file** for a file and **Import Logic project folder** for a Windows folder. The folder picker accepts the package itself or a parent containing one or more projects. If several projects are present, choose the song by name. In Explorer, right-click a .logicx folder and choose **Import into MONOLITH** (under **Show more options** on some Windows versions).
+In **Project → Import Logic Pro project…**, choose **Choose project file (.logicx)…** for a standalone file or **Choose project folder…** for a Windows folder. The folder picker accepts the package itself or a parent containing one or more projects. If several projects are present, choose the song by name. In Explorer, right-click a .logicx folder and choose **Import into MONOLITH** (under **Show more options** on some Windows versions).
 
 **Logic plug-in assignments** lists every decoded insert by track and slot. Choose a replacement from the installed library or leave the slot unassigned. Reopen the list from File. Original Logic project data and per-slot settings are retained in the saved project. Waves presets that the installed VST3 accepts and reads back are marked verified. For other Waves instances, select the slot and export the original preset for the vendor editor. Other Audio Unit settings may require manual recreation.
 

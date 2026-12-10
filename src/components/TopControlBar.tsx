@@ -42,7 +42,8 @@ import {
   Zap,
 } from 'lucide-react';
 import brandWordmark from '../assets/brand/monolith-wordmark.png';
-import { engineBridge } from '../engine/tauriBridge';
+import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
+import { projectImportFormats } from '../engine/projectImportFormats';
 import { useDawStore } from '../store/useDawStore';
 import type { SnapResolution } from '../types/daw';
 import { NOTE_NAMES, beatsToBarBeatTick, secondsToTimecode } from '../utils/dawMath';
@@ -374,21 +375,36 @@ export const TopControlBar: React.FC = () => {
                       }
                     }}>Review Imported plug-in assignments…</button>
                 )}
-                {(['Logic','FL Studio'] as const).map(format => (
-                  <button key={format} type="button" role="menuitem" className="w-full px-4 py-2 text-left text-[11.5px] hover:bg-white/10"
+                {Object.entries(projectImportFormats).map(([format, { name, icon, fileType }]) => (
+                  <button
+                    key={format}
+                    type="button"
+                    role="menuitem"
+                    disabled={!isTauriRuntime()}
+                    className="w-[calc(100%-12px)] mx-1.5 flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] disabled:opacity-50"
                     onClick={async () => {
                       setFileMenuOpen(false);
                       try {
                         const { chooseLogicProject } = await import('../engine/chooseLogicProject');
-                        const kind = await chooseLogicProject(['file','folder'], 'Import '+format+' project',
-                          ['Choose project file…','Choose project folder…']);
+                        const kind = await chooseLogicProject(
+                          ['file', 'folder'],
+                          'Import ' + name + ' project',
+                          ['Choose project file (' + fileType + ')…', 'Choose project folder…'],
+                        );
                         if (!kind) return;
-                        const fl = format === 'FL Studio';
-                        const path = kind === 'file' ? await engineBridge.pickProjectFile(!fl, fl)
-                          : await engineBridge.pickFolder('Choose the '+format+' project folder');
+                        const fl = format === 'fl';
+                        const path = kind === 'file'
+                          ? await engineBridge.pickProjectFile(!fl, fl)
+                          : await engineBridge.pickFolder('Choose the ' + name + ' project folder');
                         if (path) await useDawStore.getState().openProjectPath(path, fl ? 'fl' : true);
-                      } catch (error) { useDawStore.getState().showToast(String(error)); }
-                    }}>Import {format} project…</button>
+                      } catch (error) {
+                        useDawStore.getState().showToast(String(error));
+                      }
+                    }}
+                  >
+                    <img src={icon} alt="" className="size-5 shrink-0 object-cover object-left" />
+                    Import {name} project…
+                  </button>
                 ))}
                 <button
                   type="button"

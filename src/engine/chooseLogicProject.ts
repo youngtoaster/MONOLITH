@@ -1,6 +1,6 @@
 // A native HTML modal keeps keyboard focus inside the project list, including
 // when a project was opened from Explorer before the studio finished starting.
-export function chooseLogicProject(paths: string[], title = 'Choose a Logic project', labels?: string[]): Promise<string | null> {
+export function chooseLogicProject(paths: string[], title = 'Choose a Logic project', labels?: string[], icons?: string[]): Promise<string | null> {
   return new Promise(resolve => {
     const dialog = document.createElement('dialog');
     dialog.className = 'command-search';
@@ -19,8 +19,16 @@ export function chooseLogicProject(paths: string[], title = 'Choose a Logic proj
     };
     for (const [i, path] of paths.entries()) {
       const button = document.createElement('button');
-      button.className = 'block w-full px-4 py-2 text-left hover:bg-white/10 focus-visible:bg-white/10';
+      button.className = 'flex w-full items-center gap-2.5 px-4 py-2 text-left hover:bg-white/10 focus-visible:bg-white/10';
       button.textContent = labels?.[i] || path.split(/[\\/]/).pop() || path;
+      const icon = icons?.[i];
+      if (icon) {
+        const image = document.createElement('img');
+        image.src = icon;
+        image.alt = '';
+        image.className = 'size-5 shrink-0 object-cover object-left';
+        button.prepend(image);
+      }
       button.title = path;
       button.onclick = () => finish(path);
       list.append(button);

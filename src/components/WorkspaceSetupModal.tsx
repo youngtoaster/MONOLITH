@@ -1,3 +1,4 @@
+import { projectImportFormats } from '../engine/projectImportFormats';
 import { invoke } from '@tauri-apps/api/core';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -194,7 +195,13 @@ export const WorkspaceSetupModal: React.FC = () => {
         ]);
         if (fl.length && logic.length) {
           const { chooseLogicProject } = await import('../engine/chooseLogicProject');
-          const choice = await chooseLogicProject(['fl','logic'],'Choose project format',['FL Studio','Logic Pro']);
+          const formats = ['fl', 'logic'] as const;
+          const choice = await chooseLogicProject(
+            [...formats],
+            'Choose project format',
+            formats.map(format => projectImportFormats[format].name),
+            formats.map(format => projectImportFormats[format].icon),
+          );
           if (!choice) return;
           format = choice==='fl' ? 'fl' : true;
         } else if (fl.length) format = 'fl';
