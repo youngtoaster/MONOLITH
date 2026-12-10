@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { AudioWaveform, ChevronDown, Maximize2, Minimize2, Gauge, Piano, Sliders } from 'lucide-react';
+import { AudioWaveform, ChevronDown, NotebookPen, Maximize2, Minimize2, Gauge, Piano, Sliders } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import type { EditorTab } from '../types/daw';
 import { DeskMixer } from './DeskMixer';
@@ -11,8 +11,17 @@ const TABS: Array<{ id: EditorTab; label: string; icon: React.ComponentType<{ cl
   { id: 'desk', label: 'Mixer', icon: Sliders },
   { id: 'waveform', label: 'Waveform', icon: AudioWaveform },
   { id: 'keymatrix', label: 'Piano roll', icon: Piano },
+  { id: 'lyrics', label: 'Lyrics', icon: NotebookPen },
   { id: 'master', label: 'Master Rack', icon: Gauge },
 ];
+
+function LyricsPage() {
+  const lyrics = useDawStore(s => s.notebook.lyrics ?? '');
+  const setLyrics = useDawStore(s => s.setLyrics);
+  return <textarea aria-label="Project lyrics" placeholder="Write your lyrics…" value={lyrics}
+    onChange={event => setLyrics(event.target.value)}
+    className="w-full h-full resize-none bg-studio-base text-studio-ink px-6 py-4 text-sm leading-7" />;
+}
 
 export const BottomDrawer: React.FC = () => {
   const expanded = useDawStore(s=>s.editorExpanded);
@@ -60,7 +69,7 @@ export const BottomDrawer: React.FC = () => {
 
       {/* Sleek Underline Tab Bar */}
       <div className="studio-panel-bar h-[36px] border-b border-white/[0.06] px-3 flex items-center justify-between shrink-0">
-        <div role="tablist" aria-label="Editor views" className="flex items-stretch gap-1 h-full">
+        <div role="tablist" aria-label="Editor views" className="flex items-stretch gap-1 h-full min-w-0 overflow-x-auto">
           {TABS.map((tab) => {
             const Icon = tab.icon;
             const active = drawerOpen && activeTab === tab.id;
@@ -109,6 +118,7 @@ export const BottomDrawer: React.FC = () => {
       {/* Active Editor Body */}
       {drawerOpen && (
         <div role="tabpanel" className="flex-1 min-h-0 overflow-hidden">
+          {activeTab === 'lyrics' && <LyricsPage />}
           {activeTab === 'desk' && <DeskMixer />}
           {activeTab === 'waveform' && <WaveformEditor />}
           {activeTab === 'keymatrix' && <KeyMatrixEditor />}

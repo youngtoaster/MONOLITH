@@ -10,7 +10,7 @@ export type AutomationParam = 'volume' | 'pan' | 'mute' | 'send1';
 
 export type SnapResolution = 'Bar' | '1/2' | '1/4' | '1/8' | '1/16' | 'Off';
 
-export type EditorTab = 'desk' | 'waveform' | 'keymatrix' | 'master';
+export type EditorTab = 'desk' | 'waveform' | 'keymatrix' | 'master' | 'lyrics';
 
 export type StockPluginKind =
   | 'chorus'
@@ -314,7 +314,7 @@ export interface MixVersion {
   name: string;
   channels: Array<Pick<Track, 'id' | 'faderDb' | 'pan' | 'mute' | 'solo'>>;
 }
-export interface SessionNotebook { sections: SongSection[]; mixes: MixVersion[] }
+export interface SessionNotebook { lyrics?: string; sections: SongSection[]; mixes: MixVersion[] }
 
 export interface MonoProjectBundle {
   format: 'monolith.project.bundle';

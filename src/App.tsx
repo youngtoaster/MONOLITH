@@ -12,7 +12,7 @@ import {
 import { InspectorPanel } from './components/InspectorPanel';
 import { MultiplayerOverlay, MultiplayerPresenceBar } from './components/MultiplayerOverlay';
 import { PluginWindowLayer } from './components/PluginWindowLayer';
-import { SaveProjectModal } from './components/SaveProjectModal';
+import { ProjectCloseGuard } from './components/ProjectCloseGuard';
 import { SplashScreen } from './components/SplashScreen';
 import { TopControlBar } from './components/TopControlBar';
 import { UpdateModal } from './components/UpdateModal';
@@ -68,7 +68,7 @@ export function App() {
   // Studio keyboard shortcuts (Ctrl/Cmd+Z: Undo, Ctrl/Cmd+Shift+Z / Ctrl+Y: Redo, Space: Play/Pause, Enter: Rewind, C: Loop, K: Metronome, R: Record, Esc: Close overlays)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('dialog[open]')) return;
+      if (document.querySelector('dialog[open]') || (useDawStore.getState().saveModalOpen && e.key === 'Escape')) return;
       const target = e.target as HTMLElement | null;
       const isFormEl =
         target &&
@@ -129,8 +129,7 @@ export function App() {
       if (e.key === 'Escape') {
         if (st.updateModalOpen && !st.updatingNow) {
           st.deferUpdateLater();
-        } else if (st.saveModalOpen) {
-          st.closeSaveModal();
+
         } else if (st.workspaceModalOpen && st.workspace?.projects_root) {
           st.setWorkspaceModalOpen(false);
         } else if (st.youtubeModalOpen) st.setYoutubeModalOpen(false);
@@ -149,7 +148,7 @@ export function App() {
 
       if (e.code === 'Space') {
         e.preventDefault();
-        useDawStore.getState().togglePlay();
+        if (!e.repeat) useDawStore.getState().togglePlay();
       } else if (e.key === 'Enter') {
         e.preventDefault();
         useDawStore.getState().rewind();
@@ -208,7 +207,7 @@ export function App() {
 
       {/* Modals */}
       <WorkspaceSetupModal />
-      <SaveProjectModal />
+      <ProjectCloseGuard />
       <YouTubeImportModal />
       <FindBpmModal />
       <ExportBounceModal />

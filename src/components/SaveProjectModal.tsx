@@ -28,10 +28,11 @@ function parentDirOf(bundlePath: string | null): string | null {
   return normalized.slice(0, idx);
 }
 
-export const SaveProjectModal: React.FC = () => {
+export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void; onCancelled: () => void }) => {
   const open = useDawStore((s) => s.saveModalOpen);
   const mode = useDawStore((s) => s.saveModalMode);
-  const closeSaveModal = useDawStore((s) => s.closeSaveModal);
+  const dismiss = useDawStore((s) => s.closeSaveModal);
+  const closeSaveModal = () => { onCancelled(); dismiss(); };
   const confirmSaveProject = useDawStore((s) => s.confirmSaveProject);
   const projectTitle = useDawStore((s) => s.projectTitle);
   const currentBundleDir = useDawStore((s) => s.currentBundleDir);
@@ -133,6 +134,7 @@ export const SaveProjectModal: React.FC = () => {
         targetParentDir: targetDir.trim() || null,
         overwrite,
       });
+      onSaved();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.toLowerCase().includes('already exists')) {

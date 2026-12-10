@@ -10,7 +10,7 @@ function inRange(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 }
 export function isSessionNotebook(value: unknown): value is SessionNotebook {
-  return record(value) && Array.isArray(value.sections) && Array.isArray(value.mixes)
+  return record(value) && (value.lyrics === undefined || typeof value.lyrics === 'string') && Array.isArray(value.sections) && Array.isArray(value.mixes)
     && value.sections.every(s => named(s) && inRange(s.start, 0, Number.MAX_SAFE_INTEGER)
       && inRange(s.end, s.start, Number.MAX_SAFE_INTEGER) && s.end > s.start)
     && value.mixes.every(m => named(m) && Array.isArray(m.channels) && m.channels.every((ch: unknown) =>

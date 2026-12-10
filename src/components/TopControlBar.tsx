@@ -40,8 +40,6 @@ import {
   VolumeX,
   Youtube,
   Zap,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
 import brandWordmark from '../assets/brand/monolith-wordmark.png';
 import { engineBridge } from '../engine/tauriBridge';
@@ -73,7 +71,6 @@ export const TopControlBar: React.FC = () => {
   const selectedRegionId = useDawStore((s) => s.selectedRegionId);
   const selectedRegionIds = useDawStore((s) => s.selectedRegionIds);
   const snap = useDawStore((s) => s.snap);
-  const zoomPxPerBeat = useDawStore((s) => s.zoomPxPerBeat);
   const commandHistory = useDawStore((s) => s.commandHistory);
   const canUndo = useDawStore((s) => s.canUndo);
   const canRedo = useDawStore((s) => s.canRedo);
@@ -125,7 +122,6 @@ export const TopControlBar: React.FC = () => {
   const clearCommandHistory = useDawStore((s) => s.clearCommandHistory);
   const createRegionOnTrack = useDawStore((s) => s.createRegionOnTrack);
   const setSnap = useDawStore((s) => s.setSnap);
-  const setZoom = useDawStore((s) => s.setZoom);
   const toggleThemeMode = useDawStore((s) => s.toggleThemeMode);
 
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
@@ -1225,26 +1221,7 @@ export const TopControlBar: React.FC = () => {
               </select>
             </label>
 
-            <div className="w-px h-3.5 bg-white/[0.07]" />
 
-            <button
-              type="button"
-              aria-label="Quick Zoom Out"
-              title="Zoom out timeline"
-              onClick={() => setZoom(zoomPxPerBeat - 6)}
-              className="w-5 h-5 flex items-center justify-center rounded-[3px] text-[#9BA1AF] hover:text-white hover:bg-white/[0.07]"
-            >
-              <ZoomOut className="w-3 h-3" />
-            </button>
-            <button
-              type="button"
-              aria-label="Quick Zoom In"
-              title="Zoom in timeline"
-              onClick={() => setZoom(zoomPxPerBeat + 6)}
-              className="w-5 h-5 flex items-center justify-center rounded-[3px] text-[#9BA1AF] hover:text-white hover:bg-white/[0.07]"
-            >
-              <ZoomIn className="w-3 h-3" />
-            </button>
           </div>
         </div>
 

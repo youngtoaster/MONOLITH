@@ -754,3 +754,9 @@ dialog.track-presets { inset:0;margin:auto;width:min(490px,94vw);max-height:85dv
 .timeline-menu-items button:is(:hover,:focus-visible) {background:var(--desk-raised);}
 .timeline-fade-grip {position:absolute;z-index:4;width:12px;height:12px;display:grid;place-items:center;border:1px solid #ffcd83;border-radius:3px;background:#382819;color:#ffcd83;font:10px/1 monospace;cursor:ew-resize;touch-action:none;}
 .timeline-fade-grip:is(:hover,:focus-visible) {background:#ffcd83;color:#24180c;}
+
+.timeline-curve-grip {position:absolute;z-index:5;width:11px;height:11px;border-radius:50%;border:2px solid #ffd99d;background:#483121;cursor:ns-resize;touch-action:none;}
+.timeline-curve-grip:is(:hover,:focus-visible) {background:#ffd99d;}
+.fade-menu-control {display:grid;gap:5px;padding:6px 12px;}
+.fade-menu-control span {display:flex;justify-content:space-between;}
+.fade-menu-control output {font-variant-numeric:tabular-nums;color:#ffcd83;}

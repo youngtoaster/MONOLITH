@@ -1,8 +1,8 @@
 import type { MidiNote } from '../types/daw';
 import { clamp } from './dawMath';
 
-export const MIN_HORIZONTAL_ZOOM = 14;
-export const MAX_HORIZONTAL_ZOOM = 120;
+export const MIN_HORIZONTAL_ZOOM = 0.125;
+export const MAX_HORIZONTAL_ZOOM = 256;
 export const DEFAULT_HORIZONTAL_ZOOM = 34;
 
 export const MIN_VERTICAL_ZOOM = 0.65;
@@ -14,7 +14,7 @@ export const MAX_TRACK_ROW_HEIGHT = 280;
 
 export function clampHorizontalZoom(pxPerBeat: number): number {
   if (!Number.isFinite(pxPerBeat)) return DEFAULT_HORIZONTAL_ZOOM;
-  return Math.round(clamp(pxPerBeat, MIN_HORIZONTAL_ZOOM, MAX_HORIZONTAL_ZOOM));
+  return Math.round(clamp(pxPerBeat, MIN_HORIZONTAL_ZOOM, MAX_HORIZONTAL_ZOOM) * 1000) / 1000;
 }
 
 export function clampVerticalZoom(scale: number): number {

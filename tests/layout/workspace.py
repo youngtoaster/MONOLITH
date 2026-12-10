@@ -50,6 +50,15 @@ with sync_playwright() as playwright:
             mixes.get_by_role("button", name="Recall").click()
             mixes.get_by_role("button", name="Close", exact=True).click()
             page.screenshot(path="monolith-studio.png")
+            assert not page.get_by_test_id("inspector-beat-info").count()
+            lyrics_tab = page.get_by_role("tab", name="Lyrics", exact=True)
+            lyrics_tab.click()
+            lyrics = page.get_by_role("textbox", name="Project lyrics")
+            lyrics.fill("Verse one\nChorus")
+            page.get_by_role("button", name="Collapse Editor Drawer").click()
+            lyrics_tab.click()
+            assert lyrics.input_value() == "Verse one\nChorus"
+            page.get_by_role("button", name="Collapse Editor Drawer").click()
             clips = arrange.locator("[data-region-id]")
             original = clips.count()
             assert original > 1

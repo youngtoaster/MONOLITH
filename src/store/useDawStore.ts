@@ -132,6 +132,8 @@ interface DawState {
   loopStartBeat: number;
   loopEndBeat: number;
   notebook: SessionNotebook;
+  setLyrics: (lyrics: string) => void;
+  beatInfoRegionId: string | null;
   captureSection: (name: string, fromSelection: boolean) => void;
   launchSection: (section: SongSection, cycle: boolean) => void;
   snapshotMix: (name: string) => void;
@@ -432,6 +434,8 @@ interface DawState {
 }
 
 let recordingTransition = false;
+export const recordingBusy = () => recordingTransition;
+let projectRevision = 0;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -708,6 +712,9 @@ export const useDawStore = create<DawState>((set, get) => {
   loopStartBeat: 0,
   loopEndBeat: 16,
   notebook: { sections: [], mixes: [] },
+  beatInfoRegionId: null,
+  setLyrics: lyrics => withHistory('Edit lyrics', () =>
+    set(s => ({ notebook: { ...s.notebook, lyrics } })), { coalesceKey: 'lyrics' }),
   metronomeEnabled: false,
   countInEnabled: true,
   countInBars: 1,
@@ -866,9 +873,14 @@ export const useDawStore = create<DawState>((set, get) => {
           curr.loopStartBeat !== prev.loopStartBeat ||
           curr.loopEndBeat !== prev.loopEndBeat ||
           curr.referenceTrack !== prev.referenceTrack ||
-          curr.currentBundleDir !== prev.currentBundleDir
+          curr.projectTitle !== prev.projectTitle ||
+          curr.keyRoot !== prev.keyRoot || curr.keyScale !== prev.keyScale ||
+          curr.timeSigDen !== prev.timeSigDen || curr.sourceBeats !== prev.sourceBeats ||
+          curr.audioSettings.sampleRate !== prev.audioSettings.sampleRate ||
+          curr.audioSettings.bitDepth !== prev.audioSettings.bitDepth
         ) {
-          if (curr.currentBundleDir && !curr.hasUnsavedChanges) {
+          projectRevision++;
+          if (!curr.hasUnsavedChanges) {
             set({ hasUnsavedChanges: true });
           }
           scheduleEngineSync(false);
@@ -1071,10 +1083,11 @@ export const useDawStore = create<DawState>((set, get) => {
         projectNamedByUser: false,
       });
     }
+    const revision = projectRevision;
     const bundle = await engineBridge.snapshotProjectPlugins(get().exportMonoBundleJson());
     const bundleJson = JSON.stringify(bundle, null, 2);
     await engineBridge.saveProjectBundle(bundleDir, bundleJson);
-    set({ hasUnsavedChanges: false });
+    set({ hasUnsavedChanges: projectRevision !== revision });
     await get().refreshWorkspaceStatus();
     if (!silent) get().showToast(`Saved "${get().projectTitle}" to disk`);
     return true;
@@ -1114,6 +1127,7 @@ export const useDawStore = create<DawState>((set, get) => {
     const currentDir = get().currentBundleDir;
     const consumeScratch =
       !isCopy && Boolean(get().scratchBundleDir && get().scratchBundleDir === currentDir);
+    const revision = projectRevision;
     const bundle = await engineBridge.snapshotProjectPlugins(get().exportMonoBundleJson(cleanName));
     const bundleJson = JSON.stringify(bundle, null, 2);
 
@@ -1128,6 +1142,7 @@ export const useDawStore = create<DawState>((set, get) => {
     });
 
     if (!isCopy) {
+      const editedWhileSaving = projectRevision !== revision;
       set({
         projectTitle: cleanName,
         currentBundleDir: saved.bundle_dir,
@@ -1136,6 +1151,7 @@ export const useDawStore = create<DawState>((set, get) => {
         hasUnsavedChanges: false,
         saveModalOpen: false,
       });
+      set({ hasUnsavedChanges: editedWhileSaving });
       await engineBridge.clearRecoverySession();
       await scheduleEngineSync(true);
       await get().refreshWorkspaceStatus();
@@ -1432,6 +1448,8 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   togglePlay: () => {
+    if (recordingTransition) return;
+    if (get().isRecording) { get().stop(); return; }
     const next = !get().isPlaying;
     set({ isPlaying: next, isRecording: next ? get().isRecording : false });
     if (next) {
@@ -1948,6 +1966,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   selectTrack: (trackId, opts) => {
+    if (get().selectedTrackId !== trackId) set({ beatInfoRegionId: null });
     const state = get();
     const track = state.tracks.find((t) => t.id === trackId);
     if (!track) return;
@@ -2936,6 +2955,8 @@ export const useDawStore = create<DawState>((set, get) => {
       patch.clipGainDb !== undefined ||
       patch.fadeInBeats !== undefined ||
       patch.fadeOutBeats !== undefined ||
+      patch.fadeInPitch !== undefined || patch.fadeOutPitch !== undefined ||
+      patch.fadeInRate !== undefined || patch.fadeOutRate !== undefined ||
       patch.fadeInCurve !== undefined ||
       patch.fadeOutCurve !== undefined ||
       patch.offsetBeats !== undefined;
@@ -3961,6 +3982,7 @@ export const useDawStore = create<DawState>((set, get) => {
       loopEnabled: b.session.loopEnabled,
       loopStartBeat: b.session.loopStartBeat,
       loopEndBeat: b.session.loopEndBeat,
+      beatInfoRegionId: null,
       notebook: isSessionNotebook(b.session.notebook) ? b.session.notebook : {sections: [], mixes: []},
       tracks: b.tracks,
       regions: b.regions,

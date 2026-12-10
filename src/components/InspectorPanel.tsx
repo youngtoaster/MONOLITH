@@ -501,7 +501,6 @@ export const InspectorPanel: React.FC = () => {
   const setInspectorWidth = useDawStore((s) => s.setInspectorWidth);
   const sourceBeats = useDawStore((s) => s.sourceBeats);
   const regions = useDawStore((s) => s.regions);
-  const selectedRegionId = useDawStore((s) => s.selectedRegionId);
   const bpm = useDawStore((s) => s.bpm);
   const keyRoot = useDawStore((s) => s.keyRoot);
   const keyScale = useDawStore((s) => s.keyScale);
@@ -520,30 +519,15 @@ export const InspectorPanel: React.FC = () => {
         tracks.find((t) => t.kind === 'master') ??
         null;
 
-  const selectedRegion = regions.find((r) => r.id === selectedRegionId) ?? null;
-  const activeYoutubeBeat =
-    (selectedRegion?.sourceBeatId
-      ? sourceBeats.find((b) => b.id === selectedRegion.sourceBeatId)
-      : null) ??
-    sourceBeats.find((b) => regions.some((r) => r.sourceBeatId === b.id)) ??
-    null;
-
-  const activeLocalBeatRegion =
-    !activeYoutubeBeat
-      ? (selectedRegion?.kind === 'audio' ? selectedRegion : null) ??
-        regions.find((r) => r.kind === 'audio' && Boolean(r.wavPath)) ??
-        null
-      : null;
-  const linkedBeatRegion = activeYoutubeBeat
-    ? regions.find((r) => r.sourceBeatId === activeYoutubeBeat.id) ?? null
-    : activeLocalBeatRegion;
-
-  const beatTitle = activeYoutubeBeat?.videoTitle ?? activeLocalBeatRegion?.name ?? null;
-  const beatSubtitle = activeYoutubeBeat?.channelName ?? (activeLocalBeatRegion ? 'Local Audio Stem / Beat' : '');
-  const beatBpm =
-    activeYoutubeBeat?.detectedBpm ??
-    activeLocalBeatRegion?.detectedBpm ??
-    bpm;
+  const infoRegionId = useDawStore(s => s.beatInfoRegionId);
+  const linkedBeatRegion = regions.find(r => r.id === infoRegionId && r.trackId === selectedTrackId);
+  const activeYoutubeBeat = sourceBeats.find(b => b.id === linkedBeatRegion?.sourceBeatId && b.youtubeUrl);
+  const beatTitle = activeYoutubeBeat?.videoTitle;
+  const beatSubtitle = activeYoutubeBeat?.channelName;
+  const beatBpm = activeYoutubeBeat?.detectedBpm ?? bpm;
+  useEffect(() => {
+    if (!linkedBeatRegion && infoRegionId) useDawStore.setState({ beatInfoRegionId: null });
+  }, [linkedBeatRegion, infoRegionId]);
   const beatHalfBpm =
     activeYoutubeBeat?.halfTimeBpm ?? Number((beatBpm * 0.5).toFixed(1));
   const beatDoubleBpm =
@@ -579,8 +563,8 @@ export const InspectorPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* Project Beat Info Card (works for both imported YouTube beats & local audio clips) */}
-      {(activeYoutubeBeat || activeLocalBeatRegion) && beatTitle && (
+
+      {activeYoutubeBeat && (
         <section
           aria-label="Project Beat Info"
           data-testid="inspector-beat-info"

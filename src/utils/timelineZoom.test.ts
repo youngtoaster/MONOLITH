@@ -18,7 +18,7 @@ import {
 } from './timelineZoom';
 
 test('zoom clamp and percentage helpers enforce valid studio bounds', () => {
-  assert.equal(clampHorizontalZoom(5), MIN_HORIZONTAL_ZOOM);
+  assert.equal(clampHorizontalZoom(0), MIN_HORIZONTAL_ZOOM);
   assert.equal(clampHorizontalZoom(400), MAX_HORIZONTAL_ZOOM);
   assert.equal(clampHorizontalZoom(Number.NaN), DEFAULT_HORIZONTAL_ZOOM);
 

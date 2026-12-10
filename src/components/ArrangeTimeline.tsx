@@ -23,6 +23,7 @@ import { useDawStore } from '../store/useDawStore';
 import type { SnapResolution, TimelineRegion, Track } from '../types/daw';
 import { clamp, formatDb, normalizeMarqueeBox, rectsIntersect, snapBeat } from '../utils/dawMath';
 import {
+  clampHorizontalZoom,
   DEFAULT_HORIZONTAL_ZOOM,
   DEFAULT_VERTICAL_ZOOM,
   MAX_HORIZONTAL_ZOOM,
@@ -72,9 +73,10 @@ const RegionWaveformCanvas: React.FC<RegionCanvasProps> = ({
     const w = Math.max(10, Math.round(widthPx));
     const h = Math.max(18, Math.round(heightPx));
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = w * dpr;
+    const scaleX = Math.min(dpr, 8192 / w);
+    canvas.width = Math.ceil(w * scaleX);
     canvas.height = h * dpr;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(scaleX, 0, 0, dpr, 0, 0);
 
     ctx.clearRect(0, 0, w, h);
 
@@ -461,6 +463,7 @@ export const ArrangeTimeline: React.FC = () => {
     width: number;
     height: number;
   } | null>(null);
+  const curveDrag = useRef<{ y: number; curve: number } | null>(null);
   const [fadeIds,setFadeIds] = useState<string[]>([]);
   const menuRef=useRef<HTMLDivElement>(null);
   const [fadeSide,setFadeSide]=useState<'in'|'out'>();
@@ -504,9 +507,22 @@ export const ArrangeTimeline: React.FC = () => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const timelineLanesRef = useRef<HTMLDivElement | null>(null);
 
+  const sourceBeats = useDawStore(s => s.sourceBeats);
+  const infoRegionId = useDawStore(s => s.beatInfoRegionId);
+  const inspectorOpen = useDawStore(s => s.inspectorOpen);
+  const youtubeRegions = useMemo(() => {
+    const ids = new Set(sourceBeats.filter(b => b.youtubeUrl).map(b => b.id));
+    const result = new Map<string, TimelineRegion>();
+    for (const r of regions) {
+      if (r.sourceBeatId && ids.has(r.sourceBeatId) && (!result.has(r.trackId) || r.id === selectedRegionId)) result.set(r.trackId, r);
+    }
+    return result;
+  }, [regions, sourceBeats, selectedRegionId]);
   const arrangeTracks = tracks.filter((t) => t.kind === 'audio' || t.kind === 'midi');
   const anyTrackSolo = tracks.some((t) => t.solo);
   const totalBeats = totalBars * timeSigNum;
+  const rulerStride = 2 ** Math.max(0, Math.ceil(Math.log2(32 / (timeSigNum * zoomPxPerBeat))));
+  const [follow, setFollow] = useState(() => localStorage.getItem('monolith.followPlayhead') !== 'off');
   const timelineWidth = Math.max(920, totalBeats * zoomPxPerBeat);
   const selectedRegion = regions.find((r) => r.id === selectedRegionId) ?? null;
 
@@ -545,9 +561,17 @@ export const ArrangeTimeline: React.FC = () => {
     applyPos(engineBridge.getLatestFrame().playheadBeats);
     const unsub = engineBridge.subscribe((frame) => {
       applyPos(frame.playheadBeats);
+      const viewport = scrollContainerRef.current;
+      if (viewport && follow && frame.isPlaying) {
+        const visibleWidth = viewport.clientWidth - trackHeaderWidthPx;
+        const x = frame.playheadBeats * zoomPxPerBeat;
+        if (visibleWidth > 0 && (x < viewport.scrollLeft || x > viewport.scrollLeft + visibleWidth * .94)) {
+          viewport.scrollLeft = Math.max(0, x - visibleWidth * .12);
+        }
+      }
     });
     return unsub;
-  }, [zoomPxPerBeat]);
+  }, [zoomPxPerBeat, follow, trackHeaderWidthPx]);
 
   // Close Add Track menu on click-outside or Escape
   useEffect(() => {
@@ -816,16 +840,47 @@ export const ArrangeTimeline: React.FC = () => {
     rowResizeRef.current = null;
   };
 
-  const handleTimelineWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (e.ctrlKey || e.metaKey) {
+  const pendingScroll = useRef<number | null>(null);
+  const zoomTo = React.useCallback((requested: number, offset?: number, anchorBeat?: number) => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const current = useDawStore.getState().zoomPxPerBeat;
+    const pixel = offset ?? Math.max(0, el.clientWidth - trackHeaderWidthPx) / 2;
+    const beat = anchorBeat ?? (el.scrollLeft + pixel) / current;
+    const next = clampHorizontalZoom(requested);
+    const left = Math.max(0, beat * next - pixel);
+    if (next === current) el.scrollLeft = left;
+    else { pendingScroll.current = left; setZoom(next); }
+  }, [setZoom, trackHeaderWidthPx]);
+
+  React.useLayoutEffect(() => {
+    if (pendingScroll.current !== null && scrollContainerRef.current)
+      scrollContainerRef.current.scrollLeft = pendingScroll.current;
+    pendingScroll.current = null;
+  }, [zoomPxPerBeat]);
+
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const wheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) return;
       e.preventDefault();
-      const step = e.deltaY < 0 ? 6 : -6;
-      setZoom(zoomPxPerBeat + step);
-    } else if (e.altKey) {
-      e.preventDefault();
-      const step = e.deltaY < 0 ? 0.12 : -0.12;
-      setVerticalZoom(verticalZoom + step);
-    }
+      const factor = Math.exp(-clamp(e.deltaY * (e.deltaMode === 1 ? 16 : 1), -200, 200) * .004);
+      const state = useDawStore.getState();
+      if (e.ctrlKey || e.metaKey) {
+        zoomTo(state.zoomPxPerBeat * factor, Math.max(0, e.clientX - el.getBoundingClientRect().left - trackHeaderWidthPx));
+      } else setVerticalZoom(state.verticalZoom * factor);
+    };
+    el.addEventListener('wheel', wheel, { passive: false });
+    return () => el.removeEventListener('wheel', wheel);
+  }, [zoomTo, trackHeaderWidthPx, setVerticalZoom]);
+
+  const fitClips = (clips: TimelineRegion[]) => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const start = clips.length ? Math.min(...clips.map(r => r.startBeat)) : 0;
+    const end = clips.length ? Math.max(...clips.map(r => r.startBeat + r.durationBeats)) : totalBeats;
+    zoomTo((el.clientWidth - trackHeaderWidthPx - 32) / Math.max(.01, end - start), 16, start);
   };
 
   const handleTimelinePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -964,14 +1019,17 @@ export const ArrangeTimeline: React.FC = () => {
       splitRegionAtBeat(activeClip.id, position);
     } },
     { label: 'Split at midpoint', key: 'Mod+Shift+T', enabled: !!activeClip, run: () => activeClip && splitRegionAtBeat(activeClip.id, activeClip.startBeat + activeClip.durationBeats / 2) },
-    { label: 'Open clip editor', key: 'Enter', enabled: !!activeClip, run: () => activeClip && setActiveEditorTab(activeClip.kind === 'midi' ? 'keymatrix' : 'waveform') },
+    { label: 'Return to song start', key: 'Enter', enabled: true, run: () => {
+      state().rewind(); if (scrollContainerRef.current) scrollContainerRef.current.scrollLeft = 0;
+    } },
+    { label: 'Open clip editor', key: 'Shift+Enter', enabled: !!activeClip, run: () => activeClip && setActiveEditorTab(activeClip.kind === 'midi' ? 'keymatrix' : 'waveform') },
     { label: 'Find BPM and key', key: 'Shift+B', enabled: activeClip?.kind === 'audio', run: () => activeClip && void openFindBpmForRegion(activeClip.id) },
     { label: targetTrack?.kind === 'midi' ? 'New MIDI clip' : 'Import audio clip', key: 'Shift+N', enabled: !!targetTrack, run: () => createRegionOnTrack(trackId, beat()) },
     { label: 'Play from clip start', key: 'Shift+Space', enabled: !!activeClip, run: () => {
       if (activeClip) { seekToBeat(activeClip.startBeat); if (!isPlaying) togglePlay(); }
     } },
-    { label: 'Zoom in', key: '=', enabled: true, run: () => state().setZoom(zoomPxPerBeat * 1.25) },
-    { label: 'Zoom out', key: '-', enabled: true, run: () => state().setZoom(zoomPxPerBeat / 1.25) },
+    { label: 'Zoom in', key: '=', enabled: true, run: () => zoomTo(zoomPxPerBeat * 1.25) },
+    { label: 'Zoom out', key: '-', enabled: true, run: () => zoomTo(zoomPxPerBeat / 1.25) },
   ];
   const trackCommands = targetTrack ? [
     {label:'Rename track',run:()=>{setEditingTrackName(targetTrack.name);setEditingTrackId(trackId);}},
@@ -1003,6 +1061,9 @@ export const ArrangeTimeline: React.FC = () => {
       const index = items.indexOf(el as HTMLButtonElement);
       const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (index + (e.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
       items[next].focus(); return;
+    }
+    if (e.code === 'Space' && useDawStore.getState().isRecording) {
+      e.preventDefault(); e.stopPropagation(); if (!e.repeat) togglePlay(); return;
     }
     if (el.closest('button') && (e.key === 'Enter' || e.key === ' ')) {
       e.stopPropagation();
@@ -1274,6 +1335,12 @@ export const ArrangeTimeline: React.FC = () => {
 
           {/* Horizontal & Vertical Zoom Sliders */}
           <div className="flex items-center gap-2 pl-2.5 border-l border-white/[0.07] shrink-0">
+            <button type="button" aria-pressed={follow} title="Follow playhead during playback and recording"
+              className={follow ? 'text-[#69CDDC]' : 'text-studio-muted'} onClick={() => {
+                setFollow(!follow); localStorage.setItem('monolith.followPlayhead', follow ? 'off' : 'on');
+              }}>Follow</button>
+            <button type="button" onClick={() => fitClips(regions)}>Fit song</button>
+            <button type="button" disabled={!selected.length} onClick={() => fitClips(selected)}>Fit selection</button>
             <div
               className="hw-well flex items-center gap-1 rounded-[5px] px-1.5 h-6 border border-white/[0.06]"
               title="Horizontal Timeline Zoom (Ctrl + Mouse Wheel)"
@@ -1281,7 +1348,7 @@ export const ArrangeTimeline: React.FC = () => {
               <button
                 type="button"
                 aria-label="Zoom out timeline horizontally"
-                onClick={() => setZoom(zoomPxPerBeat - 8)}
+                onClick={() => zoomTo(zoomPxPerBeat / 1.35)}
                 className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
               >
                 <ZoomOut className="w-3 h-3" />
@@ -1290,18 +1357,18 @@ export const ArrangeTimeline: React.FC = () => {
                 type="range"
                 data-testid="horizontal-zoom-slider"
                 aria-label="Timeline horizontal zoom"
-                min={MIN_HORIZONTAL_ZOOM}
-                max={MAX_HORIZONTAL_ZOOM}
-                step={1}
-                value={zoomPxPerBeat}
-                onChange={(e) => setZoom(parseInt(e.target.value, 10))}
+                min={Math.log2(MIN_HORIZONTAL_ZOOM)}
+                max={Math.log2(MAX_HORIZONTAL_ZOOM)}
+                step={0.01}
+                value={Math.log2(zoomPxPerBeat)}
+                onChange={(e) => zoomTo(2 ** Number(e.target.value))}
                 onDoubleClick={() => setZoom(DEFAULT_HORIZONTAL_ZOOM)}
                 className="mono-slider w-16"
               />
               <button
                 type="button"
                 aria-label="Zoom in timeline horizontally"
-                onClick={() => setZoom(zoomPxPerBeat + 8)}
+                onClick={() => zoomTo(zoomPxPerBeat * 1.35)}
                 className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
               >
                 <ZoomIn className="w-3 h-3" />
@@ -1376,7 +1443,6 @@ export const ArrangeTimeline: React.FC = () => {
       <div
         ref={scrollContainerRef}
         data-testid="tracks-scroll-container"
-        onWheel={handleTimelineWheel}
         onPointerMove={handleTimelinePointerMove}
         className="flex-1 min-h-0 overflow-auto relative z-0 isolate bg-studio-base"
       >
@@ -1458,6 +1524,7 @@ export const ArrangeTimeline: React.FC = () => {
 
               {/* Bar Numbers & Beat Ticks */}
               {Array.from({ length: totalBars }, (_, barIdx) => {
+                if (barIdx % rulerStride) return null;
                 const x = barIdx * timeSigNum * zoomPxPerBeat;
                 return (
                   <div
@@ -1468,7 +1535,7 @@ export const ArrangeTimeline: React.FC = () => {
                     <span className="font-mono tabular-nums text-[9.5px] text-[#8C919E] pl-1.5 leading-[23px]">
                       {barIdx + 1}
                     </span>
-                    {Array.from({ length: timeSigNum - 1 }, (_, sub) => (
+                    {zoomPxPerBeat >= 8 && Array.from({ length: timeSigNum - 1 }, (_, sub) => (
                       <span
                         key={sub}
                         className="absolute bottom-0 h-1.5 w-px bg-white/[0.07]"
@@ -1647,6 +1714,7 @@ export const ArrangeTimeline: React.FC = () => {
               const lane = track.automationLanes[0];
               const isDimmedByMuteOrSolo =
                 track.mute || (anyTrackSolo && !track.solo && !track.soloSafe);
+              const beatRegion = youtubeRegions.get(track.id);
               const busLabel = resolveOutputBusLabel(track.outputBusId);
               const isEditingName = editingTrackId === track.id;
               const effectiveHeight =
@@ -1739,6 +1807,13 @@ export const ArrangeTimeline: React.FC = () => {
                             {track.name}
                           </span>
                         )}
+                        {beatRegion && <button type="button" aria-label={'Beat info for '+track.name}
+                          aria-expanded={inspectorOpen && infoRegionId === beatRegion.id} className="text-xs px-1 text-studio-accent"
+                          onPointerDown={e=>e.stopPropagation()} onClick={e=>{
+                            e.stopPropagation();
+                            selectTrack(track.id);
+                            useDawStore.setState({ inspectorOpen: true, beatInfoRegionId: inspectorOpen && infoRegionId === beatRegion.id ? null : beatRegion.id });
+                          }}>Info</button>}
                         {track.groupId && (
                           <span
                             className="font-mono text-[9px] text-[#E59A3C] shrink-0 px-1"
@@ -2206,7 +2281,33 @@ export const ArrangeTimeline: React.FC = () => {
                             {region.kind==='audio' && (['in','out'] as const).map(side=>{
                               const start=side==='in', length=start?region.fadeInBeats:region.fadeOutBeats;
                               const position=Math.min(Math.max(0,width-12),length/region.durationBeats*width);
-                              return <button key={side} type="button" className="timeline-fade-grip"
+                              const curve = (start ? region.fadeInCurve : region.fadeOutCurve) ?? 0;
+                              const curveKey = start ? 'fadeInCurve' : 'fadeOutCurve';
+                              return <React.Fragment key={side}>
+                                {length > 0 && <button type="button" className="timeline-curve-grip"
+                                  aria-label={`Adjust fade ${side} curve for ${region.name}`}
+                                  title={`Fade ${side} curve ${curve.toFixed(2)} · drag vertically or use arrow keys`}
+                                  style={{ [start?'left':'right']: Math.max(0, length/region.durationBeats*width/2-5),
+                                    top: 19+(effectiveHeight-29)*(1-.5**(2**curve))-5 }}
+                                  onPointerDown={e=>{
+                                    if (e.button !== 0) return;
+                                    e.preventDefault(); e.stopPropagation(); e.currentTarget.setPointerCapture(e.pointerId);
+                                    curveDrag.current={y:e.clientY,curve}; selectRegion(region.id);
+                                  }}
+                                  onPointerMove={e=>{
+                                    if (!curveDrag.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+                                    e.stopPropagation();
+                                    updateRegion(region.id,{[curveKey]:clamp(curveDrag.current.curve+(e.clientY-curveDrag.current.y)/48,-1,1)});
+                                  }}
+                                  onLostPointerCapture={()=>{curveDrag.current=null;}}
+                                  onPointerUp={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}
+                                  onKeyDown={e=>{
+                                    if (!['ArrowUp','ArrowDown'].includes(e.key)) return;
+                                    e.preventDefault(); e.stopPropagation();
+                                    updateRegion(region.id,{[curveKey]:clamp(curve+(e.key==='ArrowUp'?-.05:.05),-1,1)});
+                                  }}
+                                />}
+                                <button type="button" className="timeline-fade-grip"
                                 aria-label={`Fade ${side} handle for ${region.name}`}
                                 title={`Drag to set fade ${side} · Right-click for options`}
                                 style={{[start?'left':'right']:position,top:start?1:Math.min(15,Math.max(1,effectiveHeight-21))}}
@@ -2218,7 +2319,7 @@ export const ArrangeTimeline: React.FC = () => {
                                 onDoubleClick={e=>{e.stopPropagation();setFadeSide(side);setFadeIds([region.id]);}}
                                 onContextMenu={e=>{e.preventDefault();e.stopPropagation();selectRegion(region.id);
                                   setContextMenu({x:e.clientX,y:e.clientY,trackId:track.id,regionId:region.id,edge:side,clickBeat:region.startBeat});}}>
-                                {start?'◢':'◣'}</button>;
+                                {start?'◢':'◣'}</button></React.Fragment>;
                             })}
 
                             {/* Non-destructive left & right trim handles */}
@@ -2321,6 +2422,24 @@ export const ArrangeTimeline: React.FC = () => {
           <div className="timeline-menu-items">
           {!contextMenu.regionId ? trackCommands.map(c=><button key={c.label} role="menuitem" onClick={()=>{closeMenu();c.run();}}>{c.label}</button>) :
             contextMenu.edge && activeClip ? <>
+              {(['Pitch','Rate'] as const).map(property => {
+                const key = `fade${contextMenu.edge === 'in' ? 'In' : 'Out'}${property}` as const;
+                const pitch = property === 'Pitch';
+                const value = activeClip[key] ?? (pitch ? 0 : 1);
+                return <label className="fade-menu-control" key={key}>
+                  <span>{pitch ? 'Edge pitch' : 'Edge speed'} <output>{value.toFixed(pitch ? 1 : 2)}{pitch ? ' st' : '×'}</output></span>
+                  <input type="range" aria-label={pitch ? 'Edge pitch' : 'Edge speed'} min={pitch ? -12 : .5}
+                    max={pitch ? 12 : 2} step={pitch ? .1 : .01} value={value}
+                    onChange={e=>updateRegion(activeClip.id,{[key]:Number(e.target.value)})}/>
+                </label>;
+              })}
+              <button role="menuitem" onClick={()=>{
+                updateRegion(activeClip.id,{fadeInBeats:activeClip.fadeOutBeats,fadeOutBeats:activeClip.fadeInBeats,
+                  fadeInCurve:activeClip.fadeOutCurve,fadeOutCurve:activeClip.fadeInCurve,
+                  fadeInPitch:activeClip.fadeOutPitch,fadeOutPitch:activeClip.fadeInPitch,
+                  fadeInRate:activeClip.fadeOutRate,fadeOutRate:activeClip.fadeInRate,crossfadeOutBeats:0});
+                closeMenu();
+              }}>Reverse fades · swap ends</button>
               <button role="menuitem" onClick={()=>{setFadeSide(contextMenu.edge);setFadeIds([activeClip.id]);closeMenu();}}>Edit fade {contextMenu.edge}…</button>
               <button role="menuitem" onClick={()=>{updateRegion(activeClip.id,contextMenu.edge==='in'?{fadeInBeats:0}:{fadeOutBeats:0,crossfadeOutBeats:0});closeMenu();}}>Remove fade {contextMenu.edge}</button>
               <button role="menuitem" onClick={()=>setContextMenu({...contextMenu,edge:undefined})}>All clip commands…</button>
