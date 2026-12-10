@@ -39,6 +39,8 @@ pub enum StockPluginKind {
     Stereofield,
     ClampLimiter,
     VocalTune,
+    PitchShift,
+    Chorus,
     External,
 }
 
@@ -606,7 +608,7 @@ pub struct HorizonReverbProcessor {
     ap_l: [Vec<f32>; 2],
     ap_r: [Vec<f32>; 2],
     ap_idx: [usize; 2],
-    feedback: f32,
+    feedback: [f32;4],
     damp: f32,
     width: f32,
     mix: f32,
@@ -641,7 +643,7 @@ impl HorizonReverbProcessor {
             ap_l: [vec![0.0; ap_lens[0]], vec![0.0; ap_lens[1]]],
             ap_r: [vec![0.0; ap_lens[0] + 19], vec![0.0; ap_lens[1] + 19]],
             ap_idx: [0; 2],
-            feedback: 0.82,
+            feedback: [0.82;4],
             damp: 0.35,
             width: 1.18,
             mix: 0.4,
@@ -659,7 +661,7 @@ impl HorizonReverbProcessor {
         let pre_ms = cfg.param_f32("preDelayMs", 24.0).clamp(0.0, 150.0);
         self.pre_delay_samples = ((pre_ms * 0.001 * sr) as usize).min(self.pre_delay_l.len().saturating_sub(1));
         let decay_sec = (cfg.param_f32("decaySec", 2.15) * alg_scale).clamp(0.2, 12.0);
-        self.feedback = (1.0 - (0.28 / decay_sec)).clamp(0.42, 0.94);
+        for c in 0..4 { self.feedback[c] = 0.001_f32.powf(self.comb_l[c].len() as f32 / (sr * decay_sec)); }
         let damp_hz = cfg.param_f32("dampingHz", 6400.0).clamp(800.0, 18000.0);
         self.damp = (1.0 - (damp_hz / (sr * 0.5)).clamp(0.05, 0.95)).clamp(0.05, 0.88);
         self.width = (cfg.param_f32("widthPct", 118.0) / 100.0).clamp(0.0, 1.8);
@@ -678,7 +680,8 @@ impl HorizonReverbProcessor {
             let pd_r = self.pre_delay_r[read_pre];
             self.pre_idx = (self.pre_idx + 1) % pre_cap;
 
-            let mono_in = (pd_l + pd_r) * 0.14;
+            let input_l = pd_l*0.21 + pd_r*0.07;
+            let input_r = pd_r*0.21 + pd_l*0.07;
             let mut acc_l = 0.0_f32;
             let mut acc_r = 0.0_f32;
 
@@ -686,13 +689,13 @@ impl HorizonReverbProcessor {
                 let idx_l = self.comb_idx[c] % self.comb_l[c].len();
                 let out_l = self.comb_l[c][idx_l];
                 self.lp_l[c] = out_l * (1.0 - self.damp) + self.lp_l[c] * self.damp;
-                self.comb_l[c][idx_l] = mono_in + self.lp_l[c] * self.feedback;
+                self.comb_l[c][idx_l] = input_l + self.lp_l[c] * self.feedback[c];
                 acc_l += out_l;
 
                 let idx_r = self.comb_idx[c] % self.comb_r[c].len();
                 let out_r = self.comb_r[c][idx_r];
                 self.lp_r[c] = out_r * (1.0 - self.damp) + self.lp_r[c] * self.damp;
-                self.comb_r[c][idx_r] = mono_in + self.lp_r[c] * self.feedback;
+                self.comb_r[c][idx_r] = input_r + self.lp_r[c] * self.feedback[c];
                 acc_r += out_r;
 
                 self.comb_idx[c] = self.comb_idx[c].wrapping_add(1);
@@ -737,6 +740,9 @@ pub struct EchoCraftDelayProcessor {
     hc_r: f32,
     hc_coeff: f32,
     sync_mult: f32,
+    free_ms: Option<f32>,
+    bass: [f32;2],
+    bass_coeff: f32,
 }
 
 impl EchoCraftDelayProcessor {
@@ -754,13 +760,15 @@ impl EchoCraftDelayProcessor {
             hc_l: 0.0,
             hc_r: 0.0,
             hc_coeff: 0.3,
-            sync_mult: 0.75,
+            sync_mult: 0.75, free_ms:None, bass:[0.0;2], bass_coeff:0.02,
         };
         s.update(sr, cfg, bpm);
         s
     }
 
     fn update(&mut self, sr: f32, cfg: &PluginSlotConfig, bpm: f64) {
+        self.free_ms=if cfg.param_str("syncDiv","1/8D")=="Free" {Some(cfg.param_f32("timeMs",320.0).clamp(10.0,2000.0))} else {None};
+        self.bass_coeff=1.0-(-std::f32::consts::TAU*cfg.param_f32("lowCutHz",240.0).clamp(20.0,1200.0)/sr).exp();
         self.sync_mult = match cfg.param_str("syncDiv", "1/8D") {
             "1/4" => 1.0,
             "1/8" => 0.5,
@@ -769,7 +777,7 @@ impl EchoCraftDelayProcessor {
             _ => 0.75, // 1/8D
         };
         let beat_sec = 60.0 / bpm.clamp(30.0, 300.0);
-        let delay_sec = beat_sec * self.sync_mult as f64;
+        let delay_sec = self.free_ms.map_or(beat_sec*self.sync_mult as f64, |ms| ms as f64*0.001);
         self.delay_samples = ((delay_sec * sr as f64) as usize).clamp(1, self.buf_l.len().saturating_sub(1));
         self.feedback = (cfg.param_f32("feedbackPct", 36.0) / 100.0).clamp(0.0, 0.92);
         self.mix = (cfg.param_f32("mixPct", 32.0) / 100.0).clamp(0.0, 1.0);
@@ -782,7 +790,7 @@ impl EchoCraftDelayProcessor {
 
     fn sync_bpm(&mut self, sr: f32, bpm: f64) {
         let beat_sec = 60.0 / bpm.clamp(30.0, 300.0);
-        let delay_sec = beat_sec * self.sync_mult as f64;
+        let delay_sec = self.free_ms.map_or(beat_sec*self.sync_mult as f64, |ms| ms as f64*0.001);
         self.delay_samples = ((delay_sec * sr as f64) as usize).clamp(1, self.buf_l.len().saturating_sub(1));
     }
 
@@ -796,10 +804,14 @@ impl EchoCraftDelayProcessor {
             self.hc_l += self.hc_coeff * (dl - self.hc_l);
             self.hc_r += self.hc_coeff * (dr - self.hc_r);
 
+            self.bass[0]+=self.bass_coeff*(self.hc_l-self.bass[0]);
+            self.bass[1]+=self.bass_coeff*(self.hc_r-self.bass[1]);
+            let (wet_l,wet_r)=(self.hc_l-self.bass[0],self.hc_r-self.bass[1]);
+
             let (fb_l, fb_r) = if self.ping_pong {
-                (self.hc_r * self.feedback, self.hc_l * self.feedback)
+                (wet_r * self.feedback, wet_l * self.feedback)
             } else {
-                (self.hc_l * self.feedback, self.hc_r * self.feedback)
+                (wet_l * self.feedback, wet_r * self.feedback)
             };
 
             let mut next_l = l[i] + fb_l;
@@ -812,8 +824,8 @@ impl EchoCraftDelayProcessor {
             self.buf_r[self.write_idx] = next_r;
             self.write_idx = (self.write_idx + 1) % cap;
 
-            l[i] = l[i] * (1.0 - self.mix) + self.hc_l * self.mix;
-            r[i] = r[i] * (1.0 - self.mix) + self.hc_r * self.mix;
+            l[i] = l[i] * (1.0 - self.mix) + wet_l * self.mix;
+            r[i] = r[i] * (1.0 - self.mix) + wet_r * self.mix;
         }
     }
 }
@@ -927,16 +939,51 @@ impl ClampLimiterProcessor {
     }
 }
 
+pub struct Chorus {
+    left: Vec<f32>, right: Vec<f32>, pos: usize, phase: f32, rate: f32, depth: f32, mix: f32
+}
+impl Chorus {
+    fn new(sr:f32, cfg:&PluginSlotConfig)->Self {
+        let cap=(sr*0.04).ceil() as usize+2;
+        let mut p=Self {left:vec![0.0;cap],right:vec![0.0;cap],pos:0,phase:0.0,rate:0.6,depth:3.0,mix:0.38};
+        p.update(cfg); p
+    }
+    fn update(&mut self,cfg:&PluginSlotConfig) {
+        self.rate=cfg.param_f32("rateHz",0.6).clamp(0.1,5.0);
+        self.depth=cfg.param_f32("depthMs",3.0).clamp(0.0,9.0);
+        self.mix=cfg.param_f32("mixPct",38.0).clamp(0.0,100.0)*0.01;
+    }
+    fn process(&mut self,sr:f32,l:&mut [f32],r:&mut [f32]) {
+        for (a,b) in l.iter_mut().zip(r.iter_mut()) {
+            self.left[self.pos]=*a; self.right[self.pos]=*b;
+            let angle=self.phase*std::f32::consts::TAU;
+            let pos=self.pos as f32;
+            let wet_l=VocalTuneProcessor::read_frac(&self.left,pos-sr*0.001*(16.0+self.depth*angle.sin()));
+            let wet_r=VocalTuneProcessor::read_frac(&self.right,pos-sr*0.001*(16.0+self.depth*angle.cos()));
+            *a+=self.mix*(wet_l-*a); *b+=self.mix*(wet_r-*b);
+            self.pos=(self.pos+1)%self.left.len();
+            self.phase=(self.phase+self.rate/sr).fract();
+        }
+    }
+}
+
 pub struct VocalTuneProcessor {
     ring_l: Vec<f32>,
     ring_r: Vec<f32>,
     write_idx: usize,
     grain_phase: f32,
-    prev_sample: f32,
-    period_samples: f32,
+    analysis: [f32; 512],
+    analysis_pos: usize,
+    analysis_count: usize,
+    decim: usize,
+    decim_count: usize,
+    decim_sum: f32,
+    target: f32,
+    fixed_ratio: Option<f32>,
+    amount: f32,
     detected_hz: f32,
     smoothed_ratio: f32,
-    samples_since_zc: usize,
+
     scale_mask: [bool; 12],
     retune_speed_ms: f32,
     humanize: f32,
@@ -951,11 +998,12 @@ impl VocalTuneProcessor {
             ring_r: vec![0.0; cap.max(2048)],
             write_idx: 0,
             grain_phase: 0.0,
-            prev_sample: 0.0,
-            period_samples: 220.0,
+            analysis: [0.0;512], analysis_pos:0, analysis_count:0,
+            decim: (sr/8000.0).round().max(1.0) as usize, decim_count:0, decim_sum:0.0,
+            target:1.0, fixed_ratio:None, amount:1.0,
             detected_hz: 220.0,
             smoothed_ratio: 1.0,
-            samples_since_zc: 0,
+
             scale_mask: [true; 12],
             retune_speed_ms: 14.0,
             humanize: 0.32,
@@ -966,12 +1014,19 @@ impl VocalTuneProcessor {
     }
 
     fn update(&mut self, cfg: &PluginSlotConfig) {
+        self.fixed_ratio = if cfg.kind == StockPluginKind::PitchShift {
+            let semitones = cfg.param_f32("semitones",0.0).clamp(-12.0,12.0)
+                + cfg.param_f32("cents",0.0).clamp(-100.0,100.0)/100.0;
+            Some(2.0_f32.powf(semitones/12.0))
+        } else { None };
+        self.amount = cfg.param_f32("amountPct",100.0).clamp(0.0,100.0)/100.0;
         let root_idx = match cfg.param_str("root", "F") {
             "C" => 0, "C#" => 1, "D" => 2, "D#" => 3, "E" => 4, "F" => 5,
             "F#" => 6, "G" => 7, "G#" => 8, "A" => 9, "A#" => 10, "B" => 11,
             _ => 5,
         };
         let intervals: &[usize] = match cfg.param_str("scale", "Minor") {
+            "Chromatic" => &[0,1,2,3,4,5,6,7,8,9,10,11],
             "Major" => &[0, 2, 4, 5, 7, 9, 11],
             "Dorian" => &[0, 2, 3, 5, 7, 9, 10],
             "Phrygian" => &[0, 1, 3, 5, 7, 8, 10],
@@ -985,6 +1040,32 @@ impl VocalTuneProcessor {
         self.retune_speed_ms = cfg.param_f32("retuneSpeedMs", 14.0).clamp(0.0, 200.0);
         self.humanize = (cfg.param_f32("humanizePct", 32.0) / 100.0).clamp(0.0, 1.0);
         self.mix = (cfg.param_f32("mixPct", 100.0) / 100.0).clamp(0.0, 1.0);
+    }
+
+    // Normalized difference over a decimated, fixed-size window. Taking the
+    // first credible trough avoids locking onto an integer multiple of the period.
+    fn estimate(&self, sr: f32) -> Option<f32> {
+        let rate = sr/self.decim as f32;
+        let min = (rate/1200.0).floor().max(2.0) as usize;
+        let max = ((rate/60.0).ceil() as usize).min(200);
+        let mut scores = [1.0_f32; 201];
+        let mut sum = 0.0;
+        for lag in 1..=max {
+            let mut diff = 0.0;
+            for n in 0..192 {
+                let pos = (self.analysis_pos+512-1-n)&511;
+                let delta = self.analysis[pos]-self.analysis[(pos+512-lag)&511];
+                diff += delta*delta;
+            }
+            sum += diff;
+            scores[lag] = if sum>1e-8 {diff*lag as f32/sum} else {1.0};
+            if lag>min && scores[lag-1]<0.12 && scores[lag]>=scores[lag-1] {
+                let (a,b,c)=(scores[lag-2],scores[lag-1],scores[lag]);
+                let shift=0.5*(a-c)/(a+c-2.0*b).max(1e-8);
+                return Some(rate/((lag-1) as f32+shift.clamp(-0.5,0.5)));
+            }
+        }
+        None
     }
 
     fn nearest_scale_ratio(&self, hz: f32) -> f32 {
@@ -1006,7 +1087,7 @@ impl VocalTuneProcessor {
                 }
             }
         }
-        let corrected_midi = midi_float + (best_note as f32 - midi_float) * (1.0 - self.humanize * 0.45);
+        let corrected_midi = midi_float + (best_note as f32 - midi_float) * self.amount * (1.0 - self.humanize * 0.45);
         2.0_f32.powf((corrected_midi - midi_float) / 12.0).clamp(0.75, 1.33)
     }
 
@@ -1020,11 +1101,11 @@ impl VocalTuneProcessor {
     }
 
     fn process(&mut self, sr: f32, l: &mut [f32], r: &mut [f32]) {
-        if self.mix <= 0.01 {
+        if self.mix == 0.0 || self.fixed_ratio == Some(1.0) {
             return;
         }
         let cap = self.ring_l.len();
-        let win = 1024.0_f32.min((cap / 2) as f32);
+
         let smooth_coeff = (-1.0 / ((self.retune_speed_ms.max(4.0) * 0.001) * sr)).exp();
 
         for i in 0..l.len().min(r.len()) {
@@ -1032,20 +1113,28 @@ impl VocalTuneProcessor {
             self.ring_l[self.write_idx] = l[i];
             self.ring_r[self.write_idx] = r[i];
 
-            self.samples_since_zc += 1;
-            if self.prev_sample <= 0.0 && mono > 0.008 && self.samples_since_zc > 35 {
-                let p = self.samples_since_zc as f32;
-                if p < sr / 65.0 {
-                    self.period_samples = self.period_samples * 0.7 + p * 0.3;
-                    self.detected_hz = sr / self.period_samples.max(20.0);
+            if self.fixed_ratio.is_none() {
+                self.decim_sum += mono;
+                self.decim_count += 1;
+                if self.decim_count == self.decim {
+                    self.analysis[self.analysis_pos]=self.decim_sum/self.decim as f32;
+                    self.analysis_pos=(self.analysis_pos+1)&511;
+                    self.analysis_count=self.analysis_count.saturating_add(1);
+                    self.decim_sum=0.0;
+                    self.decim_count=0;
+                    if self.analysis_count >= 512 && self.analysis_pos%96==0 {
+                        if let Some(hz)=self.estimate(sr) {
+                            self.detected_hz=hz;
+                            self.target=self.nearest_scale_ratio(hz);
+                        } else { self.target=1.0; }
+                    }
                 }
-                self.samples_since_zc = 0;
             }
-            self.prev_sample = mono;
-
-            let target_ratio = self.nearest_scale_ratio(self.detected_hz);
+            let target_ratio = self.fixed_ratio.unwrap_or(self.target);
             self.smoothed_ratio = smooth_coeff * self.smoothed_ratio + (1.0 - smooth_coeff) * target_ratio;
 
+            let win = if self.fixed_ratio.is_some() {(sr*0.04).min((cap/2) as f32)}
+                else {(4.0*sr/self.detected_hz.max(60.0)).clamp(128.0,(cap/2) as f32)};
             let speed = 1.0 - self.smoothed_ratio;
             self.grain_phase = (self.grain_phase + speed / win).rem_euclid(1.0);
             let p1 = self.grain_phase;
@@ -1192,6 +1281,7 @@ pub enum PluginEngine {
     StereoField(StereoFieldProcessor),
     Limiter(ClampLimiterProcessor),
     VocalTune(VocalTuneProcessor),
+    Chorus(Chorus),
     External(ExternalSlotProcessor),
 }
 
@@ -1217,7 +1307,8 @@ impl PluginSlotRuntime {
             StockPluginKind::EchocraftDelay => PluginEngine::Delay(EchoCraftDelayProcessor::new(sr, cfg, bpm)),
             StockPluginKind::Stereofield => PluginEngine::StereoField(StereoFieldProcessor::new(sr, cfg)),
             StockPluginKind::ClampLimiter => PluginEngine::Limiter(ClampLimiterProcessor::new(sr, cfg)),
-            StockPluginKind::VocalTune => PluginEngine::VocalTune(VocalTuneProcessor::new(sr, cfg)),
+            StockPluginKind::Chorus => PluginEngine::Chorus(Chorus::new(sr,cfg)),
+            StockPluginKind::PitchShift | StockPluginKind::VocalTune => PluginEngine::VocalTune(VocalTuneProcessor::new(sr, cfg)),
             StockPluginKind::External => {
                 PluginEngine::External(ExternalSlotProcessor::new(sr, cfg, bpm, offline))
             }
@@ -1247,6 +1338,7 @@ impl PluginSlotRuntime {
             PluginEngine::Delay(p) => p.update(sr, cfg, bpm),
             PluginEngine::StereoField(p) => p.update(sr, cfg),
             PluginEngine::Limiter(p) => p.update(sr, cfg),
+            PluginEngine::Chorus(p) => p.update(cfg),
             PluginEngine::VocalTune(p) => p.update(cfg),
             PluginEngine::External(p) => p.update(sr, cfg, bpm),
         }
@@ -1305,6 +1397,7 @@ impl PluginSlotRuntime {
                 0.0
             }
             PluginEngine::Limiter(p) => p.process(l, r),
+            PluginEngine::Chorus(p) => { p.process(sr,l,r); 0.0 },
             PluginEngine::VocalTune(p) => {
                 p.process(sr, l, r);
                 0.0
@@ -1414,6 +1507,43 @@ impl TrackDspRack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn process_fixture(kind: StockPluginKind, params: serde_json::Value, input: &[f32], offline: bool) -> Vec<f32> {
+        let cfg = PluginSlotConfig {id:"fixture".into(), kind, bypass:false, mode:ProcessingMode::Stereo,
+            sidechain_track_index:None, external:None, eq_bands:vec![], params:serde_json::from_value(params).unwrap()};
+        let mut slot=PluginSlotRuntime::from_config(48000.0,&cfg,120.0,offline);
+        let mut l=input.to_vec(); let mut r=l.clone();
+        for (a,b) in l.chunks_mut(256).zip(r.chunks_mut(256)) {slot.process(48000.0,a,b,None);}
+        l
+    }
+
+    #[test]
+    fn pitch_and_tuning_move_audio_to_target() {
+        for (kind,freq,settings,target) in [
+            (StockPluginKind::PitchShift,200.0,serde_json::json!({"semitones":12}),400.0),
+            (StockPluginKind::VocalTune,432.0,serde_json::json!({"scale":"Chromatic","retuneSpeedMs":4,"humanizePct":0}),440.0)] {
+            let tone:Vec<_>=(0..96000).map(|i|0.3*(std::f32::consts::TAU*freq*i as f32/48000.0).sin()).collect();
+            for offline in [false,true] {
+                let out=process_fixture(kind,settings.clone(),&tone,offline);
+                let hz=out[48000..].windows(2).filter(|w|w[0]<0.0 && w[1]>=0.0).count() as f32;
+                assert!((hz-target).abs()<3.0,"{:?}: expected {}, measured {}",kind,target,hz);
+            }
+        }
+    }
+
+    #[test]
+    fn spatial_inserts_emit_delayed_audio_in_both_racks() {
+        let mut pulse=vec![0.0;24000]; pulse[0]=1.0;
+        for offline in [false,true] {
+            let echo=process_fixture(StockPluginKind::EchocraftDelay,serde_json::json!({"mixPct":100,"syncDiv":"Free","timeMs":100}),&pulse,offline);
+            assert!(echo[..4799].iter().all(|x|*x==0.0) && echo[4799..4802].iter().any(|x|x.abs()>0.01));
+            for kind in [StockPluginKind::HorizonReverb,StockPluginKind::Chorus] {
+                let wet=process_fixture(kind,serde_json::json!({"mixPct":100}),&pulse,offline);
+                assert_eq!(wet[0],0.0);
+                assert!(wet.iter().all(|x|x.is_finite()) && wet[100..].iter().any(|x|x.abs()>0.001));
+            }
+        }
+    }
 
     #[test]
     fn gain_scales_both_channels_and_bypasses_in_live_and_offline_racks() {

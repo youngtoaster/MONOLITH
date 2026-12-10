@@ -13,6 +13,8 @@ export type SnapResolution = 'Bar' | '1/2' | '1/4' | '1/8' | '1/16' | 'Off';
 export type EditorTab = 'desk' | 'waveform' | 'keymatrix' | 'master';
 
 export type StockPluginKind =
+  | 'chorus'
+  | 'pitch-shift'
   | 'gain'
   | 'sculpt-eq'
   | 'linear-eq'

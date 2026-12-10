@@ -1,3 +1,4 @@
+import { EffectLibrary } from './EffectLibrary';
 import React, { useEffect, useRef, useState } from 'react';
 import { Power, X } from 'lucide-react';
 import { engineBridge } from '../engine/tauriBridge';
@@ -565,6 +566,18 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       );
     }
 
+    if (plugin.kind === 'chorus') {
+      return <div className="pitch-console"><div>
+        {([['Rate','rateHz',0.1,5,0.6,0.05,'Hz'],['Depth','depthMs',0,9,3,0.1,'ms'],['Mix','mixPct',0,100,38,1,'%']] as const).map(([label,key,min,max,initial,step,unit])=>
+          <RotaryKnob key={key} label={label} size={46} value={num(key,initial)} min={min} max={max} defaultValue={initial} step={step} displayValue={Number(num(key,initial).toFixed(2))+unit} onChange={v=>setPluginParam(trackId,plugin.id,key,v)}/>)}
+      </div></div>;
+    }
+    if (plugin.kind === 'pitch-shift') {
+      return <div className="pitch-console">
+        <output>{num('semitones',0)>0?'+':''}{num('semitones',0)} <small>st</small> {num('cents',0)>0?'+':''}{num('cents',0)} <small>ct</small></output>
+        <div>{([['Transpose','semitones',-12,12,0],['Fine','cents',-100,100,0],['Mix','mixPct',0,100,100]] as const).map(([label,key,min,max,initial])=>
+          <RotaryKnob key={key} label={label} size={44} bipolar={min<0} value={num(key,initial)} min={min} max={max} defaultValue={initial} step={1} displayValue={String(num(key,initial))} onChange={v=>setPluginParam(trackId,plugin.id,key,v)}/>)}</div></div>;
+    }
     if (plugin.kind === 'gain') {
       return <RotaryKnob label="Gain" size={72} bipolar value={num('gainDb', 0)} min={-96} max={24} step={0.1} defaultValue={0}
         displayValue={num('gainDb', 0).toFixed(1) + ' dB'} onChange={v => setPluginParam(trackId, plugin.id, 'gainDb', v)} />;
@@ -667,27 +680,22 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                   <option value="Major">Major</option>
                   <option value="Dorian">Dorian</option>
                   <option value="Phrygian">Phrygian</option>
-                  <option value="Harmonic Minor">Harmonic Minor</option>
+                  <option value="Harmonic Minor">Harmonic Minor</option><option value="Chromatic">Chromatic</option>
                 </select>
               </label>
             </div>
-            <button
-              type="button"
-              aria-pressed={bool('preserveFormant', true)}
-              onClick={() => setPluginParam(trackId, plugin.id, 'preserveFormant', !bool('preserveFormant', true))}
-              className={`px-2 py-1 text-[9.5px] rounded-[4px] border transition-colors ${
-                bool('preserveFormant', true)
-                  ? 'bg-[#38B2C4]/20 border-[#38B2C4]/50 text-[#7ADCE9]'
-                  : 'border-white/[0.08] text-studio-muted'
-              }`}
-            >
-              Preserve Formant
-            </button>
+            <button className="hw-keycap px-2 py-1" onClick={()=>{
+              const state=useDawStore.getState();
+              state.beginHistoryTransaction('Use project key');
+              try {setPluginParam(trackId,plugin.id,'root',state.keyRoot);setPluginParam(trackId,plugin.id,'scale',state.keyScale);}
+              finally {state.commitHistoryTransaction();}
+            }}>Use project key</button>
+
           </div>
           <div className="grid grid-cols-4 gap-3">
             <RotaryKnob label="Retune Speed" size={38} value={num('retuneSpeedMs', 14)} min={0} max={200} defaultValue={14} step={1} displayValue={`${Math.round(num('retuneSpeedMs', 14))} ms`} onChange={(v) => setPluginParam(trackId, plugin.id, 'retuneSpeedMs', v)} />
             <RotaryKnob label="Humanize" size={38} accent="cyan" value={num('humanizePct', 32)} min={0} max={100} defaultValue={32} step={1} displayValue={`${Math.round(num('humanizePct', 32))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'humanizePct', v)} />
-            <RotaryKnob label="Formant" size={38} bipolar accent="neutral" value={num('formantShift', 0)} min={-12} max={12} defaultValue={0} step={0.5} displayValue={`${num('formantShift', 0).toFixed(1)} st`} onChange={(v) => setPluginParam(trackId, plugin.id, 'formantShift', v)} />
+            <RotaryKnob label="Correction" size={38} value={num('amountPct',100)} min={0} max={100} defaultValue={100} step={1} displayValue={num('amountPct',100)+'%'} onChange={v=>setPluginParam(trackId,plugin.id,'amountPct',v)} />
             <RotaryKnob label="Mix" size={38} value={num('mixPct', 100)} min={0} max={100} defaultValue={100} step={1} displayValue={`${Math.round(num('mixPct', 100))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'mixPct', v)} />
           </div>
         </div>
@@ -828,13 +836,15 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
               onChange={(e) => setPluginParam(trackId, plugin.id, 'syncDiv', e.target.value)}
               className="h-6 bg-studio-surface border border-white/[0.08] rounded-[4px] font-mono text-[10px] text-[#7ADCE9] px-1.5 outline-none"
             >
-              <option value="1/4">1/4 Sync</option>
+              <option value="Free">Milliseconds</option><option value="1/4">1/4 Sync</option>
               <option value="1/8">1/8 Sync</option>
               <option value="1/8D">1/8D Dotted</option>
               <option value="1/8T">1/8T Triplet</option>
               <option value="1/16">1/16 Sync</option>
             </select>
           </div>
+          {str('syncDiv','1/8D')==='Free' && <label className="effect-time">Echo time <input type="range" min={10} max={2000} step={1}
+            value={num('timeMs',320)} onChange={e=>setPluginParam(trackId,plugin.id,'timeMs',Number(e.target.value))}/>{num('timeMs',320)} ms</label>}
           <div className="grid grid-cols-4 gap-3 bg-studio-base border border-white/[0.07] rounded-[6px] p-3">
             <RotaryKnob label="Feedback" value={num('feedbackPct', 36)} min={0} max={92} defaultValue={36} step={1} displayValue={`${Math.round(num('feedbackPct', 36))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'feedbackPct', v)} />
             <RotaryKnob label="Low Cut" accent="cyan" value={num('lowCutHz', 240)} min={20} max={1200} defaultValue={240} step={10} displayValue={`${Math.round(num('lowCutHz', 240))}Hz`} onChange={(v) => setPluginParam(trackId, plugin.id, 'lowCutHz', v)} />
@@ -853,7 +863,8 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       role="dialog"
       aria-label={`${plugin.name} plugin editor`}
       style={{ right: 24 + offsetIndex * 28, top: 68 + offsetIndex * 24 }}
-      className="fixed w-[554px] max-w-[94vw] bg-studio-surface border border-white/[0.11] rounded-[8px] shadow-[0_24px_64px_rgba(0,0,0,0.78)] z-40 overflow-hidden"
+      data-effect={plugin.kind}
+      className="stock-editor fixed w-[554px] max-w-[94vw] bg-studio-surface border border-white/[0.11] rounded-[8px] shadow-[0_24px_64px_rgba(0,0,0,0.78)] z-40 overflow-hidden"
     >
       {/* Header Bar with Stereo / Dual-Mono / Mid-Side & Sidechain Key Input */}
       <div className="h-[40px] bg-[#191B20] border-b border-white/[0.07] px-3.5 flex items-center justify-between gap-2">
@@ -934,6 +945,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       </div>
 
       {/* Plugin Body */}
+      <EffectLibrary plugin={plugin} trackId={trackId}/>
       <div className="p-3.5 bg-studio-surface">{renderBody()}</div>
     </div>
   );

@@ -722,3 +722,17 @@ dialog.fade-editor { inset:0; margin:auto; width:min(540px,94vw); max-height:90d
 .fade-editor legend {font-weight:700}
 .fade-editor footer {display:flex; justify-content:flex-end; gap:8px; margin-top:12px;}
 .fade-editor button[type=submit] {background:var(--mono-accent);color:#111;}
+
+.stock-editor { --effect-accent:var(--mono-accent); max-height:85dvh; overflow:auto; border-radius:12px; }
+.stock-editor[data-effect=vocal-tune] { --effect-accent:#79d5b4; }
+.stock-editor[data-effect=pitch-shift] { --effect-accent:#b8a5ed; }
+.stock-editor[data-effect=echocraft-delay] { --effect-accent:#f2b56c; }
+.stock-editor[data-effect=horizon-reverb] { --effect-accent:#87c4ea; }
+.effect-library { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:9px 14px; background:var(--desk-surface); border-top:2px solid var(--effect-accent); border-bottom:1px solid var(--desk-line); }
+.effect-library form,.effect-time {display:flex;align-items:center;gap:8px}
+.effect-library :is(button,select,input) {font-size:11px;padding:4px 8px;border:1px solid var(--desk-line);border-radius:5px;background:var(--desk-raised);color:var(--desk-ink)}
+.pitch-console {background:var(--desk-base);border:1px solid var(--desk-line);border-radius:8px;padding:12px;}
+.pitch-console output {display:block;text-align:center;font:600 22px monospace;color:var(--effect-accent);padding:6px;}
+.pitch-console small {font-size:12px;}
+.pitch-console > div {display:flex;justify-content:space-around;margin-top:10px;}
+.effect-time {font-size:11px;}.effect-time input {flex:1;}

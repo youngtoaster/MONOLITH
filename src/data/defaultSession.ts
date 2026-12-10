@@ -19,6 +19,8 @@ export interface StockPluginCatalogEntry {
 }
 
 export const STOCK_PLUGIN_CATALOG: StockPluginCatalogEntry[] = [
+  { kind: 'chorus',name:'Orbit Chorus',category:'Time & Space',summary:'Stereo modulated delay for vocal doubling and ensemble width' },
+  { kind: 'pitch-shift', name: 'PitchShift', category: 'Pitch', summary: 'Stereo transposition and fine detune' },
   { kind: 'gain', name: 'Gain', category: 'Dynamics', summary: 'Stereo gain trim in decibels' },
   { kind: 'sculpt-eq', name: 'Sculpt EQ', category: 'EQ', summary: '8-band parametric & dynamic EQ with M/S routing and FFT' },
   { kind: 'linear-eq', name: 'LinearEQ', category: 'Mastering', summary: 'Zero-phase 8-band mastering EQ with ±3/6/12 dB zoom scale' },
@@ -30,7 +32,7 @@ export const STOCK_PLUGIN_CATALOG: StockPluginCatalogEntry[] = [
   { kind: 'echocraft-delay', name: 'EchoCraft Delay', category: 'Time & Space', summary: 'Tempo-synced Stereo, Ping-Pong & Tape delay' },
   { kind: 'stereofield', name: 'StereoField', category: 'Imaging', summary: 'Multi-band width imager & Bass Mono-Maker' },
   { kind: 'clamp-limiter', name: 'Clamp Limiter', category: 'Mastering', summary: '4x oversampled True-Peak limiter with EBU R128 LUFS' },
-  { kind: 'vocal-tune', name: 'VocalTune', category: 'Pitch', summary: 'Real-time pitch correction with scale lock & formant control' },
+  { kind: 'vocal-tune', name: 'VocalTune', category: 'Pitch', summary: 'Real-time pitch correction with scale lock and adjustable correction strength' },
 ];
 
 export const TRACK_COLOR_PALETTE = [
@@ -74,6 +76,10 @@ let pluginSeq = 100;
 export function createStockPlugin(kind: StockPluginKind, idOverride?: string): PluginInstance {
   const id = idOverride ?? `plg_${kind}_${++pluginSeq}`;
   switch (kind) {
+    case 'chorus':
+      return {id,kind,name:'Orbit Chorus',vendor:'Monolith DSP',bypass:false,mode:'Stereo',sidechainSourceId:null,params:{rateHz:0.6,depthMs:3,mixPct:38}};
+    case 'pitch-shift':
+      return {id,kind,name:'PitchShift',vendor:'Monolith DSP',bypass:false,mode:'Stereo',sidechainSourceId:null,params:{semitones:0,cents:0,mixPct:100}};
     case 'gain':
       return { id, kind, name: 'Gain', vendor: 'Monolith DSP', bypass: false, mode: 'Stereo', sidechainSourceId: null, params: { gainDb: 0 } };
     case 'sculpt-eq':
@@ -215,7 +221,7 @@ export function createStockPlugin(kind: StockPluginKind, idOverride?: string): P
         bypass: false,
         mode: 'Stereo',
         sidechainSourceId: null,
-        params: { root: 'F', scale: 'Minor', retuneSpeedMs: 14, humanizePct: 32, formantShift: 0, preserveFormant: true, mixPct: 100 },
+        params: { root: 'F', scale: 'Minor', retuneSpeedMs: 14, humanizePct: 32, amountPct: 100, mixPct: 100 },
       };
   }
 }
