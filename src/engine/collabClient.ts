@@ -1,3 +1,4 @@
+import { MULTIPLAYER_ENABLED } from '../utils/features';
 import type { DawHistorySnapshot } from '../utils/commandHistory';
 import {
   computeSnapshotDelta,
@@ -93,6 +94,7 @@ export class RealtimeCollabClient {
     displayName: string,
     initialSnapshot: DawHistorySnapshot,
   ): Promise<{ roomCode: string; inviteUrl: string }> {
+    if (!MULTIPLAYER_ENABLED) throw new Error('Multiplayer is disabled.');
     this.displayName = sanitizeDisplayName(displayName, 'Host');
     const resp = await fetch('/api/collab/sessions', {
       method: 'POST',
@@ -114,6 +116,7 @@ export class RealtimeCollabClient {
     roomInput: string,
     displayName: string,
   ): Promise<{ roomCode: string; inviteUrl: string }> {
+    if (!MULTIPLAYER_ENABLED) throw new Error('Multiplayer is disabled.');
     const code = extractRoomCode(roomInput);
     if (!code) {
       throw new Error('Enter a valid session code or invite link.');

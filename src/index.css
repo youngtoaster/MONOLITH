@@ -746,3 +746,11 @@ dialog.track-presets { inset:0;margin:auto;width:min(490px,94vw);max-height:85dv
 .track-presets section {margin-top:12px;border-top:1px solid var(--desk-line);padding-top:10px;}
 .track-presets p {font-size:12px;margin:8px 0;}
 .track-presets section button+button {margin-left:8px;}
+
+.timeline-menu:popover-open {position:fixed;inset:auto;margin:0;display:flex;flex-direction:column;width:min(256px,calc(100vw - 8px));max-height:min(480px,calc(100dvh - 8px));overflow:hidden;border:1px solid var(--desk-line,#56606f);border-radius:9px;background:var(--desk-surface,#1b2028);color:var(--desk-ink,#eff3f8);font-size:12px;box-shadow:0 12px 40px #0008;}
+.timeline-menu-title {flex:none;padding:8px 12px;font-weight:650;border-bottom:1px solid var(--desk-line);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.timeline-menu-items {min-height:0;overflow:auto;overscroll-behavior:contain;}
+.timeline-menu-items button {display:flex;width:100%;text-align:left;padding:6px 12px;justify-content:space-between;}
+.timeline-menu-items button:is(:hover,:focus-visible) {background:var(--desk-raised);}
+.timeline-fade-grip {position:absolute;z-index:4;width:12px;height:12px;display:grid;place-items:center;border:1px solid #ffcd83;border-radius:3px;background:#382819;color:#ffcd83;font:10px/1 monospace;cursor:ew-resize;touch-action:none;}
+.timeline-fade-grip:is(:hover,:focus-visible) {background:#ffcd83;color:#24180c;}

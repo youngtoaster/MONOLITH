@@ -31,6 +31,12 @@ with sync_playwright() as playwright:
         page.get_by_role("button", name="Restore split view").click()
         assert arrange.is_visible()
         if width == 1440:
+            header = arrange.locator('[data-testid^="track-header-"]').first
+            header.click(button="right")
+            assert arrange.get_by_role("menuitem", name="Rename track").is_visible()
+            nav.get_by_role("button", name="Prepare vocal recording").click()
+            assert not arrange.get_by_role("menu").count()
+            assert not page.get_by_test_id("multiplayer-status-btn").count()
             nav.get_by_role("button", name="Sections", exact=True).click()
             book = page.get_by_role("dialog", name="Song sections")
             book.get_by_role("textbox", name="Name").fill("Chorus")
@@ -64,6 +70,12 @@ with sync_playwright() as playwright:
         page.get_by_role("dialog", name="System VST3 / CLAP Plugin Scanner").wait_for()
         page.keyboard.press("Escape")
         if width == 1440:
+            header = arrange.locator('[data-testid^="track-header-"]').first
+            header.click(button="right")
+            assert arrange.get_by_role("menuitem", name="Rename track").is_visible()
+            nav.get_by_role("button", name="Prepare vocal recording").click()
+            assert not arrange.get_by_role("menu").count()
+            assert not page.get_by_test_id("multiplayer-status-btn").count()
             nav.get_by_role("button", name="Prepare vocal recording").click()
             assert page.get_by_test_id("inspector-panel").is_visible()
             page.get_by_role("button", name="Track presets…").click()
@@ -82,6 +94,10 @@ with sync_playwright() as playwright:
             query.fill("open master rack")
             query.press("Enter")
             rack = page.get_by_test_id("master-rack-view")
+            page.wait_for_timeout(180)
+            height = rack.evaluate("e=>e.scrollHeight")
+            page.wait_for_timeout(350)
+            assert rack.evaluate("e=>e.scrollHeight") == height
             rack.get_by_role("button", name="Export mix…").click()
             page.get_by_role("dialog", name="Offline Mixdown and Stems Bounce").wait_for()
         page.close()

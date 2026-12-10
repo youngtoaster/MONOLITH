@@ -331,8 +331,8 @@ export const MasterRackView: React.FC = () => {
             {referenceTrack.activeB ? 'Ref B' : 'Master A'}
           </span>
         </div>
-        <div className="flex-1 min-h-[155px] border border-white/[0.07] rounded-[4px] overflow-hidden">
-          <canvas ref={specCanvasRef} className="w-full h-full block" />
+        <div className="relative flex-1 min-h-[155px] border border-white/[0.07] rounded-[4px] overflow-hidden">
+          <canvas ref={specCanvasRef} className="absolute inset-0 w-full h-full block" />
         </div>
         {/* Quick Streaming Target Presets */}
         <div className="mt-2 flex items-center justify-between gap-1.5 flex-wrap">
@@ -377,8 +377,8 @@ export const MasterRackView: React.FC = () => {
             +0.86
           </span>
         </div>
-        <div className="flex-1 min-h-[135px] border border-white/[0.07] rounded-[4px] overflow-hidden">
-          <canvas ref={gonioCanvasRef} className="w-full h-full block" />
+        <div className="relative flex-1 min-h-[135px] border border-white/[0.07] rounded-[4px] overflow-hidden">
+          <canvas ref={gonioCanvasRef} className="absolute inset-0 w-full h-full block" />
         </div>
         <div className="mt-2">
           <div className="relative h-2.5 bg-[#07080A] border border-white/[0.07] rounded-[3px] overflow-hidden">

@@ -6,7 +6,7 @@ function edge(r: TimelineRegion, incoming: boolean) {
   return incoming ? {beats:r.fadeInBeats,curve:r.fadeInCurve,rate:r.fadeInRate ?? 1,pitch:r.fadeInPitch ?? 0}
     : {beats:r.fadeOutBeats,curve:r.fadeOutCurve,rate:r.fadeOutRate ?? 1,pitch:r.fadeOutPitch ?? 0};
 }
-export function FadeEditor({clips,close}: {clips: TimelineRegion[]; close:()=>void}) {
+export function FadeEditor({clips,close,side}: {side?: 'in'|'out'; clips: TimelineRegion[]; close:()=>void}) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(()=>{dialog.current?.showModal();},[]);
   const pair = clips.length === 2;
@@ -40,6 +40,7 @@ export function FadeEditor({clips,close}: {clips: TimelineRegion[]; close:()=>vo
       </> : <>
         <p>{outgoing.name}</p>
         <div className="fade-columns">{(['Fade in','Fade out'] as const).map((label,i)=>{
+          if (side && side!==(i?'out':'in')) return null;
           const value = i?release:attack, set = i?setRelease:setAttack;
           return <fieldset key={label}><legend>{label}</legend>
             <label>Length (beats)<input type="number" min={0} max={max} step="any" required value={value.beats} onChange={e=>set({...value,beats:Number(e.target.value)})}/></label>
@@ -49,7 +50,7 @@ export function FadeEditor({clips,close}: {clips: TimelineRegion[]; close:()=>vo
           </fieldset>;
         })}</div>
         <p>Pitch shifts the fade without moving the clip. Speed adds a tape-style bend and returns to the original timing at the inner edge.</p>
-        <button type="button" onClick={()=>{setAttack(release);setRelease(attack);}}>Reverse fades · swap ends</button>
+        {!side && <button type="button" onClick={()=>{setAttack(release);setRelease(attack);}}>Reverse fades · swap ends</button>}
       </>}
       <footer><button type="button" onClick={close}>Cancel</button><button type="submit">Apply {pair?'crossfade':'fades'}</button></footer>
     </form>

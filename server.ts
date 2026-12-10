@@ -1,3 +1,4 @@
+import { MULTIPLAYER_ENABLED } from './src/utils/features.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -119,6 +120,7 @@ async function startServer(): Promise<void> {
   });
 
   // Create a new server-authoritative multiplayer studio session room
+  if (!MULTIPLAYER_ENABLED) app.use('/api/collab', (_req,res)=>{ res.sendStatus(404); });
   app.post('/api/collab/sessions', (req, res) => {
     if (!ensureRoomCapacity()) {
       res.status(503).json({ error: 'Maximum concurrent multiplayer rooms reached.' });
@@ -201,6 +203,7 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    if (!MULTIPLAYER_ENABLED) { socket.destroy(); return; }
     wss.handleUpgrade(request, socket, head, (ws) => {
       wss.emit('connection', ws, request);
     });

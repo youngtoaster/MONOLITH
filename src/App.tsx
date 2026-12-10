@@ -1,3 +1,4 @@
+import { MULTIPLAYER_ENABLED } from './utils/features';
 import React, { useEffect } from 'react';
 import { StudioNavigation } from './components/StudioNavigation';
 import { ArrangeTimeline } from './components/ArrangeTimeline';
@@ -46,7 +47,7 @@ export function App() {
   useEffect(() => {
     void useDawStore.getState().bootstrapApp();
     // Auto-join multiplayer session if opened via ?session=CODE invite link
-    if (typeof window !== 'undefined') {
+    if (MULTIPLAYER_ENABLED && typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const rawSession = params.get('session') ?? params.get('room');
       const validCode = rawSession ? extractRoomCode(rawSession) : null;
@@ -181,7 +182,7 @@ export function App() {
       <TopControlBar />
 
       {/* 1b. Active Live Multiplayer Session Ribbon (in-flow, zero panel overlap) */}
-      <MultiplayerPresenceBar />
+      {MULTIPLAYER_ENABLED && <MultiplayerPresenceBar />}
 
       {/* 2 & 3. Main Horizontal Workspace: Left Contextual Inspector + Central Arrange Timeline */}
       <main className="studio-workspace flex-1 min-h-0 flex overflow-hidden">
@@ -203,7 +204,7 @@ export function App() {
       <PluginWindowLayer />
 
       {/* Real-Time Multiplayer Live Cursors & Presence Dock */}
-      <MultiplayerOverlay />
+      {MULTIPLAYER_ENABLED && <MultiplayerOverlay />}
 
       {/* Modals */}
       <WorkspaceSetupModal />

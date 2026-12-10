@@ -1,3 +1,4 @@
+import { MULTIPLAYER_ENABLED } from '../utils/features';
 import React, { useEffect, useState } from 'react';
 import {
   BellOff,
@@ -464,7 +465,7 @@ export const AudioSettingsModal: React.FC = () => {
       accent="cyan"
       icon={<Sliders size={15} className="text-[#38B2C4]" />}
       title="Studio settings"
-      subtitle="Audio devices, appearance, collaboration, and updates"
+      subtitle="Audio devices, appearance, and updates"
       headerRight={
         <button
           type="button"
@@ -493,7 +494,7 @@ export const AudioSettingsModal: React.FC = () => {
       </div>
 
       {/* Invite to Session — Real-Time Multiplayer Collaboration */}
-      <div
+      {MULTIPLAYER_ENABLED && <div
         data-testid="invite-session-section"
         className="p-3.5 rounded-[9px] bg-[#0E1015] border border-[#38B2C4]/28 space-y-3"
       >
@@ -692,7 +693,7 @@ export const AudioSettingsModal: React.FC = () => {
             </div>
           </div>
         )}
-      </div>
+      </div>}
 
           <div className="grid grid-cols-2 gap-3">
             <label className="flex flex-col gap-1.5">

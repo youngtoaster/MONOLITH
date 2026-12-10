@@ -1,3 +1,5 @@
+import {FadeEditor} from './FadeEditor';
+import { MULTIPLAYER_ENABLED } from '../utils/features';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -113,7 +115,8 @@ export const TopControlBar: React.FC = () => {
   const duplicateSelectedRegions = useDawStore((s) => s.duplicateSelectedRegions);
   const deleteSelectedRegions = useDawStore((s) => s.deleteSelectedRegions);
   const nudgeSelectedRegions = useDawStore((s) => s.nudgeSelectedRegions);
-  const toggleQuickFadeSelected = useDawStore((s) => s.toggleQuickFadeSelected);
+  const [fadeClipId,setFadeClipId] = useState<string | null>(null);
+  const fadeClip = useDawStore(s=>s.regions.find(r=>r.id===fadeClipId));
   const toggleMuteSelectedRegions = useDawStore((s) => s.toggleMuteSelectedRegions);
   const applyStripSilence = useDawStore((s) => s.applyStripSilence);
   const undo = useDawStore((s) => s.undo);
@@ -1141,10 +1144,10 @@ export const TopControlBar: React.FC = () => {
 
             <button
               type="button"
-              aria-label="Toggle Quick Fades"
-              title="Toggle 0.25b equal-power fade-in & fade-out on selected audio clip(s)"
-              disabled={activeSelectionCount === 0}
-              onClick={toggleQuickFadeSelected}
+              aria-label="Edit clip fades"
+              title="Edit either end of the selected audio clip"
+              disabled={selectedRegion?.kind !== 'audio'}
+              onClick={()=>setFadeClipId(selectedRegion?.id ?? null)}
               className="h-5 px-2 flex items-center gap-1 rounded-[3px] text-[10px] font-medium text-[#C8CCD6] hover:bg-white/[0.08] hover:text-white disabled:opacity-35 transition-colors whitespace-nowrap"
             >
               <Activity className="w-3 h-3 text-[#E59A3C]" />
@@ -1254,7 +1257,7 @@ export const TopControlBar: React.FC = () => {
                 : 'No clip selected'}
           </span>
 
-          <button
+          {MULTIPLAYER_ENABLED && <button
             type="button"
             data-testid="multiplayer-status-btn"
             onClick={() => setAudioSettingsModalOpen(true)}
@@ -1286,7 +1289,7 @@ export const TopControlBar: React.FC = () => {
             ) : (
               <span>Invite</span>
             )}
-          </button>
+          </button>}
 
           <button
             type="button"
@@ -1299,6 +1302,7 @@ export const TopControlBar: React.FC = () => {
           </button>
         </div>
       </div>
+      {fadeClip && <FadeEditor clips={[fadeClip]} close={()=>setFadeClipId(null)}/>}
     </header>
   );
 };

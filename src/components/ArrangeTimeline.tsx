@@ -462,12 +462,15 @@ export const ArrangeTimeline: React.FC = () => {
     height: number;
   } | null>(null);
   const [fadeIds,setFadeIds] = useState<string[]>([]);
+  const menuRef=useRef<HTMLDivElement>(null);
+  const [fadeSide,setFadeSide]=useState<'in'|'out'>();
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
     regionId?: string;
     trackId: string;
     clickBeat: number;
+    edge?: 'in'|'out';
   } | null>(null);
 
   const arrangeRef = useRef<HTMLElement>(null);
@@ -568,15 +571,22 @@ export const ArrangeTimeline: React.FC = () => {
   // Close region context menu on click-outside or Escape
   useEffect(() => {
     if (!contextMenu) return;
-    const close = () => setContextMenu(null);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setContextMenu(null);
-    };
-    window.addEventListener('mousedown', close);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('mousedown', close);
-      window.removeEventListener('keydown', onKey);
+    const menu=menuRef.current;
+    if (!menu) return;
+    menu.showPopover();
+    const rect=menu.getBoundingClientRect();
+    menu.style.top=Math.max(4,Math.min(contextMenu.y,window.innerHeight-rect.height-4))+'px';
+    menu.focus({preventScroll:true});
+    const outside=(event:PointerEvent)=>{if(!event.composedPath().includes(menu)) setContextMenu(null);};
+    const close=()=>setContextMenu(null);
+    document.addEventListener('pointerdown',outside,true);
+    window.addEventListener('blur',close);
+    window.addEventListener('resize',close);
+    return ()=>{
+      document.removeEventListener('pointerdown',outside,true);
+      window.removeEventListener('blur',close);
+      window.removeEventListener('resize',close);
+      if (menu.matches(':popover-open')) menu.hidePopover();
     };
   }, [contextMenu]);
 
@@ -939,9 +949,9 @@ export const ArrangeTimeline: React.FC = () => {
     { label: 'Nudge earlier', key: 'Alt+ArrowLeft', enabled: hasClips, run: () => state().nudgeSelectedRegions(-1) },
     { label: 'Nudge later', key: 'Alt+ArrowRight', enabled: hasClips, run: () => state().nudgeSelectedRegions(1) },
     { label: 'Mute / unmute clips', key: 'M', enabled: hasClips, run: () => state().toggleMuteSelectedRegions() },
-    { label: 'Edit clip fades…', key: 'Shift+F', enabled: activeClip?.kind === 'audio', run: ()=>activeClip && setFadeIds([activeClip.id]) },
+    { label: 'Edit clip fades…', key: 'F', enabled: activeClip?.kind === 'audio', run: ()=>{setFadeSide(undefined);if(activeClip)setFadeIds([activeClip.id]);} },
     { label: 'Crossfade two stems…', key: 'Alt+F', enabled: selected.length === 2 && selected.every(r=>r.kind === 'audio'), run: ()=>setFadeIds([...selected].sort((a,b)=>a.startBeat-b.startBeat).map(r=>r.id)) },
-    { label: 'Toggle quick fades', key: 'F', enabled: selected.some(r => r.kind === 'audio'), run: () => state().toggleQuickFadeSelected() },
+
     { label: 'Set loop to selection', key: 'L', enabled: hasClips, run: () => {
       setLoopRange(Math.min(...selected.map(r => r.startBeat)), Math.max(...selected.map(r => r.startBeat + r.durationBeats)));
     } },
@@ -963,6 +973,16 @@ export const ArrangeTimeline: React.FC = () => {
     { label: 'Zoom in', key: '=', enabled: true, run: () => state().setZoom(zoomPxPerBeat * 1.25) },
     { label: 'Zoom out', key: '-', enabled: true, run: () => state().setZoom(zoomPxPerBeat / 1.25) },
   ];
+  const trackCommands = targetTrack ? [
+    {label:'Rename track',run:()=>{setEditingTrackName(targetTrack.name);setEditingTrackId(trackId);}},
+    {label:targetTrack.mute?'Unmute track':'Mute track',run:()=>toggleTrackMuteLinked(trackId)},
+    {label:targetTrack.solo?'Unsolo track':'Solo track',run:()=>state().toggleTrackSolo(trackId)},
+    {label:targetTrack.recordArm?'Disarm recording':'Arm for recording',run:()=>updateTrack(trackId,{recordArm:!targetTrack.recordArm})},
+    ...(targetTrack.kind==='audio'?[{label:'Import audio to track…',run:()=>void state().importLocalAudioToTrack(trackId)}]:[]),
+    {label:targetTrack.showAutomation?'Hide automation':'Show automation',run:()=>toggleTrackAutomationVisible(trackId)},
+    {label:'Select clips on track',run:()=>setSelectedRegions(regions.filter(r=>r.trackId===trackId).map(r=>r.id))},
+    {label:'Delete track',run:()=>state().deleteTrack(trackId)},
+  ] : [];
   const closeMenu = () => {
     setContextMenu(null);
     arrangeRef.current?.focus({ preventScroll: true });
@@ -1648,6 +1668,7 @@ export const ArrangeTimeline: React.FC = () => {
                   {/* STICKY LEFT TRACK HEADER (z-20, exact 2-part height matching right lane) */}
                   <div
                     data-testid={`track-header-${track.id}`}
+                    onContextMenu={e=>{e.preventDefault();selectTrack(track.id);setContextMenu({x:e.clientX,y:e.clientY,trackId:track.id,clickBeat:engineBridge.getLatestFrame().playheadBeats});}}
                     data-selected={isSelected ? 'true' : 'false'}
                     onClick={(e) =>
                       selectTrack(track.id, {
@@ -2125,7 +2146,9 @@ export const ArrangeTimeline: React.FC = () => {
                                 snap,
                                 timeSigNum,
                               );
-                              setContextMenu({ x: e.clientX, y: e.clientY, regionId: region.id, trackId: track.id, clickBeat });
+                              const localBeat=clamp(e.clientX-rect.left,0,rect.width)/zoomPxPerBeat;
+                              const edge=region.kind!=='audio' ? undefined : localBeat<region.fadeInBeats ? 'in' : localBeat>region.durationBeats-region.fadeOutBeats ? 'out' : undefined;
+                              setContextMenu({ x: e.clientX, y: e.clientY, regionId: region.id, trackId: track.id, clickBeat,edge });
                             }}
                             style={{
                               left,
@@ -2180,24 +2203,23 @@ export const ArrangeTimeline: React.FC = () => {
                             </div>
 
                             {/* Audio fade-in & fade-out corner handles */}
-                            {region.kind === 'audio' && width >= 44 && (
-                              <>
-                                <div
-                                  onPointerDown={(e) => handleRegionPointerDown(e, region, 'fade-in')}
-                                  onPointerMove={handleRegionPointerMove}
-                                  onPointerUp={(e) => handleRegionPointerUp(e, region)}
-                                  title="Drag horizontally to adjust fade-in"
-                                  className="absolute left-0 top-[19px] w-2.5 h-2.5 cursor-ew-resize hover:bg-[#E59A3C]/70 transition-colors"
-                                />
-                                <div
-                                  onPointerDown={(e) => handleRegionPointerDown(e, region, 'fade-out')}
-                                  onPointerMove={handleRegionPointerMove}
-                                  onPointerUp={(e) => handleRegionPointerUp(e, region)}
-                                  title="Drag horizontally to adjust fade-out"
-                                  className="absolute right-0 top-[19px] w-2.5 h-2.5 cursor-ew-resize hover:bg-[#E59A3C]/70 transition-colors"
-                                />
-                              </>
-                            )}
+                            {region.kind==='audio' && (['in','out'] as const).map(side=>{
+                              const start=side==='in', length=start?region.fadeInBeats:region.fadeOutBeats;
+                              const position=Math.min(Math.max(0,width-12),length/region.durationBeats*width);
+                              return <button key={side} type="button" className="timeline-fade-grip"
+                                aria-label={`Fade ${side} handle for ${region.name}`}
+                                title={`Drag to set fade ${side} · Right-click for options`}
+                                style={{[start?'left':'right']:position,top:start?1:Math.min(15,Math.max(1,effectiveHeight-21))}}
+                                onPointerDown={e=>handleRegionPointerDown(e,region,start?'fade-in':'fade-out')}
+                                onPointerMove={e=>{e.stopPropagation();handleRegionPointerMove(e);}}
+                                onPointerUp={e=>{e.stopPropagation();handleRegionPointerUp(e,region);}}
+                                onPointerCancel={()=>{dragStateRef.current=null;}}
+                                onClick={e=>e.stopPropagation()}
+                                onDoubleClick={e=>{e.stopPropagation();setFadeSide(side);setFadeIds([region.id]);}}
+                                onContextMenu={e=>{e.preventDefault();e.stopPropagation();selectRegion(region.id);
+                                  setContextMenu({x:e.clientX,y:e.clientY,trackId:track.id,regionId:region.id,edge:side,clickBeat:region.startBeat});}}>
+                                {start?'◢':'◣'}</button>;
+                            })}
 
                             {/* Non-destructive left & right trim handles */}
                             <div
@@ -2290,20 +2312,20 @@ export const ArrangeTimeline: React.FC = () => {
         </div>
       </div>
 
-      {fadeIds.length>0 && fadeIds.every(id=>regions.some(r=>r.id===id)) && <FadeEditor clips={fadeIds.map(id=>regions.find(r=>r.id===id)!)} close={()=>setFadeIds([])}/>}
+      {fadeIds.length>0 && fadeIds.every(id=>regions.some(r=>r.id===id)) && <FadeEditor side={fadeSide} clips={fadeIds.map(id=>regions.find(r=>r.id===id)!)} close={()=>{setFadeIds([]);setFadeSide(undefined);}}/>}
       {contextMenu && (
-        <div role="menu" aria-label="Timeline commands"
-          style={{
-            left: Math.max(4, Math.min(contextMenu.x, window.innerWidth - 256)),
-            top: Math.max(4, Math.min(contextMenu.y, window.innerHeight - Math.min(480, window.innerHeight - 8) - 4)),
-            maxHeight: 'min(480px, calc(100vh - 8px))',
-          }}
-          onMouseDown={e => e.stopPropagation()}
-          className="fixed z-50 w-64 overflow-y-auto rounded-lg border border-white/15 bg-studio-surface py-1 shadow-2xl text-xs">
-          <div className="sticky top-0 truncate bg-studio-surface px-3 py-2 font-semibold border-b border-white/10">
-            {selected.length > 1 ? selected.length + ' selected clips' : activeClip?.name ?? targetTrack?.name}
-          </div>
-          <button role="menuitem" className="w-full text-left px-3 py-2 hover:bg-white/10" onClick={() => {
+        <div ref={menuRef} popover="manual" tabIndex={-1} role="menu" aria-label="Timeline commands" className="timeline-menu"
+          style={{left:Math.max(4,Math.min(contextMenu.x,window.innerWidth-260)),top:contextMenu.y}}>
+          <div className="timeline-menu-title">{contextMenu.edge ? 'Fade '+contextMenu.edge+' · '+activeClip?.name :
+            !contextMenu.regionId ? targetTrack?.name : selected.length>1 ? selected.length+' selected clips' : activeClip?.name}</div>
+          <div className="timeline-menu-items">
+          {!contextMenu.regionId ? trackCommands.map(c=><button key={c.label} role="menuitem" onClick={()=>{closeMenu();c.run();}}>{c.label}</button>) :
+            contextMenu.edge && activeClip ? <>
+              <button role="menuitem" onClick={()=>{setFadeSide(contextMenu.edge);setFadeIds([activeClip.id]);closeMenu();}}>Edit fade {contextMenu.edge}…</button>
+              <button role="menuitem" onClick={()=>{updateRegion(activeClip.id,contextMenu.edge==='in'?{fadeInBeats:0}:{fadeOutBeats:0,crossfadeOutBeats:0});closeMenu();}}>Remove fade {contextMenu.edge}</button>
+              <button role="menuitem" onClick={()=>setContextMenu({...contextMenu,edge:undefined})}>All clip commands…</button>
+            </> : <>
+          <button role="menuitem" onClick={() => {
             seekToBeat(contextMenu.clickBeat); if (!isPlaying) togglePlay(); closeMenu();
           }}>Play from here</button>
           {commands.map(c => (
@@ -2312,7 +2334,8 @@ export const ArrangeTimeline: React.FC = () => {
               onClick={() => { c.run(); closeMenu(); }}>
               {c.label}<kbd className="text-[10px] opacity-70">{c.key.replace('Mod', /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl').replace('ArrowLeft', '←').replace('ArrowRight', '→')}</kbd>
             </button>
-          ))}
+          ))}</>}
+          </div>
         </div>
       )}
     </section>

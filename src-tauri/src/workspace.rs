@@ -958,7 +958,7 @@ fn build_vocal_beat_template_json(peaks: &[f32], transients: &[f64]) -> String {
         {
           "id": "reg_starter_beat", "trackId": "trk_beat", "name": "Starter Beat [142 BPM Fm].wav", "kind": "audio",
           "startBeat": 0, "durationBeats": 16, "offsetBeats": 0, "clipGainDb": 0,
-          "fadeInBeats": 0.05, "fadeOutBeats": 0.25, "fadeInCurve": 0, "fadeOutCurve": 0, "crossfadeOutBeats": 0,
+          "fadeInBeats": 0, "fadeOutBeats": 0, "fadeInCurve": 0, "fadeOutCurve": 0, "crossfadeOutBeats": 0,
           "color": "#C9853B", "muted": false,
           "wavPath": "audio/starter_beat_142bpm_fm.wav",
           "peakCachePath": "peaks/starter_beat_142bpm_fm.peak",

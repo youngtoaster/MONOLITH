@@ -311,7 +311,6 @@ interface DawState {
   duplicateSelectedRegions: () => void;
   deleteSelectedRegions: () => void;
   nudgeSelectedRegions: (direction: -1 | 1) => void;
-  toggleQuickFadeSelected: () => void;
   toggleMuteSelectedRegions: () => void;
   undo: () => void;
   redo: () => void;
@@ -1538,8 +1537,8 @@ export const useDawStore = create<DawState>((set, get) => {
             durationBeats: durBeats,
             offsetBeats: 0,
             clipGainDb: 0,
-            fadeInBeats: 0.05,
-            fadeOutBeats: 0.05,
+            fadeInBeats: 0,
+            fadeOutBeats: 0,
             fadeInCurve: 0,
             fadeOutCurve: 0,
             crossfadeOutBeats: 0,
@@ -2904,8 +2903,8 @@ export const useDawStore = create<DawState>((set, get) => {
               durationBeats: defaultDur,
               offsetBeats: 0,
               clipGainDb: 0,
-              fadeInBeats: 0.15,
-              fadeOutBeats: 0.25,
+              fadeInBeats: 0,
+              fadeOutBeats: 0,
               fadeInCurve: 0,
               fadeOutCurve: 0,
               crossfadeOutBeats: 0,
@@ -3058,8 +3057,9 @@ export const useDawStore = create<DawState>((set, get) => {
     const left: TimelineRegion = {
       ...target,
       durationBeats: rel,
-      fadeOutBeats: Math.min(target.fadeOutBeats, 0.15),
-      crossfadeOutBeats: 0.25,
+      fadeInBeats: Math.min(target.fadeInBeats,rel),
+      fadeOutBeats: 0,
+      crossfadeOutBeats: 0,
       peaks: leftPeaks,
       takeFolder: undefined,
       midiNotes: target.midiNotes
@@ -3075,7 +3075,8 @@ export const useDawStore = create<DawState>((set, get) => {
       startBeat: effectiveSplit,
       durationBeats: Math.round((target.durationBeats - rel) * 100) / 100,
       offsetBeats: Math.round((target.offsetBeats + rel) * 100) / 100,
-      fadeInBeats: 0.15,
+      fadeOutBeats: Math.min(target.fadeOutBeats,target.durationBeats-rel),
+      fadeInBeats: 0,
       peaks: rightPeaks,
       takeFolder: undefined,
       midiNotes: target.midiNotes
@@ -3268,38 +3269,6 @@ export const useDawStore = create<DawState>((set, get) => {
     withHistory(direction < 0 ? 'Nudge Clips Left' : 'Nudge Clips Right', () => {
       get().moveSelectedRegions(moves);
     });
-  },
-
-  toggleQuickFadeSelected: () => {
-    const state = get();
-    const activeIds =
-      state.selectedRegionIds.length > 0
-        ? state.selectedRegionIds
-        : state.selectedRegionId
-          ? [state.selectedRegionId]
-          : [];
-    const idSet = new Set(activeIds);
-    const audioTargets = state.regions.filter((r) => idSet.has(r.id) && r.kind === 'audio');
-    if (audioTargets.length === 0) {
-      state.showToast('Select an audio clip to apply quick fades');
-      return;
-    }
-    const clearFades = audioTargets.some((r) => r.fadeInBeats > 0 || r.fadeOutBeats > 0);
-    const fadeVal = clearFades ? 0 : 0.25;
-    withHistory(clearFades ? 'Clear Clip Fades' : 'Apply Quick Fades', () => {
-      set((s) => ({
-        regions: s.regions.map((r) =>
-          idSet.has(r.id) && r.kind === 'audio'
-            ? {
-                ...r,
-                fadeInBeats: Math.min(fadeVal, r.durationBeats * 0.4),
-                fadeOutBeats: Math.min(fadeVal, r.durationBeats * 0.4),
-              }
-            : r,
-        ),
-      }));
-    });
-    state.showToast(clearFades ? 'Cleared clip fades' : 'Applied 0.25b quick fades');
   },
 
   toggleMuteSelectedRegions: () => {
@@ -3744,8 +3713,8 @@ export const useDawStore = create<DawState>((set, get) => {
       durationBeats,
       offsetBeats: 0,
       clipGainDb: 0,
-      fadeInBeats: 0.25,
-      fadeOutBeats: 1.0,
+      fadeInBeats: 0,
+      fadeOutBeats: 0,
       fadeInCurve: 0,
       fadeOutCurve: -0.2,
       crossfadeOutBeats: 0,
