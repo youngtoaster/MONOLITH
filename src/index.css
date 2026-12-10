@@ -557,7 +557,21 @@ input[type="range"].mono-slider:hover::-webkit-slider-thumb {
 }
 .studio-file-menu { background: #132126; border: 1px solid #3e565c; border-radius: 14px; padding-block: 9px; }
 .studio-file-menu > :first-child { background: linear-gradient(110deg,#24454a,#1b3035); padding: 14px 12px; margin-bottom: 10px; }
-.studio-file-menu [role=menuitem] { min-height: 33px; padding-inline: 14px; }
+.studio-file-menu > [role=menuitem] {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 10px;
+  width: calc(100% - 12px);
+  min-height: 33px;
+  margin-inline: 6px;
+  padding: 6px 14px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  text-align: left;
+}
+.studio-file-menu > [role=menuitem] > :first-child { justify-self: center; }
+.studio-file-menu > [role=menuitem] > :nth-child(3) { white-space: nowrap; }
 .studio-file-menu [role=menuitem]:is(:hover,:focus-visible) { background: #284046; }
 :root[data-theme-mode=light] .studio-file-menu { background: #f2f7f8; }
 :root[data-theme-mode=light] .studio-file-menu > :first-child { background: #d3e7e7; }

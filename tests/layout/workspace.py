@@ -16,6 +16,22 @@ with sync_playwright() as playwright:
         box = arrange.bounding_box()
         assert box["width"] > width * .45 and box["height"] > 85, (width, height, box)
         assert page.evaluate("document.documentElement.scrollWidth") == width
+        page.get_by_role("button", name="File", exact=True).click()
+        file_menu = page.get_by_role("menu", name="File menu")
+        file_menu.wait_for()
+        rows = file_menu.get_by_role("menuitem")
+        assert rows.evaluate_all("""rows => {
+            const rect = element => element.getBoundingClientRect();
+            return rows.length > 0
+                && new Set(rows.map(row => rect(row.children[1]).left)).size === 1
+                && new Set(rows.map(row => rect(row.children[0]).left + rect(row.children[0]).width / 2)).size === 1
+                && new Set(rows.filter(row => row.children[2]).map(row => rect(row.children[2]).right)).size === 1;
+        }""")
+        fl_icon = file_menu.get_by_role("menuitem", name="Import FL Studio project…").locator("img")
+        fl_icon.evaluate("image => image.decode()")
+        assert fl_icon.evaluate("image => image.naturalWidth < image.naturalHeight")
+        page.keyboard.press("Escape")
+        file_menu.wait_for(state="hidden")
         if width == 640:
             page.get_by_role("button", name="Expand inspector", exact=True).click(timeout=30000)
             assert page.get_by_test_id("inspector-panel").is_visible()

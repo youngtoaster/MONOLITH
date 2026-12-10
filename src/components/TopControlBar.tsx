@@ -353,18 +353,16 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     setWorkspaceModalOpen(true, 'hub');
                   }}
-                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] flex items-center justify-between transition-colors"
+                  className="text-[#EEF1F6] hover:bg-white/[0.07]"
                 >
-                  <span className="flex items-center gap-2.5">
-                    <FolderOpen className="w-3.5 h-3.5 text-[#E59A3C]" />
-                    Project library…
-                  </span>
+                  <FolderOpen className="w-3.5 h-3.5 text-[#E59A3C]" />
+                  <span>Project library…</span>
                   <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-studio-muted">
                     Ctrl+O
                   </span>
                 </button>
                 {tracks.some(t => t.logicProjectData || t.inserts.some(i => i.logicSource)) && (
-                  <button type="button" role="menuitem" className="w-full px-4 py-2 text-left text-[11.5px] hover:bg-white/10"
+                  <button type="button" role="menuitem" className="text-[#EEF1F6]"
                     onClick={async () => {
                       setFileMenuOpen(false);
                       const st = useDawStore.getState();
@@ -373,7 +371,10 @@ export const TopControlBar: React.FC = () => {
                       for (const t of edited ?? []) {
                         if (t.inserts !== st.tracks.find(before => before.id === t.id)?.inserts) st.updateTrack(t.id, {inserts:t.inserts});
                       }
-                    }}>Review Imported plug-in assignments…</button>
+                    }}>
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-[#9098AA]" />
+                    <span>Review imported plug-in assignments…</span>
+                  </button>
                 )}
                 {Object.entries(projectImportFormats).map(([format, { name, icon, fileType }]) => (
                   <button
@@ -381,7 +382,7 @@ export const TopControlBar: React.FC = () => {
                     type="button"
                     role="menuitem"
                     disabled={!isTauriRuntime()}
-                    className="w-[calc(100%-12px)] mx-1.5 flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] disabled:opacity-50"
+                    className="text-[#EEF1F6] hover:bg-white/[0.07] disabled:opacity-50"
                     onClick={async () => {
                       setFileMenuOpen(false);
                       try {
@@ -402,8 +403,8 @@ export const TopControlBar: React.FC = () => {
                       }
                     }}
                   >
-                    <img src={icon} alt="" className="size-5 shrink-0 object-cover object-left" />
-                    Import {name} project…
+                    <img src={icon} alt="" className="size-5 object-contain" />
+                    <span>Import {name} project…</span>
                   </button>
                 ))}
                 <button
@@ -413,12 +414,10 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     void requestSaveProject();
                   }}
-                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] flex items-center justify-between transition-colors"
+                  className="text-[#EEF1F6] hover:bg-white/[0.07]"
                 >
-                  <span className="flex items-center gap-2.5">
-                    <Save className="w-3.5 h-3.5 text-[#45C486]" />
-                    Save
-                  </span>
+                  <Save className="w-3.5 h-3.5 text-[#45C486]" />
+                  <span>Save</span>
                   <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-studio-muted">
                     Ctrl+S
                   </span>
@@ -430,12 +429,10 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     openSaveModal('save-as');
                   }}
-                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] flex items-center justify-between transition-colors"
+                  className="text-[#EEF1F6] hover:bg-white/[0.07]"
                 >
-                  <span className="flex items-center gap-2.5">
-                    <FilePlus2 className="w-3.5 h-3.5 text-[#38B2C4]" />
-                    Save As...
-                  </span>
+                  <FilePlus2 className="w-3.5 h-3.5 text-[#38B2C4]" />
+                  <span>Save As...</span>
                   <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-studio-muted">
                     Ctrl+Shift+S
                   </span>
@@ -447,12 +444,10 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     openSaveModal('save-copy');
                   }}
-                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] flex items-center justify-between transition-colors"
+                  className="text-[#EEF1F6] hover:bg-white/[0.07]"
                 >
-                  <span className="flex items-center gap-2.5">
-                    <CopyPlus className="w-3.5 h-3.5 text-[#E59A3C]" />
-                    Save As Copy...
-                  </span>
+                  <CopyPlus className="w-3.5 h-3.5 text-[#E59A3C]" />
+                  <span>Save As Copy...</span>
                   <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-studio-muted">
                     Ctrl+Alt+S
                   </span>
@@ -464,10 +459,10 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     setBundleModalOpen(true);
                   }}
-                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#D8DEE8] hover:bg-white/[0.07] flex items-center gap-2.5 transition-colors"
+                  className="text-[#D8DEE8] hover:bg-white/[0.07]"
                 >
                   <FolderArchive className="w-3.5 h-3.5 text-[#9098AA]" />
-                  Import / Export .mono Manifest...
+                  <span>Import / Export .mono Manifest...</span>
                 </button>
 
                 <div className="my-1.5 mx-3 border-t border-white/[0.07]" />
@@ -481,12 +476,10 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     void importLocalAudioToTrack();
                   }}
-                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] flex items-center justify-between transition-colors"
+                  className="text-[#EEF1F6] hover:bg-white/[0.07]"
                 >
-                  <span className="flex items-center gap-2.5">
-                    <FileAudio className="w-3.5 h-3.5 text-[#38B2C4]" />
-                    Import Audio (WAV/MP3)...
-                  </span>
+                  <FileAudio className="w-3.5 h-3.5 text-[#38B2C4]" />
+                  <span>Import Audio (WAV/MP3)...</span>
                   <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-studio-muted">
                     Ctrl+I
                   </span>
@@ -498,10 +491,10 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     setYoutubeModalOpen(true);
                   }}
-                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] flex items-center gap-2.5 transition-colors"
+                  className="text-[#EEF1F6] hover:bg-white/[0.07]"
                 >
                   <Youtube className="w-3.5 h-3.5 text-[#E59A3C]" />
-                  YT Beat Importer (Online)...
+                  <span>YT Beat Importer (Online)...</span>
                 </button>
                 <button
                   type="button"
@@ -510,10 +503,10 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     setExportModalOpen(true);
                   }}
-                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] font-semibold text-[#F2B15B] hover:bg-[#E59A3C]/14 flex items-center gap-2.5 transition-colors"
+                  className="font-semibold text-[#F2B15B] hover:bg-[#E59A3C]/14"
                 >
                   <Download className="w-3.5 h-3.5 text-[#E59A3C]" />
-                  Export / Bounce Mix &amp; Stems...
+                  <span>Export / Bounce Mix &amp; Stems...</span>
                 </button>
 
                 <div className="my-1.5 mx-3 border-t border-white/[0.07]" />
@@ -527,10 +520,10 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     setPluginManagerModalOpen(true);
                   }}
-                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] flex items-center gap-2.5 transition-colors"
+                  className="text-[#EEF1F6] hover:bg-white/[0.07]"
                 >
                   <Plug className="w-3.5 h-3.5 text-[#9098AA]" />
-                  VST3 / CLAP Plugin Host...
+                  <span>VST3 / CLAP Plugin Host...</span>
                 </button>
                 <button
                   type="button"
@@ -539,10 +532,10 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     setAudioSettingsModalOpen(true);
                   }}
-                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] flex items-center gap-2.5 transition-colors"
+                  className="text-[#EEF1F6] hover:bg-white/[0.07]"
                 >
                   <Settings className="w-3.5 h-3.5 text-[#9098AA]" />
-                  Studio Settings (Audio, MIDI &amp; Updates)...
+                  <span>Studio Settings (Audio, MIDI &amp; Updates)...</span>
                 </button>
                 <button
                   type="button"
@@ -551,10 +544,10 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     setWorkspaceModalOpen(true, 'setup');
                   }}
-                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#EEF1F6] hover:bg-white/[0.07] flex items-center gap-2.5 transition-colors"
+                  className="text-[#EEF1F6] hover:bg-white/[0.07]"
                 >
                   <FolderOpen className="w-3.5 h-3.5 text-[#9098AA]" />
-                  Change Projects Folder Location...
+                  <span>Change Projects Folder Location...</span>
                 </button>
                 <button
                   type="button"
@@ -563,10 +556,10 @@ export const TopControlBar: React.FC = () => {
                     setFileMenuOpen(false);
                     void useDawStore.getState().checkForAppUpdates(true);
                   }}
-                  className="w-[calc(100%-12px)] mx-1.5 px-2.5 py-1.5 rounded-[6px] text-left text-[11.5px] text-[#69CDDC] hover:bg-[#38B2C4]/10 flex items-center gap-2.5 transition-colors"
+                  className="text-[#69CDDC] hover:bg-[#38B2C4]/10"
                 >
                   <RefreshCw className="w-3.5 h-3.5 text-[#38B2C4]" />
-                  Check for Updates (GitHub)...
+                  <span>Check for Updates (GitHub)...</span>
                 </button>
               </div>,
               document.body,

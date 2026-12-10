@@ -26,7 +26,7 @@ export function chooseLogicProject(paths: string[], title = 'Choose a Logic proj
         const image = document.createElement('img');
         image.src = icon;
         image.alt = '';
-        image.className = 'size-5 shrink-0 object-cover object-left';
+        image.className = 'size-5 shrink-0 object-contain';
         button.prepend(image);
       }
       button.title = path;
