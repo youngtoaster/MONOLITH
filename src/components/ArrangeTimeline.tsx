@@ -1334,7 +1334,7 @@ export const ArrangeTimeline: React.FC = () => {
           </div>
 
           {/* Horizontal & Vertical Zoom Sliders */}
-          <div className="flex items-center gap-2 pl-2.5 border-l border-white/[0.07] shrink-0">
+          <div className="studio-arrange-zoom flex items-center gap-2 pl-2.5 border-l border-white/[0.07] shrink-0 text-[11px]">
             <button type="button" aria-pressed={follow} title="Follow playhead during playback and recording"
               className={follow ? 'text-[#69CDDC]' : 'text-studio-muted'} onClick={() => {
                 setFollow(!follow); localStorage.setItem('monolith.followPlayhead', follow ? 'off' : 'on');

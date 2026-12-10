@@ -862,12 +862,16 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
     <div
       role="dialog"
       aria-label={`${plugin.name} plugin editor`}
-      style={{ right: 24 + offsetIndex * 28, top: 68 + offsetIndex * 24 }}
+      style={{
+        right: `min(${24 + offsetIndex * 28}px, 7vw)`,
+        top: `min(${68 + offsetIndex * 24}px, 18dvh)`,
+        maxHeight: `calc(100dvh - min(${68 + offsetIndex * 24}px, 18dvh) - 8px)`,
+      }}
       data-effect={plugin.kind}
-      className="stock-editor fixed w-[554px] max-w-[94vw] bg-studio-surface border border-white/[0.11] rounded-[8px] shadow-[0_24px_64px_rgba(0,0,0,0.78)] z-40 overflow-hidden"
+      className="stock-editor fixed w-[554px] max-w-[calc(93vw-8px)] bg-studio-surface border border-white/[0.11] rounded-[8px] shadow-[0_24px_64px_rgba(0,0,0,0.78)] z-40 flex flex-col overflow-hidden"
     >
       {/* Header Bar with Stereo / Dual-Mono / Mid-Side & Sidechain Key Input */}
-      <div className="h-[40px] bg-[#191B20] border-b border-white/[0.07] px-3.5 flex items-center justify-between gap-2">
+      <div className="min-h-10 shrink-0 flex-wrap py-1 bg-[#191B20] border-b border-white/[0.07] px-3.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
@@ -945,8 +949,10 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       </div>
 
       {/* Plugin Body */}
-      <EffectLibrary plugin={plugin} trackId={trackId}/>
-      <div className="p-3.5 bg-studio-surface">{renderBody()}</div>
+      <div className="min-h-0 overflow-auto">
+        <EffectLibrary plugin={plugin} trackId={trackId}/>
+        <div className="p-3.5 bg-studio-surface">{renderBody()}</div>
+      </div>
     </div>
   );
 };

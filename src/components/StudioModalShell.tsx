@@ -70,7 +70,7 @@ export const StudioModalShell: React.FC<StudioModalShellProps> = ({
           onClose();
         }
       }}
-      className={`fixed inset-0 ${zIndexClass} bg-[#050608]/82 backdrop-blur-md flex items-center justify-center p-4 sm:p-6`}
+      className={`studio-modal-overlay fixed inset-0 ${zIndexClass} bg-[#050608]/82 backdrop-blur-md flex items-center justify-center p-4 sm:p-6`}
     >
       <div
         className={`relative w-full ${maxWidthClass} ${heightClass} studio-dialog rounded-[12px] border border-white/[0.11] shadow-[0_32px_90px_rgba(0,0,0,0.88),inset_0_1px_0_rgba(255,255,255,0.08)] overflow-hidden flex flex-col`}
@@ -82,7 +82,7 @@ export const StudioModalShell: React.FC<StudioModalShellProps> = ({
         />
 
         {/* Header Strip */}
-        <header className="studio-panel-bar px-6 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-4 shrink-0">
+        <header className="studio-panel-bar px-3 sm:px-6 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             {icon && (
               <div className="w-8 h-8 rounded-[7px] hw-well border border-white/[0.08] flex items-center justify-center shrink-0">
@@ -118,11 +118,11 @@ export const StudioModalShell: React.FC<StudioModalShellProps> = ({
         </header>
 
         {/* Body */}
-        <div className={`flex-1 min-h-0 ${bodyClassName}`}>{children}</div>
+        <div className={`flex-1 min-h-0 min-w-0 ${bodyClassName}`}>{children}</div>
 
         {/* Footer */}
         {footer && (
-          <footer className="px-6 py-3.5 bg-[#0D0F13]/95 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <footer className="px-3 sm:px-6 py-3.5 bg-[#0D0F13]/95 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-3 shrink-0">
             {footer}
           </footer>
         )}

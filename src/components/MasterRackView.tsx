@@ -205,7 +205,7 @@ export const MasterRackView: React.FC = () => {
       data-testid="master-rack-view"
     >
       {/* Left 3 cols: Master Bus FX Chain + Reference Track A/B */}
-      <div className="col-span-12 lg:col-span-3 flex flex-col gap-2 min-w-0">
+      <div className="col-span-12 @min-[960px]/drawer:col-span-3 flex flex-col gap-2 min-w-0">
         <div className="bg-studio-surface border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
             <span className="text-[10.5px] font-semibold text-studio-ink">Master Bus Chain</span>
@@ -322,7 +322,7 @@ export const MasterRackView: React.FC = () => {
       </div>
 
       {/* Center 4 cols: Real-Time FFT Spectrum Analyzer */}
-      <div className="col-span-12 lg:col-span-4 bg-studio-surface border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col min-w-0">
+      <div className="col-span-12 @min-[960px]/drawer:col-span-4 bg-studio-surface border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col min-w-0">
         <div className="flex items-center justify-between mb-1.5">
           <span className="text-[10.5px] font-semibold text-studio-ink">
             Spectrum Analyzer · 20Hz–20kHz
@@ -370,7 +370,7 @@ export const MasterRackView: React.FC = () => {
       </div>
 
       {/* Mid-Right 2 cols: Goniometer / Vectorscope & Phase Correlation */}
-      <div className="col-span-12 lg:col-span-2 bg-studio-surface border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col min-w-0">
+      <div className="col-span-12 @min-[960px]/drawer:col-span-2 bg-studio-surface border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col min-w-0">
         <div className="flex items-center justify-between mb-1.5">
           <span className="text-[10.5px] font-semibold text-studio-ink">Goniometer</span>
           <span ref={corrRef} className="font-mono tabular-nums text-[9.5px] text-[#66CCDC]">
@@ -400,7 +400,7 @@ export const MasterRackView: React.FC = () => {
       </div>
 
       {/* Right 3 cols: ITU-R BS.1770 / EBU R128 LUFS Loudness Meter */}
-      <div className="col-span-12 lg:col-span-3 bg-studio-surface border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col justify-between min-w-0">
+      <div className="col-span-12 @min-[960px]/drawer:col-span-3 bg-studio-surface border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col justify-between min-w-0">
         <div className="flex items-center justify-between mb-1.5">
           <span className="text-[10.5px] font-semibold text-studio-ink">EBU R128 Loudness</span>
           <button className="hw-keycap px-1 text-[9px]" title="Reset highest playback true peak" onClick={()=>{

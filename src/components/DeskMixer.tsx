@@ -63,10 +63,10 @@ export const DeskMixer: React.FC = () => {
         style={{
           width: pinnedMaster ? Math.max(126, mixerStripWidthPx + 14) : mixerStripWidthPx,
         }}
-        className={`relative h-full flex flex-col shrink-0 border-r border-white/[0.06] select-none transition-colors overflow-hidden ${
+        className={`studio-mixer-strip h-full flex flex-col shrink-0 border-r border-white/[0.06] select-none transition-colors overflow-hidden ${
           pinnedMaster
-            ? 'bg-studio-surface border-l border-white/[0.11] border-r-0 shadow-[-8px_0_20px_rgba(0,0,0,0.35)]'
-            : ''
+            ? 'sticky right-0 z-10 ml-auto bg-studio-surface border-l border-white/[0.11] border-r-0 shadow-[-8px_0_20px_rgba(0,0,0,0.35)]'
+            : 'relative'
         } ${
           isPrimary && !pinnedMaster
             ? 'bg-studio-raised shadow-[inset_0_2px_0_#E59A3C]'
@@ -497,7 +497,7 @@ export const DeskMixer: React.FC = () => {
   return (
     <div className="studio-mixer h-full flex flex-col overflow-hidden" data-testid="desk-mixer">
       {/* Mixer Filter Bar */}
-      <div className="h-[30px] bg-studio-surface border-b border-white/[0.06] px-3 flex items-center justify-between shrink-0">
+      <div className="min-h-[30px] bg-studio-surface border-b border-white/[0.06] px-3 py-1 flex flex-wrap items-center justify-between gap-1 shrink-0">
         <div className="hw-well flex items-center p-[2px] gap-[2px] rounded-[5px]">
           {(
             [
@@ -553,11 +553,11 @@ export const DeskMixer: React.FC = () => {
       </div>
 
       {/* Scrollable channel strips + pinned Stereo Master Out */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
-        <div className="flex-1 min-w-0 flex overflow-x-auto overflow-y-hidden">
+      <div className="flex-1 min-h-0 min-w-0 overflow-auto">
+        <div className="flex h-full min-h-[330px] min-w-full">
           {visibleStrips.map((t) => renderStrip(t, false))}
+          {masterTrack && renderStrip(masterTrack, true)}
         </div>
-        {masterTrack && renderStrip(masterTrack, true)}
       </div>
     </div>
   );

@@ -33,6 +33,9 @@ with sync_playwright() as playwright:
         page.keyboard.press("Escape")
         file_menu.wait_for(state="hidden")
         if width == 640:
+            assert page.get_by_role("button", name="Expand Editor Drawer", exact=True).is_visible()
+            toolbar = arrange.locator(":scope > .studio-panel-bar")
+            assert toolbar.evaluate("bar => bar.scrollWidth <= bar.clientWidth + 1")
             page.get_by_role("button", name="Expand inspector", exact=True).click(timeout=30000)
             assert page.get_by_test_id("inspector-panel").is_visible()
             page.get_by_role("button", name="Collapse inspector", exact=True).click()
@@ -41,7 +44,10 @@ with sync_playwright() as playwright:
         query = page.get_by_role("textbox", name="Search commands")
         query.fill("mixer")
         query.press("Enter")
-        assert page.get_by_test_id("desk-mixer").is_visible()
+        mixer = page.get_by_test_id("desk-mixer")
+        assert mixer.is_visible()
+        if width == 640:
+            assert mixer.locator(":scope > :last-child").evaluate("body => body.scrollHeight > body.clientHeight")
         page.get_by_role("button", name="Expand editor", exact=True).click()
         assert not arrange.is_visible()
         page.get_by_role("button", name="Restore split view").click()

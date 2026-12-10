@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.24.0
+
+- Adapted the transport, arrange toolbar, inspector, editor drawer, Master Rack and mixer to the space available in the window. The editor drawer starts collapsed in compact windows to leave room for the timeline.
+- Kept the mixer controls and stock plug-in editors reachable with scrolling in shorter windows, and fit shared dialogs to the visible viewport.
+- Added an animated sequencer grid, orbiting lights, a spectrum display, and a staged MONOLITH logo reveal to the startup screen. The real startup meter and reduced-motion support remain available.
+
 ## 2.23.2
 
 - Centered the standalone FL Studio fruit in the File menu and project format picker.

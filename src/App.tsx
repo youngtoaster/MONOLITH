@@ -30,6 +30,9 @@ export function App() {
     const compact = window.matchMedia('(max-width: 920px)');
     const fitInspector = () => useDawStore.getState().setInspectorOpen(!compact.matches);
     if (compact.matches) fitInspector();
+    if (window.matchMedia('(max-width: 920px), (max-height: 620px)').matches) {
+      useDawStore.getState().setDrawerOpen(false);
+    }
     compact.addEventListener('change', fitInspector);
     return () => compact.removeEventListener('change', fitInspector);
   }, []);
@@ -173,7 +176,7 @@ export function App() {
   return (
     <div
       data-transport-state={isRecording ? 'recording' : isPlaying ? 'playing' : 'stopped'}
-      className="monolith-shell h-screen w-screen overflow-hidden flex flex-col bg-[#0C0C0E] text-[#F1F2F4]"
+      className="monolith-shell h-dvh w-full overflow-hidden bg-[#0C0C0E] text-[#F1F2F4]"
     >
       {/* 1. Top Control Bar & Hardware LCD Display */}
       <StudioNavigation />

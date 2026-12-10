@@ -290,7 +290,7 @@ export const TopControlBar: React.FC = () => {
       <div className="studio-transport-row h-[52px] px-4 flex items-center justify-between gap-2.5">
       {/* Left Zone: Precision Brand, Portalized File Menu, Panel Toggles, Sculpted Transport */}
       <div className="flex items-center gap-2 min-w-0 shrink-0">
-        <div className="flex items-center gap-2 pr-3 border-r border-white/[0.07]">
+        <div className="studio-session-name flex items-center gap-2 pr-3 border-r border-white/[0.07]">
           <div className="session-nameplate">
             <img src={brandWordmark} alt="MONOLITH" />
             <span title={projectTitle}>{projectTitle}</span>
