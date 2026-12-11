@@ -30,6 +30,7 @@ export const DeskMixer: React.FC = () => {
   const updateSend = useDawStore((s) => s.updateSend);
   const addTrack = useDawStore((s) => s.addTrack);
 
+  const [channelQuery, setChannelQuery] = useState('');
   const [filter, setFilter] = useState<DeskFilter>('all');
   const [addMenuTrackId, setAddMenuTrackId] = useState<string | null>(null);
   const [menuQuery, setMenuQuery] = useState('');
@@ -39,7 +40,7 @@ export const DeskMixer: React.FC = () => {
   const masterTrack = tracks.find((t) => t.kind === 'master');
   const auxTracks = tracks.filter((t) => t.kind === 'aux');
   const visibleStrips = tracks.filter((t) => {
-    if (t.kind === 'master') return false;
+    if (t.kind === 'master' || !t.name.toLowerCase().includes(channelQuery.trim().toLowerCase())) return false;
     if (filter === 'tracks') return t.kind === 'audio' || t.kind === 'midi';
     if (filter === 'aux') return t.kind === 'aux';
     if (filter === 'vca') return t.kind === 'vca';
@@ -510,6 +511,7 @@ export const DeskMixer: React.FC = () => {
             <button
               key={id}
               type="button"
+              aria-pressed={filter === id}
               onClick={() => setFilter(id)}
               className={`px-2 py-0.5 text-[10px] rounded-[3px] transition-colors whitespace-nowrap shrink-0 ${
                 filter === id
@@ -521,6 +523,8 @@ export const DeskMixer: React.FC = () => {
             </button>
           ))}
         </div>
+        <input className="mixer-search" type="search" aria-label="Find mixer channels" placeholder="Find channel…" value={channelQuery}
+          onChange={e => setChannelQuery(e.target.value)}/>
         <div className="flex items-center gap-2 text-[10px] text-studio-muted">
           <label className="hidden lg:flex items-center gap-1.5 text-[9.5px] text-studio-muted">
             <span>Strip W</span>
@@ -555,6 +559,7 @@ export const DeskMixer: React.FC = () => {
       {/* Scrollable channel strips + pinned Stereo Master Out */}
       <div className="flex-1 min-h-0 min-w-0 overflow-auto">
         <div className="flex h-full min-h-[330px] min-w-full">
+          {!visibleStrips.length && <p className="p-4 text-xs text-studio-muted">No matching channels</p>}
           {visibleStrips.map((t) => renderStrip(t, false))}
           {masterTrack && renderStrip(masterTrack, true)}
         </div>

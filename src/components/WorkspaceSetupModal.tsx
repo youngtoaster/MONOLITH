@@ -58,6 +58,13 @@ export const WorkspaceSetupModal: React.FC = () => {
   const [newProjectName, setNewProjectName] = useState('Untitled Session');
   const [templateSaveName, setTemplateSaveName] = useState('');
   const [filter, setFilter] = useState<HubFilter>('projects');
+  const [cardView, setCardView] = useState(() => {
+    try { return localStorage.getItem('monolith.libraryLayout') === 'cards'; } catch { return false; }
+  });
+  const changeLayout = () => {
+    setCardView(!cardView);
+    try { localStorage.setItem('monolith.libraryLayout', cardView ? 'list' : 'cards'); } catch { /* Session-only preference. */ }
+  };
   const [sortBy, setSortBy] = useState<HubSort>('recent');
   const [searchQuery, setSearchQuery] = useState('');
   const [busy, setBusy] = useState(false);
@@ -449,6 +456,7 @@ export const WorkspaceSetupModal: React.FC = () => {
                 </button>)}</div>
               <label className="library-search"><Search size={14}/><input type="search" aria-label="Search library"
                 placeholder="Search library" value={searchQuery} onChange={e => setSearchQuery(e.target.value)}/></label>
+              <button type="button" aria-pressed={cardView} onClick={changeLayout} title="Toggle project cards">Card view</button>
               <select aria-label="Sort sessions" value={sortBy} onChange={e => setSortBy(e.target.value as HubSort)}>
                 <option value="recent">Last saved</option><option value="name">Name A–Z</option><option value="bpm">Tempo</option>
               </select>
@@ -456,7 +464,7 @@ export const WorkspaceSetupModal: React.FC = () => {
             {filteredItems.length === 0 ? <div className="library-empty"><FolderOpen size={26}/>
               <h3>{searchQuery ? 'No matches' : filter === 'projects' ? 'No saved projects yet' : 'No templates yet'}</h3>
               {searchQuery && <button onClick={() => setSearchQuery('')}>Clear search</button>}
-            </div> : <ul className="session-list">
+            </div> : <ul className={cardView ? "session-list session-cards" : "session-list"}>
               {filteredItems.map(item => {
                 const choose = () => {
                   if (!item.is_template) { void openPath(item.bundle_dir); return; }

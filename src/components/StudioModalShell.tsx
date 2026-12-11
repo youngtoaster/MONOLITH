@@ -50,7 +50,7 @@ export const StudioModalShell: React.FC<StudioModalShellProps> = ({
   useEffect(() => {
     if (!open || !onClose || closeDisabled) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('dialog[open]')) {
         onClose();
       }
     };

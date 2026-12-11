@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AudioLines, Cable, Command, Download, FolderOpen, Library, Piano, Plus, Save, Search, Settings2, SlidersHorizontal, X } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
+import { SessionNavigator } from './SessionNavigator';
 import { SessionWorkspace } from './SessionWorkspace';
 import emblem from '../assets/brand/monolith-emblem.png';
 
@@ -18,6 +19,7 @@ const actions = [
   { label: 'Add MIDI track', group: 'Tracks', icon: Piano, run: () => state().addTrack('midi') },
   { label: 'Open mixer', group: 'Editors', icon: SlidersHorizontal, run: () => state().setActiveEditorTab('desk') },
   { label: 'Open piano roll', group: 'Editors', icon: Piano, run: () => state().setActiveEditorTab('keymatrix') },
+  { label: 'Open lyrics', group: 'Editors', icon: Library, run: () => state().setActiveEditorTab('lyrics') },
   { label: 'Edit waveform', group: 'Editors', icon: AudioLines, run: () => state().setActiveEditorTab('waveform') },
   { label: 'Open master rack', group: 'Editors', icon: Cable, run: () => state().setActiveEditorTab('master') },
 ];
@@ -32,7 +34,7 @@ export function StudioNavigation() {
   const [query, setQuery] = useState('');
   const [highlight, setHighlight] = useState(0);
   const open = () => {
-    if (document.querySelector('[aria-modal="true"]') || dialog.current?.open) return;
+    if (document.querySelector('dialog[open], [aria-modal="true"]') || dialog.current?.open) return;
     setQuery(''); setHighlight(0); dialog.current?.showModal();
   };
   useEffect(() => {
@@ -49,12 +51,13 @@ export function StudioNavigation() {
   };
   return <>
     <nav className="studio-nav" aria-label="Studio navigation">
-      <img src={emblem} alt="Monolith" />
+      <div className="rail-brand"><img src={emblem} alt=""/><strong>MONOLITH</strong></div>
       <div className="workspace-presets" role="group" aria-label="Workspace layouts">
         {(['arrange','record','mix','master'] as const).map(key=><button key={key} aria-label={key+' workspace'} aria-pressed={view===key}
-          onClick={()=>state().focusWorkspace(key)}>{key}</button>)}
+          onClick={()=>state().focusWorkspace(key)}><span aria-hidden="true">{key === 'arrange' ? <AudioLines size={16}/> : key === 'record' ? <Piano size={16}/> : key === 'mix' ? <SlidersHorizontal size={16}/> : <Cable size={16}/>}</span>{key}</button>)}
       </div>
       {[actions[0], ...actions.filter(a => a.label === 'Prepare vocal recording'), ...actions.slice(1, 5)].map(({label, icon: Icon, run}) => <button key={label} onClick={() => execute(run)} title={label} aria-label={label}><Icon size={18}/><span>{label === 'Prepare vocal recording' ? 'Vocal track' : label}</span></button>)}
+      <SessionNavigator />
       <SessionWorkspace />
       <button className="command-trigger" onClick={open} title="Find a command (Ctrl+K)"><Command size={18}/><span>Commands</span></button>
     </nav>

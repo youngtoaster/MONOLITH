@@ -18,9 +18,10 @@ const TABS: Array<{ id: EditorTab; label: string; icon: React.ComponentType<{ cl
 function LyricsPage() {
   const lyrics = useDawStore(s => s.notebook.lyrics ?? '');
   const setLyrics = useDawStore(s => s.setLyrics);
-  return <textarea aria-label="Project lyrics" placeholder="Write your lyrics…" value={lyrics}
+  return <div className="lyrics-sheet"><textarea aria-label="Project lyrics" placeholder="Write your lyrics…" value={lyrics}
     onChange={event => setLyrics(event.target.value)}
-    className="w-full h-full resize-none bg-studio-base text-studio-ink px-6 py-4 text-sm leading-7" />;
+    className="w-full h-full resize-none text-studio-ink px-6 py-4 text-sm leading-7" />
+    <footer>{lyrics.trim() ? lyrics.trim().split(/\s+/).length : 0} words</footer></div>;
 }
 
 export const BottomDrawer: React.FC = () => {

@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0.0
+
+- Redesigned the workspace rail, transport, timeline, mixer, editor tabs and floating panels with coordinated surfaces and compact layouts.
+- Added channel search in the mixer and a centered lyric editor with a live word count.
+- Added a persistent card view to the project and template library.
+- Fixed Escape closing a shared settings panel behind a nested dialog.
+- Added a searchable Session map with track lanes, clickable clips and section jumps.
+- Added lyrics to command search and prevented the command palette from opening over another dialog.
+
 ## 2.25.0
 
 - Refreshed the import assignment dialog, added Waves Stereo matching and mapped Logic dynamics and channel EQ to the stock processors.
