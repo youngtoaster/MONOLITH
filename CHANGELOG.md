@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.1
+
+- Combined timeline editing, zoom, fit and follow controls into one horizontally scrollable row.
+- The studio command menu starts collapsed. Use its menu button to expand or collapse it.
+
 ## 3.0.0
 
 - Redesigned the workspace rail, transport, timeline, mixer, editor tabs and floating panels with coordinated surfaces and compact layouts.

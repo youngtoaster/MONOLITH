@@ -1096,345 +1096,351 @@ export const ArrangeTimeline: React.FC = () => {
       className="studio-arrange flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
     >
       <div className="studio-panel-bar arrange-toolbar relative z-40 shrink-0 border-b border-white/[0.07]">
-        <div className="arrange-tool-group" role="group" aria-label="Track and clip actions">
-          {/* Add Track Dropdown */}
-          <div ref={addMenuRef} className="relative shrink-0">
+        <div className="arrange-tool-strip">
+          <div className="arrange-tool-group" role="group" aria-label="Track and clip actions">
+            {/* Add Track Dropdown */}
+            <div ref={addMenuRef} className="shrink-0">
+              <button
+                type="button"
+                aria-label="Add New Track"
+                aria-expanded={addTrackOpen}
+                aria-haspopup="menu"
+                onClick={() => setAddTrackOpen((v) => !v)}
+                className="hw-keycap h-6 px-2.5 flex items-center gap-1 text-[10.5px] font-medium border border-white/[0.07] rounded-[5px] text-studio-ink active:scale-[0.97] transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3 h-3 text-[#E59A3C]" />
+                <span>Track</span>
+              </button>
+              {addTrackOpen && (
+                <div
+                  role="menu"
+                  aria-label="Add track type"
+                  className="absolute left-0 top-full mt-1.5 w-48 bg-studio-surface/95 backdrop-blur-md border border-white/[0.1] rounded-[6px] py-1 shadow-[0_18px_48px_rgba(0,0,0,0.75)] z-50"
+                >
+                  {(
+                    [
+                      ['audio', 'Audio Track'],
+                      ['midi', 'MIDI / Instrument'],
+                      ['aux', 'Aux / Bus Return'],
+                      ['vca', 'VCA Master'],
+                    ] as const
+                  ).map(([kind, label]) => (
+                    <button
+                      key={kind}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleAddTrackChoice(kind)}
+                      className="w-full px-3 py-1.5 text-left text-[11px] text-studio-ink hover:bg-white/[0.07] flex items-center justify-between transition-colors"
+                    >
+                      <span>{label}</span>
+                      <span className="font-mono text-[9px] text-[#6E7380] uppercase">{kind}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
-              aria-label="Add New Track"
-              aria-expanded={addTrackOpen}
-              aria-haspopup="menu"
-              onClick={() => setAddTrackOpen((v) => !v)}
-              className="hw-keycap h-6 px-2.5 flex items-center gap-1 text-[10.5px] font-medium border border-white/[0.07] rounded-[5px] text-studio-ink active:scale-[0.97] transition-colors whitespace-nowrap shrink-0"
+              onClick={() => void useDawStore.getState().importLocalAudioToTrack()}
+              aria-label="Import audio file"
+              title="Import Offline Local Audio File (Ctrl+I)"
+              className="hw-keycap h-6 px-2.5 flex items-center gap-1 text-[10.5px] font-medium border border-white/[0.07] rounded-[5px] text-[#D8DCE6] hover:text-white active:scale-[0.97] transition-colors whitespace-nowrap shrink-0"
             >
-              <Plus className="w-3 h-3 text-[#E59A3C]" />
-              <span>Track</span>
+              <FileAudio className="w-3 h-3 text-[#38B2C4]" />
+              <span>Audio File...</span>
             </button>
-            {addTrackOpen && (
+
+            <button
+              type="button"
+              aria-pressed={showTempoTrack}
+              onClick={toggleTempoTrack}
+              className={`h-6 px-2.5 text-[10.5px] font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 ${
+                showTempoTrack
+                  ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.38)]'
+                  : 'hw-well text-studio-muted hover:text-studio-ink'
+              }`}
+            >
+              Global Tempo
+            </button>
+
+            {selectedTrackIds.length > 1 && (
               <div
-                role="menu"
-                aria-label="Add track type"
-                className="absolute left-0 top-full mt-1.5 w-48 bg-studio-surface/95 backdrop-blur-md border border-white/[0.1] rounded-[6px] py-1 shadow-[0_18px_48px_rgba(0,0,0,0.75)] z-50"
+                data-testid="multi-track-toolbar"
+                className="hw-well flex items-center gap-1 rounded-[5px] px-1.5 py-[2px] border border-[#38B2C4]/35 shrink-0"
               >
-                {(
-                  [
-                    ['audio', 'Audio Track'],
-                    ['midi', 'MIDI / Instrument'],
-                    ['aux', 'Aux / Bus Return'],
-                    ['vca', 'VCA Master'],
-                  ] as const
-                ).map(([kind, label]) => (
+                <span className="font-mono text-[9.5px] text-[#69CDDC] px-1 whitespace-nowrap">
+                  {selectedTrackIds.length} Selected
+                </span>
+                <button
+                  type="button"
+                  title="Mute / Unmute all selected tracks"
+                  onClick={() => toggleTrackMuteLinked(selectedTrackId)}
+                  className="h-5 px-1.5 rounded-[3px] text-[9.5px] font-semibold text-[#C8CCD6] hover:bg-[#38B2C4]/22 hover:text-[#69CDDC] transition-colors"
+                >
+                  M
+                </button>
+                <button
+                  type="button"
+                  title="Solo / Unsolo all selected tracks"
+                  onClick={() => toggleTrackSolo(selectedTrackId)}
+                  className="h-5 px-1.5 rounded-[3px] text-[9.5px] font-semibold text-[#C8CCD6] hover:bg-[#E59A3C]/22 hover:text-[#F5C075] transition-colors"
+                >
+                  S
+                </button>
+                <button
+                  type="button"
+                  title="Delete selected tracks"
+                  onClick={() => deleteSelectedTracks()}
+                  className="h-5 px-1.5 rounded-[3px] text-[9.5px] text-studio-muted hover:bg-[#D64550]/20 hover:text-[#F06C76] transition-colors"
+                >
+                  Del
+                </button>
+                <button
+                  type="button"
+                  title="Clear multi-track selection"
+                  onClick={() => clearTrackSelection()}
+                  className="h-5 px-1.5 rounded-[3px] text-[9px] text-studio-muted hover:text-white transition-colors"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+
+            {/* Selected clip actions can wrap without crossing into the view controls. */}
+            {selectedRegion && (
+              <div className="arrange-tool-group">
+                {selectedRegionIds.length > 1 && (
+                  <div className="flex items-center gap-1 px-2 h-6 rounded-[5px] bg-[#E59A3C]/16 shadow-[inset_0_0_0_1px_rgba(229,154,60,0.35)] text-[10px] font-medium text-[#F2B15B] shrink-0">
+                    <span className="font-mono tabular-nums">{selectedRegionIds.length}</span>
+                    <span>clips</span>
+                    <button
+                      type="button"
+                      onClick={() => selectRegion(null)}
+                      className="ml-1 text-[9.5px] text-[#B8BECB] hover:text-white transition-colors"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
+                <div className="hw-well flex items-center rounded-[5px] p-[2px] gap-[2px] shrink-0">
                   <button
-                    key={kind}
                     type="button"
-                    role="menuitem"
-                    onClick={() => handleAddTrackChoice(kind)}
-                    className="w-full px-3 py-1.5 text-left text-[11px] text-studio-ink hover:bg-white/[0.07] flex items-center justify-between transition-colors"
+                    aria-label="Split selected region"
+                    title="Split selected region at playhead or midpoint (Cmd/Ctrl+T)"
+                    onClick={() =>
+                      splitRegionAtBeat(selectedRegion.id, engineBridge.getLatestFrame().playheadBeats)
+                    }
+                    className="h-5 px-2 flex items-center gap-1 text-[10px] rounded-[3px] text-[#C8CCD6] hover:bg-white/[0.07] hover:text-white active:scale-[0.96] transition-colors whitespace-nowrap shrink-0"
                   >
-                    <span>{label}</span>
-                    <span className="font-mono text-[9px] text-[#6E7380] uppercase">{kind}</span>
+                    <Scissors className="w-3 h-3" />
+                    <span>Split</span>
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    aria-label="Duplicate selected region"
+                    title="Duplicate selected clip(s) to next free slot"
+                    onClick={() =>
+                      selectedRegionIds.length > 1
+                        ? duplicateSelectedRegions()
+                        : duplicateRegion(selectedRegion.id)
+                    }
+                    className="h-5 px-2 flex items-center gap-1 text-[10px] rounded-[3px] text-[#C8CCD6] hover:bg-white/[0.07] hover:text-white active:scale-[0.96] transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>{selectedRegionIds.length > 1 ? `Dup (${selectedRegionIds.length})` : 'Dup'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Delete selected region"
+                    title="Delete selected clip(s)"
+                    onClick={() =>
+                      selectedRegionIds.length > 1
+                        ? deleteSelectedRegions()
+                        : deleteRegion(selectedRegion.id)
+                    }
+                    className="h-5 px-1.5 flex items-center justify-center rounded-[3px] text-studio-muted hover:bg-[#D64550]/20 hover:text-[#F06C76] active:scale-[0.96] transition-colors shrink-0"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+
+                {selectedRegion.kind === 'audio' ? (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="Find BPM & Key"
+                      title="Find BPM & Key"
+                      onClick={() => void openFindBpmForRegion(selectedRegion.id)}
+                      className="h-6 px-2.5 flex items-center gap-1 text-[10px] font-medium bg-[#E59A3C]/16 hover:bg-[#E59A3C]/24 rounded-[5px] text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.35)] transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Activity className="w-3 h-3" />
+                      <span>Find BPM &amp; Key</span>
+                    </button>
+                    <label className="hidden xl:flex items-center gap-1.5 text-[9.5px] text-studio-muted ml-1 whitespace-nowrap shrink-0">
+                      <span>Gain</span>
+                      <input
+                        type="range"
+                        aria-label="Selected region clip gain"
+                        min={-18}
+                        max={12}
+                        step={0.5}
+                        value={selectedRegion.clipGainDb}
+                        onChange={(e) =>
+                          updateRegion(selectedRegion.id, { clipGainDb: parseFloat(e.target.value) })
+                        }
+                        className="mono-slider w-14"
+                      />
+                      <span className="font-mono tabular-nums text-[#E8EAEF] w-7 text-right">
+                        {formatDb(selectedRegion.clipGainDb)}
+                      </span>
+                    </label>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label="Edit MIDI in KeyMatrix"
+                    onClick={() => setActiveEditorTab('keymatrix')}
+                    className="h-6 px-2.5 flex items-center gap-1 text-[10px] font-medium bg-[#38B2C4]/16 hover:bg-[#38B2C4]/24 rounded-[5px] text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)] transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Music className="w-3 h-3" />
+                    <span>KeyMatrix</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => void useDawStore.getState().importLocalAudioToTrack()}
-            title="Import Offline Local Audio File (Ctrl+I)"
-            className="hw-keycap h-6 px-2.5 flex items-center gap-1 text-[10.5px] font-medium border border-white/[0.07] rounded-[5px] text-[#D8DCE6] hover:text-white active:scale-[0.97] transition-colors whitespace-nowrap shrink-0"
-          >
-            <FileAudio className="w-3 h-3 text-[#38B2C4]" />
-            <span>Audio File...</span>
-          </button>
+          <div className="arrange-tool-group arrange-view-tools" role="group" aria-label="Timeline view controls">
+            <label className="arrange-snap" title="Magnetic snap resolution">
+              <Magnet aria-hidden="true" className={`size-3.5 ${snap === 'Off' ? 'text-studio-muted' : 'text-[#E59A3C]'}`} />
+              <select
+                id="snap-select"
+                aria-label="Magnetic Snap Resolution"
+                value={snap}
+                onChange={(e) => setSnap(e.target.value as SnapResolution)}
+                className="hw-well rounded-[4px] font-mono text-[10px] text-studio-ink px-1"
+              >
+                {SNAP_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+            </label>
 
-          <button
-            type="button"
-            aria-pressed={showTempoTrack}
-            onClick={toggleTempoTrack}
-            className={`h-6 px-2.5 text-[10.5px] font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 ${
-              showTempoTrack
-                ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.38)]'
-                : 'hw-well text-studio-muted hover:text-studio-ink'
-            }`}
-          >
-            Global Tempo
-          </button>
+            <div className="arrange-view-buttons hw-well">
+              <button
+                type="button"
+                aria-label="Follow playhead"
+                aria-pressed={follow}
+                title="Follow playhead during playback and recording"
+                onClick={() => {
+                  setFollow(!follow);
+                  localStorage.setItem('monolith.followPlayhead', follow ? 'off' : 'on');
+                }}
+              >
+                <ScanLine aria-hidden="true" />
+              </button>
+              <button type="button" aria-label="Fit song" title="Fit song" onClick={() => fitClips(regions)}>
+                <Maximize aria-hidden="true" />
+              </button>
+              <button type="button" aria-label="Fit selection" title="Fit selection"
+                disabled={!selected.length} onClick={() => fitClips(selected)}>
+                <Focus aria-hidden="true" />
+              </button>
+              <button type="button" data-testid="reset-zoom-btn" aria-label="Reset timeline zoom to 100%"
+                title="Reset horizontal and vertical zoom to 100%"
+                disabled={zoomPxPerBeat === DEFAULT_HORIZONTAL_ZOOM && Math.abs(verticalZoom - DEFAULT_VERTICAL_ZOOM) <= 0.01}
+                onClick={resetTimelineZoom}
+              >
+                <RotateCcw aria-hidden="true" />
+              </button>
+            </div>
 
-          {selectedTrackIds.length > 1 && (
             <div
-              data-testid="multi-track-toolbar"
-              className="hw-well flex items-center gap-1 rounded-[5px] px-1.5 py-[2px] border border-[#38B2C4]/35 shrink-0"
+              className="arrange-zoom-control hw-well"
+              title="Horizontal Timeline Zoom (Ctrl + Mouse Wheel)"
             >
-              <span className="font-mono text-[9.5px] text-[#69CDDC] px-1 whitespace-nowrap">
-                {selectedTrackIds.length} Selected
+              <button
+                type="button"
+                aria-label="Zoom out timeline horizontally"
+                onClick={() => zoomTo(zoomPxPerBeat / 1.35)}
+                className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
+              >
+                <ZoomOut className="w-3 h-3" />
+              </button>
+              <input
+                type="range"
+                data-testid="horizontal-zoom-slider"
+                aria-label="Timeline horizontal zoom"
+                min={Math.log2(MIN_HORIZONTAL_ZOOM)}
+                max={Math.log2(MAX_HORIZONTAL_ZOOM)}
+                step={0.01}
+                value={Math.log2(zoomPxPerBeat)}
+                onChange={(e) => zoomTo(2 ** Number(e.target.value))}
+                onDoubleClick={() => setZoom(DEFAULT_HORIZONTAL_ZOOM)}
+                className="mono-slider w-16"
+              />
+              <button
+                type="button"
+                aria-label="Zoom in timeline horizontally"
+                onClick={() => zoomTo(zoomPxPerBeat * 1.35)}
+                className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
+              >
+                <ZoomIn className="w-3 h-3" />
+              </button>
+              <span
+                data-testid="horizontal-zoom-readout"
+                className="font-mono tabular-nums text-[9px] text-studio-muted w-7 text-right select-none"
+              >
+                {horizontalZoomPercent(zoomPxPerBeat)}%
               </span>
-              <button
-                type="button"
-                title="Mute / Unmute all selected tracks"
-                onClick={() => toggleTrackMuteLinked(selectedTrackId)}
-                className="h-5 px-1.5 rounded-[3px] text-[9.5px] font-semibold text-[#C8CCD6] hover:bg-[#38B2C4]/22 hover:text-[#69CDDC] transition-colors"
-              >
-                M
-              </button>
-              <button
-                type="button"
-                title="Solo / Unsolo all selected tracks"
-                onClick={() => toggleTrackSolo(selectedTrackId)}
-                className="h-5 px-1.5 rounded-[3px] text-[9.5px] font-semibold text-[#C8CCD6] hover:bg-[#E59A3C]/22 hover:text-[#F5C075] transition-colors"
-              >
-                S
-              </button>
-              <button
-                type="button"
-                title="Delete selected tracks"
-                onClick={() => deleteSelectedTracks()}
-                className="h-5 px-1.5 rounded-[3px] text-[9.5px] text-studio-muted hover:bg-[#D64550]/20 hover:text-[#F06C76] transition-colors"
-              >
-                Del
-              </button>
-              <button
-                type="button"
-                title="Clear multi-track selection"
-                onClick={() => clearTrackSelection()}
-                className="h-5 px-1.5 rounded-[3px] text-[9px] text-studio-muted hover:text-white transition-colors"
-              >
-                Clear
-              </button>
             </div>
-          )}
 
-          {/* Selected clip actions can wrap without crossing into the view controls. */}
-          {selectedRegion && (
-            <div className="arrange-tool-group">
-              {selectedRegionIds.length > 1 && (
-                <div className="flex items-center gap-1 px-2 h-6 rounded-[5px] bg-[#E59A3C]/16 shadow-[inset_0_0_0_1px_rgba(229,154,60,0.35)] text-[10px] font-medium text-[#F2B15B] shrink-0">
-                  <span className="font-mono tabular-nums">{selectedRegionIds.length}</span>
-                  <span>clips</span>
-                  <button
-                    type="button"
-                    onClick={() => selectRegion(null)}
-                    className="ml-1 text-[9.5px] text-[#B8BECB] hover:text-white transition-colors"
-                  >
-                    Clear
-                  </button>
-                </div>
-              )}
-              <div className="hw-well flex items-center rounded-[5px] p-[2px] gap-[2px] shrink-0">
-                <button
-                  type="button"
-                  aria-label="Split selected region"
-                  title="Split selected region at playhead or midpoint (Cmd/Ctrl+T)"
-                  onClick={() =>
-                    splitRegionAtBeat(selectedRegion.id, engineBridge.getLatestFrame().playheadBeats)
-                  }
-                  className="h-5 px-2 flex items-center gap-1 text-[10px] rounded-[3px] text-[#C8CCD6] hover:bg-white/[0.07] hover:text-white active:scale-[0.96] transition-colors whitespace-nowrap shrink-0"
-                >
-                  <Scissors className="w-3 h-3" />
-                  <span>Split</span>
-                </button>
-                <button
-                  type="button"
-                  aria-label="Duplicate selected region"
-                  title="Duplicate selected clip(s) to next free slot"
-                  onClick={() =>
-                    selectedRegionIds.length > 1
-                      ? duplicateSelectedRegions()
-                      : duplicateRegion(selectedRegion.id)
-                  }
-                  className="h-5 px-2 flex items-center gap-1 text-[10px] rounded-[3px] text-[#C8CCD6] hover:bg-white/[0.07] hover:text-white active:scale-[0.96] transition-colors whitespace-nowrap shrink-0"
-                >
-                  <Copy className="w-3 h-3" />
-                  <span>{selectedRegionIds.length > 1 ? `Dup (${selectedRegionIds.length})` : 'Dup'}</span>
-                </button>
-                <button
-                  type="button"
-                  aria-label="Delete selected region"
-                  title="Delete selected clip(s)"
-                  onClick={() =>
-                    selectedRegionIds.length > 1
-                      ? deleteSelectedRegions()
-                      : deleteRegion(selectedRegion.id)
-                  }
-                  className="h-5 px-1.5 flex items-center justify-center rounded-[3px] text-studio-muted hover:bg-[#D64550]/20 hover:text-[#F06C76] active:scale-[0.96] transition-colors shrink-0"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              </div>
-
-              {selectedRegion.kind === 'audio' ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => void openFindBpmForRegion(selectedRegion.id)}
-                    className="h-6 px-2.5 flex items-center gap-1 text-[10px] font-medium bg-[#E59A3C]/16 hover:bg-[#E59A3C]/24 rounded-[5px] text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.35)] transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <Activity className="w-3 h-3" />
-                    <span>Find BPM &amp; Key</span>
-                  </button>
-                  <label className="hidden xl:flex items-center gap-1.5 text-[9.5px] text-studio-muted ml-1 whitespace-nowrap shrink-0">
-                    <span>Gain</span>
-                    <input
-                      type="range"
-                      aria-label="Selected region clip gain"
-                      min={-18}
-                      max={12}
-                      step={0.5}
-                      value={selectedRegion.clipGainDb}
-                      onChange={(e) =>
-                        updateRegion(selectedRegion.id, { clipGainDb: parseFloat(e.target.value) })
-                      }
-                      className="mono-slider w-14"
-                    />
-                    <span className="font-mono tabular-nums text-[#E8EAEF] w-7 text-right">
-                      {formatDb(selectedRegion.clipGainDb)}
-                    </span>
-                  </label>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  aria-label="Edit MIDI in KeyMatrix"
-                  onClick={() => setActiveEditorTab('keymatrix')}
-                  className="h-6 px-2.5 flex items-center gap-1 text-[10px] font-medium bg-[#38B2C4]/16 hover:bg-[#38B2C4]/24 rounded-[5px] text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)] transition-colors whitespace-nowrap shrink-0"
-                >
-                  <Music className="w-3 h-3" />
-                  <span>KeyMatrix</span>
-                </button>
-              )}
+            <div
+              className="arrange-zoom-control hw-well"
+              title="Vertical Track, Waveform & MIDI Zoom (Alt + Mouse Wheel)"
+            >
+              <button
+                type="button"
+                aria-label="Zoom out timeline vertically"
+                onClick={() => setVerticalZoom(verticalZoom - 0.15)}
+                className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
+              >
+                <ChevronsDownUp className="w-3 h-3" />
+              </button>
+              <input
+                type="range"
+                data-testid="vertical-zoom-slider"
+                aria-label="Timeline vertical zoom"
+                min={Math.round(MIN_VERTICAL_ZOOM * 100)}
+                max={Math.round(MAX_VERTICAL_ZOOM * 100)}
+                step={5}
+                value={verticalZoomPercent(verticalZoom)}
+                onChange={(e) => setVerticalZoom(parseInt(e.target.value, 10) / 100)}
+                onDoubleClick={() => setVerticalZoom(DEFAULT_VERTICAL_ZOOM)}
+                className="mono-slider w-16"
+              />
+              <button
+                type="button"
+                aria-label="Zoom in timeline vertically"
+                onClick={() => setVerticalZoom(verticalZoom + 0.15)}
+                className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
+              >
+                <ChevronsUpDown className="w-3 h-3" />
+              </button>
+              <span
+                data-testid="vertical-zoom-readout"
+                className="font-mono tabular-nums text-[9px] text-studio-muted w-7 text-right select-none"
+              >
+                {verticalZoomPercent(verticalZoom)}%
+              </span>
             </div>
-          )}
+
+          </div>
         </div>
 
-        <div className="arrange-tool-group arrange-view-tools" role="group" aria-label="Timeline view controls">
-          <label className="arrange-snap" title="Magnetic snap resolution">
-            <Magnet aria-hidden="true" className={`size-3.5 ${snap === 'Off' ? 'text-studio-muted' : 'text-[#E59A3C]'}`} />
-            <select
-              id="snap-select"
-              aria-label="Magnetic Snap Resolution"
-              value={snap}
-              onChange={(e) => setSnap(e.target.value as SnapResolution)}
-              className="hw-well rounded-[4px] font-mono text-[10px] text-studio-ink px-1"
-            >
-              {SNAP_OPTIONS.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <div className="arrange-view-buttons hw-well">
-            <button
-              type="button"
-              aria-label="Follow playhead"
-              aria-pressed={follow}
-              title="Follow playhead during playback and recording"
-              onClick={() => {
-                setFollow(!follow);
-                localStorage.setItem('monolith.followPlayhead', follow ? 'off' : 'on');
-              }}
-            >
-              <ScanLine aria-hidden="true" />
-            </button>
-            <button type="button" aria-label="Fit song" title="Fit song" onClick={() => fitClips(regions)}>
-              <Maximize aria-hidden="true" />
-            </button>
-            <button type="button" aria-label="Fit selection" title="Fit selection"
-              disabled={!selected.length} onClick={() => fitClips(selected)}>
-              <Focus aria-hidden="true" />
-            </button>
-            <button type="button" data-testid="reset-zoom-btn" aria-label="Reset timeline zoom to 100%"
-              title="Reset horizontal and vertical zoom to 100%"
-              disabled={zoomPxPerBeat === DEFAULT_HORIZONTAL_ZOOM && Math.abs(verticalZoom - DEFAULT_VERTICAL_ZOOM) <= 0.01}
-              onClick={resetTimelineZoom}
-            >
-              <RotateCcw aria-hidden="true" />
-            </button>
-          </div>
-
-          <div
-            className="arrange-zoom-control hw-well"
-            title="Horizontal Timeline Zoom (Ctrl + Mouse Wheel)"
-          >
-            <button
-              type="button"
-              aria-label="Zoom out timeline horizontally"
-              onClick={() => zoomTo(zoomPxPerBeat / 1.35)}
-              className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
-            >
-              <ZoomOut className="w-3 h-3" />
-            </button>
-            <input
-              type="range"
-              data-testid="horizontal-zoom-slider"
-              aria-label="Timeline horizontal zoom"
-              min={Math.log2(MIN_HORIZONTAL_ZOOM)}
-              max={Math.log2(MAX_HORIZONTAL_ZOOM)}
-              step={0.01}
-              value={Math.log2(zoomPxPerBeat)}
-              onChange={(e) => zoomTo(2 ** Number(e.target.value))}
-              onDoubleClick={() => setZoom(DEFAULT_HORIZONTAL_ZOOM)}
-              className="mono-slider w-16"
-            />
-            <button
-              type="button"
-              aria-label="Zoom in timeline horizontally"
-              onClick={() => zoomTo(zoomPxPerBeat * 1.35)}
-              className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
-            >
-              <ZoomIn className="w-3 h-3" />
-            </button>
-            <span
-              data-testid="horizontal-zoom-readout"
-              className="font-mono tabular-nums text-[9px] text-studio-muted w-7 text-right select-none"
-            >
-              {horizontalZoomPercent(zoomPxPerBeat)}%
-            </span>
-          </div>
-
-          <div
-            className="arrange-zoom-control hw-well"
-            title="Vertical Track, Waveform & MIDI Zoom (Alt + Mouse Wheel)"
-          >
-            <button
-              type="button"
-              aria-label="Zoom out timeline vertically"
-              onClick={() => setVerticalZoom(verticalZoom - 0.15)}
-              className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
-            >
-              <ChevronsDownUp className="w-3 h-3" />
-            </button>
-            <input
-              type="range"
-              data-testid="vertical-zoom-slider"
-              aria-label="Timeline vertical zoom"
-              min={Math.round(MIN_VERTICAL_ZOOM * 100)}
-              max={Math.round(MAX_VERTICAL_ZOOM * 100)}
-              step={5}
-              value={verticalZoomPercent(verticalZoom)}
-              onChange={(e) => setVerticalZoom(parseInt(e.target.value, 10) / 100)}
-              onDoubleClick={() => setVerticalZoom(DEFAULT_VERTICAL_ZOOM)}
-              className="mono-slider w-16"
-            />
-            <button
-              type="button"
-              aria-label="Zoom in timeline vertically"
-              onClick={() => setVerticalZoom(verticalZoom + 0.15)}
-              className="w-4 h-4 flex items-center justify-center text-studio-muted hover:text-white rounded-[3px] hover:bg-white/[0.06] transition-colors"
-            >
-              <ChevronsUpDown className="w-3 h-3" />
-            </button>
-            <span
-              data-testid="vertical-zoom-readout"
-              className="font-mono tabular-nums text-[9px] text-studio-muted w-7 text-right select-none"
-            >
-              {verticalZoomPercent(verticalZoom)}%
-            </span>
-          </div>
-
-        </div>
       </div>
 
       {/* Unified Row-Aligned Scrollable Track Headers + Timeline Lanes (isolated z-0 stacking context) */}

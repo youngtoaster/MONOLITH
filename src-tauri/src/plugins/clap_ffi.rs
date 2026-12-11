@@ -358,7 +358,7 @@ pub fn make_clap_host() -> ClapHost {
         name: b"Monolith DAW\0".as_ptr() as *const c_char,
         vendor: b"Monolith Studio\0".as_ptr() as *const c_char,
         url: b"https://github.com/tyler/monolith\0".as_ptr() as *const c_char,
-        version: b"3.0.0\0".as_ptr() as *const c_char,
+        version: b"3.0.1\0".as_ptr() as *const c_char,
         get_extension: Some(clap_host_get_ext),
         request_restart: Some(clap_host_noop),
         request_process: Some(clap_host_noop),

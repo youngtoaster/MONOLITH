@@ -44,7 +44,7 @@ with sync_playwright() as playwright:
                 const actions = bar.querySelector('[aria-label="Track and clip actions"]').getBoundingClientRect();
                 const view = bar.querySelector('[aria-label="Timeline view controls"]').getBoundingClientRect();
                 return bar.scrollWidth <= bar.clientWidth + 1
-                    && (actions.right <= view.left + 1 || actions.bottom <= view.top + 1);
+                    && actions.right <= view.left + 1 && Math.abs(actions.y + actions.height/2 - view.y - view.height/2) < 2;
             }""")
             follow = toolbar.get_by_role("button", name="Follow playhead")
             pressed = follow.get_attribute("aria-pressed")
@@ -67,6 +67,12 @@ with sync_playwright() as playwright:
             assert page.get_by_test_id("inspector-panel").is_visible()
             page.get_by_role("button", name="Collapse inspector", exact=True).click()
         nav = page.get_by_role("navigation", name="Studio navigation")
+        toggle = nav.get_by_role("button", name="Expand studio menu")
+        assert toggle.get_attribute("aria-expanded") == "false"
+        assert not nav.get_by_role("button", name="Commands").is_visible()
+        toggle.click()
+        nav.get_by_role("button", name="Collapse studio menu").click()
+        toggle.click()
         nav.get_by_role("button", name="Session map", exact=True).click()
         session_map = page.get_by_role("dialog", name="Session map", exact=True)
         search = session_map.get_by_role("searchbox")

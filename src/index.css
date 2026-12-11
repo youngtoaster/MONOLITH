@@ -825,8 +825,8 @@ dialog.logic-review::backdrop { background: rgb(5 8 13 / 82%); }
 
 /* The session rail and editor frames share the selected studio palette. */
 .studio-nav { background:var(--desk-base); border-inline-end:1px solid var(--desk-line); }
-.studio-nav > button { border:1px solid transparent; }
-.studio-nav > button:focus-visible,.studio-nav > button:hover {
+:is(.studio-nav, .studio-menu) > button { border:1px solid transparent; }
+:is(.studio-nav, .studio-menu) > button:focus-visible,:is(.studio-nav, .studio-menu) > button:hover {
   background:var(--desk-surface); border-color:var(--desk-line); color:var(--desk-ink);
 }
 .studio-console { background:linear-gradient(145deg,color-mix(in srgb,var(--mono-accent) 5%,var(--desk-base)),var(--desk-base) 55%); }
@@ -1004,7 +1004,7 @@ dialog.logic-review { padding:clamp(14px,3vw,28px); background:#131b23; border-c
 .studio-nav { padding:14px 9px; gap:4px; background:linear-gradient(155deg,color-mix(in srgb,var(--mono-accent) 9%,var(--desk-base)),var(--desk-base) 55%); }
 .rail-brand { display:flex; align-items:center; gap:8px; padding:4px 2px 16px; letter-spacing:.10em; font-size:11px; color:var(--desk-ink); }
 .rail-brand img { margin:0; width:28px; height:28px; }
-.studio-nav > button,.studio-nav .workspace-presets button { display:flex; align-items:center; justify-content:flex-start; gap:9px; padding:8px; text-align:left; }
+:is(.studio-nav, .studio-menu) > button,.studio-nav .workspace-presets button { display:flex; align-items:center; justify-content:flex-start; gap:9px; padding:8px; text-align:left; }
 .workspace-presets { border:0; border-block:1px solid var(--desk-line); border-radius:0; background:none; padding:8px 0; margin-bottom:6px; }
 .workspace-presets button[aria-pressed=true] { background:color-mix(in srgb,var(--mono-accent) 18%,var(--desk-surface)); color:var(--desk-ink); box-shadow:inset 3px 0 var(--mono-accent); }
 .studio-transport,.studio-workspace,.studio-console { background:var(--desk-base); }
@@ -1036,7 +1036,7 @@ dialog.logic-review { padding:clamp(14px,3vw,28px); background:#131b23; border-c
  .studio-nav {padding:3px 6px;gap:3px;}
  .rail-brand {padding:2px;} .rail-brand strong {display:none;}
  .workspace-presets {margin:0;padding:0 4px;border:0;border-right:1px solid var(--desk-line);}
- .studio-nav > button,.studio-nav .workspace-presets button {padding:5px;gap:4px;flex:none;}
+ :is(.studio-nav, .studio-menu) > button,.studio-nav .workspace-presets button {padding:5px;gap:4px;flex:none;}
 }
 @media(prefers-reduced-motion:no-preference){
  .session-map[open],.studio-dialog,.command-search[open] {animation:studio-panel-in .16s ease-out;}
@@ -1056,3 +1056,19 @@ dialog.logic-review { padding:clamp(14px,3vw,28px); background:#131b23; border-c
 .lyrics-sheet { height:100%; display:grid; grid-template-rows:minmax(0,1fr) auto; background:var(--desk-base); }
 .lyrics-sheet textarea { width:min(100%,78ch); margin-inline:auto; background:var(--desk-surface); border-inline:1px solid var(--desk-line); }
 .lyrics-sheet footer { text-align:right; font:10px var(--font-mono); color:var(--desk-muted); padding:4px 12px; border-top:1px solid var(--desk-line); }
+
+.studio-menu:not([hidden]) { display:contents; }
+@media (min-width:1101px) {
+  .monolith-shell:has(.studio-menu[hidden])[data-transport-state] { grid-template-columns:42px minmax(0,1fr); }
+  .studio-nav:has(.studio-menu[hidden]) { padding-inline:3px; align-items:center; }
+}
+.arrange-toolbar { min-height:36px; padding:0; }
+.arrange-tool-strip {
+  display:flex; align-items:center; gap:8px; width:100%; min-width:0;
+  overflow-x:auto; padding:4px 7px; scrollbar-width:thin;
+}
+.arrange-tool-strip .arrange-tool-group { flex:none; flex-wrap:nowrap; max-width:none; gap:4px; }
+@container arrange (width < 1050px) {
+  .arrange-tool-strip button:has(svg) > span { display:none; }
+  .arrange-tool-strip .mono-slider { width:36px; }
+}
