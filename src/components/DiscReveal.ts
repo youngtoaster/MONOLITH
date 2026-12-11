@@ -26,57 +26,6 @@ function discTexture(image: HTMLImageElement) {
   return disc;
 }
 
-function drawLight(ctx: CanvasRenderingContext2D, time: number) {
-  const intensity = smooth((time - .54) / .53) * (1 - smooth((time - 2.1) / .57));
-  if (!intensity) return;
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  for (let stream = 0; stream < 3; stream++) {
-    const color = ['#45ecff', '#ffc478', '#a58cff'][stream];
-    const phase = time * 3 + stream * 2;
-    const start = [-1.25, -.4, .48][stream] + .18 * Math.sin(phase);
-    const point = (t: number, offset: number) => {
-      const angle = start + .85 * t + .12 * Math.sin(6 * t + phase) * t;
-      const distance = 218 + 272 * t * t + 25 * t * Math.sin(t * 10 - phase) + offset;
-      return [cx + distance * Math.cos(angle), cy + distance * Math.sin(angle)];
-    };
-    const glow = ctx.createRadialGradient(cx, cy, 209, cx, cy, 460);
-    glow.addColorStop(0, color);
-    glow.addColorStop(.5, color + 'aa');
-    glow.addColorStop(1, color + '00');
-    ctx.strokeStyle = glow;
-    ctx.fillStyle = ctx.shadowColor = color;
-    ctx.shadowBlur = 0;
-    for (let strand = 0; strand < 6; strand++) {
-      ctx.beginPath();
-      for (let sample = 0; sample <= 64; sample++) {
-        const t = sample / 64;
-        const [x, y] = point(t, strand * 3 * Math.sin(11 * t - phase + strand * .4));
-        ctx.lineTo(x, y);
-      }
-      ctx.globalAlpha = intensity * (strand === 0 ? .12 : .34);
-      ctx.lineWidth = strand === 0 ? 11 : 1;
-      ctx.shadowBlur = strand === 0 ? 12 : 0;
-      ctx.stroke();
-    }
-    ctx.shadowBlur = 0;
-    for (let index = 0; index < 100; index++) {
-      const t = (time * .68 + index * .618034) % 1;
-      const [x, y] = point(t, (8 + 65 * t) * Math.sin(index * 31.7));
-      const size = .6 + 1.5 * Math.pow(Math.cos(index + time * 5), 6);
-      ctx.globalAlpha = intensity * Math.sin(t * Math.PI);
-      ctx.beginPath();
-      ctx.arc(x, y, size, 0, turn);
-      ctx.fill();
-      if (index % 9 === 0) {
-        ctx.fillRect(x - size * 3, y, size * 6, .8);
-        ctx.fillRect(x, y - size * 3, .8, size * 6);
-      }
-    }
-  }
-  ctx.restore();
-}
-
 // Tile adjacent wood grain under the moving disc and feather the outer edge.
 function deskTexture(image: HTMLImageElement) {
   const patch = document.createElement('canvas');
@@ -105,34 +54,54 @@ function deskTexture(image: HTMLImageElement) {
   return patch;
 }
 
+// Integrate a smooth acceleration curve so the rotation reaches a steady
+// speed without a velocity jump when the disc finishes sliding out.
+function rotation(time: number) {
+  const elapsed = Math.max(0, time - .58);
+  const ramp = .55;
+  const t = clamp(elapsed / ramp);
+  const acceleration = ramp * t ** 3 * (1 - t / 2);
+  return (acceleration + Math.max(0, elapsed - ramp)) * turn / 2.4;
+}
+
 export function animateDisc(image: HTMLImageElement, canvas: HTMLCanvasElement) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const disc = discTexture(image);
   const desk = deskTexture(image);
   const sleeveEdge = new Path2D('M942 0 L943 423 C893 445 895 506 943 523 L944 864 H1536 V0 Z');
+  const face = new Path2D();
+  face.arc(0, 0, radius - 6, 0, turn);
+  face.moveTo(80, 0);
+  face.arc(0, 0, 80, 0, turn);
+
   const started = performance.now();
   let frame: number;
   const paint = (now: number) => {
     const time = (now - started) / 1000;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (time >= 2.68) return;
-    const slide = smooth(time / .86);
-    const spin = smooth((time - .64) / 1.94);
+    const slide = smooth(time / .9);
+    const x = cx - (1 - slide) * radius;
+    ctx.clearRect(0, 204, 320, 540);
     ctx.save();
     ctx.translate(-896, 0);
     ctx.clip(sleeveEdge);
-    ctx.drawImage(desk, 896, 204);
-    ctx.save();
-    ctx.translate(cx - (1 - slide) * 228, cy);
+    if (slide < 1) {
+      ctx.save();
+      // Blend back to the photograph as the rim reaches its resting position.
+      ctx.globalAlpha = 1 - smooth((slide - .98) / .02);
+      ctx.drawImage(desk, 896, 204);
+      ctx.shadowColor = '#0008';
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetY = 5;
+      ctx.drawImage(disc, x - radius, cy - 224, radius * 2, 448);
+      ctx.restore();
+    }
+    // Keep the spindle, rim and sleeve stationary while the printed face turns.
+    ctx.translate(x, cy);
     ctx.scale(1, 224 / radius);
-    ctx.rotate(turn * spin);
-    ctx.shadowColor = '#000b';
-    ctx.shadowBlur = 0;
-    ctx.shadowOffsetY = 5;
+    ctx.clip(face, 'evenodd');
+    ctx.rotate(rotation(time));
     ctx.drawImage(disc, -radius, -radius);
-    ctx.restore();
-    drawLight(ctx, time);
     ctx.restore();
     frame = requestAnimationFrame(paint);
   };

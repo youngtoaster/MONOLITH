@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.6
+
+- Removed the light trails and sparkles from startup. The CD now eases into a steady spin that continues through the fade into the studio.
+- Stabilized the rim and center of the disc and softened the shadow as it slides out.
+
 ## 3.0.5
 
 - The startup screen now shows the full MONOLITH studio desk. The disc slides out of its sleeve, spins with trails of light and settles back into the original artwork. Reduced-motion mode shows the still image.

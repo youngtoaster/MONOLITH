@@ -15,14 +15,14 @@ export function SplashScreen() {
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   useEffect(() => {
-    if (reduced || !loaded || !image.current || !canvas.current) return;
+    if (hidden || reduced || !loaded || !image.current || !canvas.current) return;
     const stop = animateDisc(image.current, canvas.current);
     const timer = window.setTimeout(() => setEntered(true), 2750);
     return () => {
       stop?.();
       window.clearTimeout(timer);
     };
-  }, [loaded, reduced]);
+  }, [hidden, loaded, reduced]);
 
   useEffect(() => {
     if (loaded && !reduced) return;

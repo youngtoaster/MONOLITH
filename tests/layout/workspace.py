@@ -27,9 +27,18 @@ with sync_playwright() as playwright:
         else:
             first = disc.evaluate("c => c.toDataURL()")
             splash.clock.fast_forward(1150)
-            assert disc.evaluate("c => c.toDataURL()") != first
+            spinning = disc.evaluate("c => c.toDataURL()")
+            assert spinning != first
             splash.clock.fast_forward(1550)
-            assert disc.evaluate("c => c.getContext('2d').getImageData(180, 480, 1, 1).data[3] === 0")
+            assert disc.evaluate("c => c.toDataURL()") != spinning
+            assert disc.evaluate("""c => {
+                const ctx = c.getContext('2d')
+                const alpha = (x, y) => ctx.getImageData(x, y, 1, 1).data[3]
+                return alpha(180, 480) === 255 && alpha(60, 474) === 0 && alpha(320, 474) === 0
+            }""")
+            last = disc.evaluate("c => c.toDataURL()")
+            splash.clock.fast_forward(140)
+            assert disc.evaluate("c => c.toDataURL()") != last
         splash.clock.resume()
         splash.locator(".launch-stage").wait_for(state="detached")
         splash.close()
