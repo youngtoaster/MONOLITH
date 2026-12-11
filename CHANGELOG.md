@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.3
+
+- Centered the MONOLITH emblem and wordmark on a sunset cover. Matching waveform artwork spans the spinning CD and full-screen panorama.
+- Reduced-motion mode keeps the artwork still.
+
 ## 3.0.2
 
 - Replaced the water splash with an animated record sleeve featuring the original MONOLITH wordmark, spinning label, and live startup progress. Reduced-motion mode shows the static sleeve.
