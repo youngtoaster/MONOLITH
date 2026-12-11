@@ -13,7 +13,7 @@ export function SplashScreen() {
   const [entered, setEntered] = useState(false);
   const [hidden, setHidden] = useState(false);
   useEffect(() => {
-    const timer = window.setTimeout(() => setEntered(true), window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1050);
+    const timer = window.setTimeout(() => setEntered(true), window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1900);
     return () => window.clearTimeout(timer);
   }, []);
   const leaving = ready && entered;
@@ -31,6 +31,7 @@ export function SplashScreen() {
       <div className="launch-orbit launch-orbit-cyan" />
       <div className="launch-orbit launch-orbit-amber" />
     </div>
+    <div className="launch-water" aria-hidden="true" />
     <div className="launch-brand">
       <div className="launch-emblem"><img src={emblem} alt="" /></div>
       <div className="launch-type"><img src={wordmark} alt="MONOLITH" /></div>

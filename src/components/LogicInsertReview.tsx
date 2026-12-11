@@ -83,8 +83,9 @@ function Review({ tracks, library, importing, warnings, finish }: Props) {
   const visible = filter === 'fixed' ? rows.filter(row => !row.needsFix) : rows;
   return <dialog ref={dialog} aria-label="Imported plug-in assignments" onCancel={e => {e.preventDefault(); if (!busy) finish(null);}}
     className="logic-review studio-dialog m-auto w-[min(850px,95vw)] max-h-[90vh] overflow-y-auto rounded-xl border border-white/15 bg-studio-surface p-5 text-studio-ink backdrop:bg-black/70">
-    <h2 className="text-lg font-semibold">Imported plug-in assignments</h2>
-    <p className="my-2 text-sm">{counts.fixed} assigned · {counts.issues} need a plug-in. Original presets stay with their slots.</p>
+    <header className="assignment-header"><h2>Imported plug-in assignments</h2>
+    <p className="my-2 text-sm">{counts.fixed} assigned · {counts.issues} need a plug-in</p></header>
+    <p className="assignment-note">Waves names may end in “Stereo”. Auto-match checks that edition when the import omits a channel layout.</p>
     {warnings.length > 0 && <details className="my-2 text-xs"><summary>Import notes ({warnings.length})</summary>{warnings.map((w,n) => <p key={n}>{w}</p>)}</details>}
     <fieldset disabled={!!busy}><div className="flex flex-wrap gap-2" role="group" aria-label="Filter assignments">
       {FILTERS.map(([value, label]) => (
@@ -93,7 +94,7 @@ function Review({ tracks, library, importing, warnings, finish }: Props) {
         </button>
       ))}
     </div>
-    <div className="my-3 max-h-[38vh] space-y-1 overflow-y-auto">
+    <div className="assignment-list my-3 max-h-[38vh] space-y-1 overflow-y-auto">
       {counts[filter] === 0 && <p className="p-2 text-sm">{filter === 'issues' ? 'Every plug-in is assigned.' : 'No assignments to show.'}</p>}
       {filter === 'issues' ? Array.from(groups, ([key, group]) => {
         const first = group[0];

@@ -967,3 +967,33 @@ dialog.track-presets { inset:0;margin:auto;width:min(490px,94vw);max-height:85dv
   .session-actions {gap:0;}
   .session-icon {width:30px;height:32px;}
 }
+
+dialog.logic-review { padding:clamp(14px,3vw,28px); background:#131b23; border-color:#375057; }
+.assignment-header { padding:18px 20px; border-radius:12px; background:linear-gradient(110deg,#164449,#243040 75%); }
+.assignment-header h2 { font-size:clamp(19px,3vw,26px); font-weight:700; letter-spacing:-.035em; }
+.assignment-header p { margin-bottom:0; color:#b7dedb; }
+.assignment-note { margin:14px 2px; color:#b9ccd1; font-size:12px; }
+.logic-review fieldset { min-width:0; }
+.logic-review [aria-label="Filter assignments"] { padding:4px; border-radius:9px; background:#0c141a; width:fit-content; }
+.logic-review .assignment-list button { border-radius:8px; padding:10px 12px; overflow-wrap:anywhere; }
+.logic-review .assignment-list button small { margin-top:3px; }
+.logic-review button[aria-pressed=true] small { color:#29444a; }
+.logic-review section { padding:14px; border:1px solid #375057; border-radius:10px; }
+.logic-review fieldset > div:last-child button:last-child { background:#a5e6e1; color:#102529; font-weight:650; }
+
+.launch-water { pointer-events:none; position:absolute; inset:-18% -25%; opacity:0;
+  background:linear-gradient(172deg,#c4fff5 0%,#51dacf 8%,#207b96 36%,#16364f 73%,#0b1e30);
+  border-radius:45% 48% 0 0 / 10% 14% 0 0;
+  animation:launch-flood 1.55s ease-in-out both; }
+.launch-type { animation:launch-watermark 1.45s ease-out both; }
+@keyframes launch-flood {
+  0% { opacity:.92; transform:translateY(105%) rotate(-7deg); }
+  45% { opacity:.94; transform:translateY(-5%) rotate(3deg); }
+  70% { opacity:.65; transform:translateY(8%) rotate(-3deg); }
+  100% { opacity:0; transform:translateY(102%) rotate(5deg); }
+}
+@keyframes launch-watermark {
+  0%,18% { opacity:0; clip-path:polygon(0 100%,35% 100%,68% 100%,100% 100%,100% 100%,0 100%); transform:translateY(18px); }
+  48% { opacity:1; clip-path:polygon(0 32%,35% 52%,68% 15%,100% 35%,100% 100%,0 100%); }
+  80%,100% { opacity:1; clip-path:polygon(0 0,35% 0,68% 0,100% 0,100% 100%,0 100%); transform:none; }
+}

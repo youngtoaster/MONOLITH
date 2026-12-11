@@ -73,3 +73,14 @@ test('grouped repairs restore each imported preset independently and preserve un
   assert.equal(fixed[1].inserts[0].logicRecall, 'review');
   assert.equal(fixed[1].inserts[0].logicSource?.WavesState, secondSource.WavesState);
 });
+
+test('Waves chooses a unique Stereo edition for unspecified layout and respects explicit Mono', () => {
+  const stereo = {...mono, id:'stereo', name:'CLA-76 Stereo'};
+  const source = {...au, Name:'CLA-76'};
+  assert.equal(autoLogicTarget(source, [mono, stereo]), 'stereo');
+  assert.equal(autoLogicTarget({...source, Name:'CLA-76 Mono'}, [mono, stereo]), 'mono');
+  assert.equal(autoLogicTarget(source, [mono, stereo, {...stereo, id:'duplicate'}]), '');
+  for (const [Name, kind] of [['Channel EQ','sculpt-eq'], ['Compressor','glue-comp'], ['DeEsser 2','de-esser']]) {
+    assert.equal(autoLogicTarget({...source, Manufacturer:'EMAG', Name}, []), 'stock:' + kind);
+  }
+});

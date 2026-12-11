@@ -534,7 +534,7 @@ pub struct DeEsserProcessor {
 
 impl DeEsserProcessor {
     fn new(sr: f32, cfg: &PluginSlotConfig) -> Self {
-        let c = Coefficients::<f32>::from_params(Type::BandPass, sr.max(8000.0).hz(), 6850.0_f32.hz(), 2.2)
+        let c = Coefficients::<f32>::from_params(Type::BandPass, sr.max(8000.0).hz(), 6850.0_f32.min(sr.max(8000.0) * 0.48).hz(), 2.2)
             .expect("bandpass");
         let mut s = Self {
             bp_l: new_filter(c),
@@ -550,7 +550,7 @@ impl DeEsserProcessor {
     }
 
     fn update(&mut self, sr: f32, cfg: &PluginSlotConfig) {
-        let freq = cfg.param_f32("freqHz", 6850.0).clamp(2000.0, 14000.0);
+        let freq = cfg.param_f32("freqHz", 6850.0).clamp(2000.0, 14000.0).min(sr.max(8000.0) * 0.48);
         if let Ok(c) = Coefficients::<f32>::from_params(Type::BandPass, sr.max(8000.0).hz(), freq.hz(), 2.2) {
             self.bp_l.update_coefficients(c);
             self.bp_r.update_coefficients(c);

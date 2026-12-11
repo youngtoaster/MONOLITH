@@ -13,16 +13,26 @@ function flPluginKey(source: LogicInsertSource) {
 
 const normalized = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 export function autoLogicTarget(fx: LogicInsertSource, library: DiscoveredExternalPlugin[]): string {
-  if (fx.Manufacturer.toUpperCase() === 'EMAG') return fx.Name === 'Gain' ? 'stock:gain' : '';
+  if (fx.Manufacturer.toUpperCase() === 'EMAG') {
+    const stock: Record<string, string> = { gain: 'gain', compressor: 'glue-comp', deesser: 'de-esser', deesser2: 'de-esser', channeleq: 'sculpt-eq' };
+    const kind = stock[normalized(fx.Name)];
+    return kind ? 'stock:' + kind : '';
+  }
   const rawName = fx.Name.trim();
-  const base = normalized(fx.WavesName || rawName.replace(/\s*\([ms].*$/i, ''));
+  const base = normalized(fx.WavesName || rawName.replace(/\s*(?:\([ms][^)]*\)|\b(?:mono[- /]stereo|mono|stereo))$/i, ''));
   const suffix = rawName.match(/\(([ms])(-?)/i);
-  const layout = suffix ? suffix[2] ? 'monostereo' : suffix[1].toLowerCase() === 'm' ? 'mono' : 'stereo' : '';
+  const spelledLayout = rawName.match(/\b(mono[- /]stereo|stereo|mono)$/i)?.[1];
+  const layout = spelledLayout ? normalized(spelledLayout) : suffix ? suffix[2] ? 'monostereo' : suffix[1].toLowerCase() === 'm' ? 'mono' : 'stereo' : '';
+  const waves = !!(fx.WavesState || fx.WavesName || /waves|kswv/i.test(fx.Manufacturer));
   const candidates = library.filter(p => {
-    if (fx.WavesState && !/waves/i.test(p.vendor)) return false;
+    if (waves && !/waves/i.test(p.vendor)) return false;
     const name = normalized(p.name);
     return name === normalized(rawName) || (layout ? name === base + layout : [base, base+'mono', base+'stereo', base+'monostereo'].includes(name));
   });
+  if (!layout && !/\b(?:mono|stereo)\s*$/i.test(rawName)) {
+    const stereo = candidates.filter(p => /waves/i.test(p.vendor) && normalized(p.name) === base + 'stereo');
+    if (stereo.length === 1 && (waves || candidates.every(p => /waves/i.test(p.vendor)))) return stereo[0].id;
+  }
   return candidates.length === 1 ? candidates[0].id : '';
 }
 

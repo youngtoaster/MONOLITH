@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.25.0
+
+- Refreshed the import assignment dialog, added Waves Stereo matching and mapped Logic dynamics and channel EQ to the stock processors.
+- Clamped the de-esser detector frequency for lower sample rates.
+- Added a full-screen water sweep and rising wordmark reveal on launch.
+
 ## 2.24.2
 
 - Added Show all, Fixed, and Needs fixing filters for Logic Pro and FL Studio plug-in assignments. An assigned plug-in can still have a preset that needs manual recall.
