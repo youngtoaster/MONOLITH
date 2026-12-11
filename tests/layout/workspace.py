@@ -8,6 +8,20 @@ server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler,
 Thread(target=server.serve_forever, daemon=True).start()
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(channel="msedge")
+    for motion, width in [("no-preference", 1280), ("reduce", 390)]:
+        splash = browser.new_page(viewport={"width": width, "height": 720}, reduced_motion=motion)
+        splash.clock.install()
+        splash.clock.pause_at("2030-01-01T00:00:00")
+        splash.goto(f"http://127.0.0.1:{server.server_port}/")
+        logo = splash.locator(".press-title")
+        logo.evaluate("img => img.decode()")
+        assert logo.get_attribute("alt") == "MONOLITH"
+        assert logo.evaluate("img => img.naturalWidth === 860")
+        assert splash.locator(".press-record i").evaluate(
+            "label => getComputedStyle(label).animationName") == ("none" if motion == "reduce" else "press-spin")
+        splash.clock.resume()
+        splash.locator(".launch-stage").wait_for(state="detached")
+        splash.close()
     for width, height in [(640, 480), (1024, 768), (1440, 900), (2560, 1440)]:
         page = browser.new_page(viewport={"width": width, "height": height})
         page.goto(f"http://127.0.0.1:{server.server_port}/")

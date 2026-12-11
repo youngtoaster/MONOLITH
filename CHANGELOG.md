@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.2
+
+- Replaced the water splash with an animated record sleeve featuring the original MONOLITH wordmark, spinning label, and live startup progress. Reduced-motion mode shows the static sleeve.
+
 ## 3.0.1
 
 - Combined timeline editing, zoom, fit and follow controls into one horizontally scrollable row.

@@ -703,98 +703,52 @@ input[type="range"].mono-slider:hover::-webkit-slider-thumb {
 @media(max-width:580px) { .studio-nav {gap:0;} .studio-nav button {padding:5px;} .studio-nav img {display:none;} }
 /* Startup visuals sit behind the live boot progress. */
 .launch-stage {
-  position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center;
-  overflow: hidden; isolation: isolate; background: #080b13; color: #e3edef;
-  transition: opacity .32s ease;
+  position:fixed; inset:0; z-index:10000; display:grid; place-items:center; overflow:hidden;
+  isolation:isolate; background:radial-gradient(ellipse at 48% 58%, #343040, #171521 60%, #100e17);
+  color:#261824; transition:opacity .32s ease;
 }
-.launch-stage[data-leaving=true] { opacity: 0; pointer-events: none; }
-.launch-scene {
-  position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden;
-  background: radial-gradient(ellipse at 50% 52%, #24434b 0, #14212d 34%, #080b13 76%);
+.launch-stage[data-leaving=true] { opacity:0; pointer-events:none; }
+.press-art {
+  width:min(76vw, 88vh, 630px); aspect-ratio:1.45; position:relative;
+  animation:press-arrive .65s cubic-bezier(.19,1,.24,1) both;
 }
-.launch-grid {
-  position: absolute; inset: 42% -40% -70%; transform-origin: center top;
-  background-image: linear-gradient(#74e4dc22 1px, transparent 1px), linear-gradient(90deg, #74e4dc22 1px, transparent 1px);
-  background-size: 42px 42px;
-  mask-image: linear-gradient(transparent 0%, #000 20%, #000 55%, transparent 85%);
-  animation: launch-grid-reveal 1s cubic-bezier(.18,.75,.25,1) both;
-  transform: perspective(340px) rotateX(58deg);
+.press-record {
+  position:absolute; top:2%; right:0; height:96%; aspect-ratio:1; border-radius:50%;
+  border:1px solid #817587; box-shadow:0 15px 25px #05030b77;
+  background:repeating-radial-gradient(circle, transparent 0 2px,#bdb5c833 2.5px,transparent 3.5px),
+    conic-gradient(from 50deg,#131018,#4d4659 15%,#18161d 25%,#110e16 48%,#625668 65%,#211c29 75%,#131018);
+  display:grid; place-items:center; animation:press-slide 1s .24s cubic-bezier(.16,.86,.29,1) both;
 }
-.launch-halo, .launch-orbit {
-  position: absolute; width: min(100vmin, 760px); aspect-ratio: 1; border-radius: 50%;
+.press-record i {
+  width:37%; aspect-ratio:1; position:relative; border-radius:50%; display:grid; place-items:center;
+  background:conic-gradient(#ffca71 0 32%,#ff815e 32% 67%,#ffc078 67%); animation:press-spin 4s linear infinite;
 }
-.launch-halo {
-  border: 1px solid #8cf4d744; box-shadow: 0 0 0 6vmin #63dfd00a, 0 0 0 11vmin #63dfd006, inset 0 0 60px #69d9ca15;
-  animation: launch-halo 3.2s cubic-bezier(.2,.65,.35,1) infinite;
+.press-record i::after { content:""; position:absolute; width:8%; aspect-ratio:1; border-radius:50%; background:#211a26; }
+.press-record img { width:21%; position:absolute; top:10%; }
+.press-sleeve {
+  position:absolute; inset:0 auto 0 0; aspect-ratio:1; overflow:hidden; border-radius:2px;
+  background:#ff986f; box-shadow:4px 6px 16px #160b1a55,0 18px 36px #07050b66;
 }
-.launch-orbit {
-  --orbit-tilt: 57deg;
-  --orbit-angle: -23deg;
-  --orbit-color: #89ffdf;
-  border: 1px solid color-mix(in srgb, var(--orbit-color) 24%, transparent);
-  transform: rotate(var(--orbit-angle)) rotateX(var(--orbit-tilt));
-  animation: launch-orbit 3.7s linear infinite;
+.press-print {
+  position:absolute; inset:0; background:
+    repeating-radial-gradient(ellipse at 8% 86%,transparent 0 5%,#351c39 5.2% 7.8%,transparent 8% 10%),
+    linear-gradient(135deg,#ffca70,#ff865e 54%,#f47697);
+  clip-path:polygon(0 0,100% 0,100% 35%,0 87%);
+  animation:press-print .85s cubic-bezier(.2,.75,.25,1) both;
 }
-.launch-orbit-amber {
-  --orbit-angle: 24deg; --orbit-tilt: 67deg; --orbit-color: #ffbe7a;
-  width: min(84vmin, 630px); animation-duration: 4.6s; animation-direction: reverse;
+.press-title {
+  position:absolute; inset:auto 5% 19%; width:90%; filter:brightness(0);
+  animation:press-title .65s .35s cubic-bezier(.16,1,.3,1) both;
 }
-.launch-orbit::before, .launch-orbit::after {
-  content: ''; position: absolute; left: calc(50% - 4px); top: -4px;
-  width: 8px; aspect-ratio: 1; border-radius: 50%;
-  background: var(--orbit-color); box-shadow: 0 0 16px 3px var(--orbit-color);
-}
-.launch-orbit::after { top: auto; bottom: -4px; opacity: .38; }
-.launch-brand { position: relative; width: min(410px, 76vw); text-align: center; }
-.launch-emblem img {
-  margin: auto; width: clamp(48px, 18vmin, 122px);
-  filter: drop-shadow(0 10px 22px #5affce6b);
-  animation: launch-rise .68s cubic-bezier(.16,1,.3,1) both;
-}
-.launch-type {
-  position: relative; width: 85%; margin: clamp(10px, 3vmin, 24px) auto clamp(9px, 2.2vmin, 18px);
-  animation: launch-letters .68s .12s cubic-bezier(.25,.8,.24,1) both;
-}
-.launch-type img { width: 100%; }
-.launch-type::after {
-  content: ''; position: absolute; inset: 0;
-  mask: url('./assets/brand/monolith-wordmark.png') center / contain no-repeat;
-  background: linear-gradient(110deg, transparent 40%, #eaffff 50%, transparent 60%) 135% 0 / 320% 100%;
-  animation: launch-glint 1.35s .18s ease-out both;
-}
-.launch-spectrum {
-  display: flex; align-items: end; justify-content: center; gap: clamp(3px, 1vmin, 8px);
-  height: clamp(16px, 7vmin, 42px); margin-bottom: clamp(7px, 2vmin, 18px);
-  mask-image: linear-gradient(90deg, transparent, #000 15%, #000 85%, transparent);
-}
-.launch-spectrum span {
-  flex: 1 1 7px; max-width: 9px; border-radius: 2px 2px 0 0; transform-origin: bottom;
-  background: linear-gradient(#9bffdc, #38b4cc 55%, #23526e); animation: launch-spectrum .75s ease-in-out infinite alternate both;
-}
-.launch-spectrum span:nth-child(3n) { animation-duration: .53s; }
-.launch-spectrum span:nth-child(4n) { animation-duration: .92s; }
-.launch-meter { height: 3px; border-radius: 3px; background: #ffffff22; overflow: hidden; }
-.launch-meter i {
-  display: block; height: 100%; background: linear-gradient(90deg, #4bbada, #9effd7 75%, #ffc68a);
-  transform-origin: left; transition: transform .22s ease-out;
-}
-.launch-status {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  min-height: 18px; margin-top: 9px; text-align: left;
-  font: clamp(10px, 2vmin, 12px) var(--font-mono); color: #c0d3d6;
-}
-.launch-status > :last-child { flex-shrink: 0; }
-@keyframes launch-rise {
-  from { opacity: 0; transform: perspective(600px) translateY(23px) rotateY(-55deg) scale(.62); }
-  68% { opacity: 1; transform: perspective(600px) translateY(-4px) rotateY(6deg) scale(1.06); }
-  to { opacity: 1; transform: none; }
-}
-@keyframes launch-letters { from { opacity: 0; clip-path: inset(0 50%); transform: scaleX(.88); } to { opacity: 1; clip-path: inset(0); transform: none; } }
-@keyframes launch-glint { to { background-position: -35% 0; } }
-@keyframes launch-orbit { to { transform: rotate(var(--orbit-angle)) rotateX(var(--orbit-tilt)) rotateZ(1turn); } }
-@keyframes launch-halo { from { opacity: .8; transform: scale(.55); } to { opacity: 0; transform: scale(1.29); } }
-@keyframes launch-grid-reveal { from { opacity: 0; background-position: 0 -42px; } to { opacity: .8; background-position: 0 0; } }
-@keyframes launch-spectrum { from { opacity: .35; transform: scaleY(.12); } to { opacity: .85; transform: scaleY(1); } }
+.press-footer { position:absolute; inset:auto 6% 6%; }
+.press-caption { display:flex; align-items:end; justify-content:space-between; gap:8px; font:600 clamp(9px,1.5vmin,12px)/1.2 monospace; }
+.press-meter { height:3px; margin-top:6px; overflow:hidden; background:#351c3933; }
+.press-meter i { display:block; height:100%; background:#351c39; transform-origin:left; transition:transform .2s ease; }
+@keyframes press-arrive { from { opacity:0; transform:translateY(12%) rotate(-7deg) scale(.9); } }
+@keyframes press-slide { from { transform:translateX(-39%) rotate(-55deg); } }
+@keyframes press-spin { to { transform:rotate(1turn); } }
+@keyframes press-print { from { transform:scale(1.2) translate(-6%,5%); } }
+@keyframes press-title { from { opacity:0; transform:translateY(30%); } }
 @media (prefers-reduced-motion: reduce) {
   .launch-stage, .launch-stage *, .launch-stage *::before, .launch-stage *::after {
     animation: none !important; transition: none !important;
@@ -980,23 +934,6 @@ dialog.logic-review { padding:clamp(14px,3vw,28px); background:#131b23; border-c
 .logic-review button[aria-pressed=true] small { color:#29444a; }
 .logic-review section { padding:14px; border:1px solid #375057; border-radius:10px; }
 .logic-review fieldset > div:last-child button:last-child { background:#a5e6e1; color:#102529; font-weight:650; }
-
-.launch-water { pointer-events:none; position:absolute; inset:-18% -25%; opacity:0;
-  background:linear-gradient(172deg,#c4fff5 0%,#51dacf 8%,#207b96 36%,#16364f 73%,#0b1e30);
-  border-radius:45% 48% 0 0 / 10% 14% 0 0;
-  animation:launch-flood 1.55s ease-in-out both; }
-.launch-type { animation:launch-watermark 1.45s ease-out both; }
-@keyframes launch-flood {
-  0% { opacity:.92; transform:translateY(105%) rotate(-7deg); }
-  45% { opacity:.94; transform:translateY(-5%) rotate(3deg); }
-  70% { opacity:.65; transform:translateY(8%) rotate(-3deg); }
-  100% { opacity:0; transform:translateY(102%) rotate(5deg); }
-}
-@keyframes launch-watermark {
-  0%,18% { opacity:0; clip-path:polygon(0 100%,35% 100%,68% 100%,100% 100%,100% 100%,0 100%); transform:translateY(18px); }
-  48% { opacity:1; clip-path:polygon(0 32%,35% 52%,68% 15%,100% 35%,100% 100%,0 100%); }
-  80%,100% { opacity:1; clip-path:polygon(0 0,35% 0,68% 0,100% 0,100% 100%,0 100%); transform:none; }
-}
 
 /* Studio 3 workspace */
 .monolith-shell { --frame-gap:clamp(5px,.65vw,14px); }

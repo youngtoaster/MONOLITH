@@ -4,8 +4,6 @@ import wordmark from '../assets/brand/monolith-wordmark.png';
 import pkg from '../../package.json';
 import { useDawStore } from '../store/useDawStore';
 
-const SPECTRUM = [16, 28, 44, 23, 52, 71, 45, 83, 58, 100, 68, 86, 44, 64, 43, 52, 32, 24, 12];
-
 export function SplashScreen() {
   const ready = useDawStore(s => s.bootReady);
   const stage = useDawStore(s => s.bootStageLabel);
@@ -25,23 +23,18 @@ export function SplashScreen() {
   }, [leaving]);
   if (hidden) return null;
   return <div className="launch-stage" data-leaving={leaving}>
-    <div className="launch-scene" aria-hidden="true">
-      <div className="launch-grid" />
-      <div className="launch-halo" />
-      <div className="launch-orbit launch-orbit-cyan" />
-      <div className="launch-orbit launch-orbit-amber" />
-    </div>
-    <div className="launch-water" aria-hidden="true" />
-    <div className="launch-brand">
-      <div className="launch-emblem"><img src={emblem} alt="" /></div>
-      <div className="launch-type"><img src={wordmark} alt="MONOLITH" /></div>
-      <div className="launch-spectrum" aria-hidden="true">
-        {SPECTRUM.map((level, index) => (
-          <span key={index} style={{ height: level + '%', animationDelay: 80 + index * 29 + 'ms' }} />
-        ))}
+    <div className="press-art">
+      <div className="press-record" aria-hidden="true"><i><img src={emblem} alt="" /></i></div>
+      <div className="press-sleeve">
+        <div className="press-print" aria-hidden="true" />
+        <img className="press-title" src={wordmark} alt="MONOLITH" />
+        <div className="press-footer">
+          <div className="press-caption"><span role="status">{stage}</span><span>v{pkg.version}</span></div>
+          <div className="press-meter" role="progressbar" aria-label="Starting studio" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
+            <i style={{ transform: `scaleX(${percent / 100})` }} />
+          </div>
+        </div>
       </div>
-      <div className="launch-meter" role="progressbar" aria-label="Starting studio" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}><i style={{transform: `scaleX(${percent / 100})`}}/></div>
-      <div className="launch-status"><span role="status">{stage}</span><span>v{pkg.version}</span></div>
     </div>
   </div>;
 }
