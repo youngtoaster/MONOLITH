@@ -708,74 +708,17 @@ input[type="range"].mono-slider:hover::-webkit-slider-thumb {
   color:#261824; transition:opacity .32s ease;
 }
 .launch-stage[data-leaving=true] { opacity:0; pointer-events:none; }
-.press-horizon {
-  position:absolute; inset:-5%; opacity:.65;
-  animation:press-pan 8s ease-in-out alternate infinite;
+.launch-desk { position:relative; width:min(100vw, 177.77778vh); aspect-ratio:16/9; }
+.launch-desk img { width:100%; height:100%; }
+.launch-desk canvas { position:absolute; inset:0 0 0 auto; width:41.666667%; height:100%; }
+.launch-progress {
+  position:absolute; bottom:4%; left:50%; transform:translateX(-50%);
+  width:clamp(230px, 26%, 420px); max-width:75%; display:grid; gap:5px;
+  color:#eee; font:500 clamp(9px,1.45vmin,13px)/1.3 monospace; text-align:center;
 }
-.press-horizon canvas, .press-record canvas {
-  width:100%; height:100%; object-fit:cover;
-}
-.press-horizon::after {
-  content:""; position:absolute; inset:0;
-  background:radial-gradient(ellipse at center, #100c22b0, transparent 58%, #09092180);
-}
-.press-art {
-  width:min(82vw, 98vh, 780px); aspect-ratio:1.55; position:relative; margin-bottom:min(21vh, 160px);
-  animation:press-arrive .65s cubic-bezier(.19,1,.24,1) both;
-}
-.press-record {
-  position:absolute; top:2%; right:0; height:96%; aspect-ratio:1; border-radius:50%;
-  border:2px solid #e3d9ed; box-shadow:0 15px 25px #05030b88;
-  background:conic-gradient(#e7e1ed, #8cdde8, #fff9dc, #ff9893, #a78cdf, #e7e1ed);
-  display:grid; place-items:center; animation:press-slide 1s .24s cubic-bezier(.16,.86,.29,1) both;
-}
-.press-record i {
-  width:96%; aspect-ratio:1; border-radius:50%; overflow:hidden;
-  animation:press-spin 10s linear infinite;
-}
-.press-record::before, .press-record::after {
-  content:""; position:absolute; border-radius:50%;
-}
-.press-record::before {
-  inset:0; z-index:1;
-  background:conic-gradient(from 60deg, transparent, #72f8ff66, #fff9, #ffac6733, transparent 24%,
-    transparent 51%, #b5a1ff66, #fff8, transparent 72%);
-}
-.press-record::after {
-  z-index:2; width:13%; aspect-ratio:1; border:1px solid #fff9; background:#211a26;
-  box-shadow:0 0 0 1.6vmin #ebf7ff55, 0 0 0 1.7vmin #fff9;
-}
-.press-sleeve {
-  position:absolute; inset:0 auto 0 0; aspect-ratio:1; overflow:hidden; border-radius:5px;
-  background:#0e1115; border:2px solid #ebcebe;
-  box-shadow:4px 6px 16px #160b1a77,0 18px 36px #07050b88;
-}
-.press-sleeve::after {
-  content:""; position:absolute; inset:0;
-  background:linear-gradient(90deg,#fff3, #130d2280 1%, #fff2 2%, transparent 3%),
-    linear-gradient(115deg,transparent 40%,#fff3 49%,transparent 58%) 100% 0 / 300% 100% no-repeat;
-  animation:press-sheen 1.4s .24s both;
-}
-.press-emblem {
-  position:absolute; inset:0; width:100%; height:100%; object-fit:cover;
-}
-.press-info {
-  position:absolute; top:106%; left:50%; transform:translateX(-50%);
-  width:min(90%, 420px); color:#fff2df; text-shadow:0 1px 4px #08071b;
-}
-.press-title {
-  width:min(92%, 44vh); margin:0 auto clamp(8px, 2vh, 22px); filter:drop-shadow(0 2px 5px #08071b);
-  animation:press-title .65s .35s cubic-bezier(.16,1,.3,1) both;
-}
-.press-caption { display:flex; align-items:end; justify-content:space-between; gap:8px; font:600 clamp(9px,1.5vmin,12px)/1.2 monospace; }
-.press-meter { height:3px; margin-top:6px; overflow:hidden; background:#fff3; }
-.press-meter i { display:block; height:100%; background:#5be9f1; transform-origin:left; transition:transform .2s ease; }
-@keyframes press-arrive { from { opacity:0; transform:translateY(12%) rotate(-7deg) scale(.9); } }
-@keyframes press-slide { from { transform:translateX(-59%) rotate(-55deg); } }
-@keyframes press-spin { to { transform:rotate(1turn); } }
-@keyframes press-pan { to { transform:translateX(-2%) scale(1.06); } }
-@keyframes press-sheen { to { background-position:0 0, 0 0; } }
-@keyframes press-title { from { opacity:0; transform:translateY(30%); } }
+.launch-progress progress { width:100%; height:2px; appearance:none; }
+.launch-progress progress::-webkit-progress-bar { background:#ffffff33; }
+.launch-progress progress::-webkit-progress-value { background:linear-gradient(90deg,#39d9ef,#ffe0a4); }
 @media (prefers-reduced-motion: reduce) {
   .launch-stage, .launch-stage *, .launch-stage *::before, .launch-stage *::after {
     animation: none !important; transition: none !important;

@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.5
+
+- The startup screen now shows the full MONOLITH studio desk. The disc slides out of its sleeve, spins with trails of light and settles back into the original artwork. Reduced-motion mode shows the still image.
+
 ## 3.0.4
 
 - The MONOLITH emblem fills the entire sleeve. The wordmark and loading progress sit below the sleeve and CD.

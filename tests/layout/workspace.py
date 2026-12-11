@@ -13,22 +13,23 @@ with sync_playwright() as playwright:
         splash.clock.install()
         splash.clock.pause_at("2030-01-01T00:00:00")
         splash.goto(f"http://127.0.0.1:{server.server_port}/")
-        logo = splash.locator(".press-title")
-        logo.evaluate("img => img.decode()")
-        assert logo.get_attribute("alt") == "MONOLITH"
-        assert logo.evaluate("img => img.naturalWidth === 860")
-        assert splash.locator(".press-record i").evaluate(
-            "label => getComputedStyle(label).animationName") == ("none" if motion == "reduce" else "press-spin")
-        splash.locator(".press-emblem").evaluate("img => img.decode()")
-        assert splash.locator(".press-sleeve").evaluate("""sleeve => {
-            const logo = sleeve.querySelector('.press-emblem')
-            return logo.offsetWidth === sleeve.clientWidth && logo.offsetHeight === sleeve.clientHeight
-                && logo.offsetLeft === 0 && logo.offsetTop === 0
+        desk = splash.locator(".launch-desk img")
+        desk.evaluate("img => img.decode()")
+        assert desk.evaluate("""img => {
+            const box = img.getBoundingClientRect()
+            return img.naturalWidth === 1536 && img.naturalHeight === 864
+                && box.width <= innerWidth && box.height <= innerHeight
+                && Math.abs(box.width / box.height - 16 / 9) < .01
         }""")
-        assert splash.locator(".press-record, .press-horizon").evaluate_all(
-            "layers => layers.length === 2 && layers.every(layer => layer.querySelector('canvas'))")
+        disc = splash.locator(".launch-desk canvas")
         if motion == "reduce":
-            assert not splash.locator(".launch-stage").evaluate("stage => stage.getAnimations({subtree:true}).length")
+            assert disc.count() == 0
+        else:
+            first = disc.evaluate("c => c.toDataURL()")
+            splash.clock.fast_forward(1150)
+            assert disc.evaluate("c => c.toDataURL()") != first
+            splash.clock.fast_forward(1550)
+            assert disc.evaluate("c => c.getContext('2d').getImageData(180, 480, 1, 1).data[3] === 0")
         splash.clock.resume()
         splash.locator(".launch-stage").wait_for(state="detached")
         splash.close()
