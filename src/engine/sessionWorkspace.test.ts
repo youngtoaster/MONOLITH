@@ -69,3 +69,21 @@ test('track presets restore nested vocal buses and separate plug-in instances in
   assert.equal(applied.inputSource,target.inputSource);
   assert.equal(result.notes.length,0);
 });
+
+test('applying grouped imported inserts keeps selected tracks independent and undoes as one change', async () => {
+  const {createInitialTracks} = await import('../data/defaultSession');
+  const {mapLogicInsert, replaceLogicAssignments} = await import('./logicMapping');
+  const original = createInitialTracks();
+  const gain = { Name: 'Gain', Manufacturer: 'EMAG', Subtype: 'gain', Setting: '', Slot: 1, Raw: '', GainDb: -2 };
+  original[0].inserts = [mapLogicInsert(gain, '', [])];
+  original[1].inserts = [mapLogicInsert({...gain, GainDb: -11}, '', [])];
+  useDawStore.setState({ tracks: original, selectedTrackId: original[0].id, selectedTrackIds: original.slice(0, 2).map(t => t.id) });
+  const state = useDawStore.getState;
+  state().applyImportedPluginAssignments(original, replaceLogicAssignments(original, gain, 'stock:gain', []));
+  assert.deepEqual(state().tracks.slice(0, 2).map(t => t.inserts[0].params.gainDb), [-2, -11]);
+  assert.equal(state().tracks[2], original[2]);
+  const saved = state().exportMonoBundleJson();
+  assert.deepEqual(saved.tracks.slice(0, 2).map(t => t.inserts[0].logicSource?.GainDb), [-2, -11]);
+  state().undo();
+  assert.deepEqual(state().tracks.slice(0, 2).map(t => t.inserts[0].logicRecall), ['unmatched', 'unmatched']);
+});

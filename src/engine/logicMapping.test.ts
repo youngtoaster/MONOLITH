@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { autoLogicTarget, mapLogicInsert, replaceLogicAssignments } from './logicMapping';
+import { autoLogicTarget, mapLogicInsert, needsImportedPluginAssignment, replaceLogicAssignments, restoreImportedPluginPresets } from './logicMapping';
 import { buildLogicMixer } from './logicProject';
 import type { LogicInsertSource, DiscoveredExternalPlugin } from '../types/daw';
 
@@ -18,6 +18,9 @@ test('Logic resolves variants and leaves ambiguous assignments recoverable', () 
   const manual = mapLogicInsert(au,'mono',[mono]);
   assert.equal(manual.externalPath,mono.path);
   assert.equal(manual.logicRecall,'review');
+  assert.equal(needsImportedPluginAssignment(missing), true);
+  assert.equal(needsImportedPluginAssignment(manual), false);
+  assert.equal(needsImportedPluginAssignment({...manual, externalPath: undefined}), true);
   assert.deepEqual(manual.logicSource,au);
 });
 test('Logic mixer retains sends, returns, master processing and original state', () => {
@@ -49,4 +52,24 @@ test('one replacement across tracks keeps independent presets and excludes other
   assert.deepEqual(result.map(t=>t.inserts[0].externalUid),[mono.uid,mono.uid,undefined]);
   assert.deepEqual(result.map(t=>t.inserts[0].logicSource),[au,otherPreset,otherModel]);
   assert.notEqual(result[0].inserts[0].id,result[1].inserts[0].id);
+});
+
+test('grouped repairs restore each imported preset independently and preserve unaffected inserts', async () => {
+  const secondSource = {...au, Slot: 2, WavesState: 'U05BUkU='};
+  const retained = {...mapLogicInsert(au, mono.id, [mono]), stateChunkB64: 'TElWRQ==', bypass: true};
+  const original = [{ inserts: [mapLogicInsert(au, '', []), retained] },
+    { inserts: [mapLogicInsert(secondSource, '', [])] }] as import('../types/daw').Track[];
+  const draft = replaceLogicAssignments(original, au, mono.id, [mono]);
+  assert.equal(draft[0].inserts[1], retained);
+  const seen: string[] = [];
+  const fixed = await restoreImportedPluginPresets(draft, original, false, async (_slot, preset, native) => {
+    assert.equal(native, false);
+    seen.push(preset);
+    return preset === au.WavesState ? 'UkVTVE9SRUQ=' : null;
+  });
+  assert.deepEqual(seen, [au.WavesState, secondSource.WavesState]);
+  assert.equal(fixed[0].inserts[0].stateChunkB64, 'UkVTVE9SRUQ=');
+  assert.equal(fixed[0].inserts[1], retained);
+  assert.equal(fixed[1].inserts[0].logicRecall, 'review');
+  assert.equal(fixed[1].inserts[0].logicSource?.WavesState, secondSource.WavesState);
 });

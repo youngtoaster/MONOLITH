@@ -5,19 +5,68 @@ interface Placement { lane: number; channel: boolean; id: number; start: number;
 interface Lane { name: string; muted: boolean }
 interface Arrangement { name: string; items: Placement[]; lanes: Map<number,Lane> }
 
-function wrapperName(bytes: Uint8Array) {
-  if (bytes.length < 4) return '';
-  const view = new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
-  if (![8,10].includes(view.getUint32(0,true))) return '';
-  for (let pos=4;pos+12<=bytes.length;) {
-    const id=view.getUint32(pos,true);
-    const size=Number(view.getBigUint64(pos+4,true));
-    pos+=12;
-    if (size>bytes.length-pos) break;
-    if (id===54) return new TextDecoder().decode(bytes.subarray(pos,pos+size)).replace(/\0+$/,'');
-    pos+=size;
+function wrapperChunks(bytes: Uint8Array) {
+  if (bytes.length < 4) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const marker = view.getUint32(0, true);
+  if (marker < 6 || marker > 12) return null;
+  const chunks = new Map<number, Uint8Array>();
+  for (let pos = 4; pos < bytes.length;) {
+    if (bytes.length - pos < 12) return null;
+    const id = view.getUint32(pos, true);
+    const size = Number(view.getBigUint64(pos + 4, true));
+    pos += 12;
+    if (size > bytes.length - pos || chunks.has(id)) return null;
+    chunks.set(id, bytes.subarray(pos, pos + size));
+    pos += size;
   }
-  return '';
+  return chunks;
+}
+
+function wrapperText(bytes?: Uint8Array) {
+  if (!bytes?.length) return '';
+  const encoding = bytes[1] === 0 ? 'utf-16le' : 'utf-8';
+  return new TextDecoder(encoding).decode(bytes).replace(/\0+$/, '');
+}
+
+export function readFlWrapperPlugin(raw: string) {
+  let bytes: Uint8Array;
+  try {
+    bytes = Uint8Array.from(atob(raw), char => char.charCodeAt(0));
+  } catch {
+    return null;
+  }
+  const chunks = wrapperChunks(bytes);
+  const info = chunks?.get(50);
+  if (!info || info.length < 4) return null;
+  const type = new DataView(info.buffer, info.byteOffset, info.byteLength).getUint32(0, true);
+  const state = chunks?.get(53);
+  if (type === 7 || type === 8) {
+    const guid = chunks?.get(52);
+    if (guid?.length !== 16 || !guid.some(Boolean)) return null;
+    const uid = Array.from(guid, byte => byte.toString(16).padStart(2, '0')).join('');
+    return { format: 'VST3' as const, uid, state };
+  }
+  if (type === 11 || type === 12) {
+    const uid = wrapperText(chunks?.get(58));
+    if (!uid) return null;
+    const payload = state && state.length > 4 && !state.subarray(0, 4).some(Boolean) ? state.subarray(4) : undefined;
+    return { format: 'CLAP' as const, uid, state: payload };
+  }
+  return null;
+}
+
+export function flWrapperNativeState(plugin: ReturnType<typeof readFlWrapperPlugin>, format: string, uid: string) {
+  if (!plugin?.state?.length || plugin.format !== format) return null;
+  const targetUid = format === 'VST3' ? uid.toLowerCase() : uid;
+  if (plugin.uid !== targetUid) return null;
+  const payload = plugin.state;
+  let encoded = '';
+  // Each full block has a multiple of three bytes, so only the last can have padding.
+  for (let offset = 0; offset < payload.length; offset += 8190) {
+    encoded += btoa(String.fromCharCode(...payload.subarray(offset, offset + 8190)));
+  }
+  return encoded;
 }
 
 export function readFlp(bytes: Uint8Array) {
@@ -66,7 +115,7 @@ export function readFlp(bytes: Uint8Array) {
       if(id===203) pluginLabel=string();
       if(id===213) pluginState=data;
       if(id===98) {
-        const name = /wrapper/i.test(pluginName) ? wrapperName(pluginState) || pluginLabel || pluginName : pluginName || pluginLabel;
+        const name = /wrapper/i.test(pluginName) ? wrapperText(wrapperChunks(pluginState)?.get(54)) || pluginLabel || pluginName : pluginName || pluginLabel;
         if(name) mixer[mixer.length-1].slots.push({name,slot:word(at)+1,state:pluginState});
         pluginName=''; pluginLabel=''; pluginState=new Uint8Array();
       }

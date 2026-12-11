@@ -1,5 +1,15 @@
+import { flWrapperNativeState, readFlWrapperPlugin } from './flFormat';
 import { createStockPlugin, STOCK_PLUGIN_CATALOG } from '../data/defaultSession';
-import type { DiscoveredExternalPlugin, LogicInsertSource, PluginInstance } from '../types/daw';
+import type { DiscoveredExternalPlugin, LogicInsertSource, PluginInstance, Track } from '../types/daw';
+
+const flKeys = new WeakMap<LogicInsertSource, string | null>();
+function flPluginKey(source: LogicInsertSource) {
+  if (!flKeys.has(source)) {
+    const plugin = readFlWrapperPlugin(source.Raw);
+    flKeys.set(source, plugin ? JSON.stringify(['FL Studio', plugin.format, plugin.uid]) : null);
+  }
+  return flKeys.get(source);
+}
 
 const normalized = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 export function autoLogicTarget(fx: LogicInsertSource, library: DiscoveredExternalPlugin[]): string {
@@ -21,8 +31,9 @@ export function mapLogicInsert(fx: LogicInsertSource, target: string, library: D
   const stock = STOCK_PLUGIN_CATALOG.find(s => 'stock:' + s.kind === target);
   if (stock) {
     const insert = createStockPlugin(stock.kind, id);
-    if (stock.kind === 'gain' && Number.isFinite(fx.GainDb)) insert.params.gainDb = fx.GainDb!;
-    return { ...insert, logicSource: fx, logicRecall: 'review' };
+    const gainRestored = stock.kind === 'gain' && Number.isFinite(fx.GainDb);
+    if (gainRestored) insert.params.gainDb = fx.GainDb!;
+    return { ...insert, logicSource: fx, logicRecall: gainRestored ? 'restored' : 'review' };
   }
   const p = library.find(item => item.id === target);
   return { id, kind: 'external', name: p?.name ?? fx.Name, vendor: p?.vendor ?? fx.Manufacturer,
@@ -31,21 +42,74 @@ export function mapLogicInsert(fx: LogicInsertSource, target: string, library: D
     logicSource: fx, logicRecall: p ? 'review' : 'unmatched' };
 }
 
-export function sameLogicPlugin(a: LogicInsertSource, b: LogicInsertSource) {
+export function importedPluginKey(source: LogicInsertSource) {
   // Component codes are case-sensitive. Waves shells can also share a component code.
-  return a.Manufacturer === b.Manufacturer && a.Subtype === b.Subtype
-    && a.Role === b.Role && a.Name.trim().toLowerCase() === b.Name.trim().toLowerCase()
-    && (a.WavesName || '').trim().toLowerCase() === (b.WavesName || '').trim().toLowerCase();
+  const name = (value?: string) => (value ?? '').trim().toLowerCase();
+  const fl = source.Manufacturer === 'FL Studio';
+  const nativeKey = fl ? flPluginKey(source) : null;
+  if (nativeKey) return nativeKey;
+  return JSON.stringify([source.Manufacturer, fl ? name(source.Subtype) : source.Subtype, name(source.Role),
+    name(source.Name), name(source.WavesName)]);
 }
 
-export function replaceLogicAssignments(tracks: import('../types/daw').Track[], source: LogicInsertSource,
+export function needsImportedPluginAssignment(insert: PluginInstance) {
+  if (insert.logicRecall === 'unmatched') return true;
+  return insert.kind === 'external' && (!insert.externalPath || !insert.externalFormat);
+}
+
+function isExternalTarget(insert: PluginInstance, plugin: DiscoveredExternalPlugin) {
+  return insert.kind === 'external' && insert.externalUid === plugin.uid
+    && insert.externalPath === plugin.path && insert.externalFormat === plugin.format;
+}
+
+export function replaceLogicAssignments(tracks: Track[], source: LogicInsertSource,
   target: string, library: DiscoveredExternalPlugin[]) {
-  return tracks.map(track => ({ ...track, inserts: track.inserts.map(insert => {
-    const original = insert.logicSource;
-    if (!original || !sameLogicPlugin(original, source)) return insert;
-    const plugin = library.find(p => p.id === target);
-    if (plugin && insert.externalUid === plugin.uid && insert.externalPath === plugin.path &&
-        insert.externalFormat === plugin.format && insert.logicRecall === 'restored') return insert;
-    return mapLogicInsert(original, target, library);
-  }) }));
+  const key = importedPluginKey(source);
+  const plugin = library.find(item => item.id === target);
+  return tracks.map(track => {
+    const inserts = track.inserts.map(insert => {
+      const original = insert.logicSource;
+      if (!original || importedPluginKey(original) !== key) return insert;
+      if (plugin && isExternalTarget(insert, plugin) && insert.logicRecall !== 'unmatched') return insert;
+      if (target === 'stock:' + insert.kind || (target === 'missing' && insert.logicRecall === 'unmatched')) return insert;
+      const replacement = mapLogicInsert(original, target, library);
+      // The old ID belongs to a different hosted instance. Retain per-slot controls
+      // while keeping native state and parameter IDs tied to their original plug-in.
+      return {
+        ...replacement,
+        bypass: replacement.bypass || (!needsImportedPluginAssignment(insert) && insert.bypass),
+        mode: insert.mode,
+        sidechainSourceId: insert.sidechainSourceId,
+        params: {
+          ...replacement.params,
+          ...(insert.params.mixPct === undefined ? {} : { mixPct: insert.params.mixPct }),
+          ...(insert.params.outputDb === undefined ? {} : { outputDb: insert.params.outputDb }),
+        },
+      };
+    });
+    return inserts.some((insert, index) => insert !== track.inserts[index]) ? { ...track, inserts } : track;
+  });
+}
+
+export async function restoreImportedPluginPresets(tracks: Track[], original: Track[], importing: boolean,
+  convert: (insert: PluginInstance, preset: string, nativeState: boolean) => Promise<string | null>) {
+  const existing = new Set(original.flatMap(track => track.inserts));
+  const result: Track[] = [];
+  for (const track of tracks) {
+    const inserts: PluginInstance[] = [];
+    for (const insert of track.inserts) {
+      const source = insert.logicSource;
+      let state: string | null = null;
+      if (source && insert.logicRecall === 'review' && (importing || !existing.has(insert))) {
+        const waves = insert.externalFormat === 'VST3' && /waves/i.test(insert.vendor) ? source.WavesState : undefined;
+        const fl = source.Manufacturer === 'FL Studio' && insert.externalFormat && insert.externalUid
+          ? flWrapperNativeState(readFlWrapperPlugin(source.Raw), insert.externalFormat, insert.externalUid) : null;
+        const preset = waves || fl;
+        if (preset) state = await convert(insert, preset, !waves).catch(() => null);
+      }
+      inserts.push(state ? { ...insert, stateChunkB64: state, logicRecall: 'restored' } : insert);
+    }
+    result.push(inserts.some((insert, index) => insert !== track.inserts[index]) ? { ...track, inserts } : track);
+  }
+  return result;
 }

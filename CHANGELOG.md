@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.24.2
+
+- Added Show all, Fixed, and Needs fixing filters for Logic Pro and FL Studio plug-in assignments. An assigned plug-in can still have a preset that needs manual recall.
+- Grouped unassigned slots by source plug-in. A single replacement updates every matching slot and preserves each track’s original preset and insert order.
+- Verified matching FL Studio VST3 and CLAP wrapper state before restoring it per slot. Retained unsupported source state for manual recall.
+- Applied project-wide replacements as one undoable edit, including when multiple tracks are selected.
+
 ## 2.24.1
 
 - Prevented the Arrange toolbar’s selected-clip actions from overlapping snap and zoom. Controls wrap within the available workspace.

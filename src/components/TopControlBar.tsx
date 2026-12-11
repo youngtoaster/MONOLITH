@@ -368,9 +368,7 @@ export const TopControlBar: React.FC = () => {
                       const st = useDawStore.getState();
                       const { reviewLogicInserts } = await import('./LogicInsertReview');
                       const edited = await reviewLogicInserts(st.tracks, st.externalPlugins, false);
-                      for (const t of edited ?? []) {
-                        if (t.inserts !== st.tracks.find(before => before.id === t.id)?.inserts) st.updateTrack(t.id, {inserts:t.inserts});
-                      }
+                      if (edited) st.applyImportedPluginAssignments(st.tracks, edited);
                     }}>
                     <SlidersHorizontal className="w-3.5 h-3.5 text-[#9098AA]" />
                     <span>Review imported plug-in assignments…</span>

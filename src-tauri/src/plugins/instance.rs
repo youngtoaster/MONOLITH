@@ -1005,7 +1005,7 @@ impl ClapRuntime {
         }
     }
 
-    fn set_state_bytes(&self, bytes: &[u8]) {
+    fn set_state_bytes(&self, bytes: &[u8]) -> bool {
         unsafe {
             let p = &*self.plugin;
             if let Some(get_ext) = p.get_extension {
@@ -1021,11 +1021,12 @@ impl ClapRuntime {
                             ctx: &mut cur as *mut ClapReadCursor as *mut c_void,
                             read: Some(clap_istream_read),
                         };
-                        let _ = load(self.plugin, &stream);
+                        return load(self.plugin, &stream);
                     }
                 }
             }
         }
+        false
     }
 
     fn get_state_bytes(&self) -> Vec<u8> {
@@ -1415,10 +1416,7 @@ impl HostedExternalPlugin {
                 v.set_state_bytes(&bytes)
             }
             #[cfg(target_os = "windows")]
-            RuntimeBackend::Clap(c) => {
-                c.set_state_bytes(&bytes);
-                true
-            }
+            RuntimeBackend::Clap(c) => c.set_state_bytes(&bytes),
             #[cfg(not(target_os = "windows"))]
             RuntimeBackend::Unsupported => false,
         }
@@ -1515,6 +1513,21 @@ pub fn convert_waves_preset(spec: ExternalPluginSpec, preset: String) -> Result<
     let saved = host.get_state_chunk_b64();
     let roundtrip = B64.decode(&saved).unwrap_or_default();
     Ok((parameters(&roundtrip).as_ref() == Some(&wanted)).then_some(saved))
+}
+
+// Only persist state a fresh hosted instance accepts and can serialize back.
+pub fn verify_imported_native_state(
+    spec: ExternalPluginSpec,
+    preset: String,
+) -> Result<Option<String>, String> {
+    let source = decode_valid_state_chunk(&preset).ok_or("Missing native plug-in state")?;
+    let host = HostedExternalPlugin::instantiate(spec, 48000.0, false)?;
+    if !host.set_state_chunk_b64(&preset) {
+        return Ok(None);
+    }
+    let saved = host.get_state_chunk_b64();
+    let roundtrip = decode_valid_state_chunk(&saved);
+    Ok((roundtrip.as_deref() == Some(source.as_slice())).then_some(saved))
 }
 
 pub fn acquire_slot_instance(

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findFlSample, readFlp } from './flFormat';
+import { findFlSample, flWrapperNativeState, readFlp, readFlWrapperPlugin } from './flFormat';
 
 function flp(events: Buffer[]) {
   const body = Buffer.concat(events);
@@ -44,4 +44,25 @@ test('FL sample lookup uses project-relative paths and rejects ambiguous filenam
   assert.equal(findFlSample('Samples\\Kick.wav',files,'C:/Song/Mix.flp'),files[1]);
   assert.equal(findFlSample('%FLStudioFactoryData%/Kit/Kick.wav',files,'C:/Song/Mix.flp'),files[0]);
   assert.equal(findFlSample('Kick.wav',files,'C:/Song/Mix.flp'),undefined);
+});
+
+test('FL wrapper state is extracted only for the exact installed plug-in ID', () => {
+  const chunk = (id: number, payload: Buffer) => {
+    const header = Buffer.alloc(12);
+    header.writeUInt32LE(id);
+    header.writeBigUInt64LE(BigInt(payload.length), 4);
+    return Buffer.concat([header, payload]);
+  };
+  const uid = '00112233445566778899aabbccddeeff';
+  const preset = Buffer.from([2, 4, 6, 8]);
+  const marker = Buffer.from([10, 0, 0, 0]);
+  const vst = Buffer.concat([marker, chunk(50, Buffer.from([8, 0, 0, 0])),
+    chunk(52, Buffer.from(uid, 'hex')), chunk(53, preset)]);
+  assert.equal(flWrapperNativeState(readFlWrapperPlugin(vst.toString('base64')), 'VST3', uid), preset.toString('base64'));
+  assert.equal(flWrapperNativeState(readFlWrapperPlugin(vst.toString('base64')), 'VST3', 'f'.repeat(32)), null);
+  assert.equal(flWrapperNativeState(readFlWrapperPlugin(vst.subarray(0, -1).toString('base64')), 'VST3', uid), null);
+  const clap = Buffer.concat([marker, chunk(50, Buffer.from([11, 0, 0, 0])),
+    chunk(58, Buffer.from('org.vendor.comp\0')), chunk(53, Buffer.concat([Buffer.alloc(4), preset]))]);
+  assert.equal(flWrapperNativeState(readFlWrapperPlugin(clap.toString('base64')), 'CLAP', 'org.vendor.comp'), preset.toString('base64'));
+  assert.equal(flWrapperNativeState(readFlWrapperPlugin(clap.toString('base64')), 'CLAP', 'org.vendor.other'), null);
 });

@@ -351,6 +351,7 @@ interface DawState {
   colorTrack: (id: string, color: string) => void;
   crossfadeClips: (from: string, to: string, beats: number, equalPower: boolean) => void;
   updateTrack: (trackId: string, patch: Partial<Track>) => void;
+  applyImportedPluginAssignments: (original: Track[], edited: Track[]) => void;
   setTrackFaderLinked: (trackId: string, faderDb: number) => void;
   toggleTrackMuteLinked: (trackId: string) => void;
   toggleTrackSolo: (trackId: string) => void;
@@ -2383,6 +2384,32 @@ export const useDawStore = create<DawState>((set, get) => {
       applyPatch,
       isContinuous ? { coalesceKey: `track:${trackId}:${keys.sort().join(',')}` } : undefined,
     );
+  },
+
+  applyImportedPluginAssignments: (original, edited) => {
+    const originals = new Map(original.map(track => [track.id, track.inserts]));
+    const updated = new Map(edited.filter(track => track.inserts !== originals.get(track.id))
+      .map(track => [track.id, track.inserts]));
+    if (!updated.size) return;
+    const current = get().tracks;
+    const currentById = new Map(current.map(track => [track.id, track]));
+    if ([...updated.keys()].some(id => currentById.get(id)?.inserts !== originals.get(id))) {
+      get().showToast('Plug-in assignments changed during review. Reopen the review to apply your changes.');
+      return;
+    }
+
+    const tracks = current.map(track => {
+      const inserts = updated.get(track.id);
+      return inserts ? { ...track, inserts } : track;
+    });
+    const activeSlots = new Set(tracks.flatMap(track => track.inserts.map(insert => insert.id)));
+    withHistory('Apply imported plug-in assignments', () => {
+      set(state => ({
+        tracks,
+        openPluginWindows: state.openPluginWindows.filter(window => activeSlots.has(window.pluginId)),
+      }));
+    });
+    void scheduleEngineSync(true);
   },
 
   setTrackFaderLinked: (trackId, faderDb) => {

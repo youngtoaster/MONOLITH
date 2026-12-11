@@ -2,7 +2,7 @@
   <img src="./docs/brand/monolith-lockup.png" alt="MONOLITH DAW" width="640" />
 </div>
 
-# MONOLITH DAW `v2.24.1`
+# MONOLITH DAW `v2.24.2`
 
 **MONOLITH** is an offline-first, standalone Windows desktop Digital Audio Workstation built with **Rust** (real-time audio mixing, synthesis, DSP, EBU R128 loudness metering, multi-format decoding & offline bounce), **Tauri v2**, and **React / TypeScript**.
 
@@ -20,7 +20,7 @@ A saved project folder contains a clickable session file named after the project
 
 In **Project → Import Logic Pro project…**, choose **Choose project file (.logicx)…** for a standalone file or **Choose project folder…** for a Windows folder. The folder picker accepts the package itself or a parent containing one or more projects. If several projects are present, choose the song by name. In Explorer, right-click a .logicx folder and choose **Import into MONOLITH** (under **Show more options** on some Windows versions).
 
-**Logic plug-in assignments** lists every decoded insert by track and slot. Choose a replacement from the installed library or leave the slot unassigned. Reopen the list from File. Original Logic project data and per-slot settings are retained in the saved project. Waves presets that the installed VST3 accepts and reads back are marked verified. For other Waves instances, select the slot and export the original preset for the vendor editor. Other Audio Unit settings may require manual recreation.
+**Review imported plug-in assignments** in File shows all Logic Pro and FL Studio slots, assigned slots, or groups that still need a plug-in. Assign a replacement once to update that source plug-in throughout the project. Every slot retains its own source preset. MONOLITH restores supported Logic Gain and Waves settings and verifies native FL Studio wrapper state when the installed plug-in ID matches. Other source states are retained for manual recall.
 
 ## Core Architecture & Features
 

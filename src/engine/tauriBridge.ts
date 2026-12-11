@@ -691,8 +691,8 @@ class NativeEngineBridge {
     };
   }
 
-  async convertLogicPreset(ins: Parameters<typeof this.buildExternalSpec>[0], preset: string): Promise<string | null> {
-    return invoke('convert_logic_preset', { spec: this.buildExternalSpec(ins), preset });
+  async convertLogicPreset(ins: Parameters<typeof this.buildExternalSpec>[0], preset: string, nativeState = false): Promise<string | null> {
+    return invoke('convert_logic_preset', { spec: this.buildExternalSpec(ins), preset, nativeState });
   }
 
   async snapshotProjectPlugins(bundle: MonoProjectBundle): Promise<MonoProjectBundle> {

@@ -636,8 +636,20 @@ async fn save_logic_waves_preset(xml: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
-async fn convert_logic_preset(spec: plugins::instance::ExternalPluginSpec, preset: String) -> Result<Option<String>, String> {
-    tokio::task::spawn_blocking(move || plugins::instance::convert_waves_preset(spec, preset)).await.map_err(|e| e.to_string())?
+async fn convert_logic_preset(
+    spec: plugins::instance::ExternalPluginSpec,
+    preset: String,
+    native_state: Option<bool>,
+) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        if native_state.unwrap_or(false) {
+            plugins::instance::verify_imported_native_state(spec, preset)
+        } else {
+            plugins::instance::convert_waves_preset(spec, preset)
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
