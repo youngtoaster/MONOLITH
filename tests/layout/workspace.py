@@ -20,8 +20,13 @@ with sync_playwright() as playwright:
         assert splash.locator(".press-record i").evaluate(
             "label => getComputedStyle(label).animationName") == ("none" if motion == "reduce" else "press-spin")
         splash.locator(".press-emblem").evaluate("img => img.decode()")
-        assert splash.locator(".press-sleeve, .press-record, .press-horizon").evaluate_all(
-            "layers => layers.length === 3 && layers.every(layer => layer.querySelector('canvas'))")
+        assert splash.locator(".press-sleeve").evaluate("""sleeve => {
+            const logo = sleeve.querySelector('.press-emblem')
+            return logo.offsetWidth === sleeve.clientWidth && logo.offsetHeight === sleeve.clientHeight
+                && logo.offsetLeft === 0 && logo.offsetTop === 0
+        }""")
+        assert splash.locator(".press-record, .press-horizon").evaluate_all(
+            "layers => layers.length === 2 && layers.every(layer => layer.querySelector('canvas'))")
         if motion == "reduce":
             assert not splash.locator(".launch-stage").evaluate("stage => stage.getAnimations({subtree:true}).length")
         splash.clock.resume()

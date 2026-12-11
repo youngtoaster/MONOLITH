@@ -85,8 +85,9 @@ export function SplashScreen() {
     <div className="press-art">
       <div className="press-record" aria-hidden="true"><i><AlbumArt /></i></div>
       <div className="press-sleeve">
-        <AlbumArt />
         <img className="press-emblem" src={emblem} alt="" />
+      </div>
+      <div className="press-info">
         <img className="press-title" src={wordmark} alt="MONOLITH" />
         <div className="press-footer">
           <div className="press-caption"><span role="status">{stage}</span><span>v{pkg.version}</span></div>

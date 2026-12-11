@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.4
+
+- The MONOLITH emblem fills the entire sleeve. The wordmark and loading progress sit below the sleeve and CD.
+
 ## 3.0.3
 
 - Centered the MONOLITH emblem and wordmark on a sunset cover. Matching waveform artwork spans the spinning CD and full-screen panorama.
