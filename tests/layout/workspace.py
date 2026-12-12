@@ -17,9 +17,10 @@ with sync_playwright() as playwright:
         desk.evaluate("img => img.decode()")
         assert desk.evaluate("""img => {
             const box = img.getBoundingClientRect()
-            return img.naturalWidth === 3840 && img.naturalHeight === 2160
-                && box.width <= innerWidth && box.height <= innerHeight
-                && Math.abs(box.width / box.height - 16 / 9) < .01
+            return img.naturalWidth === 2048 && img.naturalHeight === 877
+                && box.width > innerWidth && box.height <= innerHeight + 1
+                && Math.abs(box.x + box.width / 2 - innerWidth / 2) < 1
+                && Math.abs(box.width / box.height - 2048 / 877) < .01
         }""")
         disc = splash.locator(".launch-desk canvas")
         if motion == "reduce":
@@ -39,6 +40,11 @@ with sync_playwright() as playwright:
             last = disc.evaluate("c => c.toDataURL()")
             splash.clock.fast_forward(140)
             assert disc.evaluate("c => c.toDataURL()") != last
+        splash.set_viewport_size({"width": 2560, "height": 1080})
+        assert desk.evaluate("""img => {
+            const box = img.getBoundingClientRect()
+            return box.left >= -1 && box.right <= innerWidth + 1 && Math.abs(box.height - innerHeight) < 1
+        }""")
         splash.clock.resume()
         splash.locator(".launch-stage").wait_for(state="detached")
         splash.close()

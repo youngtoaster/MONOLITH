@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.5
+
+- Updated the startup screen with panoramic studio desk artwork. Compact windows frame the sleeve and disc, while wider windows progressively reveal the speakers and surrounding equipment. The spinning disc stays aligned during resizing.
+
 ## 3.1.4
 
 - Drag an audio or MIDI track by its grip or name and drop above or below another track to change timeline order. The order is saved with the project and supports Undo and Redo.

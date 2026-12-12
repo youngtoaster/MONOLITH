@@ -708,9 +708,10 @@ input[type="range"].mono-slider:hover::-webkit-slider-thumb {
   color:#261824; transition:opacity .32s ease;
 }
 .launch-stage[data-leaving=true] { opacity:0; pointer-events:none; }
-.launch-desk { position:relative; width:min(100vw, 177.77778vh); aspect-ratio:16/9; }
-.launch-desk img { width:100%; height:100%; }
-.launch-desk canvas { position:absolute; inset:0 0 0 auto; width:41.666667%; height:100%; }
+.launch-stage { grid-template-columns:minmax(0, 1fr); }
+.launch-desk { position:relative; width:min(calc(100vw * 2048 / 1440), calc(100vh * 2048 / 877)); aspect-ratio:2048/877; }
+.launch-desk img { display:block; width:100%; height:100%; }
+.launch-desk canvas { position:absolute; left:calc(100% * 1189 / 2048); top:calc(100% * 68 / 877); width:calc(100% * 600 / 2048); height:calc(100% * 810 / 877); }
 .launch-progress {
   position:absolute; bottom:4%; left:50%; transform:translateX(-50%);
   width:clamp(230px, 26%, 420px); max-width:75%; display:grid; gap:5px;
