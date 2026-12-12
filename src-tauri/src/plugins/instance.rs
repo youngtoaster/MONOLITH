@@ -1470,6 +1470,7 @@ struct Registry {
 
 enum GuiCmd {
     Open {
+        owner: usize,
         slot_id: String,
         title: String,
         plugin: Arc<HostedExternalPlugin>,
@@ -1638,6 +1639,7 @@ pub fn open_external_plugin_editor(
     title: &str,
     fallback_spec: Option<ExternalPluginSpec>,
     sample_rate: f64,
+    owner: usize,
 ) -> Result<(), String> {
     #[cfg(not(target_os = "windows"))]
     {
@@ -1655,18 +1657,19 @@ pub fn open_external_plugin_editor(
         };
 
         let mut guard = plugin.backend.lock().map_err(|_| "Plug-in host is unavailable")?;
-        if let RuntimeBackend::Worker(w) = &mut *guard { return w.open(title); }
+        if let RuntimeBackend::Worker(w) = &mut *guard { return w.open(title, owner); }
         Err("Expected isolated plug-in host".into())
     }
 }
 
 #[cfg(target_os = "windows")]
-pub(super) fn open_local_editor(slot_id: &str, title: &str, plugin: Arc<HostedExternalPlugin>) -> Result<(), String> {
+pub(super) fn open_local_editor(slot_id: &str, title: &str, plugin: Arc<HostedExternalPlugin>, owner: usize) -> Result<(), String> {
         let tx = ensure_gui_thread();
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         tx.send(GuiCmd::Open {
             slot_id: slot_id.to_string(),
             title: title.to_string(),
+            owner,
             plugin,
             reply: reply_tx,
         })
@@ -1846,10 +1849,13 @@ fn run_win32_gui_loop(rx: std::sync::mpsc::Receiver<GuiCmd>) {
                         slot_id,
                         title,
                         plugin,
+                        owner,
                         reply,
                     } => {
                         if let Some(existing) = open_windows.get(&slot_id) {
-                            let _ = ShowWindow(existing.hwnd, SW_SHOW);
+                            if windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(existing.hwnd) != 0 {
+                                ShowWindow(existing.hwnd, windows_sys::Win32::UI::WindowsAndMessaging::SW_RESTORE);
+                            }
                             let _ = SetForegroundWindow(existing.hwnd);
                             let _ = reply.send(Ok(()));
                             continue;
@@ -1858,6 +1864,7 @@ fn run_win32_gui_loop(rx: std::sync::mpsc::Receiver<GuiCmd>) {
                             &slot_id,
                             &title,
                             plugin,
+                            owner,
                             hinst,
                             &cls_name,
                             &mut open_windows,
@@ -1898,11 +1905,23 @@ fn run_win32_gui_loop(rx: std::sync::mpsc::Receiver<GuiCmd>) {
     }
 }
 
+#[cfg(windows)]
+unsafe fn editor_origin(owner: usize, width: i32, height: i32) -> (i32, i32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, CW_USEDEFAULT};
+    let mut rect = std::mem::zeroed();
+    if GetWindowRect(owner as *mut c_void, &mut rect) == 0 {
+        return (CW_USEDEFAULT, CW_USEDEFAULT);
+    }
+    (rect.left + ((rect.right - rect.left - width) / 2).max(0),
+     rect.top + ((rect.bottom - rect.top - height) / 2).max(0))
+}
+
 #[cfg(target_os = "windows")]
 unsafe fn open_single_editor_window(
     slot_id: &str,
     title: &str,
     plugin: Arc<HostedExternalPlugin>,
+    owner: usize,
     hinst: *mut c_void,
     cls_name: &[u16],
     open_windows: &mut HashMap<String, ActiveEditorWindow>,
@@ -1957,16 +1976,17 @@ unsafe fn open_single_editor_window(
                 .chain(std::iter::once(0))
                 .collect();
 
+            let (x, y) = editor_origin(owner, rc.right - rc.left, rc.bottom - rc.top);
             let hwnd = CreateWindowExW(
                 0,
                 cls_name.as_ptr(),
                 wtitle.as_ptr(),
                 style,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
+                x,
+                y,
                 rc.right - rc.left,
                 rc.bottom - rc.top,
-                std::ptr::null_mut(),
+                owner as *mut c_void,
                 std::ptr::null_mut(),
                 hinst,
                 std::ptr::null(),
@@ -2051,16 +2071,17 @@ unsafe fn open_single_editor_window(
                 .encode_wide()
                 .chain(std::iter::once(0))
                 .collect();
+            let (x, y) = editor_origin(owner, rc.right - rc.left, rc.bottom - rc.top);
             let hwnd = CreateWindowExW(
                 0,
                 cls_name.as_ptr(),
                 wtitle.as_ptr(),
                 style,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
+                x,
+                y,
                 rc.right - rc.left,
                 rc.bottom - rc.top,
-                std::ptr::null_mut(),
+                owner as *mut c_void,
                 std::ptr::null_mut(),
                 hinst,
                 std::ptr::null(),

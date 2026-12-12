@@ -664,13 +664,21 @@ fn snapshot_external_plugin(
 }
 
 #[tauri::command]
-fn open_external_plugin_editor(
+async fn open_external_plugin_editor(
+    window: tauri::Window,
     state: State<'_, AppState>,
     slot_id: String,
     name: String,
     spec: Option<plugins::instance::ExternalPluginSpec>,
 ) -> Result<(), String> {
-    plugins::instance::open_external_plugin_editor(&slot_id, &name, spec, state.engine.current_sample_rate() as f64)
+    #[cfg(windows)]
+    let owner = window.hwnd().map_err(|err| err.to_string())?.0 as usize;
+    #[cfg(not(windows))]
+    let owner = 0;
+    let rate = state.engine.current_sample_rate() as f64;
+    tauri::async_runtime::spawn_blocking(move ||
+        plugins::instance::open_external_plugin_editor(&slot_id, &name, spec, rate, owner)
+    ).await.map_err(|err| err.to_string())?
 }
 
 #[tauri::command]

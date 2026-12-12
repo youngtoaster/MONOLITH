@@ -165,6 +165,20 @@ with sync_playwright() as playwright:
             assert page.locator("html").get_attribute("data-studio-theme") == "studio-black"
             first_strip = mixer.locator(".studio-mixer-strip").first
             assert first_strip.locator(".channel-name").inner_text().strip()
+            slot = mixer.locator("button[aria-label^='Toggle bypass ']").first
+            effect = slot.get_attribute("aria-label").removeprefix("Toggle bypass ")
+            slot.locator("..").get_by_role("button", name=effect, exact=True).click()
+            editor = page.get_by_role("dialog", name=effect + " plugin editor")
+            title = editor.locator("[data-plugin-titlebar]").get_by_text(effect, exact=True)
+            rect = title.bounding_box()
+            before = editor.bounding_box()
+            page.mouse.move(rect["x"] + 3, rect["y"] + 4)
+            page.mouse.down()
+            page.mouse.move(rect["x"] - 150, rect["y"] + 90, steps=6)
+            page.mouse.up()
+            after = editor.bounding_box()
+            assert after["x"] < before["x"] - 100 and after["y"] > before["y"] + 60
+            editor.get_by_role("button", name="Close " + effect).click()
             first_strip.get_by_role("button", name="Insert plugin into").click()
             picker = first_strip.get_by_placeholder("Filter...")
             picker.fill("EQ")

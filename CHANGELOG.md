@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.1.11
+
+- Drag built-in plug-in title bars to position editors across the studio. Clicking an editor brings it forward.
+- VST3 and CLAP editors open over the studio as owned Windows windows. Move them to another display, minimize them, or reopen the insert to restore a minimized editor.
+
 ## 3.1.10
 
 - Redesigned the Updates page with installed release artwork, update status, and a switch for startup checks.

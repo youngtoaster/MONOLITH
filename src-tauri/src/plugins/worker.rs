@@ -14,7 +14,7 @@ const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 enum Control {
-    Open(String), Close, Parameters, SetParameter(u32, f64), State, Restore(String),
+    Open(String, usize), Close, Parameters, SetParameter(u32, f64), State, Restore(String),
 }
 
 fn write_json(w: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
@@ -108,7 +108,7 @@ impl Worker {
             read_json::<Result<T,String>>(&mut w.output)
         }).map_err(|_| "The plug-in host stopped responding. Remove and reinsert this effect to retry.".to_string())?
     }
-    pub(super) fn open(&mut self, title: &str) -> Result<(), String> { self.control(Control::Open(title.into())) }
+    pub(super) fn open(&mut self, title: &str, owner: usize) -> Result<(), String> { self.control(Control::Open(title.into(), owner)) }
     pub(super) fn close(&mut self) { let _ = self.control::<()>(Control::Close); }
     pub(super) fn parameters(&mut self) -> Vec<ExternalParamInfo> { self.control(Control::Parameters).unwrap_or_default() }
     pub(super) fn set(&mut self, id: u32, value: f64) { let _ = self.control::<()>(Control::SetParameter(id, value)); }
@@ -169,7 +169,7 @@ pub fn run() -> io::Result<()> {
                 output.flush()?;
             }
             CONTROL => match read_json(&mut input)? {
-                Control::Open(title) => write_json(&mut output, &super::instance::open_local_editor("worker", &title, plugin.clone()))?,
+                Control::Open(title, owner) => write_json(&mut output, &super::instance::open_local_editor("worker", &title, plugin.clone(), owner))?,
                 Control::Close => { super::instance::close_local_editor("worker"); write_json(&mut output, &Result::<(),String>::Ok(()))?; }
                 Control::Parameters => write_json(&mut output, &Result::<_,String>::Ok(plugin.list_parameters()))?,
                 Control::SetParameter(id, v) => { plugin.set_parameter(id, v); write_json(&mut output, &Result::<(),String>::Ok(()))?; }

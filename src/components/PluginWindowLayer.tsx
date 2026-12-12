@@ -239,6 +239,11 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
   plugin,
   offsetIndex,
 }) => {
+  const [initialIndex] = useState(offsetIndex);
+  const [position, setPosition] = useState<{x: number; y: number} | null>(null);
+  const grab = useRef<{x: number; y: number} | null>(null);
+  const initialTop = `min(${68 + initialIndex * 24}px, 18dvh)`;
+  const top = position ? `clamp(0px, ${position.y}px, calc(100dvh - 64px))` : initialTop;
   const tracks = useDawStore((s) => s.tracks);
   const togglePluginBypass = useDawStore((s) => s.togglePluginBypass);
   const setPluginMode = useDawStore((s) => s.setPluginMode);
@@ -872,16 +877,34 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
     <div
       role="dialog"
       aria-label={`${plugin.name} plugin editor`}
+      onPointerDownCapture={() => {
+        const state = useDawStore.getState();
+        if (state.openPluginWindows.at(-1)?.pluginId !== plugin.id) state.openPluginWindow(trackId, plugin.id);
+      }}
       style={{
-        right: `min(${24 + offsetIndex * 28}px, 7vw)`,
-        top: `min(${68 + offsetIndex * 24}px, 18dvh)`,
-        maxHeight: `calc(100dvh - min(${68 + offsetIndex * 24}px, 18dvh) - 8px)`,
+        right: position ? undefined : `min(${24 + initialIndex * 28}px, 7vw)`,
+        left: position ? `clamp(0px, ${position.x}px, calc(100vw - min(554px, 93vw - 8px)))` : undefined,
+        top,
+        maxHeight: `calc(100dvh - ${top} - 4px)`,
       }}
       data-effect={plugin.kind}
       className="stock-editor fixed w-[554px] max-w-[calc(93vw-8px)] bg-studio-surface border border-white/[0.11] rounded-[8px] shadow-[0_24px_64px_rgba(0,0,0,0.78)] z-40 flex flex-col overflow-hidden"
     >
       {/* Header Bar with Stereo / Dual-Mono / Mid-Side & Sidechain Key Input */}
-      <div className="min-h-10 shrink-0 flex-wrap py-1 bg-[#191B20] border-b border-white/[0.07] px-3.5 flex items-center justify-between gap-2">
+      <div data-plugin-titlebar
+        onPointerDown={e => {
+          if (!e.isPrimary || e.button !== 0 || (e.target as Element).closest('button,select,input,label')) return;
+          const rect = e.currentTarget.parentElement!.getBoundingClientRect();
+          grab.current = {x: e.clientX - rect.left, y: e.clientY - rect.top};
+          e.currentTarget.setPointerCapture(e.pointerId);
+          e.preventDefault();
+        }}
+        onPointerMove={e => {
+          if (grab.current && e.currentTarget.hasPointerCapture(e.pointerId))
+            setPosition({x: e.clientX - grab.current.x, y: e.clientY - grab.current.y});
+        }}
+        onLostPointerCapture={() => { grab.current = null; }}
+        className="cursor-grab active:cursor-grabbing touch-none select-none min-h-10 shrink-0 flex-wrap py-1 bg-[#191B20] border-b border-white/[0.07] px-3.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
