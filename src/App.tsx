@@ -1,6 +1,5 @@
 import { MULTIPLAYER_ENABLED } from './utils/features';
 import React, { useEffect } from 'react';
-import { StudioNavigation } from './components/StudioNavigation';
 import { ArrangeTimeline } from './components/ArrangeTimeline';
 import { BottomDrawer } from './components/BottomDrawer';
 import {
@@ -70,6 +69,24 @@ export function App() {
 
   // Studio keyboard shortcuts (Ctrl/Cmd+Z: Undo, Ctrl/Cmd+Shift+Z / Ctrl+Y: Redo, Space: Play/Pause, Enter: Rewind, C: Loop, K: Metronome, R: Record, Esc: Close overlays)
   useEffect(() => {
+    const onTransportKey = (event: KeyboardEvent) => {
+      if ((event.code !== 'Space' && event.key !== ' ') || event.isComposing ||
+          event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.isContentEditable ||
+          target.closest('textarea, input:not([type=range]):not([type=button]):not([type=checkbox]):not([type=radio]), [role=textbox]'))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) useDawStore.getState().togglePlay();
+    };
+    const releasePointerFocus = (event: MouseEvent) => {
+      if (event.detail === 0 || !(event.target instanceof Element)) return;
+      const control = event.target.closest<HTMLElement>('button, select, input[type=range], [role=slider], [role=tab]');
+      if (!control || control.hasAttribute('aria-haspopup') || control !== document.activeElement || control.closest('dialog, [aria-modal=true], [role=menu]')) return;
+      const timeline = document.querySelector<HTMLElement>('.studio-arrange');
+      if (timeline?.getClientRects().length) timeline.focus({ preventScroll: true });
+      else control.blur();
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (document.querySelector('dialog[open]') || (useDawStore.getState().saveModalOpen && e.key === 'Escape')) return;
       const target = e.target as HTMLElement | null;
@@ -149,10 +166,7 @@ export function App() {
 
       if (isFormEl) return;
 
-      if (e.code === 'Space') {
-        e.preventDefault();
-        if (!e.repeat) useDawStore.getState().togglePlay();
-      } else if (e.key === 'Enter') {
+      if (e.key === 'Enter') {
         e.preventDefault();
         useDawStore.getState().rewind();
       } else if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -170,7 +184,13 @@ export function App() {
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onTransportKey, true);
+    document.addEventListener('click', releasePointerFocus);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onTransportKey, true);
+      document.removeEventListener('click', releasePointerFocus);
+    };
   }, []);
 
   return (
@@ -179,7 +199,6 @@ export function App() {
       className="monolith-shell h-dvh w-full overflow-hidden bg-[#0C0C0E] text-[#F1F2F4]"
     >
       {/* 1. Top Control Bar & Hardware LCD Display */}
-      <StudioNavigation />
       <div className="studio-console">
       <TopControlBar />
 

@@ -121,7 +121,7 @@
   }
   & .studio-inspector, & .studio-dialog, & .studio-file-menu, & .command-search,
   & [data-testid=history-popover], & .track-presets, & .stock-editor,
-  & .session-map, & .studio-nav dialog.session-workbook {
+  & .session-map, & dialog.session-workbook {
     background: linear-gradient(130deg,#292a2c,#1a1b1c);
     color: var(--desk-ink);
   }

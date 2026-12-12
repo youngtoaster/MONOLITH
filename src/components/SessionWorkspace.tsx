@@ -1,27 +1,22 @@
-import React, { useRef, useState } from 'react';
-import { Bookmark, Layers, X, Trash2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { X, Trash2 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 
 const state = useDawStore.getState;
 
-export function SessionWorkspace() {
+export function SessionWorkspace({ page, onClose }: { page: 'sections' | 'mixes'; onClose: () => void }) {
   const notebook = useDawStore(s => s.notebook);
   const meter = useDawStore(s => s.timeSigNum);
   const selected = useDawStore(s => s.selectedRegionIds.length);
   const recording = useDawStore(s => s.isRecording);
-  const [page, setPage] = useState<'sections' | 'mixes'>('sections');
   const [name, setName] = useState('');
   const [source, setSource] = useState('cycle');
   const dialog = useRef<HTMLDialogElement>(null);
-  const open = (which: typeof page) => {
-    setPage(which); setName(''); dialog.current?.showModal();
-  };
+  useEffect(() => { dialog.current?.showModal(); }, []);
   const sections = page === 'sections';
   const position = (beat: number) => `${Math.floor(beat / meter) + 1}.${+(beat % meter + 1).toFixed(2)}`;
   return <>
-    <button onClick={() => open('sections')} title="Song sections"><Bookmark size={18}/><span>Sections</span></button>
-    <button onClick={() => open('mixes')} title="Mix versions"><Layers size={18}/><span>Mix versions</span></button>
-    <dialog ref={dialog} className="session-workbook" aria-label={sections ? 'Song sections' : 'Mix versions'}>
+    <dialog ref={dialog} onClose={onClose} className="session-workbook" aria-label={sections ? 'Song sections' : 'Mix versions'}>
       <header><h2>{sections ? 'Song sections' : 'Mix versions'}</h2><button aria-label="Close" onClick={()=>dialog.current?.close()}><X size={18}/></button></header>
       <p>{sections ? 'Save a verse, chorus or take range. Jump to it or cycle it during playback.' : 'Capture fader levels, pan, mute and solo across the mixer. Recall a version to compare balances.'}</p>
       <form onSubmit={e => { e.preventDefault(); if (sections) state().captureSection(name, source === 'clips'); else state().snapshotMix(name); setName(''); }}>

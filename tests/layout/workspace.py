@@ -17,7 +17,7 @@ with sync_playwright() as playwright:
         desk.evaluate("img => img.decode()")
         assert desk.evaluate("""img => {
             const box = img.getBoundingClientRect()
-            return img.naturalWidth === 1536 && img.naturalHeight === 864
+            return img.naturalWidth === 3840 && img.naturalHeight === 2160
                 && box.width <= innerWidth && box.height <= innerHeight
                 && Math.abs(box.width / box.height - 16 / 9) < .01
         }""")
@@ -100,14 +100,13 @@ with sync_playwright() as playwright:
             page.get_by_role("button", name="Expand inspector", exact=True).click(timeout=30000)
             assert page.get_by_test_id("inspector-panel").is_visible()
             page.get_by_role("button", name="Collapse inspector", exact=True).click()
-        nav = page.get_by_role("navigation", name="Studio navigation")
-        toggle = nav.get_by_role("button", name="Expand studio menu")
-        assert toggle.get_attribute("aria-expanded") == "false"
-        assert not nav.get_by_role("button", name="Commands").is_visible()
-        toggle.click()
-        nav.get_by_role("button", name="Collapse studio menu").click()
-        toggle.click()
-        nav.get_by_role("button", name="Session map", exact=True).click()
+        assert page.get_by_role("navigation", name="Studio navigation").count() == 0
+        def run_command(label):
+            page.get_by_role("button", name="Commands", exact=True).click()
+            query = page.get_by_role("textbox", name="Search commands")
+            query.fill(label)
+            query.press("Enter")
+        run_command("Session map")
         session_map = page.get_by_role("dialog", name="Session map", exact=True)
         search = session_map.get_by_role("searchbox")
         search.fill("no_such_track_or_clip")
@@ -116,7 +115,7 @@ with sync_playwright() as playwright:
         page.keyboard.press("Control+k")
         assert not page.get_by_role("dialog", name="Find a studio command").is_visible()
         session_map.get_by_role("button", name="Close session map").click()
-        nav.get_by_role("button", name="Commands").click()
+        page.get_by_role("button", name="Commands", exact=True).click()
         query = page.get_by_role("textbox", name="Search commands")
         query.fill("mixer")
         query.press("Enter")
@@ -153,16 +152,16 @@ with sync_playwright() as playwright:
             header = arrange.locator('[data-testid^="track-header-"]').first
             header.click(button="right")
             assert arrange.get_by_role("menuitem", name="Rename track").is_visible()
-            nav.get_by_role("button", name="Prepare vocal recording").click()
+            run_command("Prepare vocal recording")
             assert not arrange.get_by_role("menu").count()
             assert not page.get_by_test_id("multiplayer-status-btn").count()
-            nav.get_by_role("button", name="Sections", exact=True).click()
+            run_command("Sections")
             book = page.get_by_role("dialog", name="Song sections")
             book.get_by_role("textbox", name="Name").fill("Chorus")
             book.get_by_role("button", name="Capture").click()
             book.get_by_role("button", name="Cycle", exact=True).click()
             assert arrange.get_by_title("Jump to Chorus").is_visible()
-            nav.get_by_role("button", name="Mix versions").click()
+            run_command("Mix versions")
             mixes = page.get_by_role("dialog", name="Mix versions")
             mixes.get_by_role("textbox", name="Name").fill("Balance A")
             mixes.get_by_role("button", name="Capture").click()
@@ -173,6 +172,17 @@ with sync_playwright() as playwright:
             lyrics_tab = page.get_by_role("tab", name="Lyrics", exact=True)
             lyrics_tab.click()
             lyrics = page.get_by_role("textbox", name="Project lyrics")
+            assert lyrics_tab.evaluate("tab => tab !== document.activeElement")
+            transport = page.locator(".monolith-shell")
+            page.keyboard.press("Space")
+            assert transport.get_attribute("data-transport-state") == "playing"
+            page.keyboard.press("Space")
+            assert transport.get_attribute("data-transport-state") == "stopped"
+            lyrics.fill("Verse")
+            lyrics.press("End")
+            lyrics.press("Space")
+            assert lyrics.input_value() == "Verse "
+            assert transport.get_attribute("data-transport-state") == "stopped"
             lyrics.fill("Verse one\nChorus")
             page.get_by_role("button", name="Collapse Editor Drawer").click()
             lyrics_tab.click()
@@ -194,17 +204,17 @@ with sync_playwright() as playwright:
             assert clips.count() == original * 2
             page.keyboard.press("Delete")
             assert clips.count() == original
-        nav.get_by_role("button", name="Plug-ins").click()
+        run_command("Plug-ins")
         page.get_by_role("dialog", name="System VST3 / CLAP Plugin Scanner").wait_for()
         page.keyboard.press("Escape")
         if width == 1440:
             header = arrange.locator('[data-testid^="track-header-"]').first
             header.click(button="right")
             assert arrange.get_by_role("menuitem", name="Rename track").is_visible()
-            nav.get_by_role("button", name="Prepare vocal recording").click()
+            run_command("Prepare vocal recording")
             assert not arrange.get_by_role("menu").count()
             assert not page.get_by_test_id("multiplayer-status-btn").count()
-            nav.get_by_role("button", name="Prepare vocal recording").click()
+            run_command("Prepare vocal recording")
             assert page.get_by_test_id("inspector-panel").is_visible()
             page.get_by_role("button", name="Track presets…").click()
             presets = page.get_by_role("dialog", name="Track presets")
@@ -212,13 +222,13 @@ with sync_playwright() as playwright:
             presets.get_by_role("button", name="Save new preset").click()
             presets.get_by_text("Saved for use in any project.").wait_for()
             presets.get_by_role("button", name="Close").click()
-            nav.get_by_role("button", name="Prepare vocal recording").click()
+            run_command("Prepare vocal recording")
             page.get_by_role("button", name="Track presets…").click()
             presets.get_by_label("Saved track presets").select_option(label="Vocal test chain")
             presets.get_by_role("button", name="Apply to Vocal", exact=False).click()
             presets.get_by_text("Applied to Vocal", exact=False).wait_for()
             presets.get_by_role("button", name="Close").click()
-            nav.get_by_role("button", name="Commands").click()
+            page.get_by_role("button", name="Commands", exact=True).click()
             query.fill("open master rack")
             query.press("Enter")
             rack = page.get_by_test_id("master-rack-view")

@@ -1,3 +1,4 @@
+import { StudioCommands } from './StudioCommands';
 import {FadeEditor} from './FadeEditor';
 import { MULTIPLAYER_ENABLED } from '../utils/features';
 import React, { useEffect, useRef, useState } from 'react';
@@ -299,6 +300,7 @@ export const TopControlBar: React.FC = () => {
           </div>
         </div>
 
+        <StudioCommands />
         {/* File Dropdown Menu + Quick Save / Save As Strip */}
         <div className="flex items-center gap-1.5 shrink-0">
           <div className="relative" ref={menuRef}>

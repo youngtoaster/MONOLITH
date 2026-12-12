@@ -11,33 +11,34 @@ const smooth = (value: number) => {
 
 // The sleeve hides the left half of the pressing. Reflect its printed face
 // across the spindle so the waveform stays continuous as it rotates.
-function discTexture(image: HTMLImageElement) {
+function discTexture(image: HTMLImageElement, scale: number) {
   const disc = document.createElement('canvas');
-  disc.width = disc.height = radius * 2;
+  disc.width = disc.height = Math.round(radius * 2 * scale);
   const ctx = disc.getContext('2d')!;
+  ctx.scale(scale, scale);
   ctx.translate(radius, radius);
   ctx.beginPath();
   ctx.arc(0, 0, radius, 0, turn);
   ctx.clip();
   for (const direction of [1, -1]) {
-    ctx.setTransform(direction, 0, 0, 1, radius, radius);
-    ctx.drawImage(image, cx, cy - 224, radius, 448, 0, -radius, radius, radius * 2);
+    ctx.setTransform(direction * scale, 0, 0, scale, radius * scale, radius * scale);
+    ctx.drawImage(image, cx * scale, (cy - 224) * scale, radius * scale, 448 * scale, 0, -radius, radius, radius * 2);
   }
   return disc;
 }
 
 // Tile adjacent wood grain under the moving disc and feather the outer edge.
-function deskTexture(image: HTMLImageElement) {
+function deskTexture(image: HTMLImageElement, scale: number) {
   const patch = document.createElement('canvas');
   patch.width = 320;
   patch.height = 540;
   const ctx = patch.getContext('2d')!;
   for (let x = 0; x < patch.width; x += 80) {
-    ctx.drawImage(image, 1180, 204, 40, 540, x, 0, 40, 540);
+    ctx.drawImage(image, 1180 * scale, 204 * scale, 40 * scale, 540 * scale, x, 0, 40, 540);
     ctx.save();
     ctx.translate(x + 80, 0);
     ctx.scale(-1, 1);
-    ctx.drawImage(image, 1180, 204, 40, 540, 0, 0, 40, 540);
+    ctx.drawImage(image, 1180 * scale, 204 * scale, 40 * scale, 540 * scale, 0, 0, 40, 540);
     ctx.restore();
   }
   const shadow = ctx.createLinearGradient(47, 0, 280, 0);
@@ -67,8 +68,19 @@ function rotation(time: number) {
 export function animateDisc(image: HTMLImageElement, canvas: HTMLCanvasElement) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
-  const disc = discTexture(image);
-  const desk = deskTexture(image);
+  const scale = image.naturalWidth / 1536;
+  const disc = discTexture(image, scale);
+  const desk = deskTexture(image, scale);
+  const resize = () => {
+    const ratio = Math.min(scale, Math.max(1, canvas.clientWidth * window.devicePixelRatio / 640));
+    if (canvas.width === Math.round(640 * ratio) && canvas.height === Math.round(864 * ratio)) return;
+    canvas.width = Math.round(640 * ratio);
+    canvas.height = Math.round(864 * ratio);
+    ctx.setTransform(canvas.width / 640, 0, 0, canvas.height / 864, 0, 0);
+  };
+  resize();
+  const observer = new ResizeObserver(resize);
+  observer.observe(canvas);
   const sleeveEdge = new Path2D('M942 0 L943 423 C893 445 895 506 943 523 L944 864 H1536 V0 Z');
   const face = new Path2D();
   face.arc(0, 0, radius - 6, 0, turn);
@@ -101,10 +113,10 @@ export function animateDisc(image: HTMLImageElement, canvas: HTMLCanvasElement) 
     ctx.scale(1, 224 / radius);
     ctx.clip(face, 'evenodd');
     ctx.rotate(rotation(time));
-    ctx.drawImage(disc, -radius, -radius);
+    ctx.drawImage(disc, -radius, -radius, radius * 2, radius * 2);
     ctx.restore();
     frame = requestAnimationFrame(paint);
   };
   paint(started);
-  return () => cancelAnimationFrame(frame);
+  return () => { observer.disconnect(); cancelAnimationFrame(frame); };
 }

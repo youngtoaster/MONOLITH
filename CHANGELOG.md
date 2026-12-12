@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.1.1
+
+- Studio Black is the initial theme on upgrade and on new installs. Subsequent theme selections persist.
+- Removed the Studio menu panel. Its commands are available from the toolbar and command search.
+- Space controls playback and finishes active takes after clicking studio controls. Text fields continue to accept spaces.
+- Upscaled the studio desk splash to 3840 × 2160 and adapted the spinning disc to display density.
+
 ## 3.1.0
 
 - Added Studio Black with graphite panels, walnut trim, brushed-metal controls and cyan meters. New installations start in Studio Black. Saved theme choices are respected.

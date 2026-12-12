@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import desk from '../assets/brand/studio-desk.webp';
+import desk from '../assets/brand/studio-desk-4k.webp';
 import { useDawStore } from '../store/useDawStore';
 import { animateDisc } from './DiscReveal';
 

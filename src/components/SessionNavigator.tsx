@@ -1,10 +1,10 @@
-import { useMemo, useRef, useState } from 'react';
-import { Map as MapIcon, Search, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Search, X } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 
-export function SessionNavigator() {
+export function SessionNavigator({ onClose }: { onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [open, setOpen] = useState(false);
+  useEffect(() => { dialog.current?.showModal(); }, []);
   const [query, setQuery] = useState('');
   const tracks = useDawStore(s => s.tracks);
   const regions = useDawStore(s => s.regions);
@@ -29,21 +29,18 @@ export function SessionNavigator() {
   }
   const lanes = useMemo(() => {
     const byTrack = new Map<string, typeof regions>();
-    if (open) for (const clip of regions) {
+    for (const clip of regions) {
       const lane = byTrack.get(clip.trackId);
       if (lane) lane.push(clip);
       else byTrack.set(clip.trackId, [clip]);
     }
     return byTrack;
-  }, [open, regions]);
-  const visible = open ? tracks.map(track => ({track, clips:lanes.get(track.id) ?? []}))
-    .filter(({track,clips}) => match(track.name) || clips.some(r => match(r.name))) : [];
+  }, [regions]);
+  const visible = tracks.map(track => ({track, clips:lanes.get(track.id) ?? []}))
+    .filter(({track,clips}) => match(track.name) || clips.some(r => match(r.name)));
   const markers = sections.filter(s => match(s.name));
   return <>
-    <button type="button" aria-label="Session map" title="Find tracks, clips and sections" onClick={() => {
-      setQuery(''); setOpen(true); dialog.current?.showModal();
-    }}><MapIcon size={18}/><span>Session map</span></button>
-    <dialog ref={dialog} className="session-map" aria-label="Session map" onClose={() => setOpen(false)}>
+    <dialog ref={dialog} className="session-map" aria-label="Session map" onClose={onClose}>
       <header><div><small>Session map</small><h2>{title}</h2></div>
         <button aria-label="Close session map" onClick={() => dialog.current?.close()}><X size={18}/></button></header>
       <label><Search size={16}/><input autoFocus type="search" placeholder="Find a track, clip or section" aria-label="Search session map" value={query} onChange={e=>setQuery(e.target.value)}/></label>

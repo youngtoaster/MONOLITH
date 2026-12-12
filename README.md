@@ -2,7 +2,7 @@
   <img src="./docs/brand/monolith-lockup.png" alt="MONOLITH DAW" width="640" />
 </div>
 
-# MONOLITH DAW `v3.1.0`
+# MONOLITH DAW `v3.1.1`
 
 **MONOLITH** is an offline-first, standalone Windows desktop Digital Audio Workstation built with **Rust** (real-time audio mixing, synthesis, DSP, EBU R128 loudness metering, multi-format decoding & offline bounce), **Tauri v2**, and **React / TypeScript**.
 
@@ -10,7 +10,7 @@ Use **Project → Import FL Studio project…** to choose an FLP or a folder con
 
 Select an audio track and open **Track presets…** in the inspector to save its vocal chain, channel settings, automation and routed aux returns. In another project, choose a saved preset and apply it to the selected audio track. Each application creates independent plug-in instances and dedicated buses. Clips and recording inputs stay on their destination track.
 
-Version 2.17 adds Arrange, Record, Mix and Master workspace layouts in the studio rail. Sections saves named cycle or clip ranges, and Mix versions captures channel faders, pans, mutes and solos in the project. In the piano roll, Alt+Up/Down transposes by a semitone, and Alt+Shift+Up/Down transposes by an octave. Audio recording supports one-, two- and four-bar count-ins.
+Choose Arrange, Record, Mix or Master from Commands in the toolbar (Ctrl+K). Sections saves named cycle or clip ranges, and Mix versions captures channel faders, pans, mutes and solos in the project. In the piano roll, Alt+Up/Down transposes by a semitone, and Alt+Shift+Up/Down transposes by an octave. Audio recording supports one-, two- and four-bar count-ins.
 
 Every transport control, MIDI instrument, WASAPI audio stream, insert processor, project bundle, and export renderer works **100% locally with zero internet required**. Optional online features (such as importing YouTube backing tracks via `yt-dlp`) live behind explicit manual triggers.
 

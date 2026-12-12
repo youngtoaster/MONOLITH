@@ -1,9 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AudioLines, Cable, Command, Download, FolderOpen, Library, Menu, Piano, Plus, Save, Search, Settings2, SlidersHorizontal, X } from 'lucide-react';
+import { AudioLines, Cable, Command, Download, FolderOpen, Library, Map, Bookmark, Layers, Piano, Plus, Save, Search, Settings2, SlidersHorizontal, X } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import { SessionNavigator } from './SessionNavigator';
 import { SessionWorkspace } from './SessionWorkspace';
-import emblem from '../assets/brand/monolith-emblem.png';
 
 const state = useDawStore.getState;
 const actions = [
@@ -24,13 +23,8 @@ const actions = [
   { label: 'Open master rack', group: 'Editors', icon: Cable, run: () => state().setActiveEditorTab('master') },
 ];
 
-export function StudioNavigation() {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const expanded = useDawStore(s=>s.editorExpanded && s.drawerOpen);
-  const drawer = useDawStore(s=>s.drawerOpen);
-  const inspector = useDawStore(s=>s.inspectorOpen);
-  const tab = useDawStore(s=>s.activeEditorTab);
-  const view = expanded ? (tab === 'desk' ? 'mix' : tab === 'master' ? 'master' : '') : drawer ? '' : inspector ? 'record' : 'arrange';
+export function StudioCommands() {
+  const [tool, setTool] = useState<'map' | 'sections' | 'mixes' | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState('');
   const [highlight, setHighlight] = useState(0);
@@ -45,26 +39,24 @@ export function StudioNavigation() {
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
   }, []);
-  const results = actions.filter(a => (a.label + ' ' + a.group).toLowerCase().includes(query.trim().toLowerCase()));
+  const results = [
+    ...actions,
+    { label: 'Session map', group: 'Session', icon: Map, run: () => setTool('map') },
+    { label: 'Sections', group: 'Session', icon: Bookmark, run: () => setTool('sections') },
+    { label: 'Mix versions', group: 'Session', icon: Layers, run: () => setTool('mixes') },
+    ...(['arrange', 'record', 'mix', 'master'] as const).map(layout => ({
+      label: layout[0].toUpperCase() + layout.slice(1) + ' workspace',
+      group: 'Layouts', icon: SlidersHorizontal, run: () => state().focusWorkspace(layout),
+    })),
+  ].filter(a => (a.label + ' ' + a.group).toLowerCase().includes(query.trim().toLowerCase()));
   const execute = (run: () => unknown) => {
     dialog.current?.close();
     Promise.resolve().then(run).catch(err => state().showToast(String(err)));
   };
   return <>
-    <nav className="studio-nav" aria-label="Studio navigation">
-      <button type="button" aria-expanded={menuOpen} aria-controls="studio-menu" aria-label={menuOpen ? 'Collapse studio menu' : 'Expand studio menu'} title={menuOpen ? 'Collapse studio menu' : 'Expand studio menu'} onClick={() => setMenuOpen(!menuOpen)}><Menu size={18}/>{menuOpen && <span>Studio menu</span>}</button>
-      <div id="studio-menu" className="studio-menu" hidden={!menuOpen}>
-        <div className="rail-brand"><img src={emblem} alt=""/><strong>MONOLITH</strong></div>
-        <div className="workspace-presets" role="group" aria-label="Workspace layouts">
-          {(['arrange','record','mix','master'] as const).map(key=><button key={key} aria-label={key+' workspace'} aria-pressed={view===key}
-            onClick={()=>state().focusWorkspace(key)}><span aria-hidden="true">{key === 'arrange' ? <AudioLines size={16}/> : key === 'record' ? <Piano size={16}/> : key === 'mix' ? <SlidersHorizontal size={16}/> : <Cable size={16}/>}</span>{key}</button>)}
-        </div>
-        {[actions[0], ...actions.filter(a => a.label === 'Prepare vocal recording'), ...actions.slice(1, 5)].map(({label, icon: Icon, run}) => <button key={label} onClick={() => execute(run)} title={label} aria-label={label}><Icon size={18}/><span>{label === 'Prepare vocal recording' ? 'Vocal track' : label}</span></button>)}
-        <SessionNavigator />
-        <SessionWorkspace />
-        <button className="command-trigger" onClick={open} title="Find a command (Ctrl+K)"><Command size={18}/><span>Commands</span></button>
-      </div>
-    </nav>
+    <button className="hw-keycap p-1.5 rounded" aria-label="Commands" onClick={open} title="Find a command (Ctrl+K)"><Command size={14}/></button>
+    {tool === 'map' && <SessionNavigator onClose={() => setTool(null)} />}
+    {(tool === 'sections' || tool === 'mixes') && <SessionWorkspace page={tool} onClose={() => setTool(null)} />}
     <dialog ref={dialog} className="command-search" aria-label="Find a studio command" onClick={e => { if (e.target === dialog.current) dialog.current.close(); }}>
       <div className="command-input"><Search size={18}/><input autoFocus placeholder="Find a studio command…" aria-label="Search commands" value={query}
         onChange={e => { setQuery(e.target.value); setHighlight(0); }}

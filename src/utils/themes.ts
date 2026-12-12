@@ -95,6 +95,11 @@ export function loadSavedThemePrefs(): { mode: ThemeMode; themeId: StudioThemeId
     if (typeof localStorage === 'undefined') {
       return { mode: 'dark', themeId: DEFAULT_THEME };
     }
+    // Adopt the new default once on upgrade. Subsequent user choices persist.
+    if (localStorage.getItem('monolith.theme.studioBlackDefault') !== '1') {
+      saveThemePrefs('dark', DEFAULT_THEME);
+      localStorage.setItem('monolith.theme.studioBlackDefault', '1');
+    }
     const rawMode = localStorage.getItem(STORAGE_MODE_KEY);
     const rawTheme = localStorage.getItem(STORAGE_THEME_KEY);
     const mode: ThemeMode = rawMode === 'light' ? 'light' : 'dark';
