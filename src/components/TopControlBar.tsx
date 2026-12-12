@@ -17,7 +17,6 @@ import {
   FolderArchive,
   FolderOpen,
   History,
-  Moon,
   PanelBottom,
   PanelLeft,
   Play,
@@ -31,7 +30,6 @@ import {
   SkipBack,
   SlidersHorizontal,
   Square,
-  Sun,
   Trash2,
   Undo2,
   Users,
@@ -76,7 +74,6 @@ export const TopControlBar: React.FC = () => {
   const collabStatus = useDawStore((s) => s.collabStatus);
   const collabPeers = useDawStore((s) => s.collabPeers);
   const collabRoomCode = useDawStore((s) => s.collabRoomCode);
-  const themeMode = useDawStore((s) => s.themeMode);
   const studioTheme = useDawStore((s) => s.studioTheme);
 
   const togglePlay = useDawStore((s) => s.togglePlay);
@@ -117,7 +114,6 @@ export const TopControlBar: React.FC = () => {
   const redo = useDawStore((s) => s.redo);
   const jumpHistoryTo = useDawStore((s) => s.jumpHistoryTo);
   const clearCommandHistory = useDawStore((s) => s.clearCommandHistory);
-  const toggleThemeMode = useDawStore((s) => s.toggleThemeMode);
 
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [fileMenuPos, setFileMenuPos] = useState<{ left: number; top: number }>({
@@ -888,19 +884,7 @@ export const TopControlBar: React.FC = () => {
           </button>
         </div>
 
-        <button
-          type="button"
-          aria-label={themeMode === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-          title={`Toggle Light / Dark Mode (currently ${themeMode === 'dark' ? 'Dark' : 'Light'})`}
-          onClick={toggleThemeMode}
-          className="hw-keycap w-7 h-7 flex items-center justify-center rounded-[5px] border border-white/[0.08] text-[#D8DCE6] hover:text-white active:scale-[0.95] transition-colors shrink-0"
-        >
-          {themeMode === 'dark' ? (
-            <Sun className="w-3.5 h-3.5 text-[#E59A3C]" />
-          ) : (
-            <Moon className="w-3.5 h-3.5 text-[#3B82F6]" />
-          )}
-        </button>
+
       </div>
       </div>
 

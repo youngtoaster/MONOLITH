@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.3
+
+- Removed the light/dark mode button from the transport toolbar. Appearance controls remain available in Studio Settings.
+
 ## 3.1.2
 
 - The toolbar has one Save button. It prompts for project details on the first unnamed save and saves named projects in place.
