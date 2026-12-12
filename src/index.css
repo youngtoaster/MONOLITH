@@ -1012,3 +1012,13 @@ dialog.logic-review { padding:clamp(14px,3vw,28px); background:#131b23; border-c
   .settings-page { padding:14px; }
 }
 @media (max-width:480px) { .settings-page > .grid { grid-template-columns:minmax(0,1fr); } }
+
+dialog.logic-review { width:min(980px,95vw); background:var(--desk-surface); color:var(--desk-ink); }
+.logic-review .assignment-header { background:var(--desk-base); border-left:3px solid #4fc3cc; border-radius:6px; }
+.assignment-workspace { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); gap:14px; margin:15px 0; align-items:start; }
+.logic-review .assignment-list { margin:0; max-height:44vh; }
+.logic-review .assignment-workspace section { background:var(--desk-base); border-color:var(--desk-line); color:var(--desk-ink); }
+.assignment-empty p { margin-top:8px; color:var(--desk-muted); font-size:12px; }
+.logic-review .assignment-list button[aria-pressed=true] { box-shadow:inset 3px 0 #6ae1dc; background:#224146; color:white; }
+.logic-review .assignment-list button[aria-pressed=true] small { color:#c8e4e3; }
+@media(max-width:700px) { .assignment-workspace { grid-template-columns:minmax(0,1fr); } .logic-review .assignment-list { max-height:30vh; } }

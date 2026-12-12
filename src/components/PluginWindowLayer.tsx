@@ -1,3 +1,4 @@
+import { studioEffects, isStudioEffect } from '../data/studioEffects';
 import { EffectLibrary } from './EffectLibrary';
 import React, { useEffect, useRef, useState } from 'react';
 import { Power, X } from 'lucide-react';
@@ -566,6 +567,15 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       );
     }
 
+    if (isStudioEffect(plugin.kind)) {
+      const spec = studioEffects[plugin.kind];
+      return <section className="pitch-console"><p>{spec.summary}</p><div>
+        {spec.controls.map(([label,key,min,max,initial,step,unit]) =>
+          <RotaryKnob key={key} label={label} size={50} min={min} max={max} step={step}
+            value={num(key,initial)} defaultValue={initial} displayValue={Number(num(key,initial).toFixed(1))+' '+unit}
+            onChange={v => setPluginParam(trackId,plugin.id,key,v)} />)}
+      </div></section>;
+    }
     if (plugin.kind === 'chorus') {
       return <div className="pitch-console"><div>
         {([['Rate','rateHz',0.1,5,0.6,0.05,'Hz'],['Depth','depthMs',0,9,3,0.1,'ms'],['Mix','mixPct',0,100,38,1,'%']] as const).map(([label,key,min,max,initial,step,unit])=>

@@ -41,6 +41,9 @@ pub enum StockPluginKind {
     VocalTune,
     PitchShift,
     Chorus,
+    Tremolo,
+    Bitcrusher,
+    SampleDelay,
     External,
 }
 
@@ -1281,6 +1284,9 @@ pub enum PluginEngine {
     StereoField(StereoFieldProcessor),
     Limiter(ClampLimiterProcessor),
     VocalTune(VocalTuneProcessor),
+    Tremolo { phase: f32, rate: f32, depth: f32, offset: f32 },
+    Bitcrusher { levels: f32, period: usize, remaining: usize, held: [f32; 2], mix: f32 },
+    SampleDelay { line: Vec<[f32; 2]>, head: usize, delays: [usize; 2] },
     Chorus(Chorus),
     External(ExternalSlotProcessor),
 }
@@ -1307,20 +1313,27 @@ impl PluginSlotRuntime {
             StockPluginKind::EchocraftDelay => PluginEngine::Delay(EchoCraftDelayProcessor::new(sr, cfg, bpm)),
             StockPluginKind::Stereofield => PluginEngine::StereoField(StereoFieldProcessor::new(sr, cfg)),
             StockPluginKind::ClampLimiter => PluginEngine::Limiter(ClampLimiterProcessor::new(sr, cfg)),
+            StockPluginKind::Tremolo => PluginEngine::Tremolo { phase: 0.0, rate: 0.0, depth: 0.0, offset: 0.0 },
+            StockPluginKind::Bitcrusher => PluginEngine::Bitcrusher { levels: 1.0, period: 1, remaining: 0, held: [0.0;2], mix: 1.0 },
+            StockPluginKind::SampleDelay => PluginEngine::SampleDelay { line: vec![[0.0;2];8193], head: 0, delays: [0;2] },
             StockPluginKind::Chorus => PluginEngine::Chorus(Chorus::new(sr,cfg)),
             StockPluginKind::PitchShift | StockPluginKind::VocalTune => PluginEngine::VocalTune(VocalTuneProcessor::new(sr, cfg)),
             StockPluginKind::External => {
                 PluginEngine::External(ExternalSlotProcessor::new(sr, cfg, bpm, offline))
             }
         };
-        Self {
+        let mut slot = Self {
             id: cfg.id.clone(),
             kind: cfg.kind,
             bypass: cfg.bypass,
             mode: cfg.mode,
             sidechain_track_index: cfg.sidechain_track_index,
             engine,
+        };
+        if matches!(cfg.kind, StockPluginKind::Tremolo | StockPluginKind::Bitcrusher | StockPluginKind::SampleDelay) {
+            slot.update_from_config(sr, cfg, bpm);
         }
+        slot
     }
 
     pub fn update_from_config(&mut self, sr: f32, cfg: &PluginSlotConfig, bpm: f64) {
@@ -1338,6 +1351,20 @@ impl PluginSlotRuntime {
             PluginEngine::Delay(p) => p.update(sr, cfg, bpm),
             PluginEngine::StereoField(p) => p.update(sr, cfg),
             PluginEngine::Limiter(p) => p.update(sr, cfg),
+            PluginEngine::Tremolo { rate, depth, offset, .. } => {
+                *rate = cfg.param_f32("rateHz", 4.0).clamp(0.1,20.0);
+                *depth = cfg.param_f32("depthPct",70.0).clamp(0.0,100.0) * 0.01;
+                *offset = cfg.param_f32("phaseDeg",0.0).clamp(0.0,180.0).to_radians();
+            }
+            PluginEngine::Bitcrusher { levels, period, mix, .. } => {
+                *levels = 2.0_f32.powi(cfg.param_f32("bits",8.0).round().clamp(1.0,24.0) as i32) - 1.0;
+                *period = cfg.param_f32("hold",4.0).round().clamp(1.0,64.0) as usize;
+                *mix = cfg.param_f32("mixPct",100.0).clamp(0.0,100.0) * 0.01;
+            }
+            PluginEngine::SampleDelay { delays, .. } => {
+                *delays = [cfg.param_f32("leftSamples",0.0),cfg.param_f32("rightSamples",16.0)]
+                    .map(|n| n.round().clamp(0.0,8192.0) as usize);
+            }
             PluginEngine::Chorus(p) => p.update(cfg),
             PluginEngine::VocalTune(p) => p.update(cfg),
             PluginEngine::External(p) => p.update(sr, cfg, bpm),
@@ -1397,6 +1424,39 @@ impl PluginSlotRuntime {
                 0.0
             }
             PluginEngine::Limiter(p) => p.process(l, r),
+            PluginEngine::Tremolo {phase, rate, depth, offset} => {
+                let step = std::f32::consts::TAU * *rate / sr.max(1.0);
+                for (a,b) in l.iter_mut().zip(r.iter_mut()) {
+                    *a *= 1.0 - *depth * (1.0 - phase.cos()) * 0.5;
+                    *b *= 1.0 - *depth * (1.0 - (*phase + *offset).cos()) * 0.5;
+                    *phase = (*phase + step) % std::f32::consts::TAU;
+                }
+                0.0
+            }
+            PluginEngine::Bitcrusher {levels,period,remaining,held,mix} => {
+                for (a,b) in l.iter_mut().zip(r.iter_mut()) {
+                    if *remaining == 0 {
+                        *held = [*a,*b].map(|x| if x == 0.0 {0.0} else {
+                            ((x.clamp(-1.0,1.0) + 1.0) * 0.5 * *levels).round() * 2.0 / *levels - 1.0
+                        });
+                        *remaining = *period;
+                    }
+                    *remaining -= 1;
+                    *a += (held[0] - *a) * *mix;
+                    *b += (held[1] - *b) * *mix;
+                }
+                0.0
+            }
+            PluginEngine::SampleDelay {line,head,delays} => {
+                let n = line.len();
+                for (a,b) in l.iter_mut().zip(r.iter_mut()) {
+                    line[*head] = [*a,*b];
+                    *a = line[(*head + n - delays[0]) % n][0];
+                    *b = line[(*head + n - delays[1]) % n][1];
+                    *head = (*head + 1) % n;
+                }
+                0.0
+            }
             PluginEngine::Chorus(p) => { p.process(sr,l,r); 0.0 },
             PluginEngine::VocalTune(p) => {
                 p.process(sr, l, r);
@@ -1528,6 +1588,21 @@ mod tests {
                 let hz=out[48000..].windows(2).filter(|w|w[0]<0.0 && w[1]>=0.0).count() as f32;
                 assert!((hz-target).abs()<3.0,"{:?}: expected {}, measured {}",kind,target,hz);
             }
+        }
+    }
+
+    #[test]
+    fn studio_effects_keep_timing_across_blocks_in_live_and_offline_racks() {
+        for offline in [false, true] {
+            let mut pulse = vec![0.0; 600];
+            pulse[0] = 1.0;
+            let delay = process_fixture(StockPluginKind::SampleDelay, serde_json::json!({"leftSamples":300}), &pulse, offline);
+            assert_eq!(delay[300], 1.0);
+            assert_eq!(delay.iter().filter(|s| **s != 0.0).count(), 1);
+            let crush = process_fixture(StockPluginKind::Bitcrusher, serde_json::json!({"bits":2,"hold":3}), &[1.0,0.1,0.2,-1.0], offline);
+            assert_eq!(crush, vec![1.0,1.0,1.0,-1.0]);
+            let trem = process_fixture(StockPluginKind::Tremolo, serde_json::json!({"rateHz":10,"depthPct":100}), &vec![1.0;4801], offline);
+            assert!(trem[0] > 0.999 && trem[2400] < 0.001 && trem[4800] > 0.999);
         }
     }
 

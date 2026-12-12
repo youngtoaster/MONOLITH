@@ -224,7 +224,7 @@ export function buildSyncPayload(state: SessionEngineSnapshot): MixSessionSyncPa
           pre_fader: s.preFader,
           enabled: s.enabled,
         })),
-      inserts: t.inserts.filter(ins => !(ins.logicSource && ins.logicRecall === 'unmatched')).map((ins) => ({
+      inserts: t.inserts.filter(ins => !(ins.logicSource && (ins.logicRecall === 'unmatched' || ins.logicRecall === 'skipped'))).map((ins) => ({
         id: ins.id,
         kind: ins.kind,
         bypass: ins.bypass,

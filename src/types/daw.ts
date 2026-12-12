@@ -13,6 +13,7 @@ export type SnapResolution = 'Bar' | '1/2' | '1/4' | '1/8' | '1/16' | 'Off';
 export type EditorTab = 'desk' | 'waveform' | 'keymatrix' | 'master' | 'lyrics';
 
 export type StockPluginKind =
+  | keyof typeof import('../data/studioEffects').studioEffects
   | 'chorus'
   | 'pitch-shift'
   | 'gain'
@@ -68,7 +69,7 @@ export interface LogicInsertSource {
 }
 export interface PluginInstance {
   logicSource?: LogicInsertSource;
-  logicRecall?: 'unmatched' | 'review' | 'restored';
+  logicRecall?: 'unmatched' | 'skipped' | 'review' | 'restored';
   id: string;
   kind: StockPluginKind | 'external';
   name: string;

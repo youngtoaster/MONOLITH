@@ -1,3 +1,4 @@
+import { studioEffects, isStudioEffect } from './studioEffects';
 import type {
   AudioDeviceSettings,
   DiscoveredExternalPlugin,
@@ -19,6 +20,8 @@ export interface StockPluginCatalogEntry {
 }
 
 export const STOCK_PLUGIN_CATALOG: StockPluginCatalogEntry[] = [
+  ...Object.entries(studioEffects).map(([kind, spec]) => ({kind: kind as keyof typeof studioEffects,
+    name: spec.name, category: spec.category, summary: spec.summary})),
   { kind: 'chorus',name:'Orbit Chorus',category:'Time & Space',summary:'Stereo modulated delay for vocal doubling and ensemble width' },
   { kind: 'pitch-shift', name: 'PitchShift', category: 'Pitch', summary: 'Stereo transposition and fine detune' },
   { kind: 'gain', name: 'Gain', category: 'Dynamics', summary: 'Stereo gain trim in decibels' },
@@ -75,6 +78,11 @@ let pluginSeq = 100;
 
 export function createStockPlugin(kind: StockPluginKind, idOverride?: string): PluginInstance {
   const id = idOverride ?? `plg_${kind}_${++pluginSeq}`;
+  if (isStudioEffect(kind)) {
+    const spec = studioEffects[kind];
+    return { id, kind, name: spec.name, vendor: 'Monolith DSP', bypass: false, mode: 'Stereo',
+      sidechainSourceId: null, params: Object.fromEntries(spec.controls.map(c => [c[1], c[4]])) };
+  }
   switch (kind) {
     case 'chorus':
       return {id,kind,name:'Orbit Chorus',vendor:'Monolith DSP',bypass:false,mode:'Stereo',sidechainSourceId:null,params:{rateHz:0.6,depthMs:3,mixPct:38}};

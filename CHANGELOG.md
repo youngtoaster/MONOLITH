@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.1.9
+
+- Added native Pulse Tremolo, Grain Crusher and Sample Offset effects and their MONOLITH editors.
+- Expanded Logic stock-name matching for supported effects in Logic and FL Studio imports. See [coverage](docs/logic-plugin-coverage.md) for the current mappings and outstanding catalog.
+- Redesigned the assignments dialog with a separate replacement panel and reversible Don’t assign action. Skipped slots retain their original data and stay out of the audio graph.
+
 ## 3.1.8
 
 - Choose Windows default in Audio settings to follow the system playback device.

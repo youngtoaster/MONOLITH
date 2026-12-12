@@ -12,12 +12,17 @@ function flPluginKey(source: LogicInsertSource) {
 }
 
 const normalized = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+const logicEffects: Record<string, string> = {
+  gain: 'gain', compressor: 'glue-comp', deesser: 'de-esser', deesser2: 'de-esser',
+  channeleq: 'sculpt-eq', multipressor: 'multiband-comp', limiter: 'clamp-limiter',
+  pitchcorrection: 'vocal-tune', pitchshifter: 'pitch-shift', chorus: 'chorus',
+  stereodelay: 'echocraft-delay', tremolo: 'tremolo', bitcrusher: 'bitcrusher', sampledelay: 'sample-delay',
+};
 export function autoLogicTarget(fx: LogicInsertSource, library: DiscoveredExternalPlugin[]): string {
-  if (fx.Manufacturer.toUpperCase() === 'EMAG') {
-    const stock: Record<string, string> = { gain: 'gain', compressor: 'glue-comp', deesser: 'de-esser', deesser2: 'de-esser', channeleq: 'sculpt-eq' };
-    const kind = stock[normalized(fx.Name)];
-    return kind ? 'stock:' + kind : '';
-  }
+  const stockName = normalized(fx.Name.replace(/^(?:Apple|Logic Pro(?: X)?)\s*[:·-]?\s+/i, '')
+    .replace(/\s*\((?:stereo|mono|dual mono)\)$/i, ''));
+  const stock = logicEffects[stockName];
+  if (/^(?:EMAG|appl|apple|logic pro)$/i.test(fx.Manufacturer)) return stock ? 'stock:' + stock : '';
   const rawName = fx.Name.trim();
   const base = normalized(fx.WavesName || rawName.replace(/\s*(?:\([ms][^)]*\)|\b(?:mono[- /]stereo|mono|stereo))$/i, ''));
   const suffix = rawName.match(/\(([ms])(-?)/i);
@@ -33,7 +38,9 @@ export function autoLogicTarget(fx: LogicInsertSource, library: DiscoveredExtern
     const stereo = candidates.filter(p => /waves/i.test(p.vendor) && normalized(p.name) === base + 'stereo');
     if (stereo.length === 1 && (waves || candidates.every(p => /waves/i.test(p.vendor)))) return stereo[0].id;
   }
-  return candidates.length === 1 ? candidates[0].id : '';
+  if (candidates.length === 1) return candidates[0].id;
+  if (!candidates.length && fx.Manufacturer === 'FL Studio' && !flPluginKey(fx) && stock) return 'stock:' + stock;
+  return '';
 }
 
 export function mapLogicInsert(fx: LogicInsertSource, target: string, library: DiscoveredExternalPlugin[]): PluginInstance {
@@ -49,7 +56,7 @@ export function mapLogicInsert(fx: LogicInsertSource, target: string, library: D
   return { id, kind: 'external', name: p?.name ?? fx.Name, vendor: p?.vendor ?? fx.Manufacturer,
     externalUid: p?.uid, externalPath: p?.path, externalFormat: p?.format, sandboxed: true,
     bypass: !p, mode: 'Stereo', sidechainSourceId: null, params: { mixPct: 100, outputDb: 0 },
-    logicSource: fx, logicRecall: p ? 'review' : 'unmatched' };
+    logicSource: fx, logicRecall: target === 'skip' ? 'skipped' : p ? 'review' : 'unmatched' };
 }
 
 export function importedPluginKey(source: LogicInsertSource) {
@@ -63,6 +70,7 @@ export function importedPluginKey(source: LogicInsertSource) {
 }
 
 export function needsImportedPluginAssignment(insert: PluginInstance) {
+  if (insert.logicRecall === 'skipped') return false;
   if (insert.logicRecall === 'unmatched') return true;
   return insert.kind === 'external' && (!insert.externalPath || !insert.externalFormat);
 }
@@ -80,6 +88,7 @@ export function replaceLogicAssignments(tracks: Track[], source: LogicInsertSour
     const inserts = track.inserts.map(insert => {
       const original = insert.logicSource;
       if (!original || importedPluginKey(original) !== key) return insert;
+      if (target === 'skip' && insert.logicRecall === 'skipped') return insert;
       if (plugin && isExternalTarget(insert, plugin) && insert.logicRecall !== 'unmatched') return insert;
       if (target === 'stock:' + insert.kind || (target === 'missing' && insert.logicRecall === 'unmatched')) return insert;
       const replacement = mapLogicInsert(original, target, library);
@@ -87,7 +96,7 @@ export function replaceLogicAssignments(tracks: Track[], source: LogicInsertSour
       // while keeping native state and parameter IDs tied to their original plug-in.
       return {
         ...replacement,
-        bypass: replacement.bypass || (!needsImportedPluginAssignment(insert) && insert.bypass),
+        bypass: replacement.bypass || (insert.logicRecall !== 'skipped' && !needsImportedPluginAssignment(insert) && insert.bypass),
         mode: insert.mode,
         sidechainSourceId: insert.sidechainSourceId,
         params: {

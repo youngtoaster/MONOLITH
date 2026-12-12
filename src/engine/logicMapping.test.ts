@@ -84,3 +84,17 @@ test('Waves chooses a unique Stereo edition for unspecified layout and respects 
     assert.equal(autoLogicTarget({...source, Manufacturer:'EMAG', Name}, []), 'stock:' + kind);
   }
 });
+
+test('skip is persistent and reversible across slots without losing original settings', () => {
+  const source = {...au, Name:'Tremolo', Manufacturer:'EMAG'};
+  const target = autoLogicTarget(source, []);
+  assert.equal(target,'stock:tremolo');
+  const track = {inserts:[source,{...source,Raw:'REVG'}].map(s=>mapLogicInsert(s,target,[]))} as import('../types/daw').Track;
+  const skipped = replaceLogicAssignments([track],source,'skip',[]);
+  const saved = JSON.parse(JSON.stringify(skipped)) as typeof skipped;
+  assert.ok(saved[0].inserts.every(i=>i.logicRecall==='skipped' && !needsImportedPluginAssignment(i)));
+  const restored = replaceLogicAssignments(saved,source,target,[]);
+  assert.ok(restored[0].inserts.every(i=>i.kind==='tremolo' && !i.bypass));
+  assert.equal(restored[0].inserts[1].logicSource?.Raw,'REVG');
+  assert.equal(autoLogicTarget({...source, Manufacturer:'FL Studio', Raw:''}, []),target);
+});
