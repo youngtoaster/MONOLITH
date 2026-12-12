@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.7
+
+- On Windows, closing the main studio window saves its position, size and maximized state for the next launch.
+
 ## 3.1.6
 
 - Redesigned Studio Settings with dedicated Audio, MIDI, Appearance and Updates pages, a desktop sidebar and compact navigation on smaller screens. Hardware refresh is available on both device pages.

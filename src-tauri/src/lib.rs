@@ -7,6 +7,8 @@ pub mod project;
 pub mod updater;
 pub mod workspace;
 pub mod youtube;
+#[cfg(windows)]
+mod window_placement;
 
 use audio::bpm::{analyze_pcm_bpm, BpmAnalysisResult};
 use audio::decode::{
@@ -941,6 +943,11 @@ pub fn run() {
     let _ = midi_manager.connect_all_available();
 
     tauri::Builder::default()
+        .setup(|app| {
+            #[cfg(windows)]
+            window_placement::install(app);
+            Ok(())
+        })
         .manage(AppState {
             engine: std::sync::Arc::new(engine),
             midi: Mutex::new(midi_manager),
