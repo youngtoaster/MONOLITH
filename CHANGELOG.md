@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.1.6
+
+- Redesigned Studio Settings with dedicated Audio, MIDI, Appearance and Updates pages, a desktop sidebar and compact navigation on smaller screens. Hardware refresh is available on both device pages.
+- Swapped File and Commands in the transport toolbar.
+
 ## 3.1.5
 
 - Updated the startup screen with panoramic studio desk artwork. Compact windows frame the sleeve and disc, while wider windows progressively reveal the speakers and surrounding equipment. The spinning disc stays aligned during resizing.

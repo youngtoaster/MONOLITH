@@ -285,7 +285,6 @@ export const TopControlBar: React.FC = () => {
           </div>
         </div>
 
-        <StudioCommands />
         {/* File menu and Save */}
         <div className="flex items-center gap-1.5 shrink-0">
           <div className="relative" ref={menuRef}>
@@ -553,6 +552,7 @@ export const TopControlBar: React.FC = () => {
             )}
           </div>
 
+          <StudioCommands />
           <div className="hw-well flex items-center rounded-[5px] p-[2px] gap-[2px] shrink-0">
             <button
               type="button"

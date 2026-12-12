@@ -147,6 +147,11 @@ with sync_playwright() as playwright:
             assert not picker.is_visible()
             run_command("Settings")
             appearance = page.get_by_role("dialog", name="Studio Settings")
+            assert appearance.get_by_role("heading", name="Audio", exact=True).is_visible()
+            appearance.screenshot(path="monolith-settings.png")
+            for section in ("MIDI", "Updates", "Appearance"):
+                appearance.get_by_role("navigation").get_by_role("button", name=section, exact=True).click()
+                assert appearance.get_by_role("heading", name=section, exact=True).is_visible()
             appearance.get_by_role("button", name="Graphite Pro").click()
             assert page.locator("html").get_attribute("data-studio-theme") == "graphite-mono"
             appearance.get_by_role("button", name="Studio Black").click()

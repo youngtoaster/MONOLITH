@@ -352,7 +352,16 @@ export const ExportBounceModal: React.FC = () => {
   );
 };
 
+const settingsPages = [
+  { name: 'Audio', icon: Headphones },
+  { name: 'MIDI', icon: Plug },
+  { name: 'Appearance', icon: Palette },
+  { name: 'Updates', icon: Download },
+  ...(MULTIPLAYER_ENABLED ? [{ name: 'Collaboration', icon: Users }] : []),
+];
+
 export const AudioSettingsModal: React.FC = () => {
+  const [page, setPage] = useState('Audio');
   const open = useDawStore((s) => s.audioSettingsModalOpen);
   const setOpen = useDawStore((s) => s.setAudioSettingsModalOpen);
   const settings = useDawStore((s) => s.audioSettings);
@@ -459,14 +468,26 @@ export const AudioSettingsModal: React.FC = () => {
     <StudioModalShell
       open={open}
       onClose={() => setOpen(false)}
-      maxWidthClass="max-w-[600px]"
-      heightClass="max-h-[90vh]"
+      maxWidthClass="max-w-[850px]"
+      heightClass="h-[min(610px,90dvh)]"
       ariaLabel="Studio Settings"
       accent="cyan"
-      icon={<Sliders size={15} className="text-[#38B2C4]" />}
-      title="Studio settings"
-      subtitle="Audio devices, appearance, and updates"
-      headerRight={
+      icon={<Sliders size={16} />}
+      title="Studio Settings"
+      bodyClassName="settings-layout"
+    >
+      <nav className="settings-pages" aria-label="Settings pages">
+        {settingsPages.map(({ name, icon: Icon }) => (
+          <button key={name} type="button" aria-current={page === name ? 'page' : undefined}
+            onClick={() => setPage(name)}>
+            <Icon size={17} aria-hidden="true" />{name}
+          </button>
+        ))}
+      </nav>
+      <section key={page} className="settings-page" aria-labelledby="settings-page-heading">
+        <header className="settings-page-header">
+          <h2 id="settings-page-heading">{page}</h2>
+          {(page === 'Audio' || page === 'MIDI') && (
         <button
           type="button"
           onClick={() => void refreshHardware()}
@@ -475,8 +496,9 @@ export const AudioSettingsModal: React.FC = () => {
           <RefreshCw size={12} className="text-[#38B2C4]" />
           <span>Refresh Hardware</span>
         </button>
-      }
-    >
+          )}
+        </header>
+      {page === 'Audio' && <>
       <div className="px-3.5 py-2.5 rounded-[8px] hw-well border border-white/[0.08] flex items-center justify-between gap-3">
         <span className="text-[11px] font-mono text-[#A6AEBE] flex items-center gap-2">
           <span
@@ -493,8 +515,284 @@ export const AudioSettingsModal: React.FC = () => {
         </span>
       </div>
 
+          <div className="grid grid-cols-2 gap-3">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-studio-muted">Windows Audio Backend</span>
+              <select
+                value={settings.driver}
+                onChange={(e) =>
+                  update({ driver: e.target.value as 'WASAPI' | 'WASAPI Shared' })
+                }
+                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
+              >
+                <option value="WASAPI">Windows WASAPI</option>
+                <option value="WASAPI Shared">WASAPI Shared Low-Latency</option>
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1.5">
+              <span className="text-studio-muted">Sample Rate</span>
+              <select
+                value={settings.sampleRate}
+                onChange={(e) =>
+                  update({ sampleRate: Number(e.target.value) as 44100 | 48000 | 96000 })
+                }
+                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
+              >
+                <option value={44100}>44,100 Hz</option>
+                <option value={48000}>48,000 Hz</option>
+                <option value={96000}>96,000 Hz</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-studio-muted">Output Device</span>
+              <select
+                value={settings.outputDevice}
+                onChange={(e) => update({ outputDevice: e.target.value })}
+                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
+              >
+                {outputOptions.length === 0 ? (
+                  <option value="">No output device detected</option>
+                ) : (
+                  outputOptions.map((dev) => (
+                    <option key={dev} value={dev}>
+                      {dev}
+                    </option>
+                  ))
+                )}
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1.5">
+              <span className="text-studio-muted">Input Device (Mic / Interface)</span>
+              <select
+                value={settings.inputDevice}
+                onChange={(e) => update({ inputDevice: e.target.value })}
+                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
+              >
+                {inputOptions.length === 0 ? (
+                  <option value="">No input device detected</option>
+                ) : (
+                  inputOptions.map((dev) => (
+                    <option key={dev} value={dev}>
+                      {dev}
+                    </option>
+                  ))
+                )}
+              </select>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 items-center">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-studio-muted">Buffer Size (Samples)</span>
+              <select
+                value={settings.bufferSize}
+                onChange={(e) =>
+                  update({
+                    bufferSize: Number(e.target.value) as 64 | 128 | 256 | 512 | 1024,
+                  })
+                }
+                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
+              >
+                {[64, 128, 256, 512, 1024].map((sz) => (
+                  <option key={sz} value={sz}>
+                    {sz} samples
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex items-center gap-2 mt-4 cursor-pointer text-[#E4E7EE]">
+              <input
+                type="checkbox"
+                checked={settings.directMonitoring}
+                onChange={(e) => update({ directMonitoring: e.target.checked })}
+                className="accent-[#E59A3C]"
+              />
+              <Headphones size={14} className="text-[#E59A3C]" />
+              Zero-Latency Direct Input Monitor
+            </label>
+          </div>
+
+      </>}
+      {page === 'MIDI' && <>
+          {/* Hardware MIDI Inputs */}
+          <div className="pt-2 border-t border-studio-line space-y-2">
+            <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
+              Detected MIDI Controllers ({settings.midiInputs.length})
+            </div>
+            {settings.midiInputs.length === 0 ? (
+              <div className="px-3 py-3 rounded bg-studio-base border border-dashed border-studio-line text-[11.5px] text-[#7D8494]">
+                No USB/DIN MIDI hardware controllers detected. Connect a keyboard and click{' '}
+                <strong className="text-[#C8CDD8]">Refresh Hardware</strong>, or play using KeyMatrix Virtual Keyboard.
+              </div>
+            ) : (
+              <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                {settings.midiInputs.map((port) => (
+                  <label
+                    key={port.id}
+                    className="flex items-center justify-between px-3 py-2 rounded bg-studio-base border border-studio-line cursor-pointer hover:border-studio-line"
+                  >
+                    <span className="font-mono text-[11.5px] text-studio-ink">{port.name}</span>
+                    <input
+                      type="checkbox"
+                      checked={port.enabled}
+                      onChange={() => toggleMidi(port.id)}
+                      className="accent-[#38B2C4]"
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+
+      </>}
+      {page === 'Appearance' && <>
+          {/* Appearance Mode (Light / Dark) & Studio Themes */}
+          <div id="studio-appearance" className="pt-3 border-t border-studio-line space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted flex items-center gap-1.5">
+                <Palette size={12} className="text-[#E59A3C]" />
+                <span>Appearance &amp; Studio Theme</span>
+              </div>
+
+              <div
+                role="group"
+                aria-label="Color Mode"
+                className="hw-well p-1 rounded-[7px] border border-white/[0.08] flex items-center gap-1"
+              >
+                <button
+                  type="button"
+                  aria-pressed={themeMode === 'dark'}
+                  onClick={() => setThemeMode('dark')}
+                  className={`h-7 px-3 rounded-[5px] text-[11px] font-semibold flex items-center gap-1.5 transition-colors ${
+                    themeMode === 'dark'
+                      ? 'bg-[#222632] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.09)]'
+                      : 'text-[#8B93A4] hover:text-white'
+                  }`}
+                >
+                  <Moon size={12} className="text-[#38B2C4]" />
+                  <span>Dark Mode</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={themeMode === 'light'}
+                  onClick={() => setThemeMode('light')}
+                  className={`h-7 px-3 rounded-[5px] text-[11px] font-semibold flex items-center gap-1.5 transition-colors ${
+                    themeMode === 'light'
+                      ? 'bg-[#E59A3C] text-[#08090E] shadow-[inset_0_1px_0_rgba(255,255,255,0.3)]'
+                      : 'text-[#8B93A4] hover:text-white'
+                  }`}
+                >
+                  <Sun size={12} />
+                  <span>Light Mode</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {STUDIO_THEMES.map((t) => {
+                const active = studioTheme === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setStudioTheme(t.id)}
+                    className={`p-2.5 rounded-[8px] border text-left flex items-center gap-2.5 transition-all ${
+                      active
+                        ? 'bg-[#1D212A] border-[#E59A3C] shadow-[0_0_0_1px_rgba(229,154,60,0.22)]'
+                        : 'hw-well border-white/[0.07] hover:border-white/[0.18]'
+                    }`}
+                  >
+                    <div className="flex flex-col gap-1 shrink-0">
+                      <span
+                        className="w-3.5 h-3.5 rounded-full border border-black/30"
+                        style={{ backgroundColor: t.accentPrimary }}
+                      />
+                      <span
+                        className="w-3.5 h-3.5 rounded-full border border-black/30"
+                        style={{ backgroundColor: t.accentSecondary }}
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[11.5px] font-semibold text-studio-ink truncate flex items-center gap-1.5">
+                        <span>{t.name}</span>
+                        {active && (
+                          <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-[#E59A3C]/20 text-[#F2B15B]">
+                            Active
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-[#8B93A4] truncate mt-0.5">{t.tagline}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+      </>}
+      {page === 'Updates' && <>
+          {/* Software Updates & GitHub Releases */}
+          <div className="pt-3 border-t border-studio-line space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
+                Software Updates (GitHub Releases)
+              </div>
+              <span className="font-mono text-[10px] text-[#38B2C4]">
+                Installed v{updateInfo?.current_version ?? pkg.version}
+              </span>
+            </div>
+
+            <div className="px-3 py-2.5 rounded bg-studio-base border border-studio-line flex flex-wrap items-center justify-between gap-2.5">
+              <div className="min-w-0">
+                <div className="text-[11.5px] font-medium text-studio-ink">
+                  {updateInfo?.update_available
+                    ? `Update Available: v${updateInfo.latest_version}`
+                    : autoUpdatesEnabled
+                      ? 'Automatic update checks on startup enabled'
+                      : 'Automatic update checks disabled'}
+                </div>
+                <div className="text-[10px] font-mono text-[#7C8292]">
+                  {updatePrefs.ignored_update_versions.length > 0
+                    ? `Ignored versions: ${updatePrefs.ignored_update_versions.join(', ')}`
+                    : 'Offline-first: checks GitHub only when enabled or triggered manually'}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void setAutoCheckUpdates(!autoUpdatesEnabled)}
+                  className={`h-8 px-3 rounded border text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
+                    autoUpdatesEnabled
+                      ? 'bg-[#1D2029] hover:bg-[#282B36] border-studio-line text-[#D8DCE6] hover:text-[#F47F88]'
+                      : 'bg-[#38B2C4]/18 hover:bg-[#38B2C4]/28 border-[#38B2C4]/40 text-[#69CDDC]'
+                  }`}
+                >
+                  <BellOff size={12} />
+                  <span>{autoUpdatesEnabled ? 'Disable Auto Updates' : 'Enable Auto Updates'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={checkingUpdates}
+                  onClick={() => void checkForAppUpdates(true)}
+                  className="h-8 px-3.5 rounded-[6px] bg-[#E59A3C] hover:bg-[#EEAA54] disabled:opacity-50 text-[#08090E] text-[11px] font-bold flex items-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
+                >
+                  <RefreshCw size={12} className={checkingUpdates ? 'animate-spin' : ''} />
+                  <span>{checkingUpdates ? 'Checking...' : 'Check for Updates'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+      </>}
       {/* Invite to Session — Real-Time Multiplayer Collaboration */}
-      {MULTIPLAYER_ENABLED && <div
+      {MULTIPLAYER_ENABLED && page === 'Collaboration' && <div
         data-testid="invite-session-section"
         className="p-3.5 rounded-[9px] bg-[#0E1015] border border-[#38B2C4]/28 space-y-3"
       >
@@ -695,275 +993,7 @@ export const AudioSettingsModal: React.FC = () => {
         )}
       </div>}
 
-          <div className="grid grid-cols-2 gap-3">
-            <label className="flex flex-col gap-1.5">
-              <span className="text-studio-muted">Windows Audio Backend</span>
-              <select
-                value={settings.driver}
-                onChange={(e) =>
-                  update({ driver: e.target.value as 'WASAPI' | 'WASAPI Shared' })
-                }
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
-              >
-                <option value="WASAPI">Windows WASAPI</option>
-                <option value="WASAPI Shared">WASAPI Shared Low-Latency</option>
-              </select>
-            </label>
-
-            <label className="flex flex-col gap-1.5">
-              <span className="text-studio-muted">Sample Rate</span>
-              <select
-                value={settings.sampleRate}
-                onChange={(e) =>
-                  update({ sampleRate: Number(e.target.value) as 44100 | 48000 | 96000 })
-                }
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
-              >
-                <option value={44100}>44,100 Hz</option>
-                <option value={48000}>48,000 Hz</option>
-                <option value={96000}>96,000 Hz</option>
-              </select>
-            </label>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <label className="flex flex-col gap-1.5">
-              <span className="text-studio-muted">Output Device</span>
-              <select
-                value={settings.outputDevice}
-                onChange={(e) => update({ outputDevice: e.target.value })}
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
-              >
-                {outputOptions.length === 0 ? (
-                  <option value="">No output device detected</option>
-                ) : (
-                  outputOptions.map((dev) => (
-                    <option key={dev} value={dev}>
-                      {dev}
-                    </option>
-                  ))
-                )}
-              </select>
-            </label>
-
-            <label className="flex flex-col gap-1.5">
-              <span className="text-studio-muted">Input Device (Mic / Interface)</span>
-              <select
-                value={settings.inputDevice}
-                onChange={(e) => update({ inputDevice: e.target.value })}
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
-              >
-                {inputOptions.length === 0 ? (
-                  <option value="">No input device detected</option>
-                ) : (
-                  inputOptions.map((dev) => (
-                    <option key={dev} value={dev}>
-                      {dev}
-                    </option>
-                  ))
-                )}
-              </select>
-            </label>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 items-center">
-            <label className="flex flex-col gap-1.5">
-              <span className="text-studio-muted">Buffer Size (Samples)</span>
-              <select
-                value={settings.bufferSize}
-                onChange={(e) =>
-                  update({
-                    bufferSize: Number(e.target.value) as 64 | 128 | 256 | 512 | 1024,
-                  })
-                }
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
-              >
-                {[64, 128, 256, 512, 1024].map((sz) => (
-                  <option key={sz} value={sz}>
-                    {sz} samples
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="flex items-center gap-2 mt-4 cursor-pointer text-[#E4E7EE]">
-              <input
-                type="checkbox"
-                checked={settings.directMonitoring}
-                onChange={(e) => update({ directMonitoring: e.target.checked })}
-                className="accent-[#E59A3C]"
-              />
-              <Headphones size={14} className="text-[#E59A3C]" />
-              Zero-Latency Direct Input Monitor
-            </label>
-          </div>
-
-          {/* Hardware MIDI Inputs */}
-          <div className="pt-2 border-t border-studio-line space-y-2">
-            <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
-              Detected MIDI Controllers ({settings.midiInputs.length})
-            </div>
-            {settings.midiInputs.length === 0 ? (
-              <div className="px-3 py-3 rounded bg-studio-base border border-dashed border-studio-line text-[11.5px] text-[#7D8494]">
-                No USB/DIN MIDI hardware controllers detected. Connect a keyboard and click{' '}
-                <strong className="text-[#C8CDD8]">Refresh Hardware</strong>, or play using KeyMatrix Virtual Keyboard.
-              </div>
-            ) : (
-              <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                {settings.midiInputs.map((port) => (
-                  <label
-                    key={port.id}
-                    className="flex items-center justify-between px-3 py-2 rounded bg-studio-base border border-studio-line cursor-pointer hover:border-studio-line"
-                  >
-                    <span className="font-mono text-[11.5px] text-studio-ink">{port.name}</span>
-                    <input
-                      type="checkbox"
-                      checked={port.enabled}
-                      onChange={() => toggleMidi(port.id)}
-                      className="accent-[#38B2C4]"
-                    />
-                  </label>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Appearance Mode (Light / Dark) & Studio Themes */}
-          <div id="studio-appearance" className="pt-3 border-t border-studio-line space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted flex items-center gap-1.5">
-                <Palette size={12} className="text-[#E59A3C]" />
-                <span>Appearance &amp; Studio Theme</span>
-              </div>
-
-              <div
-                role="group"
-                aria-label="Color Mode"
-                className="hw-well p-1 rounded-[7px] border border-white/[0.08] flex items-center gap-1"
-              >
-                <button
-                  type="button"
-                  aria-pressed={themeMode === 'dark'}
-                  onClick={() => setThemeMode('dark')}
-                  className={`h-7 px-3 rounded-[5px] text-[11px] font-semibold flex items-center gap-1.5 transition-colors ${
-                    themeMode === 'dark'
-                      ? 'bg-[#222632] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.09)]'
-                      : 'text-[#8B93A4] hover:text-white'
-                  }`}
-                >
-                  <Moon size={12} className="text-[#38B2C4]" />
-                  <span>Dark Mode</span>
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={themeMode === 'light'}
-                  onClick={() => setThemeMode('light')}
-                  className={`h-7 px-3 rounded-[5px] text-[11px] font-semibold flex items-center gap-1.5 transition-colors ${
-                    themeMode === 'light'
-                      ? 'bg-[#E59A3C] text-[#08090E] shadow-[inset_0_1px_0_rgba(255,255,255,0.3)]'
-                      : 'text-[#8B93A4] hover:text-white'
-                  }`}
-                >
-                  <Sun size={12} />
-                  <span>Light Mode</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {STUDIO_THEMES.map((t) => {
-                const active = studioTheme === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setStudioTheme(t.id)}
-                    className={`p-2.5 rounded-[8px] border text-left flex items-center gap-2.5 transition-all ${
-                      active
-                        ? 'bg-[#1D212A] border-[#E59A3C] shadow-[0_0_0_1px_rgba(229,154,60,0.22)]'
-                        : 'hw-well border-white/[0.07] hover:border-white/[0.18]'
-                    }`}
-                  >
-                    <div className="flex flex-col gap-1 shrink-0">
-                      <span
-                        className="w-3.5 h-3.5 rounded-full border border-black/30"
-                        style={{ backgroundColor: t.accentPrimary }}
-                      />
-                      <span
-                        className="w-3.5 h-3.5 rounded-full border border-black/30"
-                        style={{ backgroundColor: t.accentSecondary }}
-                      />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-[11.5px] font-semibold text-studio-ink truncate flex items-center gap-1.5">
-                        <span>{t.name}</span>
-                        {active && (
-                          <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-[#E59A3C]/20 text-[#F2B15B]">
-                            Active
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[10px] text-[#8B93A4] truncate mt-0.5">{t.tagline}</div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Software Updates & GitHub Releases */}
-          <div className="pt-3 border-t border-studio-line space-y-2.5">
-            <div className="flex items-center justify-between">
-              <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
-                Software Updates (GitHub Releases)
-              </div>
-              <span className="font-mono text-[10px] text-[#38B2C4]">
-                Installed v{updateInfo?.current_version ?? pkg.version}
-              </span>
-            </div>
-
-            <div className="px-3 py-2.5 rounded bg-studio-base border border-studio-line flex flex-wrap items-center justify-between gap-2.5">
-              <div className="min-w-0">
-                <div className="text-[11.5px] font-medium text-studio-ink">
-                  {updateInfo?.update_available
-                    ? `Update Available: v${updateInfo.latest_version}`
-                    : autoUpdatesEnabled
-                      ? 'Automatic update checks on startup enabled'
-                      : 'Automatic update checks disabled'}
-                </div>
-                <div className="text-[10px] font-mono text-[#7C8292]">
-                  {updatePrefs.ignored_update_versions.length > 0
-                    ? `Ignored versions: ${updatePrefs.ignored_update_versions.join(', ')}`
-                    : 'Offline-first: checks GitHub only when enabled or triggered manually'}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => void setAutoCheckUpdates(!autoUpdatesEnabled)}
-                  className={`h-8 px-3 rounded border text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
-                    autoUpdatesEnabled
-                      ? 'bg-[#1D2029] hover:bg-[#282B36] border-studio-line text-[#D8DCE6] hover:text-[#F47F88]'
-                      : 'bg-[#38B2C4]/18 hover:bg-[#38B2C4]/28 border-[#38B2C4]/40 text-[#69CDDC]'
-                  }`}
-                >
-                  <BellOff size={12} />
-                  <span>{autoUpdatesEnabled ? 'Disable Auto Updates' : 'Enable Auto Updates'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={checkingUpdates}
-                  onClick={() => void checkForAppUpdates(true)}
-                  className="h-8 px-3.5 rounded-[6px] bg-[#E59A3C] hover:bg-[#EEAA54] disabled:opacity-50 text-[#08090E] text-[11px] font-bold flex items-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
-                >
-                  <RefreshCw size={12} className={checkingUpdates ? 'animate-spin' : ''} />
-                  <span>{checkingUpdates ? 'Checking...' : 'Check for Updates'}</span>
-                </button>
-              </div>
-            </div>
-          </div>
+      </section>
     </StudioModalShell>
   );
 };
