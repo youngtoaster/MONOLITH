@@ -350,7 +350,7 @@ interface DawState {
   deleteTrack: (trackId: string) => void;
   loadTrackPreset: (id: string, preset: TrackPreset) => string[];
   colorTrack: (id: string, color: string) => void;
-  crossfadeClips: (from: string, to: string, beats: number, equalPower: boolean) => void;
+  crossfadeClips: (from: string, to: string, beats: number, equalPower: boolean | 'sCurve') => void;
   updateTrack: (trackId: string, patch: Partial<Track>) => void;
   applyImportedPluginAssignments: (original: Track[], edited: Track[]) => void;
   setTrackFaderLinked: (trackId: string, faderDb: number) => void;
@@ -2344,10 +2344,10 @@ export const useDawStore = create<DawState>((set, get) => {
     if (!a || !b || a===b || a.kind!=='audio' || b.kind!=='audio' || !Number.isFinite(beats) ||
         beats<=0 || beats>Math.min(a.durationBeats,b.durationBeats)) return;
     const start = a.startBeat+a.durationBeats-beats;
-    const curve = equalPower ? -1 : 0;
+    const curve = equalPower === true ? -1 : 0;
     withHistory('Crossfade stems',()=>set({regions:s.regions.map(r=>
-      r.id===from ? {...r, fadeOutBeats:beats,fadeOutCurve:curve,crossfadeOutBeats:beats} :
-      r.id===to ? {...r,startBeat:start,fadeInBeats:beats,fadeInCurve:curve} : r),
+      r.id===from ? {...r, fadeOutBeats:beats,fadeOutCurve:curve,fadeOutMode:equalPower === 'sCurve' ? 'sCurve' : 'level',crossfadeOutBeats:beats} :
+      r.id===to ? {...r,startBeat:start,fadeInBeats:beats,fadeInCurve:curve,fadeInMode:equalPower === 'sCurve' ? 'sCurve' : 'level'} : r),
       totalBars: Math.max(s.totalBars, Math.ceil((start+b.durationBeats)/s.timeSigNum))}));
   },
   updateTrack: (trackId, patch) => {

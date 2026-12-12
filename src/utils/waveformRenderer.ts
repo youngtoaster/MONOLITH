@@ -9,6 +9,8 @@ export interface WaveformDrawOptions {
   clipGainDb: number;
   fadeInBeats: number;
   fadeOutBeats: number;
+  fadeInMode?: import('../types/daw').TimelineRegion['fadeInMode'];
+  fadeOutMode?: import('../types/daw').TimelineRegion['fadeOutMode'];
   fadeInCurve?: number;
   fadeOutCurve?: number;
   baseColor: string;
@@ -45,16 +47,18 @@ function computeFadeGain(
   durationBeats: number,
   fadeInBeats: number,
   fadeOutBeats: number,
-  inCurve = 0, outCurve = 0
+  inCurve = 0, outCurve = 0, inMode = "level", outMode = "level"
 ): number {
   let mult = 1;
   if (fadeInBeats > 0 && beatPos < fadeInBeats) {
     const t = clamp(beatPos / fadeInBeats, 0, 1);
-    mult *= t ** (2 ** inCurve);
+    const g = t ** (2 ** inCurve);
+    mult *= inMode === "speed" ? 1 : inMode === "sCurve" ? g*g*(3-2*g) : g;
   }
   if (fadeOutBeats > 0 && beatPos > durationBeats - fadeOutBeats) {
     const t = clamp((durationBeats - beatPos) / fadeOutBeats, 0, 1);
-    mult *= t ** (2 ** outCurve);
+    const g = t ** (2 ** outCurve);
+    mult *= outMode === "speed" ? 1 : outMode === "sCurve" ? g*g*(3-2*g) : g;
   }
   return mult;
 }
@@ -138,7 +142,7 @@ export function drawWaveformEnvelope(opts: WaveformDrawOptions): void {
       ? vStart + normX * (vEnd - vStart) // detail may already cover the visible view slice if extracted for vStart..vEnd
       : vStart + normX * (vEnd - vStart);
     const beatPos = clipRatio * beats;
-    const fade = computeFadeGain(beatPos, beats, fadeInBeats, fadeOutBeats, opts.fadeInCurve, opts.fadeOutCurve);
+    const fade = computeFadeGain(beatPos, beats, fadeInBeats, fadeOutBeats, opts.fadeInCurve, opts.fadeOutCurve,opts.fadeInMode,opts.fadeOutMode);
 
     let maxV: number;
     let minV: number;
@@ -298,7 +302,7 @@ export function drawFadeEdges(ctx: CanvasRenderingContext2D, region: import('../
     ctx.beginPath();
     for (let i=0; i<=48; i++) {
       const beat = lo+(hi-lo)*i/48;
-      const gain = computeFadeGain(beat,region.durationBeats,region.fadeInBeats,region.fadeOutBeats,region.fadeInCurve,region.fadeOutCurve);
+      const gain = computeFadeGain(beat,region.durationBeats,region.fadeInBeats,region.fadeOutBeats,region.fadeInCurve,region.fadeOutCurve,region.fadeInMode,region.fadeOutMode);
       const x = width*(beat-left)/(right-left), y = height*(1-gain);
       if (i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
     }

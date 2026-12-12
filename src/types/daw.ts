@@ -154,6 +154,8 @@ export interface TimelineRegion {
   fadeOutRate?: number;
   fadeInPitch?: number;
   fadeOutPitch?: number;
+  fadeInMode?: 'level'|'speed'|'sCurve';
+  fadeOutMode?: 'level'|'speed'|'sCurve';
   fadeInCurve: number; // -1..1
   fadeOutCurve: number; // -1..1
   crossfadeOutBeats: number;

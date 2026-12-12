@@ -107,7 +107,7 @@ const RegionWaveformCanvas: React.FC<RegionCanvasProps> = ({
         height: h,
         durationBeats: region.durationBeats,
         clipGainDb: region.clipGainDb,
-        fadeInCurve: region.fadeInCurve, fadeOutCurve: region.fadeOutCurve,
+        fadeInMode:region.fadeInMode,fadeOutMode:region.fadeOutMode,fadeInCurve: region.fadeInCurve, fadeOutCurve: region.fadeOutCurve,
         fadeInBeats: region.fadeInBeats,
         fadeOutBeats: region.fadeOutBeats,
         baseColor: region.color,
@@ -506,6 +506,7 @@ export const ArrangeTimeline: React.FC = () => {
     width: number;
     height: number;
   } | null>(null);
+  const [fadeTool, setFadeTool] = useState(false);
   const curveDrag = useRef<{ y: number; curve: number } | null>(null);
   const [deleteIds, setDeleteIds] = useState<string[]>([]);
   const deleteDialog = useRef<HTMLDialogElement>(null);
@@ -535,6 +536,7 @@ export const ArrangeTimeline: React.FC = () => {
     origStart: number;
     origDur: number;
     origFade: number;
+    draw?: {side: 'in'|'out'; localBeat: number; curve?: number; neighbor?: TimelineRegion};
     groupOrigins?: Array<{ regionId: string; origStart: number }>;
   } | null>(null);
 
@@ -729,6 +731,27 @@ export const ArrangeTimeline: React.FC = () => {
     e.stopPropagation();
     e.preventDefault();
     arrangeRef.current?.focus({ preventScroll: true });
+    const clip = (e.currentTarget as HTMLElement).closest<HTMLElement>('[data-region-id]');
+    const drawing = region.kind === 'audio' && (fadeTool || (e.ctrlKey && e.shiftKey));
+    let draw: NonNullable<typeof dragStateRef.current>['draw'];
+    if (clip && region.kind === 'audio' && (drawing || e.altKey)) {
+      const localBeat = clamp((e.clientX - clip.getBoundingClientRect().left) / zoomPxPerBeat, 0, region.durationBeats);
+      const existing = localBeat < region.fadeInBeats ? 'in' :
+        localBeat > region.durationBeats - region.fadeOutBeats ? 'out' : undefined;
+      const side = mode === 'fade-in' ? 'in' : mode === 'fade-out' ? 'out' :
+        existing ?? (localBeat <= region.durationBeats / 2 ? 'in' : 'out');
+      if (e.altKey && (existing || mode.startsWith('fade-'))) {
+        updateRegion(region.id, side === 'in' ? {fadeInBeats:0} : {fadeOutBeats:0,crossfadeOutBeats:0});
+        return;
+      }
+      if (drawing && !mode.startsWith('fade-')) {
+        const boundary = side === 'in' ? region.startBeat : region.startBeat + region.durationBeats;
+        const neighbor = regions.find(r => r.id !== region.id && r.trackId === region.trackId && r.kind === 'audio' &&
+          Math.abs((side === 'in' ? r.startBeat + r.durationBeats : r.startBeat) - boundary) < 0.0001);
+        draw = {side, localBeat, neighbor, curve: existing ? (side === 'in' ? region.fadeInCurve : region.fadeOutCurve) : undefined};
+        mode = side === 'in' ? 'fade-in' : 'fade-out';
+      }
+    }
     if (mode === 'move' && (e.shiftKey || e.ctrlKey || e.metaKey)) {
       selectRegion(region.id, { toggle: true });
       return;
@@ -754,6 +777,7 @@ export const ArrangeTimeline: React.FC = () => {
       seekEligible,
       origStart: region.startBeat,
       origDur: region.durationBeats,
+      draw,
       origFade: mode === 'fade-in' ? region.fadeInBeats : region.fadeOutBeats,
       groupOrigins: inMultiGroup
         ? regions
@@ -771,6 +795,20 @@ export const ArrangeTimeline: React.FC = () => {
     }
     if (!d.moved && d.mode === 'move') return;
     const deltaBeats = (e.clientX - d.startX) / zoomPxPerBeat;
+    if (d.draw) {
+      if (!d.moved) return;
+      const {side, localBeat, curve, neighbor} = d.draw;
+      const at = localBeat + deltaBeats;
+      if (neighbor && (side === 'in' ? at < 0 : at > d.origDur)) return;
+      if (curve !== undefined) {
+        updateRegion(d.regionId, {[side === 'in' ? 'fadeInCurve' : 'fadeOutCurve']:
+          clamp(curve + (e.clientY - d.startY) / 48, -1, 1)});
+      } else {
+        updateRegion(d.regionId, {[side === 'in' ? 'fadeInBeats' : 'fadeOutBeats']:
+          clamp(side === 'in' ? at : d.origDur - at, 0, d.origDur)});
+      }
+      return;
+    }
     if (d.mode === 'move') {
       if (d.groupOrigins && d.groupOrigins.length > 1) {
         const primaryNext = snapBeat(Math.max(0, d.origStart + deltaBeats), snap, timeSigNum);
@@ -807,6 +845,15 @@ export const ArrangeTimeline: React.FC = () => {
   const handleRegionPointerUp = (e: React.PointerEvent, region: TimelineRegion) => {
     const d = dragStateRef.current;
     dragStateRef.current = null;
+    if (d?.moved && d.draw?.neighbor) {
+      const {side, localBeat, neighbor} = d.draw;
+      const delta = (e.clientX - d.startX) / zoomPxPerBeat;
+      const at = localBeat + delta;
+      if (side === 'in' ? at < 0 : at > d.origDur) {
+        useDawStore.getState().crossfadeClips(side === 'in' ? neighbor.id : region.id,
+          side === 'in' ? region.id : neighbor.id, Math.min(Math.abs(delta), neighbor.durationBeats, d.origDur), true);
+      }
+    }
     if (!d || d.moved) return;
     if (d.groupOrigins && d.groupOrigins.length > 1) {
       selectRegion(region.id);
@@ -1140,6 +1187,10 @@ export const ArrangeTimeline: React.FC = () => {
       <div className="studio-panel-bar arrange-toolbar relative z-40 shrink-0 border-b border-white/[0.07]">
         <div className="arrange-tool-strip">
           <div className="arrange-tool-group" role="group" aria-label="Track and clip actions">
+            <button type="button" aria-pressed={fadeTool} aria-label="Fade tool"
+              title="Fade tool · drag an audio edge to draw, drag inside a fade vertically to bend, or drag across a join to crossfade. Ctrl+Shift temporarily enables the tool. Alt-click a fade to remove it."
+              className={`hw-keycap h-6 px-2 text-[10.5px] rounded shrink-0 ${fadeTool ? 'text-cyan-300 ring-1 ring-cyan-400' : ''}`}
+              onClick={()=>setFadeTool(active=>!active)}>Fade tool</button>
             {/* Add Track Dropdown */}
             <div ref={addMenuRef} className="shrink-0">
               <button
@@ -2194,6 +2245,7 @@ export const ArrangeTimeline: React.FC = () => {
                             onPointerDown={(e) => handleRegionPointerDown(e, region, 'move')}
                             onPointerMove={handleRegionPointerMove}
                             onPointerUp={(e) => handleRegionPointerUp(e, region)}
+                            onPointerCancel={()=>{dragStateRef.current=null;}}
                             onFocus={() => {
                               if (!useDawStore.getState().selectedRegionIds.includes(region.id)) selectRegion(region.id);
                             }}
@@ -2284,6 +2336,7 @@ export const ArrangeTimeline: React.FC = () => {
                                   onPointerDown={e=>{
                                     if (e.button !== 0) return;
                                     e.preventDefault(); e.stopPropagation(); e.currentTarget.setPointerCapture(e.pointerId);
+                                    if (e.altKey) { updateRegion(region.id,start?{fadeInBeats:0}:{fadeOutBeats:0,crossfadeOutBeats:0}); return; }
                                     curveDrag.current={y:e.clientY,curve}; selectRegion(region.id);
                                   }}
                                   onPointerMove={e=>{
@@ -2441,7 +2494,7 @@ export const ArrangeTimeline: React.FC = () => {
               })}
               <button role="menuitem" onClick={()=>{
                 updateRegion(activeClip.id,{fadeInBeats:activeClip.fadeOutBeats,fadeOutBeats:activeClip.fadeInBeats,
-                  fadeInCurve:activeClip.fadeOutCurve,fadeOutCurve:activeClip.fadeInCurve,
+                  fadeInMode:activeClip.fadeOutMode,fadeOutMode:activeClip.fadeInMode,fadeInCurve:activeClip.fadeOutCurve,fadeOutCurve:activeClip.fadeInCurve,
                   fadeInPitch:activeClip.fadeOutPitch,fadeOutPitch:activeClip.fadeInPitch,
                   fadeInRate:activeClip.fadeOutRate,fadeOutRate:activeClip.fadeInRate,crossfadeOutBeats:0});
                 closeMenu();

@@ -173,7 +173,7 @@ export const WaveformEditor: React.FC = () => {
       height: h,
       durationBeats: beats,
       clipGainDb: region.clipGainDb,
-      fadeInCurve: region.fadeInCurve, fadeOutCurve: region.fadeOutCurve,
+      fadeInMode:region.fadeInMode,fadeOutMode:region.fadeOutMode,fadeInCurve: region.fadeInCurve, fadeOutCurve: region.fadeOutCurve,
         fadeInBeats: region.fadeInBeats,
       fadeOutBeats: region.fadeOutBeats,
       baseColor: region.color,

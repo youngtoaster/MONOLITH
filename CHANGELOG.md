@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.1.12
+
+- Choose Speed Up or Slow Down for a tape-style speed fade, or use an S-curve crossfade alongside linear and equal-power curves.
+
+- Added a timeline Fade tool. Drag within either end of an audio clip to draw a fade, drag within a fade vertically to bend its curve, or drag its handle to resize it. Ctrl+Shift temporarily enables the tool. Alt-click removes a fade.
+- Drag across the shared edge of touching audio clips to create an equal-power crossfade. The incoming clip moves to create the overlap.
+
 ## 3.1.11
 
 - Drag built-in plug-in title bars to position editors across the studio. Clicking an editor brings it forward.

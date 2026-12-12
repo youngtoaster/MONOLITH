@@ -119,8 +119,14 @@ pub struct EngineMidiNote {
     pub velocity: u8,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FadeMode { #[default] Level, Speed, #[serde(rename = "sCurve")] SCurve }
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct FadeShape {
+    #[serde(default)] pub in_mode: FadeMode,
+    #[serde(default)] pub out_mode: FadeMode,
     pub in_curve: f64,
     pub out_curve: f64,
     pub in_pitch: f64,
@@ -130,22 +136,28 @@ pub struct FadeShape {
 }
 
 impl Default for FadeShape {
-    fn default() -> Self { Self { in_curve: 0.0, out_curve: 0.0, in_pitch: 0.0, out_pitch: 0.0, in_rate: 1.0, out_rate: 1.0 } }
+    fn default() -> Self { Self { in_mode: FadeMode::Level, out_mode: FadeMode::Level, in_curve: 0.0, out_curve: 0.0, in_pitch: 0.0, out_pitch: 0.0, in_rate: 1.0, out_rate: 1.0 } }
 }
 
 impl FadeShape {
     // Both ends of each edit stay pinned to their original source positions.
-    fn edge(distance: f64, length: f64, curve: f64, rate: f64) -> (f64, f64) {
+    fn edge(distance: f64, length: f64, curve: f64, rate: f64, mode: FadeMode) -> (f64, f64) {
         if length <= 0.0 || distance >= length { return (1.0, 0.0); }
         let t = (distance / length).clamp(0.0, 1.0);
         let gain = if curve == 0.0 { t } else { t.powf(2.0_f64.powf(curve.clamp(-1.0, 1.0))) };
+        if matches!(mode, FadeMode::Speed) {
+            // Integrate a zero-to-unity speed ramp anchored at the inner edge.
+            let exponent = 1.0 + 2.0_f64.powf(curve.clamp(-1.0, 1.0));
+            return (1.0, length * (1.0 - t).powf(exponent) / exponent);
+        }
+        let gain = if matches!(mode, FadeMode::SCurve) { gain * gain * (3.0 - 2.0 * gain) } else { gain };
         let shift = (rate.clamp(0.5, 2.0) - 1.0) * distance * (1.0 - t).powi(2);
         (gain, shift)
     }
 
     pub fn sample(self, beat: f64, duration: f64, attack: f64, release: f64) -> (f64, f32) {
-        let (a, shift_a) = Self::edge(beat, attack.min(duration), self.in_curve, self.in_rate);
-        let (b, shift_b) = Self::edge(duration - beat, release.min(duration), self.out_curve, self.out_rate);
+        let (a, shift_a) = Self::edge(beat, attack.min(duration), self.in_curve, self.in_rate, self.in_mode);
+        let (b, shift_b) = Self::edge(duration - beat, release.min(duration), self.out_curve, self.out_rate, self.out_mode);
         ((beat + shift_a - shift_b).clamp(0.0, duration), (a * b) as f32)
     }
 }
@@ -2689,7 +2701,19 @@ mod tests {
 
 #[cfg(test)]
 mod clip_fade_tests {
-    use super::FadeShape;
+    use super::{FadeShape, FadeMode};
+    #[test]
+    fn speed_fades_join_at_unity_and_s_curves_are_complementary() {
+        let speed = FadeShape { in_mode: FadeMode::Speed, out_mode: FadeMode::Speed, ..Default::default() };
+        for (beat, expected) in [(0.0, 0.5), (0.5, 0.625), (1.0, 1.0), (3.0, 3.0), (3.5, 3.375), (4.0, 3.5)] {
+            assert_eq!(speed.sample(beat, 4.0, 1.0, 1.0), (expected, 1.0));
+        }
+        let shape = FadeShape {in_mode: FadeMode::SCurve, out_mode: FadeMode::SCurve, ..Default::default()};
+        for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            assert_eq!(shape.sample(t,1.0,1.0,0.0).1 + shape.sample(t,1.0,0.0,1.0).1, 1.0);
+        }
+    }
+
     #[test]
     fn equal_power_and_tape_edges_are_continuous_and_seekable() {
         let shape = FadeShape {in_curve:-1.0, out_curve:-1.0, in_rate:2.0, out_rate:0.5, ..Default::default()};

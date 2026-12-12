@@ -128,7 +128,7 @@ export interface MixSessionSyncPayload {
     duration_beats: number;
     offset_beats: number;
     clip_gain_db: number;
-    fade_shape: { in_curve: number; out_curve: number; in_rate: number; out_rate: number; in_pitch: number; out_pitch: number };
+    fade_shape: { in_mode: string; out_mode: string; in_curve: number; out_curve: number; in_rate: number; out_rate: number; in_pitch: number; out_pitch: number };
     fade_in_beats: number;
     fade_out_beats: number;
     muted: boolean;
@@ -281,7 +281,7 @@ export function buildSyncPayload(state: SessionEngineSnapshot): MixSessionSyncPa
         duration_beats: r.durationBeats,
         offset_beats: r.offsetBeats,
         clip_gain_db: r.clipGainDb,
-        fade_shape: {in_curve: r.fadeInCurve ?? 0, out_curve: r.fadeOutCurve ?? 0,
+        fade_shape: {in_mode:r.fadeInMode ?? 'level',out_mode:r.fadeOutMode ?? 'level',in_curve: r.fadeInCurve ?? 0, out_curve: r.fadeOutCurve ?? 0,
           in_rate: r.fadeInRate ?? 1, out_rate: r.fadeOutRate ?? 1, in_pitch:r.fadeInPitch ?? 0, out_pitch:r.fadeOutPitch ?? 0},
         fade_in_beats: r.fadeInBeats,
         fade_out_beats: r.fadeOutBeats,
