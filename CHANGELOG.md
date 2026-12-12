@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.1.2
+
+- The toolbar has one Save button. It prompts for project details on the first unnamed save and saves named projects in place.
+- Combined audio file import with the Track menu. Removed the Global Tempo and clip gain controls from the timeline toolbar, and removed New Clip, duplicate snap, selection text and the theme shortcut from the edit bar.
+
 ## 3.1.1
 
 - Studio Black is the initial theme on upgrade and on new installs. Subsequent theme selections persist.

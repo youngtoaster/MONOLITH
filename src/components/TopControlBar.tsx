@@ -17,14 +17,11 @@ import {
   FolderArchive,
   FolderOpen,
   History,
-  Magnet,
   Moon,
-  Palette,
   PanelBottom,
   PanelLeft,
   Play,
   Plug,
-  Plus,
   Redo2,
   RefreshCw,
   Repeat,
@@ -47,9 +44,7 @@ import brandWordmark from '../assets/brand/monolith-wordmark.png';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { projectImportFormats } from '../engine/projectImportFormats';
 import { useDawStore } from '../store/useDawStore';
-import type { SnapResolution } from '../types/daw';
 import { NOTE_NAMES, beatsToBarBeatTick, secondsToTimecode } from '../utils/dawMath';
-import { getStudioThemeSpec } from '../utils/themes';
 
 export const TopControlBar: React.FC = () => {
   const projectTitle = useDawStore((s) => s.projectTitle);
@@ -70,7 +65,6 @@ export const TopControlBar: React.FC = () => {
   const drawerOpen = useDawStore((s) => s.drawerOpen);
   const tracks = useDawStore((s) => s.tracks);
   const regions = useDawStore((s) => s.regions);
-  const selectedTrackId = useDawStore((s) => s.selectedTrackId);
   const selectedRegionId = useDawStore((s) => s.selectedRegionId);
   const selectedRegionIds = useDawStore((s) => s.selectedRegionIds);
   const snap = useDawStore((s) => s.snap);
@@ -123,8 +117,6 @@ export const TopControlBar: React.FC = () => {
   const redo = useDawStore((s) => s.redo);
   const jumpHistoryTo = useDawStore((s) => s.jumpHistoryTo);
   const clearCommandHistory = useDawStore((s) => s.clearCommandHistory);
-  const createRegionOnTrack = useDawStore((s) => s.createRegionOnTrack);
-  const setSnap = useDawStore((s) => s.setSnap);
   const toggleThemeMode = useDawStore((s) => s.toggleThemeMode);
 
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
@@ -281,10 +273,7 @@ export const TopControlBar: React.FC = () => {
   const selectedRegion = regions.find((r) => r.id === selectedRegionId) ?? null;
   const activeSelectionCount =
     selectedRegionIds.length > 0 ? selectedRegionIds.length : selectedRegion ? 1 : 0;
-  const selectedTrack = tracks.find((t) => t.id === selectedTrackId) ?? null;
-  const canCreateClip =
-    selectedTrack !== null && (selectedTrack.kind === 'audio' || selectedTrack.kind === 'midi');
-  const activeThemeSpec = getStudioThemeSpec(studioTheme);
+
 
   return (
     <header className="studio-transport w-full border-b border-white/[0.08] flex flex-col shrink-0 relative z-40 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
@@ -301,7 +290,7 @@ export const TopControlBar: React.FC = () => {
         </div>
 
         <StudioCommands />
-        {/* File Dropdown Menu + Quick Save / Save As Strip */}
+        {/* File menu and Save */}
         <div className="flex items-center gap-1.5 shrink-0">
           <div className="relative" ref={menuRef}>
             <button
@@ -582,16 +571,7 @@ export const TopControlBar: React.FC = () => {
                 <span className="w-1.5 h-1.5 rounded-full bg-[#E59A3C]" title="Unsaved changes" />
               )}
             </button>
-            <button
-              type="button"
-              aria-label="Save Project As"
-              title="Save Project As... (Ctrl+Shift+S)"
-              onClick={() => openSaveModal('save-as')}
-              className="h-6 px-2 flex items-center gap-1 rounded-[3px] text-[10.5px] font-medium text-[#C8CDD6] hover:bg-white/[0.07] hover:text-white active:scale-[0.96] transition-colors whitespace-nowrap"
-            >
-              <FilePlus2 className="w-3 h-3 text-[#38B2C4]" />
-              <span>Save As</span>
-            </button>
+
           </div>
         </div>
 
@@ -1203,53 +1183,9 @@ export const TopControlBar: React.FC = () => {
             </button>
           </div>
 
-          <div className="hw-well flex items-center rounded-[5px] p-[2px] gap-1">
-            <button
-              type="button"
-              aria-label="Create Clip at Playhead"
-              title="Create new Audio/MIDI clip at current playhead on selected track"
-              disabled={!canCreateClip}
-              onClick={() =>
-                selectedTrack &&
-                createRegionOnTrack(selectedTrack.id, engineBridge.getLatestFrame().playheadBeats)
-              }
-              className="h-5 px-2 flex items-center gap-1 rounded-[3px] text-[10px] font-medium text-[#7CE7B2] hover:bg-[#45C486]/15 disabled:opacity-35 transition-colors whitespace-nowrap"
-            >
-              <Plus className="w-3 h-3" />
-              <span>New Clip</span>
-            </button>
-
-            <div className="w-px h-3.5 bg-white/[0.07]" />
-
-            <label className="flex items-center gap-1 px-1 text-[10px] text-studio-muted">
-              <Magnet className={`w-2.5 h-2.5 ${snap === 'Off' ? 'text-[#5C6270]' : 'text-[#E59A3C]'}`} />
-              <select
-                aria-label="Quick Edit Snap Grid"
-                value={snap}
-                onChange={(e) => setSnap(e.target.value as SnapResolution)}
-                className="bg-transparent font-mono text-[10px] text-[#E8EAEF] cursor-pointer focus:bg-studio-surface"
-              >
-                {(['Bar', '1/2', '1/4', '1/8', '1/16', 'Off'] as SnapResolution[]).map((opt) => (
-                  <option key={opt} value={opt}>
-                    {opt}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-
-          </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <span className="hidden md:inline font-mono text-[10px] text-studio-muted truncate max-w-[200px]">
-            {activeSelectionCount > 1
-              ? `${activeSelectionCount} clips selected`
-              : selectedRegion
-                ? `${selectedRegion.name} (${selectedRegion.durationBeats.toFixed(1)}b)`
-                : 'No clip selected'}
-          </span>
-
           {MULTIPLAYER_ENABLED && <button
             type="button"
             data-testid="multiplayer-status-btn"
@@ -1284,20 +1220,7 @@ export const TopControlBar: React.FC = () => {
             )}
           </button>}
 
-          <button
-            type="button"
-            onClick={() => {
-              setAudioSettingsModalOpen(true);
-              requestAnimationFrame(() => {
-                document.getElementById('studio-appearance')?.scrollIntoView({ block: 'center' });
-              });
-            }}
-            title="Open Studio Settings to customize Theme & Appearance"
-            className="hw-well h-6 px-2.5 rounded-[4px] border border-white/[0.08] hover:border-white/[0.18] flex items-center gap-1.5 text-[10px] font-medium text-[#D5DAE4] hover:text-white transition-colors whitespace-nowrap"
-          >
-            <Palette className="w-3 h-3 theme-accent-badge" />
-            <span>{activeThemeSpec.name}</span>
-          </button>
+
         </div>
       </div>
       {fadeClip && <FadeEditor clips={[fadeClip]} close={()=>setFadeClipId(null)}/>}

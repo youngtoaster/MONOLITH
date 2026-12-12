@@ -430,7 +430,6 @@ export const ArrangeTimeline: React.FC = () => {
   const setTrackHeaderWidth = useDawStore((s) => s.setTrackHeaderWidth);
   const setBpm = useDawStore((s) => s.setBpm);
   const setTimeSignature = useDawStore((s) => s.setTimeSignature);
-  const toggleTempoTrack = useDawStore((s) => s.toggleTempoTrack);
   const addTrack = useDawStore((s) => s.addTrack);
   const deleteTrack = useDawStore((s) => s.deleteTrack);
   const updateTrack = useDawStore((s) => s.updateTrack);
@@ -1136,33 +1135,17 @@ export const ArrangeTimeline: React.FC = () => {
                       <span className="font-mono text-[9px] text-[#6E7380] uppercase">{kind}</span>
                     </button>
                   ))}
+                  <button type="button" role="menuitem"
+                    className="flex items-center gap-2 w-full px-3 py-1.5 border-t border-white/10 text-left text-[11px] text-studio-ink hover:bg-white/[0.07]"
+                    onClick={() => {
+                      setAddTrackOpen(false);
+                      void useDawStore.getState().importLocalAudioToTrack();
+                    }}>
+                    <FileAudio size={13} aria-hidden="true" /> Import audio file…
+                  </button>
                 </div>
               )}
             </div>
-
-            <button
-              type="button"
-              onClick={() => void useDawStore.getState().importLocalAudioToTrack()}
-              aria-label="Import audio file"
-              title="Import Offline Local Audio File (Ctrl+I)"
-              className="hw-keycap h-6 px-2.5 flex items-center gap-1 text-[10.5px] font-medium border border-white/[0.07] rounded-[5px] text-[#D8DCE6] hover:text-white active:scale-[0.97] transition-colors whitespace-nowrap shrink-0"
-            >
-              <FileAudio className="w-3 h-3 text-[#38B2C4]" />
-              <span>Audio File...</span>
-            </button>
-
-            <button
-              type="button"
-              aria-pressed={showTempoTrack}
-              onClick={toggleTempoTrack}
-              className={`h-6 px-2.5 text-[10.5px] font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 ${
-                showTempoTrack
-                  ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.38)]'
-                  : 'hw-well text-studio-muted hover:text-studio-ink'
-              }`}
-            >
-              Global Tempo
-            </button>
 
             {selectedTrackIds.length > 1 && (
               <div
@@ -1277,24 +1260,7 @@ export const ArrangeTimeline: React.FC = () => {
                       <Activity className="w-3 h-3" />
                       <span>Find BPM &amp; Key</span>
                     </button>
-                    <label className="hidden xl:flex items-center gap-1.5 text-[9.5px] text-studio-muted ml-1 whitespace-nowrap shrink-0">
-                      <span>Gain</span>
-                      <input
-                        type="range"
-                        aria-label="Selected region clip gain"
-                        min={-18}
-                        max={12}
-                        step={0.5}
-                        value={selectedRegion.clipGainDb}
-                        onChange={(e) =>
-                          updateRegion(selectedRegion.id, { clipGainDb: parseFloat(e.target.value) })
-                        }
-                        className="mono-slider w-14"
-                      />
-                      <span className="font-mono tabular-nums text-[#E8EAEF] w-7 text-right">
-                        {formatDb(selectedRegion.clipGainDb)}
-                      </span>
-                    </label>
+
                   </>
                 ) : (
                   <button

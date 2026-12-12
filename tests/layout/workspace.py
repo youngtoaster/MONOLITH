@@ -66,8 +66,13 @@ with sync_playwright() as playwright:
         assert fl_icon.evaluate("image => image.naturalWidth < image.naturalHeight")
         page.keyboard.press("Escape")
         file_menu.wait_for(state="hidden")
+        page.get_by_role("button", name="Add New Track").click()
+        page.get_by_role("menuitem", name="Import audio file…").click(trial=True)
+        page.get_by_role("button", name="Add New Track").click()
+        assert page.get_by_role("button", name="Save Project", exact=True).count() == 1
+        assert page.get_by_role("button", name="Save Project As", exact=True).count() == 0
         if width in (640, 1440):
-            # An audio clip exposes additional actions and the wide layout adds clip gain.
+            # Selecting an audio clip exposes its editing actions.
             lane = arrange.get_by_role("button", name="Import audio stem on", exact=False).first.locator("..")
             lane.dispatch_event("dblclick", {"clientX": lane.bounding_box()["x"] + 20})
             audio_clip = arrange.locator('[data-region-id^="reg_audio_"]')
@@ -134,7 +139,7 @@ with sync_playwright() as playwright:
             picker.fill("EQ")
             picker.press("Escape")
             assert not picker.is_visible()
-            page.get_by_title("Open Studio Settings to customize Theme & Appearance").click()
+            run_command("Settings")
             appearance = page.get_by_role("dialog", name="Studio Settings")
             appearance.get_by_role("button", name="Graphite Pro").click()
             assert page.locator("html").get_attribute("data-studio-theme") == "graphite-mono"
