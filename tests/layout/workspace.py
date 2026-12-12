@@ -243,6 +243,14 @@ with sync_playwright() as playwright:
             assert rack.evaluate("e=>e.scrollHeight") == height
             rack.get_by_role("button", name="Export mix…").click()
             page.get_by_role("dialog", name="Offline Mixdown and Stems Bounce").wait_for()
+        if width == 2560:
+            headers = arrange.locator('[data-testid^="track-header-"]')
+            original_ids = headers.evaluate_all("nodes => nodes.map(n => n.dataset.testid)")
+            last = headers.last
+            headers.first.locator('[data-track-grip]').first.drag_to(last, target_position={"x": 20, "y": int(last.bounding_box()["height"]) - 4})
+            assert headers.evaluate_all("nodes => nodes.map(n => n.dataset.testid)") == original_ids[1:] + original_ids[:1]
+            page.keyboard.press("Control+z")
+            assert headers.evaluate_all("nodes => nodes.map(n => n.dataset.testid)") == original_ids
         page.close()
     browser.close()
 server.shutdown()

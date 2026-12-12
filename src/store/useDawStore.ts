@@ -345,6 +345,7 @@ interface DawState {
 
   // Actions — Tracks & Mixer
   prepareRecordingTrack: () => void;
+  moveTimelineTrack: (id: string, targetId: string, after: boolean) => void;
   addTrack: (kind: Exclude<TrackKind, 'master'>) => void;
   deleteTrack: (trackId: string) => void;
   loadTrackPreset: (id: string, preset: TrackPreset) => string[];
@@ -2189,6 +2190,24 @@ export const useDawStore = create<DawState>((set, get) => {
       inspectorOpen: true,
     })));
     get().showToast('Vocal track armed. Press R to record, then Stop to keep the take.');
+  },
+
+  moveTimelineTrack: (id, targetId, after) => {
+    const tracks = get().tracks;
+    const visible = tracks.filter(t => t.kind === 'audio' || t.kind === 'midi');
+    const from = visible.findIndex(t => t.id === id);
+    const target = visible.findIndex(t => t.id === targetId);
+    if (from < 0 || target < 0 || from === target) return;
+    const to = target + Number(after) - Number(from < target);
+    if (from === to) return;
+    const [moving] = visible.splice(from, 1);
+    visible.splice(to, 0, moving);
+    let next = 0;
+    const ordered = tracks.map((track, index) => {
+      const item = track.kind === 'audio' || track.kind === 'midi' ? visible[next++] : track;
+      return item.index === index ? item : { ...item, index };
+    });
+    withHistory('Reorder tracks', () => set({ tracks: ordered, hasUnsavedChanges: true }));
   },
 
   addTrack: (kind) => {

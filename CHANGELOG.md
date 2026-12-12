@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.4
+
+- Drag an audio or MIDI track by its grip or name and drop above or below another track to change timeline order. The order is saved with the project and supports Undo and Redo.
+
 ## 3.1.3
 
 - Removed the light/dark mode button from the transport toolbar. Appearance controls remain available in Studio Settings.

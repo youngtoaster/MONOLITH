@@ -981,3 +981,11 @@ dialog.logic-review { padding:clamp(14px,3vw,28px); background:#131b23; border-c
 }
 
 .monolith-shell[data-transport-state] { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
+
+[data-track-drop] > .track-label::after {
+  content: ''; position: absolute; inset-inline: 0; height: 3px;
+  background: #62d7df; pointer-events: none; z-index: 32;
+}
+[data-track-drop="before"] > .track-label::after { top: 0; }
+[data-track-drop="after"] > .track-label::after { bottom: 0; }
+[data-track-grip] { touch-action: none; user-select: none; }

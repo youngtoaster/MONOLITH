@@ -8,6 +8,7 @@ import {
   Copy,
   FileAudio,
   Focus,
+  GripVertical,
   Layers,
   Magnet,
   Maximize,
@@ -456,6 +457,46 @@ export const ArrangeTimeline: React.FC = () => {
   const openFindBpmForRegion = useDawStore((s) => s.openFindBpmForRegion);
   const setActiveEditorTab = useDawStore((s) => s.setActiveEditorTab);
 
+  const trackGesture = useRef<{ id: string; startY: number; moved: boolean } | null>(null);
+  const [trackDrop, setTrackDrop] = useState<{ id: string; after: boolean } | null>(null);
+  const endTrackDrag = () => {
+    trackGesture.current = null;
+    setTrackDrop(null);
+  };
+  const trackTargetAt = (e: React.PointerEvent) => {
+    const row = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-reorder-track]');
+    if (!row || !arrangeRef.current?.contains(row)) return null;
+    const bounds = row.getBoundingClientRect();
+    return { id: row.dataset.reorderTrack!, after: e.clientY >= bounds.top + bounds.height / 2 };
+  };
+  const trackDragHandlers = (id: string) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      if (!e.isPrimary || e.button !== 0) return;
+      trackGesture.current = { id, startY: e.clientY, moved: false };
+      e.currentTarget.setPointerCapture(e.pointerId);
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+      const gesture = trackGesture.current;
+      if (!gesture || !e.isPrimary || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+      if (!gesture.moved && Math.abs(e.clientY - gesture.startY) < 4) return;
+      gesture.moved = true;
+      const scroll = scrollContainerRef.current;
+      if (scroll) {
+        const bounds = scroll.getBoundingClientRect();
+        if (e.clientY < bounds.top + 32) scroll.scrollTop -= 18;
+        if (e.clientY > bounds.bottom - 32) scroll.scrollTop += 18;
+      }
+      setTrackDrop(trackTargetAt(e));
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
+      if (!e.isPrimary || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+      const target = trackTargetAt(e);
+      if (trackGesture.current?.moved && target) state().moveTimelineTrack(id, target.id, target.after);
+      endTrackDrag();
+    },
+    onLostPointerCapture: endTrackDrag,
+    onPointerCancel: endTrackDrag,
+  });
   const [addTrackOpen, setAddTrackOpen] = useState(false);
   const [editingTrackId, setEditingTrackId] = useState<string | null>(null);
   const [editingTrackName, setEditingTrackName] = useState('');
@@ -1701,6 +1742,8 @@ export const ArrangeTimeline: React.FC = () => {
                 <div
                   key={track.id}
                   data-testid={`track-row-${track.id}`}
+                  data-track-drop={trackDrop?.id === track.id ? (trackDrop.after ? 'after' : 'before') : undefined}
+                  data-reorder-track={track.id}
                   className="flex shrink-0"
                 >
                   {/* STICKY LEFT TRACK HEADER (z-20, exact 2-part height matching right lane) */}
@@ -1742,6 +1785,10 @@ export const ArrangeTimeline: React.FC = () => {
                     >
                       {/* Row 1: Color Swatch + Name + Group + Delete */}
                       <div className="flex items-center gap-1.5 min-w-0 h-[18px]">
+                        <span data-track-grip {...trackDragHandlers(track.id)}
+                          title={`Drag to reorder ${track.name}`} className="cursor-grab active:cursor-grabbing shrink-0 text-studio-muted">
+                          <GripVertical size={14} />
+                        </span>
                         <label className="relative w-3 h-4 rounded shrink-0 overflow-hidden cursor-pointer" style={{backgroundColor:track.color}}
                           title={'Change color for '+track.name} onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}>
                           <input type="color" aria-label={'Track color for '+track.name} className="absolute inset-0 w-full h-full opacity-0"
@@ -1764,7 +1811,8 @@ export const ArrangeTimeline: React.FC = () => {
                           />
                         ) : (
                           <span
-                            title="Double-click to rename track"
+                            data-track-grip {...trackDragHandlers(track.id)}
+                            title="Drag to reorder · Double-click to rename track"
                             onDoubleClick={(e) => {
                               e.stopPropagation();
                               setEditingTrackId(track.id);
