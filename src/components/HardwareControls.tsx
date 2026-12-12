@@ -130,7 +130,7 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
           const dir = e.deltaY < 0 ? 1 : -1;
           onChange(quantize(value + dir * Math.max(step, (max - min) / 40)));
         }}
-        className="group relative flex items-center justify-center rounded-full cursor-ns-resize focus-visible:outline focus-visible:outline-[#E59A3C]"
+        className="studio-dial group relative flex items-center justify-center rounded-full cursor-ns-resize focus-visible:outline focus-visible:outline-[#E59A3C]"
         style={{ width: size, height: size }}
       >
         <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
@@ -345,6 +345,7 @@ export const LedMeterCanvas: React.FC<LedMeterCanvasProps> = ({
     const dbToNorm = (db: number) => clamp((db + 60) / 63, 0, 1);
 
     const unsub = engineBridge.subscribe((frame) => {
+      const levelColor = document.documentElement.dataset.studioTheme === 'studio-black' ? '#52DFE6' : '#34B37E';
       const m =
         trackIndex === undefined
           ? {
@@ -381,7 +382,7 @@ export const LedMeterCanvas: React.FC<LedMeterCanvasProps> = ({
             const x = s * (width / segs);
             const sw = Math.max(1, width / segs - 1);
             if (frac <= pNorm) {
-              ctx.fillStyle = frac > 0.92 ? '#D64550' : frac > 0.74 ? '#E59A3C' : '#34B37E';
+              ctx.fillStyle = frac > 0.92 ? '#D64550' : frac > 0.74 ? '#E59A3C' : levelColor;
               ctx.globalAlpha = frac <= rNorm ? 0.95 : 0.55;
               ctx.fillRect(x, y, sw, chH);
             } else {
@@ -413,7 +414,7 @@ export const LedMeterCanvas: React.FC<LedMeterCanvasProps> = ({
           const y = height - (s + 1) * segStep;
           const sh = Math.max(1.2, segStep - 1);
           if (frac <= pNorm) {
-            ctx.fillStyle = frac > 0.92 ? '#D64550' : frac > 0.74 ? '#E59A3C' : '#34B37E';
+            ctx.fillStyle = frac > 0.92 ? '#D64550' : frac > 0.74 ? '#E59A3C' : levelColor;
             ctx.globalAlpha = frac <= rNorm ? 0.95 : 0.58;
             ctx.fillRect(x, y, chW, sh);
           } else {

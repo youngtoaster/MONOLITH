@@ -55,6 +55,8 @@ export const DeskMixer: React.FC = () => {
     return (
       <div
         key={track.id}
+        data-selected={isSelected || isPrimary}
+        data-master={pinnedMaster}
         onClick={(e) =>
           selectTrack(track.id, {
             toggle: e.ctrlKey || e.metaKey,
@@ -78,48 +80,35 @@ export const DeskMixer: React.FC = () => {
                 : 'bg-studio-surface hover:bg-studio-surface'
         }`}
       >
-        {/* Top strip identifier + color bar */}
-        <div className="px-2 py-1 border-b border-white/[0.05] bg-studio-surface shrink-0">
-          <div className="h-[2px] w-full rounded-full mb-1 opacity-90" style={{ backgroundColor: track.color }} />
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[8.5px] font-mono text-studio-muted">
-              {track.kind === 'audio'
-                ? 'AUD'
-                : track.kind === 'midi'
-                  ? 'MIDI'
-                  : track.kind === 'aux'
-                    ? 'BUS'
-                    : track.kind === 'vca'
-                      ? 'VCA'
-                      : 'MST'}
+        <div className="channel-name flex items-center justify-between gap-1 px-1.5 h-6 shrink-0"
+          style={{ borderTop: '2px solid ' + track.color }}>
+          <span className="truncate" title={track.name + ' · ' + track.kind}>{track.name}</span>
+          {!pinnedMaster && !isVca && (
+            <select
+              aria-label={`Track group for ${track.name}`}
+              value={track.groupId ?? ''}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => updateTrack(track.id, { groupId: e.target.value || null })}
+              title="Link faders and mutes via Track Group"
+              className="hw-well rounded-[3px] font-mono text-[8px] text-[#E59A3C] px-1 h-3.5 max-w-[42%] border border-white/[0.05]"
+            >
+              <option value="">—</option>
+              <option value="A">Grp A</option>
+              <option value="B">Grp B</option>
+            </select>
+          )}
+          {isVca && (
+            <span className="font-mono text-[8px] text-[#E59A3C]">
+              Grp {track.vcaTargetGroup}
             </span>
-            {!pinnedMaster && !isVca && (
-              <select
-                aria-label={`Track group for ${track.name}`}
-                value={track.groupId ?? ''}
-                onClick={(e) => e.stopPropagation()}
-                onChange={(e) => updateTrack(track.id, { groupId: e.target.value || null })}
-                title="Link faders and mutes via Track Group"
-                className="hw-well rounded-[3px] font-mono text-[8px] text-[#E59A3C] px-1 h-3.5 border border-white/[0.05]"
-              >
-                <option value="">—</option>
-                <option value="A">Grp A</option>
-                <option value="B">Grp B</option>
-              </select>
-            )}
-            {isVca && (
-              <span className="font-mono text-[8px] text-[#E59A3C]">
-                Grp {track.vcaTargetGroup}
-              </span>
-            )}
-          </div>
+          )}
         </div>
-
         {/* Input Trim + Phase Invert */}
         {!isVca ? (
           <div className="px-2 py-1 border-b border-white/[0.05] flex items-center justify-between gap-1 shrink-0">
             <div className="flex items-center gap-1">
-              <span className="text-[8px] text-studio-muted">Trim</span>
+              <span className="text-[8px] text-studio-muted uppercase">{track.kind === 'master' ? 'MST' : track.kind === 'audio' ? 'AUD' : track.kind}</span>
+              <span className="channel-trim text-[8px] text-studio-muted">Trim</span>
               <button
                 type="button"
                 aria-label={`Reset trim on ${track.name}`}
@@ -158,83 +147,93 @@ export const DeskMixer: React.FC = () => {
           </div>
         )}
 
-        {/* Drag-and-Drop Plugin Inserts Rack */}
-        <div className="px-1.5 py-1 border-b border-white/[0.05] flex flex-col gap-0.5 h-[64px] shrink-0 overflow-y-auto relative">
-          <div className="flex items-center justify-between px-0.5 mb-0.5">
-            <span className="text-[8px] text-studio-muted">FX ({track.inserts.length})</span>
-            {!isVca && (
-              <button
-                type="button"
-                aria-label={`Insert plugin into ${track.name}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setAddMenuTrackId(addMenuTrackId === track.id ? null : track.id);
-                }}
-                className="w-3.5 h-3.5 flex items-center justify-center bg-white/[0.06] hover:bg-white/[0.13] rounded-[3px] text-[#C8CCD6] transition-colors"
-              >
-                <Plus className="w-2.5 h-2.5" />
-              </button>
-            )}
-          </div>
-          {track.inserts.map((plg, idx) => (
-            <div
-              key={plg.id}
-              draggable
-              onDragStart={() => setDragState({ trackId: track.id, index: idx })}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.stopPropagation();
-                if (dragState && dragState.trackId === track.id && dragState.index !== idx) {
-                  reorderPlugins(track.id, dragState.index, idx);
-                }
-                setDragState(null);
-              }}
-              className={`group flex items-center h-[17px] rounded-[3px] text-[8.5px] shrink-0 transition-colors ${
-                plg.bypass
-                  ? 'bg-[#0C0D10] text-[#555A66]'
-                  : plg.kind === 'external'
-                    ? 'bg-[#221F2D] text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
-                    : 'bg-studio-raised hover:bg-studio-raised text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
-              }`}
-            >
-              <GripVertical className="w-2.5 h-2.5 text-[#505562] cursor-grab shrink-0" />
-              <button
-                type="button"
-                aria-label={`Toggle bypass ${plg.name}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  togglePluginBypass(track.id, plg.id);
-                }}
-                className={`px-0.5 shrink-0 ${plg.bypass ? 'text-[#4B505C]' : 'text-[#38B2C4]'}`}
-              >
-                <Power className="w-2 h-2" />
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  openPluginWindow(track.id, plg.id);
-                }}
-                className="flex-1 min-w-0 text-left truncate hover:text-[#F2B15B] transition-colors"
-              >
-                {plg.name}
-              </button>
-              <button
-                type="button"
-                aria-label={`Remove ${plg.name} from ${track.name}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  removePlugin(track.id, plg.id);
-                }}
-                className="hidden group-hover:flex px-0.5 text-studio-muted hover:text-[#F06C76] shrink-0"
-              >
-                <Trash2 className="w-2 h-2" />
-              </button>
+        <div className="relative shrink-0">
+          <div className="channel-inserts px-1.5 py-1 border-b border-white/[0.05] flex flex-col gap-0.5 h-[64px] shrink-0 overflow-y-auto">
+            <div className="flex items-center justify-between px-0.5 mb-0.5">
+              <span className="text-[8px] text-studio-muted">FX ({track.inserts.length})</span>
+              {!isVca && (
+                <button
+                  type="button"
+                  aria-label={`Insert plugin into ${track.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMenuQuery('');
+                    setAddMenuTrackId(addMenuTrackId === track.id ? null : track.id);
+                  }}
+                  className="w-3.5 h-3.5 flex items-center justify-center bg-white/[0.06] hover:bg-white/[0.13] rounded-[3px] text-[#C8CCD6] transition-colors"
+                >
+                  <Plus className="w-2.5 h-2.5" />
+                </button>
+              )}
             </div>
-          ))}
+            {track.inserts.map((plg, idx) => (
+              <div
+                key={plg.id}
+                data-bypassed={plg.bypass}
+                draggable
+                onDragStart={() => setDragState({ trackId: track.id, index: idx })}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.stopPropagation();
+                  if (dragState && dragState.trackId === track.id && dragState.index !== idx) {
+                    reorderPlugins(track.id, dragState.index, idx);
+                  }
+                  setDragState(null);
+                }}
+                className={`group flex items-center h-[17px] rounded-[3px] text-[8.5px] shrink-0 transition-colors ${
+                  plg.bypass
+                    ? 'bg-[#0C0D10] text-[#555A66]'
+                    : plg.kind === 'external'
+                      ? 'bg-[#221F2D] text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                      : 'bg-studio-raised hover:bg-studio-raised text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
+                }`}
+              >
+                <GripVertical className="w-2.5 h-2.5 text-[#505562] cursor-grab shrink-0" />
+                <button
+                  type="button"
+                  aria-label={`Toggle bypass ${plg.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    togglePluginBypass(track.id, plg.id);
+                  }}
+                  className={`px-0.5 shrink-0 ${plg.bypass ? 'text-[#4B505C]' : 'text-[#38B2C4]'}`}
+                >
+                  <Power className="w-2 h-2" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openPluginWindow(track.id, plg.id);
+                  }}
+                  className="flex-1 min-w-0 text-left truncate hover:text-[#F2B15B] transition-colors"
+                >
+                  {plg.name}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Remove ${plg.name} from ${track.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    removePlugin(track.id, plg.id);
+                  }}
+                  className="hidden group-hover:flex px-0.5 text-studio-muted hover:text-[#F06C76] shrink-0"
+                >
+                  <Trash2 className="w-2 h-2" />
+                </button>
+              </div>
+            ))}
+          </div>
           {addMenuTrackId === track.id && (
             <div
               onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  setAddMenuTrackId(null);
+                  setMenuQuery('');
+                }
+              }}
               className="absolute inset-x-1 top-5 bg-studio-surface/95 backdrop-blur-md border border-white/[0.12] rounded-[5px] py-1 z-30 shadow-[0_12px_28px_rgba(0,0,0,0.75)] max-h-[180px] overflow-y-auto"
             >
               <div className="px-1.5 pb-1">
@@ -242,6 +241,8 @@ export const DeskMixer: React.FC = () => {
                   type="text"
                   value={menuQuery}
                   onChange={(e) => setMenuQuery(e.target.value)}
+                  autoFocus
+                  aria-label="Filter insert plug-ins"
                   placeholder="Filter..."
                   className="hw-well w-full h-5 px-1.5 rounded-[3px] border border-white/[0.08] text-[8.5px] text-studio-ink placeholder:text-[#5E6472] outline-none"
                 />
@@ -304,7 +305,7 @@ export const DeskMixer: React.FC = () => {
         </div>
 
         {/* Sends mini slot */}
-        <div className="px-2 py-0.5 border-b border-white/[0.05] h-[21px] shrink-0 flex items-center justify-between text-[8px]">
+        <div className="channel-send px-2 py-0.5 border-b border-white/[0.05] h-[21px] shrink-0 flex items-center justify-between text-[8px]">
           {track.sends[0] ? (
             <>
               <span className="text-studio-muted truncate">
@@ -329,14 +330,14 @@ export const DeskMixer: React.FC = () => {
               </span>
             </>
           ) : (
-            <span className="text-[#505562] mx-auto">
+            <span className="text-studio-muted mx-auto">
               {pinnedMaster ? '64-bit Sum' : isVca ? 'DCA Ctrl' : 'No Sends'}
             </span>
           )}
         </div>
 
         {/* Pan + Fader + 60fps Stereo LED Meter */}
-        <div className="flex-1 min-h-0 flex flex-col items-center justify-between py-1.5 px-1.5">
+        <div className="channel-controls flex-1 min-h-0 flex flex-col items-center justify-between py-1.5 px-1.5">
           <div className="w-full h-[34px] flex items-center justify-between px-0.5 shrink-0">
             {!isVca ? (
               <RotaryKnob
@@ -346,7 +347,7 @@ export const DeskMixer: React.FC = () => {
                 max={1}
                 defaultValue={0}
                 step={0.02}
-                size={20}
+                size={24}
                 bipolar
                 compact
                 accent="cyan"
@@ -361,7 +362,7 @@ export const DeskMixer: React.FC = () => {
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="channel-level flex items-center gap-1.5 shrink-0">
             <ChannelFader
               label={`Desk fader ${track.name}`}
               valueDb={track.faderDb}
@@ -373,7 +374,7 @@ export const DeskMixer: React.FC = () => {
             {!isVca && (
               <LedMeterCanvas
                 trackIndex={pinnedMaster ? undefined : track.index}
-                width={pinnedMaster ? 18 : 13}
+                width={pinnedMaster ? 19 : 16}
                 height={76}
                 showGainReduction
                 testId={pinnedMaster ? 'master-desk-meter' : undefined}
@@ -382,7 +383,7 @@ export const DeskMixer: React.FC = () => {
           </div>
 
           {/* Sculpted Recessed M / S / Solo-Safe / R Trough */}
-          <div className="hw-well flex items-center p-[2px] gap-[1px] rounded-[4px] shrink-0">
+          <div className="channel-switches hw-well flex items-center p-[2px] gap-[1px] rounded-[4px] shrink-0">
             <button
               type="button"
               aria-label={`Desk mute ${track.name}`}
@@ -457,15 +458,6 @@ export const DeskMixer: React.FC = () => {
           </div>
         </div>
 
-        {/* Bottom Track Name Plate */}
-        <div
-          className={`px-2 h-[24px] leading-[23px] shrink-0 border-t border-white/[0.06] text-center text-[9.5px] font-medium truncate ${
-            pinnedMaster ? 'bg-[#1A1C22] text-[#F2B15B]' : 'bg-studio-base text-[#DFE2EA]'
-          }`}
-          title={track.name}
-        >
-          {track.name}
-        </div>
         {!pinnedMaster && (
           <div
             role="separator"
@@ -558,7 +550,7 @@ export const DeskMixer: React.FC = () => {
 
       {/* Scrollable channel strips + pinned Stereo Master Out */}
       <div className="flex-1 min-h-0 min-w-0 overflow-auto">
-        <div className="flex h-full min-h-[330px] min-w-full">
+        <div className="channel-bank flex h-full min-h-[330px] min-w-full">
           {!visibleStrips.length && <p className="p-4 text-xs text-studio-muted">No matching channels</p>}
           {visibleStrips.map((t) => renderStrip(t, false))}
           {masterTrack && renderStrip(masterTrack, true)}

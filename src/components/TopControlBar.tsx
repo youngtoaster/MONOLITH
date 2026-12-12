@@ -41,6 +41,7 @@ import {
   Youtube,
   Zap,
 } from 'lucide-react';
+import brandEmblem from '../assets/brand/monolith-emblem.png';
 import brandWordmark from '../assets/brand/monolith-wordmark.png';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { projectImportFormats } from '../engine/projectImportFormats';
@@ -291,6 +292,7 @@ export const TopControlBar: React.FC = () => {
       {/* Left Zone: Precision Brand, Portalized File Menu, Panel Toggles, Sculpted Transport */}
       <div className="flex items-center gap-2 min-w-0 shrink-0">
         <div className="studio-session-name flex items-center gap-2 pr-3 border-r border-white/[0.07]">
+          {studioTheme === 'studio-black' && <img className="session-emblem" src={brandEmblem} alt="" />}
           <div className="session-nameplate">
             <img src={brandWordmark} alt="MONOLITH" />
             <span title={projectTitle}>{projectTitle}</span>
@@ -923,7 +925,7 @@ export const TopControlBar: React.FC = () => {
       {/* Row 2: Main Menu Timeline Quick-Edit Ribbon */}
       <div
         data-testid="main-menu-quick-edit"
-        className="h-[34px] px-3.5 bg-studio-base border-t border-white/[0.06] flex items-center justify-between gap-2 overflow-x-auto"
+        className="studio-edit-bar h-[34px] px-3.5 bg-studio-base border-t border-white/[0.06] flex items-center justify-between gap-2 overflow-x-auto"
       >
         <div className="flex items-center gap-2 shrink-0">
           {/* Recessed Undo / Redo / Command History Cluster */}
@@ -1282,7 +1284,12 @@ export const TopControlBar: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setAudioSettingsModalOpen(true)}
+            onClick={() => {
+              setAudioSettingsModalOpen(true);
+              requestAnimationFrame(() => {
+                document.getElementById('studio-appearance')?.scrollIntoView({ block: 'center' });
+              });
+            }}
             title="Open Studio Settings to customize Theme & Appearance"
             className="hw-well h-6 px-2.5 rounded-[4px] border border-white/[0.08] hover:border-white/[0.18] flex items-center gap-1.5 text-[10px] font-medium text-[#D5DAE4] hover:text-white transition-colors whitespace-nowrap"
           >

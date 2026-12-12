@@ -829,7 +829,7 @@ export const AudioSettingsModal: React.FC = () => {
           </div>
 
           {/* Appearance Mode (Light / Dark) & Studio Themes */}
-          <div className="pt-3 border-t border-studio-line space-y-3">
+          <div id="studio-appearance" className="pt-3 border-t border-studio-line space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted flex items-center gap-1.5">
                 <Palette size={12} className="text-[#E59A3C]" />

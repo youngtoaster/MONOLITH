@@ -741,11 +741,11 @@ export const useDawStore = create<DawState>((set, get) => {
   activeEditorTab: 'desk',
   drawerOpen: true,
   editorExpanded: false,
-  drawerHeightPx: 366,
+  drawerHeightPx: 386,
   inspectorOpen: true,
   inspectorWidthPx: 244,
   trackHeaderWidthPx: 244,
-  mixerStripWidthPx: 118,
+  mixerStripWidthPx: 148,
 
   bootReady: false,
   bootStageLabel: 'Initializing Real-Time Audio Engine...',

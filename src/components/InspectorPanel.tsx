@@ -98,9 +98,10 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
           <button
             type="button"
             onClick={() => void importLocalAudioToTrack(track.id)}
-            className="mt-1.5 w-full h-5 px-1.5 rounded bg-[#142026] hover:bg-[#1A2B33] border border-[#38B2C4]/35 text-[9.5px] font-medium text-[#6FD4E2]"
+            aria-label="Import Audio File..."
+            className="mt-1.5 w-full min-h-5 px-1 rounded bg-[#142026] hover:bg-[#1A2B33] border border-[#38B2C4]/35 text-[9.5px] font-medium text-[#6FD4E2]"
           >
-            + Import Audio File...
+            + Import audio…
           </button>
         )}
       </div>

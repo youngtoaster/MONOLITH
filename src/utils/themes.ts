@@ -1,6 +1,7 @@
 export type ThemeMode = 'dark' | 'light';
 
 export type StudioThemeId =
+  | 'studio-black'
   | 'obsidian-amber'
   | 'cobalt-ice'
   | 'british-emerald'
@@ -19,6 +20,16 @@ export interface StudioThemeSpec {
 }
 
 export const STUDIO_THEMES: StudioThemeSpec[] = [
+  {
+    id: 'studio-black',
+    name: 'Studio Black',
+    tagline: 'Graphite, brushed silver and walnut with cyan and amber lights',
+    accentPrimary: '#52DFE6',
+    accentPrimaryHover: '#A1F7F4',
+    accentSecondary: '#F2AA50',
+    accentPrimaryRgb: '82, 223, 230',
+    accentSecondaryRgb: '242, 170, 80',
+  },
   {
     id: 'obsidian-amber',
     name: 'Obsidian Amber',
@@ -71,7 +82,7 @@ export const STUDIO_THEMES: StudioThemeSpec[] = [
   },
 ];
 
-const DEFAULT_THEME: StudioThemeId = 'graphite-mono';
+const DEFAULT_THEME: StudioThemeId = 'studio-black';
 const STORAGE_MODE_KEY = 'monolith.theme.mode';
 const STORAGE_THEME_KEY = 'monolith.theme.id';
 

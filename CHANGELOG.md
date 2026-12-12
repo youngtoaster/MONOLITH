@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.1.0
+
+- Added Studio Black with graphite panels, walnut trim, brushed-metal controls and cyan meters. New installations start in Studio Black. Saved theme choices are respected.
+- The theme button opens the appearance section of Studio Settings. The project library now uses the studio desk artwork in Studio Black.
+- Moved channel names and group selectors to the top of each mixer strip, widened the default strips, and made room for faders and channel switches.
+- Expanded the mixer plug-in picker beyond the insert list and added Escape to dismiss it.
+- Adapted transport spacing and Save controls to the available width.
+
 ## 3.0.6
 
 - Removed the light trails and sparkles from startup. The CD now eases into a steady spin that continues through the fade into the studio.

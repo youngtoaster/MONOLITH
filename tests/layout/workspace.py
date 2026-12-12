@@ -126,6 +126,23 @@ with sync_playwright() as playwright:
         channel_search.fill("no_such_channel")
         assert mixer.get_by_text("No matching channels").is_visible()
         channel_search.fill("")
+        if width == 1440:
+            assert page.locator("html").get_attribute("data-studio-theme") == "studio-black"
+            first_strip = mixer.locator(".studio-mixer-strip").first
+            assert first_strip.locator(".channel-name").inner_text().strip()
+            first_strip.get_by_role("button", name="Insert plugin into").click()
+            picker = first_strip.get_by_placeholder("Filter...")
+            picker.fill("EQ")
+            picker.press("Escape")
+            assert not picker.is_visible()
+            page.get_by_title("Open Studio Settings to customize Theme & Appearance").click()
+            appearance = page.get_by_role("dialog", name="Studio Settings")
+            appearance.get_by_role("button", name="Graphite Pro").click()
+            assert page.locator("html").get_attribute("data-studio-theme") == "graphite-mono"
+            appearance.get_by_role("button", name="Studio Black").click()
+            assert page.evaluate("localStorage.getItem('monolith.theme.id')") == "studio-black"
+            page.keyboard.press("Escape")
+            appearance.wait_for(state="hidden")
         if width == 640:
             assert mixer.locator(":scope > :last-child").evaluate("body => body.scrollHeight > body.clientHeight")
         page.get_by_role("button", name="Expand editor", exact=True).click()

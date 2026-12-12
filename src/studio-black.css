@@ -1,0 +1,262 @@
+/* Studio Black keeps the session's track colors and uses the desk lights for controls. */
+:root[data-studio-theme="studio-black"][data-theme-mode="dark"] {
+  --desk-base: #101112;
+  --desk-surface: #222325;
+  --desk-raised: #363739;
+  --desk-line: #464748;
+  --desk-muted: #bdbdbb;
+  --desk-ink: #faf7ef;
+  --console-face: linear-gradient(168deg, #373839 0%, #27282a 45%, #202123 100%);
+  --console-key: linear-gradient(#424345, #303133 53%, #262729);
+  --console-rim: inset 0 1px #ffffff38, inset 0 -1px #0007, 0 1px 2px #0009;
+  --walnut: repeating-linear-gradient(1deg, #32190955 0 1px, transparent 1px 3px) top / 100% 3px no-repeat,
+    linear-gradient(90deg, #724630, #c48a54 18%, #774528 33%, #522e1b 59%, #b17b4c 77%, #72401f);
+
+  & .monolith-shell {
+    --frame-gap: clamp(5px, .45vw, 9px);
+    color: var(--desk-ink);
+    background: #111213;
+  }
+
+  & .studio-nav {
+    background: linear-gradient(100deg, #27282a, #1b1c1e 85%, #161719);
+    border-right: 1px solid #090909;
+    box-shadow: inset -1px 0 #ffffff17;
+    color: #e6e3dd;
+  }
+  & .studio-menu > button, & .studio-nav .workspace-presets button {
+    font-size: 11.5px;
+    min-height: 32px;
+    gap: 10px;
+    border-radius: 5px;
+  }
+  & .studio-nav button svg { color: #d8d6cf; }
+  & .studio-nav button:is(:hover,[aria-pressed=true]) svg { color: var(--mono-accent); }
+  & .studio-nav .workspace-presets button[aria-pressed=true] {
+    background: linear-gradient(90deg,#204245,#252b2c);
+  }
+
+
+  @container transport (width < 1270px) {
+    & .studio-transport-row { padding-inline: 6px; column-gap: 4px; }
+    & .studio-session-name span { max-width: 12ch; }
+    & .studio-transport-row [data-testid=transport-lcd] { gap: 4px; padding-inline: 5px; }
+    & .studio-transport-row .hw-well > button { padding-inline: 4px; }
+    & .studio-transport-row > :first-child > .hw-well button { max-width: 25px; }
+    & .studio-transport-row > :first-child > .hw-well [aria-label="Metronome Click"] { max-width: none; }
+  }
+  @container transport (width < 1490px) {
+    & .studio-transport-row > div { gap: 4px; }
+    & .studio-transport-row .studio-session-name { padding-right: 6px; }
+    & .studio-transport-row [data-testid=transport-lcd] { gap: 6px; padding-inline: 7px; }
+    & .studio-transport-row [data-testid=transport-lcd] > div { padding-right: 6px; }
+  }
+  @container transport (width < 1360px) {
+    & .studio-transport-row button[aria-label^="Save Project"] > span:not([title]) { display: none; }
+    & .studio-transport-row .session-emblem { display:none; }
+  }
+  & .studio-transport {
+    container: transport / inline-size;
+    background: var(--walnut) top / 100% 4px no-repeat, #171819;
+    padding-top: 4px;
+  }
+  & .studio-transport-row {
+    background: var(--console-face);
+    box-shadow: inset 0 1px #ffffff33, inset 0 -1px #050606;
+    padding-inline: 10px;
+    column-gap: 7px;
+  }
+  & .session-emblem { width: 35px; height: 35px; }
+  & .session-nameplate img { height: 14px; }
+  & .session-nameplate span { font-weight: 600; color: #d7d4cd; }
+  & .studio-edit-bar {
+    background: var(--walnut) top / 100% 2px no-repeat, #1b1c1d;
+    padding-inline: 9px;
+    height: 38px;
+  }
+  & .monolith-shell .hw-well, & .arrange-snap, & .mixer-search {
+    background: linear-gradient(#101112,#191b1c);
+    box-shadow: inset 0 1px 3px #000b, 0 1px #ffffff16;
+    border-color: #060707;
+  }
+  & .monolith-shell .hw-keycap,
+  & .studio-transport-row .hw-well > button:not([aria-pressed=true]),
+  & .studio-edit-bar button:not([aria-pressed=true]),
+  & .arrange-view-buttons button:not([aria-pressed=true]),
+  & .channel-switches button:not([aria-pressed=true]),
+  & .track-label button[aria-pressed=false] {
+    background: var(--console-key);
+    border-color: #101112;
+    box-shadow: var(--console-rim);
+  }
+  & .studio-transport-row button[aria-label=Play], & [data-testid=lcd-bbt] {
+    color: #65f2f4;
+    text-shadow: 0 0 8px #22d8e955;
+  }
+  & .studio-transport-row button[aria-label=Record] { color: #ff6866; }
+  & .monolith-shell .hardware-lcd {
+    background: linear-gradient(125deg,#081719,#0e1516 60%,#101415);
+    border: 1px solid #465252;
+    box-shadow: inset 0 2px 5px #000b, 0 1px #ffffff1a;
+    color: #d5f5ef;
+  }
+  & [data-testid=transport-lcd] { gap: 10px; padding-inline: 10px; overflow-x: auto; scrollbar-width: thin; }
+  & [data-testid=lcd-timecode] { color: #9fb7b8; }
+  & .studio-transport-row button:enabled:hover, & .studio-edit-bar button:enabled:hover,
+  & .arrange-tool-strip button:enabled:hover, & .channel-switches button:hover {
+    filter: brightness(1.22);
+  }
+  & .studio-transport button:enabled:active, & .arrange-tool-strip button:enabled:active {
+    box-shadow: inset 0 2px 4px #0009;
+  }
+
+  & .studio-panel-bar, & .studio-dialog > header, & .studio-mixer > :first-child {
+    background: var(--console-face);
+    box-shadow: inset 0 1px #ffffff21, inset 0 -1px #080909;
+  }
+  & :is(.studio-inspector, .studio-arrange, .studio-drawer, .studio-dialog) {
+    border: 1px solid #494949;
+    border-radius: 8px;
+    box-shadow: 0 0 0 1px #060707, 0 4px 10px #0005;
+  }
+  & .studio-inspector, & .studio-dialog, & .studio-file-menu, & .command-search,
+  & [data-testid=history-popover], & .track-presets, & .stock-editor,
+  & .session-map, & .studio-nav dialog.session-workbook {
+    background: linear-gradient(130deg,#292a2c,#1a1b1c);
+    color: var(--desk-ink);
+  }
+  & .studio-inspector .hw-keycap {
+    min-height: 21px;
+    width: 100%;
+    border-radius: 4px;
+  }
+  & .resume-session {
+    background: linear-gradient(90deg, #101317fa, #10131780 62%, #1013170a),
+      url('./assets/brand/studio-desk.webp') center / cover;
+    border: 1px solid var(--desk-line);
+  }
+  & .resume-session .record-art { display: none; }
+  & .resume-content { text-shadow: 0 2px 5px #000; }
+  & .resume-content button, & .library-primary {
+    background: var(--mono-accent);
+    color: #0d1c1e;
+    text-shadow: none;
+  }
+  & .create-session, & .session-cards li { background: var(--console-face); }
+  & .library-tabs button[aria-pressed=true] { box-shadow: inset 0 -2px var(--mono-accent); }
+  & .logic-review section, & .logic-review fieldset { border-color: var(--desk-line); }
+  & .logic-review button[aria-pressed=true] { background: var(--mono-accent); }
+  & .studio-file-menu [role=menuitem]:hover, & .command-results button[data-highlight=true] {
+    background: #19373b;
+    color: #a2fbff;
+  }
+  & .track-label { background: linear-gradient(#2a2b2c,#202123); }
+  & .track-label[data-selected=true] {
+    background: linear-gradient(100deg,#254044,#262b2d);
+    box-shadow: inset 2px 0 var(--mono-accent);
+  }
+  & .track-label:hover { filter: brightness(1.10); }
+  & [data-region-id] {
+    background-image: linear-gradient(#ffffff0f,transparent 42%,#0002);
+    border-radius: 6px;
+  }
+
+  & .arrange-tool-strip { gap: 12px; }
+  & .arrange-view-buttons { gap: 2px; }
+  & .arrange-view-buttons button[aria-pressed=true], & .studio-mixer > :first-child button[aria-pressed=true] {
+    color: #92faff;
+    background: #153639;
+    box-shadow: inset 0 0 0 1px #4acece77;
+  }
+  & .studio-editor-tabs [role=tab] { color: #c8c7c4; font-size: 12px; }
+  & .studio-editor-tabs [role=tab][aria-selected=true] {
+    background: linear-gradient(#404344,#263234);
+    color: #fff;
+    box-shadow: inset 0 -2px var(--mono-accent);
+  }
+  & .studio-editor-tabs [aria-selected=true] svg { color: var(--mono-accent); }
+  & .studio-editor-tabs [aria-selected=true] span[aria-hidden] { background: var(--mono-accent); }
+  & #studio-appearance button[aria-pressed=true] {
+    background: linear-gradient(120deg, #214448, #1a292c);
+    border-color: var(--mono-accent);
+    color: #e4ffff;
+    box-shadow: inset 0 0 0 1px #64ffff38;
+  }
+  & .studio-mixer { background: #141516; }
+  & .studio-mixer > :first-child button[aria-pressed=false] { color: #c4c3be; }
+  & .channel-bank {
+    min-height: 270px;
+    gap: 3px;
+    background: var(--walnut) top / 100% 3px no-repeat, #101112;
+    padding: 4px 3px 2px;
+  }
+  & .studio-mixer-strip {
+    container: channel / inline-size;
+    background: linear-gradient(95deg,#28292a,#1e1f21 75%,#1b1c1d);
+    border: 1px solid #454647;
+    border-radius: 6px;
+    box-shadow: inset 0 1px #ffffff1a, 0 1px 3px black;
+  }
+  & .studio-mixer-strip[data-master=true] {
+    border-color: #94704a;
+    box-shadow: -6px 0 12px #0008;
+  }
+  & .studio-mixer-strip[data-selected=true] {
+    border-color: #51b9c2;
+    background: linear-gradient(150deg,#293d40,#202627);
+  }
+  & .channel-name select:has(option[value=""]:checked) { width: 29px; }
+
+
+  & .studio-mixer-strip .channel-switches button { min-width: 0; }
+  & .studio-mixer-strip .channel-controls > :first-child { padding-inline: 1px; }
+  & .studio-mixer-strip .channel-controls .hardware-lcd { padding-inline: 3px; }
+  @container channel (width < 112px) {
+    & .channel-trim { display: none; }
+    & .channel-controls > :first-child > :first-child span { display: none; }
+  }
+  & .channel-send { height: 18px; font-size: 9px; }
+  & .channel-name {
+    background: var(--console-face);
+    font-size: 11.5px;
+    font-weight: 650;
+    text-align: left;
+  }
+  & .channel-inserts [data-bypassed=false] {
+    background: var(--console-key);
+    box-shadow: var(--console-rim);
+    font-size: 10px;
+  }
+  & .channel-inserts [data-bypassed=true] { color:#97999b; }
+  & .channel-inserts button[aria-label^="Toggle bypass"] svg { width:10px; height:10px; }
+  & .channel-controls { padding-block: 3px; }
+
+  & .channel-controls > :first-child > :first-child { flex-direction: row; gap: 4px; }
+  & .channel-controls .studio-dial { flex-shrink: 0; }
+  & .channel-inserts { height: 60px; padding-block: 2px; }
+
+  & .channel-controls > :first-child .hardware-lcd { font-size: 10px; }
+  & .channel-level { gap: 12px; }
+  & .channel-level canvas { box-shadow: inset 0 0 2px black, 0 1px #fff2; }
+  & .channel-switches { width: 100%; gap: 3px; }
+  & .channel-switches button { flex: 1; font-size: 10px; height: 19px; }
+  & .studio-dial {
+    background: radial-gradient(closest-side,transparent 63%,#090a0b 68%,#141517 87%,transparent 95%);
+    filter: drop-shadow(0 2px 2px #0008);
+  }
+  & .studio-dial::before {
+    content: "";
+    position: absolute;
+    inset: 18%;
+    border-radius: 50%;
+    background: conic-gradient(from -18deg,#a29f99,#faf8ef,#9a9893,#eeeae1,#817e78,#dfdbd1,#858581,#fffdf6,#a29f99);
+    box-shadow: inset 0 0 0 1px #ffffff65,0 1px 2px black;
+  }
+  & .studio-dial svg { position: relative; }
+  & .studio-dial circle { fill: transparent; }
+  & .studio-dial line { stroke: #085563; stroke-width: 2; }
+  & :is(.hardware-fader-cap, .hardware-fader-cap-cyan) {
+    background: linear-gradient(#efede5, #a2a09c 13%, #686967 38%, #b9b7b3 45%, #fff 48% 52%, #6b6c6a 55%, #bab8b2 78%, #f9f8f4 91%, #848480);
+    box-shadow: 0 3px 5px #000c, inset 1px 0 #fff9, inset -1px 0 #0006;
+  }
+}

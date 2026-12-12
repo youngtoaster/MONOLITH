@@ -1750,7 +1750,7 @@ export const ArrangeTimeline: React.FC = () => {
                     }
                     title="Click to select · Ctrl+Click to multi-select · Shift+Click for range"
                     style={{ width: trackHeaderWidthPx }}
-                    className={`sticky left-0 z-20 shrink-0 border-b border-r border-white/[0.07] flex flex-col cursor-pointer transition-colors relative ${
+                    className={`track-label sticky left-0 z-20 shrink-0 border-b border-r border-white/[0.07] flex flex-col cursor-pointer transition-colors relative ${
                       isPrimary
                         ? 'bg-studio-raised shadow-[inset_2px_0_0_#E59A3C,inset_0_1px_0_rgba(255,255,255,0.05)]'
                         : isSelected
