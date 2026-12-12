@@ -1,7 +1,6 @@
 import { MULTIPLAYER_ENABLED } from '../utils/features';
 import React, { useEffect, useState } from 'react';
 import {
-  BellOff,
   Check,
   CheckCircle2,
   Copy,
@@ -26,7 +25,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import pkg from '../../package.json';
+import { UpdatesPage } from './UpdatesPage';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import type { DitherMode, ExportFormat, ExportResult, ExportScope } from '../types/daw';
@@ -368,11 +367,6 @@ export const AudioSettingsModal: React.FC = () => {
   const update = useDawStore((s) => s.updateAudioSettings);
   const toggleMidi = useDawStore((s) => s.toggleMidiInputPort);
   const refreshHardware = useDawStore((s) => s.refreshHardwareInventory);
-  const updatePrefs = useDawStore((s) => s.updatePrefs);
-  const updateInfo = useDawStore((s) => s.updateInfo);
-  const checkingUpdates = useDawStore((s) => s.checkingUpdates);
-  const checkForAppUpdates = useDawStore((s) => s.checkForAppUpdates);
-  const setAutoCheckUpdates = useDawStore((s) => s.setAutoCheckUpdates);
   const themeMode = useDawStore((s) => s.themeMode);
   const studioTheme = useDawStore((s) => s.studioTheme);
   const setThemeMode = useDawStore((s) => s.setThemeMode);
@@ -448,9 +442,6 @@ export const AudioSettingsModal: React.FC = () => {
       showToast(value);
     }
   };
-
-  const autoUpdatesEnabled =
-    updatePrefs.auto_check_updates && !updatePrefs.never_ask_updates;
 
   const latency = computeLatencyMs(
     settings.sampleRate,
@@ -730,60 +721,7 @@ export const AudioSettingsModal: React.FC = () => {
           </div>
 
       </>}
-      {page === 'Updates' && <>
-          {/* Software Updates & GitHub Releases */}
-          <div className="pt-3 border-t border-studio-line space-y-2.5">
-            <div className="flex items-center justify-between">
-              <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
-                Software Updates (GitHub Releases)
-              </div>
-              <span className="font-mono text-[10px] text-[#38B2C4]">
-                Installed v{updateInfo?.current_version ?? pkg.version}
-              </span>
-            </div>
-
-            <div className="px-3 py-2.5 rounded bg-studio-base border border-studio-line flex flex-wrap items-center justify-between gap-2.5">
-              <div className="min-w-0">
-                <div className="text-[11.5px] font-medium text-studio-ink">
-                  {updateInfo?.update_available
-                    ? `Update Available: v${updateInfo.latest_version}`
-                    : autoUpdatesEnabled
-                      ? 'Automatic update checks on startup enabled'
-                      : 'Automatic update checks disabled'}
-                </div>
-                <div className="text-[10px] font-mono text-[#7C8292]">
-                  {updatePrefs.ignored_update_versions.length > 0
-                    ? `Ignored versions: ${updatePrefs.ignored_update_versions.join(', ')}`
-                    : 'Offline-first: checks GitHub only when enabled or triggered manually'}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => void setAutoCheckUpdates(!autoUpdatesEnabled)}
-                  className={`h-8 px-3 rounded border text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
-                    autoUpdatesEnabled
-                      ? 'bg-[#1D2029] hover:bg-[#282B36] border-studio-line text-[#D8DCE6] hover:text-[#F47F88]'
-                      : 'bg-[#38B2C4]/18 hover:bg-[#38B2C4]/28 border-[#38B2C4]/40 text-[#69CDDC]'
-                  }`}
-                >
-                  <BellOff size={12} />
-                  <span>{autoUpdatesEnabled ? 'Disable Auto Updates' : 'Enable Auto Updates'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={checkingUpdates}
-                  onClick={() => void checkForAppUpdates(true)}
-                  className="h-8 px-3.5 rounded-[6px] bg-[#E59A3C] hover:bg-[#EEAA54] disabled:opacity-50 text-[#08090E] text-[11px] font-bold flex items-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
-                >
-                  <RefreshCw size={12} className={checkingUpdates ? 'animate-spin' : ''} />
-                  <span>{checkingUpdates ? 'Checking...' : 'Check for Updates'}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-      </>}
+      {page === 'Updates' && <UpdatesPage />}
       {/* Invite to Session — Real-Time Multiplayer Collaboration */}
       {MULTIPLAYER_ENABLED && page === 'Collaboration' && <div
         data-testid="invite-session-section"

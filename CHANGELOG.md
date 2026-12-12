@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.1.10
+
+- Redesigned the Updates page with installed release artwork, update status, and a switch for startup checks.
+- Added offline release notes and a shortcut to review an available update before installing.
+
 ## 3.1.9
 
 - Added native Pulse Tremolo, Grain Crusher and Sample Offset effects and their MONOLITH editors.

@@ -1022,3 +1022,23 @@ dialog.logic-review { width:min(980px,95vw); background:var(--desk-surface); col
 .logic-review .assignment-list button[aria-pressed=true] { box-shadow:inset 3px 0 #6ae1dc; background:#224146; color:white; }
 .logic-review .assignment-list button[aria-pressed=true] small { color:#c8e4e3; }
 @media(max-width:700px) { .assignment-workspace { grid-template-columns:minmax(0,1fr); } .logic-review .assignment-list { max-height:30vh; } }
+
+.updates-page { display:grid; gap:12px; color:var(--desk-ink); }
+.release-cover { display:grid; align-content:center; gap:3px; padding:20px 22px; min-height:126px; color:white; border:1px solid #495659; border-radius:10px; background:linear-gradient(90deg,#101516 5%,#101516ee 33%,#10151628 100%),url('./assets/brand/studio-desk-wide.webp') 70% 50% / cover; }
+.release-cover span { font:600 10px/1.5 monospace; color:#a7d9da; letter-spacing:.12em; text-transform:uppercase; }
+.release-cover strong { font-weight:750; font-size:26px; letter-spacing:.05em; }
+.release-cover b { font:500 14px/1.5 monospace; }
+.release-status,.release-preference,.release-notes { padding:14px; border:1px solid var(--desk-line); border-radius:8px; background:var(--desk-base); }
+.release-status,.release-preference,.release-actions { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.release-status,.release-actions { flex-wrap:wrap; }
+.release-actions button { display:inline-flex; align-items:center; gap:6px; padding:7px 10px; border:1px solid var(--desk-line); border-radius:5px; background:var(--desk-raised); font-weight:600; }
+.release-actions button.release-primary { background:#73d1ce; color:#11282a; }
+.updates-page button:focus-visible { outline:2px solid #57bec5; outline-offset:2px; }
+.updates-page button:disabled { opacity:.55; }
+.release-preference p,.release-status p,.release-notes li { margin-top:4px; color:var(--desk-muted); overflow-wrap:anywhere; }
+.release-preference [role=switch] { border:1px solid var(--desk-line); background:var(--desk-raised); width:38px; height:22px; border-radius:12px; flex:none; padding:3px; }
+.release-preference i { display:block; width:14px; height:14px; border-radius:50%; background:var(--desk-muted); }
+.release-preference [aria-checked=true] { background:#318287; }
+.release-preference [aria-checked=true] i { transform:translateX(16px); background:white; }
+.release-notes h3 { font-size:14px; font-weight:650; }
+.release-notes ul { list-style:disc; padding-left:18px; line-height:1.6; }
