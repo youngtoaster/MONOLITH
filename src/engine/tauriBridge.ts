@@ -439,8 +439,8 @@ class NativeEngineBridge {
         let nextBeat = this.latestFrame.playheadBeats;
         if (snap.isPlaying) {
           nextBeat += dt * (snap.bpm / 60);
-          if (snap.loopEnabled && snap.loopEndBeat > snap.loopStartBeat && nextBeat >= snap.loopEndBeat) {
-            nextBeat = snap.loopStartBeat;
+          if (snap.loopEnabled && snap.loopEndBeat > snap.loopStartBeat && this.latestFrame.playheadBeats < snap.loopEndBeat && nextBeat >= snap.loopEndBeat) {
+            nextBeat = snap.loopStartBeat + (nextBeat - snap.loopEndBeat) % (snap.loopEndBeat - snap.loopStartBeat);
           }
         } else {
           nextBeat = snap.playheadBeats;
@@ -540,6 +540,7 @@ class NativeEngineBridge {
         output_devices: [],
         input_devices: [],
         active_output: 'Browser Preview',
+        selected_output: '',
         active_input: 'Unavailable',
         sample_rate: 48000,
         buffer_size: 256,

@@ -256,7 +256,7 @@ export const DEFAULT_REFERENCE_TRACK: ReferenceTrackState = {
 
 export const DEFAULT_AUDIO_SETTINGS: AudioDeviceSettings = {
   driver: 'WASAPI',
-  outputDevice: 'Default System Output',
+  outputDevice: '',
   inputDevice: 'Default System Input',
   availableOutputs: [],
   availableInputs: [],

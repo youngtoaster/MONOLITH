@@ -439,6 +439,7 @@ export interface AudioDeviceInventory {
   output_devices: string[];
   input_devices: string[];
   active_output: string;
+  selected_output: string;
   active_input: string;
   sample_rate: number;
   buffer_size: number;

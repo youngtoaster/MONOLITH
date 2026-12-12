@@ -81,7 +81,7 @@ export function App() {
     };
     const releasePointerFocus = (event: MouseEvent) => {
       if (event.detail === 0 || !(event.target instanceof Element)) return;
-      const control = event.target.closest<HTMLElement>('button, select, input[type=range], [role=slider], [role=tab]');
+      const control = event.target.closest<HTMLElement>('button, input[type=range], [role=slider], [role=tab]');
       if (!control || control.hasAttribute('aria-haspopup') || control !== document.activeElement || control.closest('dialog, [aria-modal=true], [role=menu]')) return;
       const timeline = document.querySelector<HTMLElement>('.studio-arrange');
       if (timeline?.getClientRects().length) timeline.focus({ preventScroll: true });

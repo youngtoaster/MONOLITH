@@ -306,7 +306,7 @@ interface DawState {
     opts?: { toggle?: boolean; range?: boolean },
   ) => void;
   clearTrackSelection: () => void;
-  deleteSelectedTracks: () => void;
+  deleteSelectedTracks: (ids?: string[]) => void;
   selectRegion: (regionId: string | null, opts?: { toggle?: boolean }) => void;
   setSelectedRegions: (regionIds: string[]) => void;
   moveSelectedRegions: (moves: Array<{ regionId: string; startBeat: number }>) => void;
@@ -1200,7 +1200,7 @@ export const useDawStore = create<DawState>((set, get) => {
     set((s) => ({
       audioSettings: {
         ...s.audioSettings,
-        outputDevice: inv.active_output || inv.output_devices[0] || s.audioSettings.outputDevice,
+        outputDevice: inv.selected_output,
         inputDevice: inv.active_input || inv.input_devices[0] || s.audioSettings.inputDevice,
         availableOutputs: inv.output_devices,
         availableInputs: inv.input_devices,
@@ -1818,7 +1818,7 @@ export const useDawStore = create<DawState>((set, get) => {
 
   setLoopRange: (startBeat, endBeat) => {
     const s = Math.max(0, startBeat);
-    const e = Math.max(s + 2, endBeat);
+    const e = Math.max(s + 0.0625, endBeat);
     withHistory(
       'Adjust Loop Range',
       () => {
@@ -2038,9 +2038,9 @@ export const useDawStore = create<DawState>((set, get) => {
       selectedTrackIds: [s.selectedTrackId],
     })),
 
-  deleteSelectedTracks: () => {
+  deleteSelectedTracks: (ids) => {
     const state = get();
-    const toDelete = new Set(state.selectedTrackIds.filter((id) => id !== 'master'));
+    const toDelete = new Set((ids ?? state.selectedTrackIds).filter((id) => id !== 'master'));
     if (toDelete.size === 0) return;
 
     const arrangeRemaining = state.tracks.filter(
@@ -3940,7 +3940,6 @@ export const useDawStore = create<DawState>((set, get) => {
       set((s) => ({
         audioSettings: {
           ...s.audioSettings,
-          outputDevice: inv.active_output || s.audioSettings.outputDevice,
           inputDevice: inv.active_input || s.audioSettings.inputDevice,
           availableOutputs: inv.output_devices,
           availableInputs: inv.input_devices,

@@ -59,6 +59,7 @@ pub struct AudioDeviceInventory {
     pub output_devices: Vec<String>,
     pub input_devices: Vec<String>,
     pub active_output: String,
+    pub selected_output: String,
     pub active_input: String,
     pub sample_rate: u32,
     pub buffer_size: u32,
@@ -585,6 +586,7 @@ impl RtProcessor {
         if (self.sample_rate - sr as f64).abs() < 1.0 {
             return;
         }
+        self.playhead_samples = (self.playhead_samples as f64 * sr as f64 / self.sample_rate).round() as u64;
         self.sample_rate = sr as f64;
         self.ebur = EbuR128::new(2, sr, Mode::M | Mode::S | Mode::I | Mode::LRA | Mode::TRUE_PEAK).ok();
         for (idx, rack) in self.racks.iter_mut().enumerate() {
@@ -680,7 +682,7 @@ impl RtProcessor {
             } => {
                 self.loop_enabled = enabled;
                 self.loop_start = start_beat.max(0.0);
-                self.loop_end = end_beat.max(self.loop_start + 1.0);
+                self.loop_end = end_beat.max(self.loop_start + 0.0625);
             }
             EngineCommand::SetMetronome(m) => self.metronome = m,
             EngineCommand::SetLowLatency(ll) => {
@@ -733,7 +735,7 @@ impl RtProcessor {
                 self.time_sig_num = next_graph.time_sig_num.max(1);
                 self.loop_enabled = next_graph.loop_enabled;
                 self.loop_start = next_graph.loop_start_beat.max(0.0);
-                self.loop_end = next_graph.loop_end_beat.max(self.loop_start + 1.0);
+                self.loop_end = next_graph.loop_end_beat.max(self.loop_start + 0.0625);
                 self.ref_b = next_graph.ref_active_b;
                 self.ref_match_lin = next_graph.ref_match_lin;
 
@@ -751,14 +753,30 @@ impl RtProcessor {
 
     /// Invoked strictly inside the real-time audio callback (zero heap allocs for normal block sizes).
     pub fn process_interleaved(&mut self, output: &mut [f32], channels: usize, emit_sound: bool) {
-        let t0 = Instant::now();
         let ch = channels.max(1);
-        let n = output.len() / ch;
-        self.ensure_block_capacity(n);
-
         while let Ok(cmd) = self.cmd_rx.try_recv() {
             self.apply_command(cmd);
         }
+        let mut remaining = output;
+        while !remaining.is_empty() {
+            let mut count = remaining.len();
+            if self.playing && self.loop_enabled && self.count_in_samples_left == 0 {
+                let end = (self.loop_end * 60.0 / self.bpm * self.sample_rate) as u64;
+                if end > self.playhead_samples {
+                    let frames = (end - self.playhead_samples).min((count / ch) as u64) as usize;
+                    if frames > 0 { count = count.min(frames * ch); }
+                }
+            }
+            let (block, rest) = remaining.split_at_mut(count);
+            self.render_interleaved_block(block, ch, emit_sound);
+            remaining = rest;
+        }
+    }
+
+    fn render_interleaved_block(&mut self, output: &mut [f32], ch: usize, emit_sound: bool) {
+        let t0 = Instant::now();
+        let n = output.len() / ch;
+        self.ensure_block_capacity(n);
 
         // Read & sample-rate match live audio input samples from lock-free ring buffer (non-blocking)
         let mut input_len_frames = 0usize;
@@ -1524,6 +1542,7 @@ impl AudioEngineHandle {
                 AudioDeviceInventory {
                     output_devices,
                     input_devices,
+                    selected_output: cfg.output_device.clone(),
                     active_output: st.active_output_name.clone(),
                     active_input: st.active_input_name.clone(),
                     sample_rate: st.active_sample_rate,
@@ -1533,7 +1552,23 @@ impl AudioEngineHandle {
             };
             let _ = init_tx.send(make_inv(&active_streams, &init_cfg));
 
-            while let Ok(msg) = sup_rx.recv() {
+            loop {
+                let msg = match sup_rx.recv_timeout(Duration::from_secs(1)) {
+                    Ok(msg) => msg,
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                        if init_cfg.output_device.is_empty() {
+                            let preferred = host.default_output_device().and_then(|device| device.name().ok());
+                            let active = active_streams.stream_active.then_some(&active_streams.active_output_name);
+                            if preferred.as_ref() != active {
+                                active_streams.shutdown();
+                                active_streams = Self::build_streams(&mut init_cfg, &rt_sup, &in_sup, &in_sr_sup);
+                                sr_sup.store(active_streams.active_sample_rate, Ordering::Relaxed);
+                            }
+                        }
+                        continue;
+                    }
+                };
                 match msg {
                     SupervisorCmd::Configure(mut next_cfg, reply) => {
                         active_streams.shutdown();
@@ -1556,7 +1591,6 @@ impl AudioEngineHandle {
         });
 
         if let Ok(inv) = init_rx.recv() {
-            config.output_device = inv.active_output;
             config.input_device = inv.active_input;
             config.sample_rate = inv.sample_rate;
         }
@@ -1853,7 +1887,6 @@ impl AudioEngineHandle {
                         buffer_size: buf_cand,
                     };
                     if let Some(stream) = try_open_output(&dev, &cfg_try, fmt_cand) {
-                        config.output_device = out_name.clone();
                         config.input_device = active_input_name.clone();
                         config.sample_rate = sr_cand;
                         return ActiveStreams {
@@ -1922,6 +1955,7 @@ impl AudioEngineHandle {
         AudioDeviceInventory {
             output_devices: Vec::new(),
             input_devices: Vec::new(),
+            selected_output: cfg.as_ref().map(|c| c.output_device.clone()).unwrap_or_default(),
             active_output: cfg.as_ref().map(|c| c.output_device.clone()).unwrap_or_default(),
             active_input: cfg.as_ref().map(|c| c.input_device.clone()).unwrap_or_default(),
             sample_rate: self.current_sample_rate(),
@@ -1956,7 +1990,7 @@ impl AudioEngineHandle {
 
         {
             let mut cfg_guard = self.config.lock().map_err(|e| e.to_string())?;
-            cfg_guard.output_device = inv.active_output.clone();
+            cfg_guard.output_device = next_cfg.output_device;
             cfg_guard.input_device = inv.active_input.clone();
             cfg_guard.sample_rate = inv.sample_rate;
             cfg_guard.buffer_size = inv.buffer_size;
@@ -2455,6 +2489,12 @@ mod tests {
             }
         }
         assert!(max_amp > 0.02, "expected non-silent vocal stem output at beat 0, got peak {max_amp}");
+
+        // A wrap seven frames into a callback must render the other 505 frames in the cycle.
+        let boundary = (rt.loop_end * 60.0 / rt.bpm * rt.sample_rate) as u64;
+        rt.playhead_samples = boundary - 7;
+        rt.process_interleaved(&mut out, 2, true);
+        assert_eq!(rt.playhead_samples, 505);
 
         // Seek past loop_end (16.0) to beat 20.5 and verify playback continues there without snapping to 0
         rt.apply_command(EngineCommand::SeekBeats(20.5));

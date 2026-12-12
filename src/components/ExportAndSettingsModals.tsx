@@ -554,15 +554,8 @@ export const AudioSettingsModal: React.FC = () => {
                 onChange={(e) => update({ outputDevice: e.target.value })}
                 className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
               >
-                {outputOptions.length === 0 ? (
-                  <option value="">No output device detected</option>
-                ) : (
-                  outputOptions.map((dev) => (
-                    <option key={dev} value={dev}>
-                      {dev}
-                    </option>
-                  ))
-                )}
+                <option value="">Windows default</option>
+                {outputOptions.map(dev => <option key={dev} value={dev}>{dev}</option>)}
               </select>
             </label>
 

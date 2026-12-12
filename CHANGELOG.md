@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.1.8
+
+- Choose Windows default in Audio settings to follow the system playback device.
+- Fixed the recording count-in selector losing focus on click.
+- Added confirmation before deleting timeline tracks and visible track volume sliders with dB readouts.
+- Draw cycles in either direction in the upper ruler, move the whole range or resize either end. Click the range or press C to toggle it. Alt-drag bypasses snapping. Audio callbacks split at cycle boundaries for accurate repeats.
+
 ## 3.1.7
 
 - On Windows, closing the main studio window saves its position, size and maximized state for the next launch.

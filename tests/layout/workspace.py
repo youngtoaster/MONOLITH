@@ -77,6 +77,31 @@ with sync_playwright() as playwright:
         page.get_by_role("button", name="Add New Track").click()
         assert page.get_by_role("button", name="Save Project", exact=True).count() == 1
         assert page.get_by_role("button", name="Save Project As", exact=True).count() == 0
+        if width == 1440:
+            count_in = page.get_by_label("Audio recording count-in")
+            count_in.click()
+            assert count_in.evaluate("el => el === document.activeElement")
+            count_in.press("Escape")
+            count_in.select_option("2")
+            assert count_in.input_value() == "2"
+            header = arrange.locator('[data-testid^="track-header-"]').first
+            volume = header.get_by_role("slider", name="Track volume", exact=False)
+            volume.press("Home")
+            volume.press("ArrowRight")
+            assert volume.input_value() == "-71.9"
+            header.get_by_role("button", name="Delete track", exact=False).click()
+            confirm = page.get_by_role("dialog", name="Delete track?")
+            confirm.get_by_role("button", name="Cancel").click()
+            assert header.is_visible()
+            cycle = arrange.get_by_test_id("loop-cycle-bar")
+            cycle_box = cycle.bounding_box()
+            x, y = cycle_box["x"] + 15, cycle_box["y"] + 5
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(x + 85, y, steps=5)
+            page.mouse.up()
+            assert cycle.bounding_box()["x"] > cycle_box["x"]
+            assert page.get_by_role("button", name="Loop Cycle", exact=True).get_attribute("aria-pressed") == "true"
         if width in (640, 1440):
             # Selecting an audio clip exposes its editing actions.
             lane = arrange.get_by_role("button", name="Import audio stem on", exact=False).first.locator("..")

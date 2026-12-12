@@ -507,6 +507,8 @@ export const ArrangeTimeline: React.FC = () => {
     height: number;
   } | null>(null);
   const curveDrag = useRef<{ y: number; curve: number } | null>(null);
+  const [deleteIds, setDeleteIds] = useState<string[]>([]);
+  const deleteDialog = useRef<HTMLDialogElement>(null);
   const [fadeIds,setFadeIds] = useState<string[]>([]);
   const menuRef=useRef<HTMLDivElement>(null);
   const [fadeSide,setFadeSide]=useState<'in'|'out'>();
@@ -535,9 +537,9 @@ export const ArrangeTimeline: React.FC = () => {
     origFade: number;
     groupOrigins?: Array<{ regionId: string; origStart: number }>;
   } | null>(null);
-  const faderScrubRef = useRef<{ trackId: string; startY: number; origDb: number } | null>(null);
+
   const autoDragRef = useRef<{ trackId: string; rect: DOMRect } | null>(null);
-  const loopDragRef = useRef<{ edge: 'start' | 'end'; startX: number; origStart: number; origEnd: number } | null>(
+  const loopDragRef = useRef<{ edge: 'start' | 'end' | 'draw' | 'move'; anchor: number; moved: boolean; origStart: number; origEnd: number } | null>(
     null,
   );
   const rulerScrubRef = useRef<DOMRect | null>(null);
@@ -957,50 +959,50 @@ export const ArrangeTimeline: React.FC = () => {
     });
   };
 
-  const handleLoopEdgeDown = (e: React.PointerEvent, edge: 'start' | 'end') => {
+  const cycleBeat = (e: React.PointerEvent<HTMLElement>) =>
+    clamp((e.clientX - e.currentTarget.getBoundingClientRect().left) / zoomPxPerBeat, 0, totalBeats);
+  const startCycleGesture = (e: React.PointerEvent<HTMLElement>) => {
     if (e.button !== 0) return;
     e.stopPropagation();
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    loopDragRef.current = { edge, startX: e.clientX, origStart: loopStartBeat, origEnd: loopEndBeat };
+    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-cycle-action]');
+    const edge = target?.dataset.cycleAction as 'start' | 'end' | 'move' | undefined;
+    loopDragRef.current = { edge: edge ?? 'draw', anchor: cycleBeat(e), moved: false,
+      origStart: loopStartBeat, origEnd: loopEndBeat };
+    e.currentTarget.setPointerCapture(e.pointerId);
   };
-
-  const handleLoopEdgeMove = (e: React.PointerEvent) => {
+  const updateCycleGesture = (e: React.PointerEvent<HTMLElement>) => {
     const d = loopDragRef.current;
-    if (!d) return;
+    if (!d || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
     e.stopPropagation();
-    const deltaBeats = (e.clientX - d.startX) / zoomPxPerBeat;
-    const snappedDelta = snapBeat(deltaBeats, snap === 'Off' ? '1/4' : snap, timeSigNum);
-    if (d.edge === 'start') {
-      const nextStart = clamp(d.origStart + snappedDelta, 0, d.origEnd - 2);
-      setLoopRange(nextStart, d.origEnd);
-    } else {
-      const nextEnd = clamp(d.origEnd + snappedDelta, d.origStart + 2, totalBeats);
-      setLoopRange(d.origStart, nextEnd);
+    const beat = cycleBeat(e);
+    if (!d.moved && Math.abs(beat - d.anchor) * zoomPxPerBeat < 3) return;
+    d.moved = true;
+    const grid = (value: number) => snapBeat(value, e.altKey ? 'Off' : snap, timeSigNum);
+    const min = 0.0625;
+    let start = d.origStart, end = d.origEnd;
+    if (d.edge === 'move') {
+      const length = end - start;
+      start = clamp(grid(start + beat - d.anchor), 0, Math.max(0, totalBeats - length));
+      end = start + length;
+    } else if (d.edge === 'start') start = clamp(grid(beat), 0, end - min);
+    else if (d.edge === 'end') end = clamp(grid(beat), start + min, totalBeats);
+    else {
+      start = Math.min(grid(d.anchor), grid(beat), totalBeats - min);
+      end = Math.min(totalBeats, Math.max(grid(d.anchor), grid(beat), start + min));
     }
+    if (!state().loopEnabled) state().toggleLoop();
+    if (start !== state().loopStartBeat || end !== state().loopEndBeat) setLoopRange(start, end);
   };
-
-  const handleLoopEdgeUp = (e: React.PointerEvent) => {
-    if (!loopDragRef.current) return;
+  const finishCycleGesture = (e: React.PointerEvent<HTMLElement>) => {
     e.stopPropagation();
+    const d = loopDragRef.current;
+    if (d && !d.moved && (d.edge === 'draw' || d.edge === 'move')) state().toggleLoop();
     loopDragRef.current = null;
   };
 
-  const handleFaderScrubDown = (e: React.PointerEvent, track: Track) => {
-    if (e.button !== 0) return;
-    e.stopPropagation();
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    faderScrubRef.current = { trackId: track.id, startY: e.clientY, origDb: track.faderDb };
-  };
-
-  const handleFaderScrubMove = (e: React.PointerEvent) => {
-    const d = faderScrubRef.current;
-    if (!d) return;
-    const deltaDb = (d.startY - e.clientY) * 0.25;
-    setTrackFaderLinked(d.trackId, d.origDb + deltaDb);
-  };
-
-  const handleFaderScrubUp = () => {
-    faderScrubRef.current = null;
+  const confirmTrackRemoval = (ids: string[]) => {
+    setDeleteIds([...ids]);
+    deleteDialog.current?.showModal();
   };
 
   const handleAutoPointerDown = (e: React.PointerEvent<HTMLDivElement>, trackId: string) => {
@@ -1082,7 +1084,7 @@ export const ArrangeTimeline: React.FC = () => {
     ...(targetTrack.kind==='audio'?[{label:'Import audio to track…',run:()=>void state().importLocalAudioToTrack(trackId)}]:[]),
     {label:targetTrack.showAutomation?'Hide automation':'Show automation',run:()=>toggleTrackAutomationVisible(trackId)},
     {label:'Select clips on track',run:()=>setSelectedRegions(regions.filter(r=>r.trackId===trackId).map(r=>r.id))},
-    {label:'Delete track',run:()=>state().deleteTrack(trackId)},
+    {label:'Delete track',run:()=>confirmTrackRemoval([trackId])},
   ] : [];
   const closeMenu = () => {
     setContextMenu(null);
@@ -1215,7 +1217,7 @@ export const ArrangeTimeline: React.FC = () => {
                 <button
                   type="button"
                   title="Delete selected tracks"
-                  onClick={() => deleteSelectedTracks()}
+                  onClick={() => confirmTrackRemoval(selectedTrackIds)}
                   className="h-5 px-1.5 rounded-[3px] text-[9.5px] text-studio-muted hover:bg-[#D64550]/20 hover:text-[#F06C76] transition-colors"
                 >
                   Del
@@ -1499,38 +1501,17 @@ export const ArrangeTimeline: React.FC = () => {
               style={{ width: timelineWidth }}
               className="relative z-20 shrink-0 bg-[#0F1013] border-b border-white/[0.07] cursor-pointer select-none overflow-hidden"
             >
-              {/* Cycle Loop Region Bar with Resizable Start/End Handles */}
-              <div
-                data-testid="loop-cycle-bar"
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  setLoopRange(loopStartBeat, loopEndBeat === 32 ? 16 : 32);
-                }}
-                title="Loop Cycle Region (click to position playhead, double-click to toggle 4/8 bars, drag edges to resize)"
-                className={`absolute top-0 h-[11px] border-b transition-colors ${
-                  loopEnabled
-                    ? 'bg-[#E59A3C]/32 border-[#E59A3C]'
-                    : 'bg-white/[0.06] border-white/[0.12]'
-                }`}
-                style={{
-                  left: loopStartBeat * zoomPxPerBeat,
-                  width: Math.max(12, (loopEndBeat - loopStartBeat) * zoomPxPerBeat),
-                }}
-              >
-                <div
-                  onPointerDown={(e) => handleLoopEdgeDown(e, 'start')}
-                  onPointerMove={handleLoopEdgeMove}
-                  onPointerUp={handleLoopEdgeUp}
-                  title="Drag loop start"
-                  className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-[#F5C075]/60"
-                />
-                <div
-                  onPointerDown={(e) => handleLoopEdgeDown(e, 'end')}
-                  onPointerMove={handleLoopEdgeMove}
-                  onPointerUp={handleLoopEdgeUp}
-                  title="Drag loop end"
-                  className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-[#F5C075]/60"
-                />
+              <div data-testid="cycle-ruler" className="absolute inset-x-0 top-0 h-[11px] touch-none cursor-crosshair"
+                title="Drag to draw a cycle · Drag its center to move · C to toggle · Alt for free placement"
+                onPointerDown={startCycleGesture} onPointerMove={updateCycleGesture}
+                onPointerUp={finishCycleGesture} onLostPointerCapture={() => { loopDragRef.current = null; }}>
+                <div data-testid="loop-cycle-bar" data-cycle-action="move"
+                  className={`absolute inset-y-0 border-b cursor-grab ${loopEnabled ? 'bg-[#E59A3C]/45 border-[#E59A3C]' : 'bg-white/[0.06] border-white/[0.12]'}`}
+                  style={{ left: loopStartBeat * zoomPxPerBeat, width: (loopEndBeat - loopStartBeat) * zoomPxPerBeat }}>
+                  {(['start', 'end'] as const).map(edge =>
+                    <div key={edge} data-cycle-action={edge} title={'Drag loop ' + edge}
+                      className={`absolute inset-y-0 w-2 max-w-[30%] cursor-ew-resize hover:bg-[#F5C075]/60 ${edge === 'start' ? 'left-0' : 'right-0'}`} />)}
+                </div>
               </div>
 
               {/* Bar Numbers & Beat Ticks */}
@@ -1862,7 +1843,7 @@ export const ArrangeTimeline: React.FC = () => {
                           disabled={arrangeTracks.length <= 1}
                           onClick={(e) => {
                             e.stopPropagation();
-                            deleteTrack(track.id);
+                            confirmTrackRemoval([track.id]);
                           }}
                           className="w-4 h-4 flex items-center justify-center rounded-[3px] text-[#555A66] hover:text-[#F06C76] hover:bg-[#D64550]/15 disabled:opacity-25 disabled:pointer-events-none shrink-0 transition-colors"
                         >
@@ -1956,21 +1937,14 @@ export const ArrangeTimeline: React.FC = () => {
                           </button>
                         </div>
 
-                        <button
-                          type="button"
-                          aria-label={`Track volume ${track.name}: ${formatDb(track.faderDb)} dB (drag vertically or double-click for 0.0 dB)`}
-                          title="Drag up/down to adjust fader · Double-click for 0.0 dB"
-                          onPointerDown={(e) => handleFaderScrubDown(e, track)}
-                          onPointerMove={handleFaderScrubMove}
-                          onPointerUp={handleFaderScrubUp}
-                          onDoubleClick={(e) => {
-                            e.stopPropagation();
-                            setTrackFaderLinked(track.id, 0);
-                          }}
-                          className="hw-well font-mono tabular-nums text-[9.5px] text-[#C8CCD6] hover:text-[#F2B15B] px-1.5 py-0.5 rounded-[4px] cursor-ns-resize whitespace-nowrap shrink-0 transition-colors"
-                        >
-                          {formatDb(track.faderDb)} dB
-                        </button>
+                        <label className="flex items-center gap-1 min-w-0 ml-auto" onClick={e => e.stopPropagation()}>
+                          <input type="range" min={-72} max={6} step={0.1} value={track.faderDb}
+                            aria-label={`Track volume ${track.name}`} aria-valuetext={formatDb(track.faderDb) + ' dB'}
+                            title="Track volume · Double-click for 0 dB" className="mono-slider w-16 min-w-0"
+                            onChange={e => setTrackFaderLinked(track.id, Number(e.target.value))}
+                            onDoubleClick={() => setTrackFaderLinked(track.id, 0)} />
+                          <span className="font-mono text-[9px] whitespace-nowrap">{formatDb(track.faderDb)} dB</span>
+                        </label>
                       </div>
 
                       {/* Row 3: Live LED Meter + Dynamic Output Bus Label */}
@@ -2431,6 +2405,20 @@ export const ArrangeTimeline: React.FC = () => {
         </div>
       </div>
 
+      <dialog ref={deleteDialog} className="fade-editor" aria-labelledby="delete-track-title"
+        onClose={() => setDeleteIds([])} onKeyDown={e => e.stopPropagation()}>
+        <h2 id="delete-track-title">Delete {deleteIds.length === 1 ? 'track' : 'tracks'}?</h2>
+        <p>{tracks.filter(t => deleteIds.includes(t.id)).map(t => t.name).join(', ')} and all clips on
+          {deleteIds.length === 1 ? ' this track' : ' these tracks'} will be removed.</p>
+        <footer>
+          <button autoFocus onClick={() => deleteDialog.current?.close()}>Cancel</button>
+          <button onClick={() => {
+            if (deleteIds.length === 1) deleteTrack(deleteIds[0]);
+            else deleteSelectedTracks(deleteIds);
+            deleteDialog.current?.close();
+          }}>Delete</button>
+        </footer>
+      </dialog>
       {fadeIds.length>0 && fadeIds.every(id=>regions.some(r=>r.id===id)) && <FadeEditor side={fadeSide} clips={fadeIds.map(id=>regions.find(r=>r.id===id)!)} close={()=>{setFadeIds([]);setFadeSide(undefined);}}/>}
       {contextMenu && (
         <div ref={menuRef} popover="manual" tabIndex={-1} role="menu" aria-label="Timeline commands" className="timeline-menu"
