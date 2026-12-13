@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.13
+
+- Removed the glowing dust around the startup disc using the original studio desk artwork.
+
 ## 3.1.12
 
 - Choose Speed Up or Slow Down for a tape-style speed fade, or use an S-curve crossfade alongside linear and equal-power curves.

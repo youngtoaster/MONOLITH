@@ -31,17 +31,17 @@ function discTexture(image: HTMLImageElement, scale: number) {
 }
 
 // Tile adjacent wood grain under the moving disc and feather the outer edge.
-function deskTexture(image: HTMLImageElement, scale: number) {
+function deskTexture(image: SVGImageElement) {
   const patch = document.createElement('canvas');
   patch.width = 320;
   patch.height = 540;
   const ctx = patch.getContext('2d')!;
   for (let x = 0; x < patch.width; x += 80) {
-    ctx.drawImage(image, sourceX + 1180 * scale, sourceY + 204 * scale, 40 * scale, 540 * scale, x, 0, 40, 540);
+    ctx.drawImage(image, 1180, 204, 40, 540, x, 0, 40, 540);
     ctx.save();
     ctx.translate(x + 80, 0);
     ctx.scale(-1, 1);
-    ctx.drawImage(image, sourceX + 1180 * scale, sourceY + 204 * scale, 40 * scale, 540 * scale, 0, 0, 40, 540);
+    ctx.drawImage(image, 1180, 204, 40, 540, 0, 0, 40, 540);
     ctx.restore();
   }
   const shadow = ctx.createLinearGradient(47, 0, 280, 0);
@@ -68,12 +68,12 @@ function rotation(time: number) {
   return (acceleration + Math.max(0, elapsed - ramp)) * turn / 2.4;
 }
 
-export function animateDisc(image: HTMLImageElement, canvas: HTMLCanvasElement) {
+export function animateDisc(image: HTMLImageElement, canvas: HTMLCanvasElement, cleanDesk: SVGImageElement) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const scale = 1440 / 1536;
   const disc = discTexture(image, scale);
-  const desk = deskTexture(image, scale);
+  const desk = deskTexture(cleanDesk);
   const resize = () => {
     const ratio = Math.min(2, Math.max(1, canvas.clientWidth * window.devicePixelRatio / 640));
     if (canvas.width === Math.round(640 * ratio) && canvas.height === Math.round(864 * ratio)) return;
