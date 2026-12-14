@@ -468,10 +468,30 @@ class NativeEngineBridge {
     }
   }
 
-  async syncSession(): Promise<void> {
+  // One native graph build at a time. Edits made during a slow load share
+  // one follow-up job, which snapshots the latest state when it starts.
+  private syncing: Promise<void> | null = null;
+  private queuedSync: Promise<void> | null = null;
+
+  async syncSession(reportFailure = false): Promise<void> {
     if (!isTauriRuntime() || !this.stateProvider) return;
-    const payload = buildSyncPayload(this.stateProvider());
-    await this.invokeSafe('sync_daw_session', { payload });
+    const start = () => {
+      this.queuedSync = null;
+      const task = Promise.resolve().then(() => {
+        const payload = buildSyncPayload(this.stateProvider!());
+        return invoke<void>('sync_daw_session', { payload });
+      }).finally(() => { this.syncing = null; });
+      this.syncing = task;
+      return task;
+    };
+    try {
+      await (this.queuedSync ?? (this.syncing
+        ? (this.queuedSync = this.syncing.then(start, start))
+        : start()));
+    } catch (error) {
+      if (reportFailure) throw error;
+      console.warn('[Monolith IPC] sync_daw_session failed:', error);
+    }
   }
 
   sendTransport(action: string, value?: number): void {

@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { useDawStore } from '../store/useDawStore';
+import { engineBridge } from './tauriBridge';
+
+const state = useDawStore.getState;
+engineBridge.bindStateProvider(() => ({
+  ...state(), bundleDir: state().currentBundleDir, playheadBeats: 0,
+}));
+
+function pendingSync() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((ok, fail) => { resolve = ok; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+function desktop(t: test.TestContext, invoke: (command: string, args: any) => Promise<unknown>) {
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true, value: { __TAURI_INTERNALS__: { invoke } },
+  });
+  t.after(() => { Reflect.deleteProperty(globalThis, "window"); });
+}
+
+test('Logic opens saved tracks without reloading the file or waiting for workspace discovery', { timeout: 2000 }, async t => {
+  const calls: string[] = [];
+  desktop(t, async (cmd, args) => {
+    calls.push(cmd);
+    if (cmd === 'workspace_status') return new Promise(() => {});
+    if (cmd === 'sync_daw_session') assert.equal(args.payload.bundle_dir, 'demo.mono');
+  });
+  const bundle = state().exportMonoBundleJson('Logic demo');
+  bundle.session.timeSigNum = 0;
+  bundle.session.timeSigDen = 0;
+  bundle.session.playheadBeat = 12;
+  await state().openProjectBundle('demo.mono', bundle);
+  assert.equal(calls.includes('load_project_bundle'), false);
+  assert.equal(calls.filter(cmd => cmd === 'sync_daw_session').length, 1);
+  assert.equal(state().timeSigNum, 4);
+  assert.ok(Number.isFinite(state().totalBars));
+  assert.equal(engineBridge.getLatestFrame().playheadBeats, 12);
+  assert.equal(state().hasUnsavedChanges, false);
+  assert.match(state().toastMessage ?? '', /^Loaded/);
+});
+
+test('a stalled audio build releases the dialog and reports late failures', {timeout: 8000}, async t => {
+  const pending = pendingSync();
+  desktop(t, async cmd => {
+    if (cmd === 'sync_daw_session') return pending.promise;
+    if (cmd === 'workspace_status') return state().workspace;
+  });
+  await state().openProjectBundle('slow.mono', state().exportMonoBundleJson());
+  assert.equal(state().workspaceModalOpen, false);
+  assert.match(state().toastMessage ?? '', /still preparing/);
+  pending.reject(new Error('test audio error'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(state().toastMessage ?? '', /test audio error/);
+});
+
+test('edits during native loading queue only the newest graph', async t => {
+  const pending = pendingSync();
+  const builds: number[] = [];
+  desktop(t, async (cmd, args) => {
+    if (cmd !== 'sync_daw_session') return;
+    builds.push(args.payload.bpm);
+    if (builds.length === 1) return pending.promise;
+  });
+  useDawStore.setState({bpm: 110});
+  const first = engineBridge.syncSession(true);
+  await new Promise(resolve => setImmediate(resolve));
+  useDawStore.setState({bpm: 120});
+  const second = engineBridge.syncSession(true);
+  useDawStore.setState({bpm: 130});
+  const third = engineBridge.syncSession(true);
+  assert.deepEqual(builds, [110]);
+  pending.resolve();
+  await Promise.all([first, second, third]);
+  assert.deepEqual(builds, [110, 130]);
+});

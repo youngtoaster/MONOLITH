@@ -568,7 +568,8 @@ export const ArrangeTimeline: React.FC = () => {
   const arrangeTracks = tracks.filter((t) => t.kind === 'audio' || t.kind === 'midi');
   const anyTrackSolo = tracks.some((t) => t.solo);
   const totalBeats = totalBars * timeSigNum;
-  const rulerStride = 2 ** Math.max(0, Math.ceil(Math.log2(32 / (timeSigNum * zoomPxPerBeat))));
+  const barWidth = timeSigNum * zoomPxPerBeat;
+  const rulerStride = 2 ** Math.max(0, Math.ceil(Math.log2(Math.max(32 / barWidth, totalBars / 4096))));
   const [follow, setFollow] = useState(() => localStorage.getItem('monolith.followPlayhead') !== 'off');
   const timelineWidth = Math.max(920, totalBeats * zoomPxPerBeat);
   const selectedRegion = regions.find((r) => r.id === selectedRegionId) ?? null;
@@ -1566,8 +1567,8 @@ export const ArrangeTimeline: React.FC = () => {
               </div>
 
               {/* Bar Numbers & Beat Ticks */}
-              {Array.from({ length: totalBars }, (_, barIdx) => {
-                if (barIdx % rulerStride) return null;
+              {Array.from({ length: Math.ceil(totalBars / rulerStride) }, (_, index) => {
+                const barIdx = index * rulerStride;
                 const x = barIdx * timeSigNum * zoomPxPerBeat;
                 return (
                   <div
@@ -2169,18 +2170,11 @@ export const ArrangeTimeline: React.FC = () => {
                       isSelected ? 'bg-[#12151B]' : 'bg-studio-base'
                     }`}
                   >
-                    {/* Subtle Vertical Bar Grid Lines */}
-                    <div className="absolute inset-0 pointer-events-none" aria-hidden="true">
-                      {Array.from({ length: totalBars }, (_, barIdx) => (
-                        <div
-                          key={barIdx}
-                          className={`absolute top-0 bottom-0 border-l ${
-                            barIdx % 4 === 0 ? 'border-white/[0.07]' : 'border-white/[0.03]'
-                          }`}
-                          style={{ left: barIdx * timeSigNum * zoomPxPerBeat }}
-                        />
-                      ))}
-                    </div>
+                    {/* Two repeating lines replace one DOM element per bar per track. */}
+                    <div className="absolute inset-0 pointer-events-none" aria-hidden="true" style={{
+                      backgroundImage: 'linear-gradient(to right, #ffffff0a 1px, transparent 1px), linear-gradient(to right, #ffffff08 1px, transparent 1px)',
+                      backgroundSize: `${barWidth * 4}px 100%, ${barWidth}px 100%`,
+                    }} />
 
                     {/* Primary Regions Lane — EXACTLY effectiveHeight (zoom-scaled) */}
                     <div

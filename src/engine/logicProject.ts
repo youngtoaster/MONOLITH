@@ -81,13 +81,13 @@ export function buildLogicMixer(logic: LogicProject, plugins: DiscoveredExternal
 }
 
 export async function importLogicProject(path: string, plugins: DiscoveredExternalPlugin[],
-  openBundle: (dir: string) => Promise<void>) {
+  openBundle: (dir: string, saved: MonoProjectBundle) => Promise<void>) {
   const progress = logicProgress();
   try {
-    const dir = await processLogicProject(path, plugins, progress);
-    if (dir) {
-      progress.update('Opening session', 'Loading tracks and syncing the audio engine…');
-      await openBundle(dir);
+    const saved = await processLogicProject(path, plugins, progress);
+    if (saved) {
+      progress.update('Opening session', `${saved.bundle.tracks.length} tracks · ${saved.bundle.regions.length} regions`);
+      await openBundle(saved.dir, saved.bundle);
     }
   } finally {
     progress.dispose();
@@ -113,6 +113,10 @@ async function processLogicProject(path: string, plugins: DiscoveredExternalPlug
   await new Promise(resolve => setTimeout(resolve, 16));
   const { ordered, warnings } = buildLogicMixer(logic, plugins);
   progress.hide();
+  if (!logic.Meter?.[0] || !logic.Meter[1]) {
+    warnings.push('No valid time signature found. Using 4/4.');
+    logic.Meter = [4, 4];
+  }
   const tracks = await reviewLogicInserts(ordered, plugins, true, warnings);
   if (!tracks) return null;
   progress.update('Creating project', logic.Name);
@@ -142,5 +146,5 @@ async function processLogicProject(path: string, plugins: DiscoveredExternalPlug
   bundle.directories = { audio: [...assets.values()].map(a => a.wav_relative_path), peaks: [...assets.values()].map(a => a.peak_relative_path) };
   progress.update('Saving project', `${files} audio files · ${bundle.regions.length} regions`, files, files);
   await engineBridge.saveProjectBundle(created.bundle_dir, JSON.stringify(bundle));
-  return created.bundle_dir;
+  return { dir: created.bundle_dir, bundle };
 }

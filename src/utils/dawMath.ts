@@ -491,9 +491,9 @@ export function buildMonoProjectBundle(params: {
   };
 }
 
-export function parseMonoProjectBundle(jsonText: string): { ok: true; bundle: MonoProjectBundle } | { ok: false; error: string } {
+export function parseMonoProjectBundle(jsonText: string | MonoProjectBundle): { ok: true; bundle: MonoProjectBundle } | { ok: false; error: string } {
   try {
-    const parsed = JSON.parse(jsonText) as Partial<MonoProjectBundle>;
+    const parsed: Partial<MonoProjectBundle> = typeof jsonText === 'string' ? JSON.parse(jsonText) : jsonText;
     if (parsed.format !== 'monolith.project.bundle' || parsed.schemaVersion !== 1) {
       return { ok: false, error: 'Unsupported file format. Expected a Monolith .mono project.json manifest.' };
     }

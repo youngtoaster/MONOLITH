@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.1
+
+- Logic imports open the saved session directly. Project discovery and native audio preparation run in the background, and a slow engine no longer keeps the import dialog open.
+- Reopen existing imports from Projects. Missing meters fall back to 4/4, and long arrangements use a lighter timeline grid.
+- Pending audio edits share one follow-up sync. Opening, playback and recording surface sync failures.
+
 ## 3.3.0
 
 - Review imported plug-ins by source, search tracks and presets, inspect affected slots and undo changes before applying them.

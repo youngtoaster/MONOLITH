@@ -55,6 +55,8 @@ use youtube::importer::{
 };
 
 struct AppState {
+    // Device changes also rebuild the graph. Serialize these two worker jobs.
+    graph_update: tokio::sync::Mutex<()>,
     engine: std::sync::Arc<AudioEngineHandle>,
     midi: Mutex<MidiEngineManager>,
     midi_monitor_rx: std::sync::Arc<Mutex<Receiver<MidiMonitorPacket>>>,
@@ -182,8 +184,11 @@ fn set_plugin_param(
 }
 
 #[tauri::command]
-fn sync_daw_session(state: State<'_, AppState>, payload: MixSessionSyncPayload) -> Result<(), String> {
-    state.engine.sync_session(payload)
+async fn sync_daw_session(state: State<'_, AppState>, payload: MixSessionSyncPayload) -> Result<(), String> {
+    let _guard = state.graph_update.lock().await;
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.sync_session(payload))
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -217,14 +222,17 @@ fn get_audio_inventory(state: State<'_, AppState>) -> AudioDeviceInventory {
 }
 
 #[tauri::command]
-fn update_audio_config(
+async fn update_audio_config(
     state: State<'_, AppState>,
     config: AudioDeviceConfig,
 ) -> Result<AudioDeviceInventory, String> {
     let mut settings = load_app_settings();
     settings.audio_config = config.clone();
     let _ = save_app_settings(&settings);
-    state.engine.apply_audio_config(config)
+    let _guard = state.graph_update.lock().await;
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.apply_audio_config(config))
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -726,9 +734,11 @@ fn save_project_bundle(bundle_dir: String, project_json: String) -> Result<Strin
 }
 
 #[tauri::command]
-fn load_project_bundle(bundle_dir: String) -> Result<String, String> {
+async fn load_project_bundle(bundle_dir: String) -> Result<String, String> {
+    let source = PathBuf::from(&bundle_dir);
+    let raw = tokio::task::spawn_blocking(move || load_mono_bundle(&source))
+        .await.map_err(|e| e.to_string())??;
     let path = std::path::Path::new(&bundle_dir);
-    let raw = load_mono_bundle(path)?;
     let root = if path.is_file() { path.parent().unwrap_or(path) } else { path };
     record_last_opened_bundle(&root.to_string_lossy());
     Ok(raw)
@@ -750,8 +760,8 @@ fn clear_recovery_session() -> Result<(), String> {
 }
 
 #[tauri::command]
-fn workspace_status() -> WorkspaceStatus {
-    get_workspace_status()
+async fn workspace_status() -> Result<WorkspaceStatus, String> {
+    tokio::task::spawn_blocking(get_workspace_status).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -957,6 +967,7 @@ pub fn run() {
             Ok(())
         })
         .manage(AppState {
+            graph_update: tokio::sync::Mutex::new(()),
             engine: std::sync::Arc::new(engine),
             midi: Mutex::new(midi_manager),
             midi_monitor_rx: std::sync::Arc::new(Mutex::new(ui_midi_rx)),

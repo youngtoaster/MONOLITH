@@ -274,7 +274,7 @@ interface DawState {
   createProjectFromTemplate: (templateBundleDir: string | null, projectName: string) => Promise<void>;
   pendingImport: {path: string; format: true | 'fl'} | null;
   openProjectPath: (path: string, logicFolder?: boolean | 'fl') => Promise<void>;
-  openProjectBundle: (bundleDir: string) => Promise<void>;
+  openProjectBundle: (bundleDir: string, saved?: MonoProjectBundle) => Promise<void>;
   ensureWorkingBundleDir: () => Promise<string | null>;
   saveCurrentProject: (silent?: boolean) => Promise<boolean>;
   requestSaveProject: () => Promise<boolean>;
@@ -430,7 +430,7 @@ interface DawState {
   setBundleModalOpen: (open: boolean) => void;
   setProjectTitle: (title: string) => void;
   exportMonoBundleJson: (titleOverride?: string) => MonoProjectBundle;
-  importMonoBundleJson: (json: string) => { ok: boolean; error?: string };
+  importMonoBundleJson: (json: string | MonoProjectBundle) => { ok: boolean; error?: string; playheadBeat?: number };
   showToast: (msg: string) => void;
   clearToast: () => void;
 }
@@ -441,14 +441,14 @@ let projectRevision = 0;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 
-function scheduleEngineSync(immediate = false): Promise<void> {
+function scheduleEngineSync(immediate = false, reportFailure = false): Promise<void> {
   if (!isTauriRuntime()) return Promise.resolve();
   if (immediate) {
     if (syncTimer) {
       clearTimeout(syncTimer);
       syncTimer = null;
     }
-    return engineBridge.syncSession();
+    return engineBridge.syncSession(reportFailure);
   }
   if (syncTimer) clearTimeout(syncTimer);
   return new Promise((resolve) => {
@@ -463,6 +463,8 @@ const INITIAL_THEME_PREFS = loadSavedThemePrefs();
 
 export const useDawStore = create<DawState>((set, get) => {
   let historyDepth = 0;
+  let workspaceRequest = 0;
+  let openingSession = 0;
 
   const captureSnapshot = (): DawHistorySnapshot => {
     const s = get();
@@ -941,8 +943,9 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   refreshWorkspaceStatus: async () => {
+    const request = ++workspaceRequest;
     const ws = await engineBridge.getWorkspaceStatus();
-    set({ workspace: ws });
+    if (request === workspaceRequest) set({ workspace: ws });
   },
 
   initializeProjectsFolder: async (rootDir, installTemplates) => {
@@ -1006,8 +1009,9 @@ export const useDawStore = create<DawState>((set, get) => {
     await get().openProjectBundle(path);
   },
 
-  openProjectBundle: async (bundleDir) => {
-    const raw = await engineBridge.loadProjectBundle(bundleDir);
+  openProjectBundle: async (bundleDir, saved) => {
+    // A successful Logic save already registered the bundle and its audio cache.
+    const raw = saved ?? await engineBridge.loadProjectBundle(bundleDir);
     if (/\.monolith$|[\\/]project\.json$/i.test(bundleDir)) {
       bundleDir = bundleDir.slice(0, Math.max(bundleDir.lastIndexOf('/'), bundleDir.lastIndexOf('\\')) + 1);
       if (bundleDir.length > 3) bundleDir = bundleDir.replace(/[\\/]$/, '');
@@ -1019,7 +1023,7 @@ export const useDawStore = create<DawState>((set, get) => {
     if (get().isPlaying) {
       get().stop();
     }
-    const savedBeat = JSON.parse(raw).session?.playheadBeat;
+    const savedBeat = parsed.playheadBeat ?? 0;
     engineBridge.setPlayheadBeats(Number.isFinite(savedBeat) ? Math.max(0, savedBeat) : 0);
     const cleanTitle = get().projectTitle.trim();
     const isAutoScratch =
@@ -1033,9 +1037,25 @@ export const useDawStore = create<DawState>((set, get) => {
       workspaceModalOpen: false,
       ...syncHistoryFlags(clearHistory(get().commandHistory)),
     });
-    await get().refreshWorkspaceStatus();
-    await scheduleEngineSync(true);
-    get().showToast(`Loaded ${get().projectTitle}`);
+    // Cancel the subscription's pending sync before yielding. Scanning every
+    // project in the workspace must never hold the import dialog open.
+    const request = ++openingSession;
+    const current = () => request === openingSession && get().currentBundleDir === bundleDir;
+    const ready = scheduleEngineSync(true, true);
+    void get().refreshWorkspaceStatus().catch(error => console.warn('Project list refresh failed', error));
+    let timer: ReturnType<typeof setTimeout>;
+    const background = new Promise<void>(resolve => {
+      timer = setTimeout(() => {
+        if (current()) get().showToast('Project open. Audio is still preparing in the background.');
+        resolve();
+      }, 3000);
+    });
+    const completion = ready.then(() => {
+      if (current()) get().showToast(`Loaded ${get().projectTitle}`);
+    }, error => {
+      if (current()) get().showToast(`Project open. Audio failed to start: ${String(error)}`);
+    }).finally(() => clearTimeout(timer));
+    await Promise.race([completion, background]);
   },
 
   ensureWorkingBundleDir: async () => {
@@ -1459,10 +1479,11 @@ export const useDawStore = create<DawState>((set, get) => {
     const next = !get().isPlaying;
     set({ isPlaying: next, isRecording: next ? get().isRecording : false });
     if (next) {
-      void scheduleEngineSync(true).finally(() => {
-        if (get().isPlaying) {
-          engineBridge.sendTransport('play');
-        }
+      void scheduleEngineSync(true, true).then(() => {
+        if (get().isPlaying) engineBridge.sendTransport('play');
+      }, error => {
+        set({ isPlaying: false });
+        get().showToast(`Playback unavailable: ${String(error)}`);
       });
     } else {
       engineBridge.sendTransport('stop');
@@ -1648,7 +1669,7 @@ export const useDawStore = create<DawState>((set, get) => {
               ),
             }));
           }
-          await scheduleEngineSync(true);
+          await scheduleEngineSync(true, true);
           const countInOn = get().countInEnabled;
           const wavRel = await engineBridge.startRecordingTake(
             bundleDir,
@@ -4020,6 +4041,10 @@ export const useDawStore = create<DawState>((set, get) => {
     const parsed = parseMonoProjectBundle(json);
     if (!parsed.ok) return { ok: false, error: parsed.error };
     const b = parsed.bundle;
+    // Older Logic imports can have a missing meter. Avoid an infinite bar count.
+    if (!b.session.timeSigNum || !b.session.timeSigDen) {
+      b.session = { ...b.session, timeSigNum: 4, timeSigDen: 4 };
+    }
     const firstMidi = b.tracks.find((t) => t.kind === 'midi');
     set((s) => ({
       projectTitle: b.session.title,
@@ -4060,7 +4085,7 @@ export const useDawStore = create<DawState>((set, get) => {
     }
     engineBridge.sendTransport('bpm', b.session.bpm);
     get().showToast(`Loaded ${b.bundleName}`);
-    return { ok: true };
+    return { ok: true, playheadBeat: b.session.playheadBeat };
   },
 
   showToast: (msg) => {
