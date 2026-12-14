@@ -354,7 +354,7 @@ export const TopControlBar: React.FC = () => {
                   </span>
                 </button>
                 {isLogic && <button type="button" role="menuitem" disabled={isRecording || sessionAudio?.phase === 'preparing'}
-                  title="Clean playback sends audio directly to master without effects, sends, volume automation or positive clip gain. Saved settings and exports keep the full mix."
+                  title="Clean playback starts dry. Open or enable individual inserts to hear them. Exports use the full mix."
                   onClick={() => { setFileMenuOpen(false); toggleLogicPlayback(); }}>
                   <SlidersHorizontal className="w-3.5 h-3.5 text-[#89e4db]" />
                   <span>{cleanLogic ? 'Enable full Logic mix' : 'Use clean playback'}</span>

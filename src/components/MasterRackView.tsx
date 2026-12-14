@@ -7,6 +7,7 @@ import { LedMeterCanvas } from './HardwareControls';
 
 export const MasterRackView: React.FC = () => {
   const tracks = useDawStore((s) => s.tracks);
+  const live = useDawStore(s => s.cleanLogicPlayback ? s.monitoredInserts : null);
   const referenceTrack = useDawStore((s) => s.referenceTrack);
   const toggleReferenceAB = useDawStore((s) => s.toggleReferenceAB);
   const toggleReferenceAutoMatch = useDawStore((s) => s.toggleReferenceAutoMatch);
@@ -220,7 +221,7 @@ export const MasterRackView: React.FC = () => {
               <div
                 key={plg.id}
                 className={`flex items-center h-[23px] px-2 rounded-[3px] text-[10.5px] gap-1.5 transition-colors ${
-                  plg.bypass
+                  (plg.bypass || (live !== null && !live.has(plg.id)))
                     ? 'bg-studio-base text-[#5C616E]'
                     : 'bg-studio-raised hover:bg-studio-raised text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
                 }`}
@@ -228,15 +229,15 @@ export const MasterRackView: React.FC = () => {
                 <button
                   type="button"
                   aria-label={`Bypass master ${plg.name}`}
-                  aria-pressed={plg.bypass}
-                  onClick={() => togglePluginBypass('master', plg.id)}
-                  className={plg.bypass ? 'text-[#4B505C]' : 'text-[#E59A3C]'}
+                  aria-pressed={(plg.bypass || (live !== null && !live.has(plg.id)))}
+                  onClick={() => togglePluginBypass(masterTrack.id, plg.id)}
+                  className={(plg.bypass || (live !== null && !live.has(plg.id))) ? 'text-[#4B505C]' : 'text-[#E59A3C]'}
                 >
                   <Power className="w-3 h-3" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => openPluginWindow('master', plg.id)}
+                  onClick={() => openPluginWindow(masterTrack.id, plg.id)}
                   className="flex-1 text-left truncate hover:text-[#F2B15B] font-medium transition-colors"
                 >
                   {plg.name}

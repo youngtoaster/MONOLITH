@@ -148,3 +148,45 @@ test('Logic opens clean, plays without a second graph build and restores full as
   assert.ok(builds[1].tracks.some((track: any) => track.inserts.length));
   assert.equal(JSON.stringify(bundle), original);
 });
+
+test('clean playback isolates duplicate legacy inserts and retains edits after closing the editor', async t => {
+  const { createInitialTracks, createStockPlugin } = await import('../data/defaultSession');
+  let tracks: any[] = [];
+  desktop(t, async (cmd, args) => {
+    if (cmd === 'sync_daw_session') tracks = args.payload.tracks;
+    if (cmd === 'workspace_status') return state().workspace;
+  });
+  const bundle = state().exportMonoBundleJson('Logic vocals');
+  const initial = createInitialTracks();
+  const audio = initial.find(track => track.kind === 'audio')!;
+  const master = initial.find(track => track.kind === 'master')!;
+  bundle.tracks = [
+    ...['Lead', 'Backing'].map((name, index) => ({
+      ...audio, id: name, index, name, outputBusId: master.id,
+      inserts: [createStockPlugin('gain', 'legacy')],
+    })),
+    { ...master, index: 2, logicProjectData: 'original' },
+  ];
+  bundle.regions = [];
+  await state().openProjectBundle('vocals.mono', bundle);
+  const [lead, backing] = state().tracks.map(track => track.inserts[0].id);
+  assert.notEqual(lead, backing);
+  assert.equal(bundle.tracks[1].inserts[0].id, 'legacy');
+  state().openPluginWindow('Backing', backing);
+  assert.equal(state().selectedTrackId, 'Backing');
+  state().setPluginParam('Backing', backing, 'gainDb', -10);
+  state().closePluginWindow(backing);
+  await engineBridge.syncSession(true);
+  assert.deepEqual(tracks.map(track => track.inserts.length), [0, 1, 0]);
+  assert.equal(tracks[1].inserts[0].params.gainDb, -10);
+  state().openPluginWindow('Lead', lead);
+  state().openPluginWindow('Backing', backing);
+  assert.deepEqual(state().openPluginWindows.at(-1), {trackId: 'Backing', pluginId: backing});
+  state().togglePluginBypass('Backing', backing);
+  await engineBridge.syncSession(true);
+  assert.equal(tracks[0].inserts[0].params.gainDb, 0);
+  assert.equal(tracks[1].inserts[0].bypass, true);
+  await state().openProjectBundle('vocals.mono', bundle);
+  assert.equal(state().openPluginWindows.length, 0);
+  assert.equal(state().monitoredInserts.size, 0);
+});

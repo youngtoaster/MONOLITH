@@ -1114,3 +1114,13 @@ dialog.logic-progress[open] { width:min(440px,92vw); }
 @media (prefers-reduced-motion:reduce) {
   .session-audio [role=progressbar]::before { animation:none; margin:auto; }
 }
+
+.stock-editor .insert-owner {
+  display:flex; align-items:center; gap:9px; padding:6px 14px; flex-shrink:0;
+  background:#12191e; color:#b0bac5; font-size:11px; border-bottom:1px solid #ffffff12;
+}
+.insert-owner i { width:8px; height:8px; border-radius:2px; flex:none; }
+.insert-owner strong { color:#f0f5f7; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.insert-owner span { flex:none; }
+.insert-owner span:last-child { margin-left:auto; color:#88e1d6; }
+.insert-owner span[data-bypassed=true] { color:#efb86a; }

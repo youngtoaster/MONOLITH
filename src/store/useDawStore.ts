@@ -225,6 +225,7 @@ interface DawState {
   sessionAudio: { phase: 'preparing' | 'checking' | 'error'; started: number; error?: string } | null;
   prepareSessionAudio: () => Promise<void>;
   cleanLogicPlayback: boolean;
+  monitoredInserts: ReadonlySet<string>;
   toggleLogicPlayback: () => void;
 
   // Real-time Multiplayer Collaboration
@@ -454,13 +455,14 @@ function scheduleEngineSync(immediate = false, reportFailure = false): Promise<v
     }
     return engineBridge.syncSession(reportFailure);
   }
-  if (syncTimer) clearTimeout(syncTimer);
-  return new Promise((resolve) => {
+  // A continuous knob drag must reach the engine before pointer release.
+  if (!syncTimer) {
     syncTimer = setTimeout(() => {
       syncTimer = null;
-      void engineBridge.syncSession().finally(resolve);
+      void engineBridge.syncSession();
     }, 35);
-  });
+  }
+  return Promise.resolve();
 }
 
 const INITIAL_THEME_PREFS = loadSavedThemePrefs();
@@ -469,6 +471,15 @@ export const useDawStore = create<DawState>((set, get) => {
   let historyDepth = 0;
   let workspaceRequest = 0;
   let openingSession = 0;
+
+  const monitorInsert = (trackId: string, pluginId: string) => {
+    const s = get();
+    if (!s.cleanLogicPlayback || s.monitoredInserts.has(pluginId)) return false;
+    const slot = s.tracks.find(t => t.id === trackId)?.inserts.find(p => p.id === pluginId);
+    if (!slot || slot.logicRecall === 'unmatched' || slot.logicRecall === 'skipped') return false;
+    set({ monitoredInserts: new Set(s.monitoredInserts).add(pluginId) });
+    return true;
+  };
 
   const captureSnapshot = (): DawHistorySnapshot => {
     const s = get();
@@ -829,6 +840,7 @@ export const useDawStore = create<DawState>((set, get) => {
   toastMessage: null,
   sessionAudio: null,
   cleanLogicPlayback: false,
+  monitoredInserts: new Set<string>(),
 
   collabStatus: 'disconnected',
   collabRoomCode: null,
@@ -847,6 +859,7 @@ export const useDawStore = create<DawState>((set, get) => {
         return {
           bundleDir: s.currentBundleDir,
           cleanLogicPlayback: s.cleanLogicPlayback,
+          monitoredInserts: s.monitoredInserts,
           bpm: s.bpm,
           timeSigNum: s.timeSigNum,
           isPlaying: s.isPlaying,
@@ -1057,7 +1070,7 @@ export const useDawStore = create<DawState>((set, get) => {
     const s = get();
     if (s.isRecording || recordingTransition || !s.tracks.some(t => t.logicProjectData != null)) return;
     if (s.isPlaying) s.stop();
-    set({ cleanLogicPlayback: !s.cleanLogicPlayback });
+    set({ cleanLogicPlayback: !s.cleanLogicPlayback, monitoredInserts: new Set<string>(), openPluginWindows: [] });
     void get().prepareSessionAudio();
   },
 
@@ -1073,7 +1086,7 @@ export const useDawStore = create<DawState>((set, get) => {
       if (request !== openingSession) return;
       set({ sessionAudio: null });
       get().showToast(get().cleanLogicPlayback
-        ? 'Audio ready · Clean playback · Effects and sends off'
+        ? 'Audio ready · Clean playback · Open an insert to hear it'
         : `Audio ready · ${get().projectTitle}`);
     } catch (error) {
       if (request === openingSession) {
@@ -2680,9 +2693,9 @@ export const useDawStore = create<DawState>((set, get) => {
     withHistory(`Insert ${inst.name}`, () => {
       set((s) => ({
         tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, inserts: [...t.inserts, inst] } : t)),
-        openPluginWindows: [...s.openPluginWindows.slice(-1), { trackId, pluginId: inst.id }],
       }));
     });
+    get().openPluginWindow(trackId, inst.id);
   },
 
   addExternalPlugin: (trackId, plugin) => {
@@ -2781,6 +2794,14 @@ export const useDawStore = create<DawState>((set, get) => {
     const plg = get()
       .tracks.find((t) => t.id === trackId)
       ?.inserts.find((p) => p.id === pluginId);
+    if (!plg || plg.logicRecall === 'unmatched' || plg.logicRecall === 'skipped') {
+      get().showToast('Choose a replacement in File → Review imported plug-in assignments.');
+      return;
+    }
+    if (monitorInsert(trackId, pluginId) && !plg.bypass) {
+      void scheduleEngineSync(true);
+      return;
+    }
     withHistory(`${plg?.bypass ? 'Enable' : 'Bypass'} ${plg?.name ?? 'Plugin'}`, () => {
       set((s) => ({
         tracks: s.tracks.map((t) =>
@@ -2797,9 +2818,8 @@ export const useDawStore = create<DawState>((set, get) => {
     const slot = trk?.inserts.findIndex((p) => p.id === pluginId) ?? -1;
     const plgName = slot >= 0 && trk ? trk.inserts[slot].name : 'Plugin';
     withHistory(`${plgName} Mode: ${mode}`, () => {
-      if (trk && slot >= 0) {
-        engineBridge.sendPluginMode(trk.index, slot, mode);
-      }
+      // The native rack omits skipped inserts, so UI slot indices are not stable.
+      monitorInsert(trackId, pluginId);
       set((s) => ({
         tracks: s.tracks.map((t) =>
           t.id === trackId
@@ -2811,6 +2831,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   setPluginSidechain: (trackId, pluginId, sidechainSourceId) => {
+    monitorInsert(trackId, pluginId);
     withHistory('Set Plugin Sidechain', () => {
       set((s) => ({
         tracks: s.tracks.map((t) =>
@@ -2844,9 +2865,7 @@ export const useDawStore = create<DawState>((set, get) => {
     withHistory(
       `Adjust ${plgName}`,
       () => {
-        if (trk && slot >= 0 && typeof value === 'number') {
-          engineBridge.sendPluginParam(trk.index, slot, 0, value);
-        }
+        monitorInsert(trackId, pluginId);
         set((s) => ({
           tracks: s.tracks.map((t) =>
             t.id === trackId
@@ -2865,6 +2884,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   updateEqBand: (trackId, pluginId, bandId, patch) => {
+    monitorInsert(trackId, pluginId);
     const isNumericDrag =
       patch.freq !== undefined ||
       patch.gain !== undefined ||
@@ -2914,26 +2934,32 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   openPluginWindow: (trackId, pluginId) => {
-    const plugin = get().tracks.find(track => track.id === trackId)?.inserts.find(slot => slot.id === pluginId);
-    if (!plugin) return;
-    if (plugin.kind === 'external') {
-      void engineBridge.openExternalPluginEditor(pluginId, plugin).catch(error =>
-        get().showToast(`Could not open ${plugin.name}: ${String(error)}`)
-      );
+    const track = get().tracks.find(t => t.id === trackId);
+    const plugin = track?.inserts.find(p => p.id === pluginId);
+    if (!track || !plugin) return;
+    if (get().selectedTrackId !== trackId || get().selectedTrackIds.length > 1) get().selectTrack(trackId);
+    if (plugin.logicRecall === 'unmatched' || plugin.logicRecall === 'skipped') {
+      get().showToast('Choose a replacement in File → Review imported plug-in assignments.');
       return;
     }
-    set((s) => {
-      const exists = s.openPluginWindows.some((w) => w.pluginId === pluginId);
-      if (exists) {
-        return {
-          openPluginWindows: [
-            ...s.openPluginWindows.filter((w) => w.pluginId !== pluginId),
-            { trackId, pluginId },
-          ],
-        };
-      }
-      return { openPluginWindows: [...s.openPluginWindows.slice(-2), { trackId, pluginId }] };
-    });
+    const activated = monitorInsert(trackId, pluginId);
+    if (plugin.kind === 'external') {
+      const title = `${track.name} · Insert ${track.inserts.indexOf(plugin) + 1} · ${plugin.name}`;
+      const session = openingSession;
+      void scheduleEngineSync(true, true).then(() => {
+        if (session !== openingSession) return;
+        const current = get().tracks.find(t => t.id === trackId)?.inserts.find(p => p.id === pluginId);
+        if (current) return engineBridge.openExternalPluginEditor(pluginId, current, title);
+      }).catch(error => get().showToast(`Could not open ${title}: ${String(error)}`));
+      return;
+    }
+    if (activated) void scheduleEngineSync(true);
+    set(s => ({
+      openPluginWindows: [
+        ...s.openPluginWindows.filter(w => w.pluginId !== pluginId).slice(-2),
+        { trackId, pluginId },
+      ],
+    }));
   },
 
   closePluginWindow: (pluginId) => {
@@ -4077,9 +4103,22 @@ export const useDawStore = create<DawState>((set, get) => {
     // A late completion must never announce readiness for a different project.
     ++openingSession;
     get().clearToast();
+    // Older builds restarted the stock ID counter each launch. Repair collisions
+    // before any editor or native slot can accidentally share an instance.
+    const ids = new Set<string>();
+    const tracks = b.tracks.map(track => {
+      const inserts = track.inserts.map(insert => {
+        const id = insert.id && !ids.has(insert.id) ? insert.id : crypto.randomUUID();
+        ids.add(id);
+        return id === insert.id ? insert : { ...insert, id };
+      });
+      return inserts.some((p, i) => p !== track.inserts[i]) ? { ...track, inserts } : track;
+    });
     const firstMidi = b.tracks.find((t) => t.kind === 'midi');
     set((s) => ({
       sessionAudio: null,
+      monitoredInserts: new Set<string>(),
+      openPluginWindows: [],
       cleanLogicPlayback: b.tracks.some(track => track.logicProjectData != null),
       projectTitle: b.session.title,
       bpm: b.session.bpm,
@@ -4092,7 +4131,7 @@ export const useDawStore = create<DawState>((set, get) => {
       loopEndBeat: b.session.loopEndBeat,
       beatInfoRegionId: null,
       notebook: isSessionNotebook(b.session.notebook) ? b.session.notebook : {sections: [], mixes: []},
-      tracks: b.tracks,
+      tracks,
       regions: b.regions,
       regionClipboard: null,
       totalBars: b.regions.reduce((bars, r) => Math.max(bars, Math.ceil((r.startBeat + r.durationBeats) / b.session.timeSigNum) + 1), 16),

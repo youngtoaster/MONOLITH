@@ -1707,6 +1707,33 @@ mod tests {
     }
 
     #[test]
+    fn gain_edit_only_changes_the_target_rack() {
+        let mut cfg = PluginSlotConfig {
+            id: "lead".into(), kind: StockPluginKind::Gain, bypass: false,
+            mode: ProcessingMode::Stereo, sidechain_track_index: None, external: None,
+            eq_bands: vec![], params: HashMap::new(),
+        };
+        let mut lead = TrackDspRack::new(48000.0);
+        let mut backing = TrackDspRack::new(48000.0);
+        lead.sync_from_configs(std::slice::from_ref(&cfg), 120.0);
+        cfg.id = "backing".into();
+        backing.sync_from_configs(std::slice::from_ref(&cfg), 120.0);
+        cfg.params.insert("gainDb".into(), serde_json::json!(-6.0206));
+        backing.sync_from_configs(std::slice::from_ref(&cfg), 120.0);
+        let render = |rack: &mut TrackDspRack| {
+            let (mut l, mut r) = ([0.25], [-0.125]);
+            rack.process_block(&mut l, &mut r, None, &[]);
+            (l[0], r[0])
+        };
+        assert_eq!(render(&mut lead), (0.25, -0.125));
+        let (l, r) = render(&mut backing);
+        assert!((l - 0.125).abs() < 0.0001 && (r + 0.0625).abs() < 0.0001);
+        cfg.bypass = true;
+        backing.sync_from_configs(&[cfg], 120.0);
+        assert_eq!(render(&mut backing), (0.25, -0.125));
+    }
+
+    #[test]
     fn gain_scales_both_channels_and_bypasses_in_live_and_offline_racks() {
         let cfg = PluginSlotConfig { id:"gain".into(), kind:StockPluginKind::Gain, bypass:false,
             mode:ProcessingMode::Stereo, sidechain_track_index:None, external:None, eq_bands:vec![],

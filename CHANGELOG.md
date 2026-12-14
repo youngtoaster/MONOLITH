@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.4
+
+- Opening a plug-in selects its track and shows the track and insert position. Duplicate slot IDs in older projects are repaired on open.
+- Clean playback starts dry. Open or enable individual inserts to hear them while editing. They stay active after closing the editor until bypassed or the session or mode changes. Explicit bypass is respected.
+- Knob changes reach the engine during continuous drags.
+
 ## 3.3.3
 
 - Existing and new Logic imports open in Clean playback. It routes tracks directly to master without inserts, sends, volume automation or positive region boosts. File → Enable full Logic mix restores processing for the session. Saved settings and exports keep the full mix.

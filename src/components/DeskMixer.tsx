@@ -10,6 +10,7 @@ type DeskFilter = 'all' | 'tracks' | 'aux' | 'vca';
 
 export const DeskMixer: React.FC = () => {
   const tracks = useDawStore((s) => s.tracks);
+  const live = useDawStore(s => s.cleanLogicPlayback ? s.monitoredInserts : null);
   const selectedTrackId = useDawStore((s) => s.selectedTrackId);
   const selectedTrackIds = useDawStore((s) => s.selectedTrackIds);
   const mixerStripWidthPx = useDawStore((s) => s.mixerStripWidthPx);
@@ -169,7 +170,7 @@ export const DeskMixer: React.FC = () => {
             {track.inserts.map((plg, idx) => (
               <div
                 key={plg.id}
-                data-bypassed={plg.bypass}
+                data-bypassed={(plg.bypass || (live !== null && !live.has(plg.id)))}
                 draggable
                 onDragStart={() => setDragState({ trackId: track.id, index: idx })}
                 onDragOver={(e) => e.preventDefault()}
@@ -181,7 +182,7 @@ export const DeskMixer: React.FC = () => {
                   setDragState(null);
                 }}
                 className={`group flex items-center h-[17px] rounded-[3px] text-[8.5px] shrink-0 transition-colors ${
-                  plg.bypass
+                  (plg.bypass || (live !== null && !live.has(plg.id)))
                     ? 'bg-[#0C0D10] text-[#555A66]'
                     : plg.kind === 'external'
                       ? 'bg-[#221F2D] text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
@@ -192,16 +193,18 @@ export const DeskMixer: React.FC = () => {
                 <button
                   type="button"
                   aria-label={`Toggle bypass ${plg.name}`}
+                  aria-pressed={plg.bypass || (live !== null && !live.has(plg.id))}
                   onClick={(e) => {
                     e.stopPropagation();
                     togglePluginBypass(track.id, plg.id);
                   }}
-                  className={`px-0.5 shrink-0 ${plg.bypass ? 'text-[#4B505C]' : 'text-[#38B2C4]'}`}
+                  className={`px-0.5 shrink-0 ${(plg.bypass || (live !== null && !live.has(plg.id))) ? 'text-[#4B505C]' : 'text-[#38B2C4]'}`}
                 >
                   <Power className="w-2 h-2" />
                 </button>
                 <button
                   type="button"
+                  title={`${track.name} · Insert ${idx + 1} · ${plg.name}`}
                   onClick={(e) => {
                     e.stopPropagation();
                     openPluginWindow(track.id, plg.id);

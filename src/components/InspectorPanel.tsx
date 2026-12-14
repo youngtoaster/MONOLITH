@@ -16,6 +16,7 @@ interface MiniStripProps {
 
 const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false }) => {
   const tracks = useDawStore((s) => s.tracks);
+  const live = useDawStore(s => s.cleanLogicPlayback ? s.monitoredInserts : null);
   const updateTrack = useDawStore((s) => s.updateTrack);
   const setTrackFaderLinked = useDawStore((s) => s.setTrackFaderLinked);
   const toggleTrackMuteLinked = useDawStore((s) => s.toggleTrackMuteLinked);
@@ -263,7 +264,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                   setDragIdx(null);
                 }}
                 className={`group flex items-center h-[20px] rounded-[3px] text-[9.5px] overflow-hidden transition-colors ${
-                  plg.bypass
+                  (plg.bypass || (live !== null && !live.has(plg.id)))
                     ? 'bg-[#121317] text-[#636874]'
                     : 'bg-studio-raised hover:bg-studio-raised text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
                 }`}
@@ -271,10 +272,10 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                 <button
                   type="button"
                   aria-label={`Bypass ${plg.name}`}
-                  aria-pressed={plg.bypass}
+                  aria-pressed={(plg.bypass || (live !== null && !live.has(plg.id)))}
                   onClick={() => togglePluginBypass(track.id, plg.id)}
                   className={`w-4 h-full flex items-center justify-center shrink-0 transition-colors ${
-                    plg.bypass ? 'text-[#4E5360]' : 'text-[#38B2C4]'
+                    (plg.bypass || (live !== null && !live.has(plg.id))) ? 'text-[#4E5360]' : 'text-[#38B2C4]'
                   }`}
                 >
                   <Power className="w-2.5 h-2.5" />
@@ -282,7 +283,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                 <button
                   type="button"
                   onClick={() => openPluginWindow(track.id, plg.id)}
-                  title={`Open ${plg.name} (${plg.mode})`}
+                  title={`${track.name} · Insert ${idx + 1} · ${plg.name}`}
                   className="flex-1 min-w-0 text-left truncate px-0.5 hover:text-[#F2B15B] transition-colors"
                 >
                   {plg.name}

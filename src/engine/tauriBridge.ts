@@ -53,6 +53,7 @@ export interface MidiPortInfoRaw {
 
 export interface SessionEngineSnapshot {
   cleanLogicPlayback?: boolean;
+  monitoredInserts?: ReadonlySet<string>;
   bundleDir: string | null;
   bpm: number;
   timeSigNum: number;
@@ -186,6 +187,25 @@ export function buildSyncPayload(state: SessionEngineSnapshot): MixSessionSyncPa
     trackKindById.set(t.id, t.kind);
   });
 
+  // In clean playback restore only signal paths feeding monitored aux inserts.
+  // Walk backwards through bus chains, including nested returns, once per bus.
+  const liveBuses = new Set<string>();
+  if (clean && state.monitoredInserts?.size) {
+    const upstream = new Map<string, string[]>();
+    for (const t of state.tracks) {
+      if (t.kind !== 'aux') continue;
+      if (t.inserts.some(p => !p.bypass && state.monitoredInserts?.has(p.id))) liveBuses.add(t.id);
+      if (t.outputBusId) {
+        const inputs = upstream.get(t.outputBusId) ?? [];
+        inputs.push(t.id);
+        upstream.set(t.outputBusId, inputs);
+      }
+    }
+    for (const bus of liveBuses) {
+      for (const input of upstream.get(bus) ?? []) liveBuses.add(input);
+    }
+  }
+
   const tracks = state.tracks.map((t, idx) => {
     const destKind = t.outputBusId ? trackKindById.get(t.outputBusId) : undefined;
     const outIdx =
@@ -214,21 +234,22 @@ export function buildSyncPayload(state: SessionEngineSnapshot): MixSessionSyncPa
       record_arm: t.recordArm,
       input_monitor: t.inputMonitor,
       phase_invert: t.phaseInvert,
-      output_bus_index: clean ? null : outIdx,
+      output_bus_index: clean && !liveBuses.has(t.outputBusId ?? '') ? null : outIdx,
       group_id: t.groupId ?? null,
       vca_target_group: t.vcaTargetGroup ?? null,
       synth_patch: t.synthPatch ?? (t.kind === 'midi' ? 'analog-pad' : 'analog-pad'),
       automation_enabled: !clean && t.automationMode !== 'Off',
       automation_points: autoPoints,
-      sends: clean ? [] : t.sends
-        .filter((s) => trackIndexById.has(s.targetBusId))
+      sends: t.sends
+        .filter(s => trackIndexById.has(s.targetBusId) && (!clean || liveBuses.has(s.targetBusId)))
         .map((s) => ({
           target_bus_index: trackIndexById.get(s.targetBusId)!,
           level_db: s.levelDb,
           pre_fader: s.preFader,
           enabled: s.enabled,
         })),
-      inserts: clean ? [] : t.inserts.filter(ins => !(ins.logicSource && (ins.logicRecall === 'unmatched' || ins.logicRecall === 'skipped'))).map((ins) => ({
+      inserts: t.inserts.filter(ins => (!clean || state.monitoredInserts?.has(ins.id)) &&
+        !(ins.logicSource && (ins.logicRecall === 'unmatched' || ins.logicRecall === 'skipped'))).map((ins) => ({
         id: ins.id,
         kind: ins.kind,
         bypass: ins.bypass,
@@ -487,6 +508,7 @@ class NativeEngineBridge {
     return !!(prev && next && !this.syncing && !this.queuedSync &&
       next.tracks.some(t => t.logicProjectData != null) &&
       prev.tracks === next.tracks && prev.regions === next.regions &&
+      prev.monitoredInserts === next.monitoredInserts &&
       prev.cleanLogicPlayback === next.cleanLogicPlayback && prev.bundleDir === next.bundleDir &&
       prev.referenceTrack === next.referenceTrack && prev.bpm === next.bpm &&
       prev.timeSigNum === next.timeSigNum && prev.loopEnabled === next.loopEnabled &&
@@ -774,14 +796,15 @@ class NativeEngineBridge {
       name: string;
       stateChunkB64?: string;
       externalParams?: Record<number, number>;
-    }
+    },
+    title = ins.name,
   ): Promise<void> {
     if (!isTauriRuntime()) {
       throw new Error('Native VST3/CLAP GUI hosting requires desktop runtime');
     }
     await invoke<void>('open_external_plugin_editor', {
       slotId,
-      name: ins.name,
+      name: title,
       spec: this.buildExternalSpec(ins),
     });
   }

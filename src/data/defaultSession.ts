@@ -75,10 +75,8 @@ function makeDefaultEqBands(mastering = false): EqBand[] {
   ];
 }
 
-let pluginSeq = 100;
-
 export function createStockPlugin(kind: StockPluginKind, idOverride?: string): PluginInstance {
-  const id = idOverride ?? `plg_${kind}_${++pluginSeq}`;
+  const id = idOverride ?? `plg_${kind}_${crypto.randomUUID()}`;
   if (isStudioEffect(kind)) {
     const spec = studioEffects[kind];
     return { id, kind, name: spec.name, vendor: 'Monolith DSP', bypass: false, mode: 'Stereo',

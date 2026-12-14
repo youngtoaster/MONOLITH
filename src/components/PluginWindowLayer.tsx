@@ -254,6 +254,8 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
   const closePluginWindow = useDawStore((s) => s.closePluginWindow);
 
   const track = tracks.find((t) => t.id === trackId);
+  const slotNumber = (track?.inserts.findIndex(p => p.id === plugin.id) ?? -1) + 1;
+  const clean = useDawStore(s => s.cleanLogicPlayback);
   const scSources = tracks.filter((t) => t.id !== trackId && (t.kind === 'audio' || t.kind === 'midi' || t.kind === 'aux'));
 
   const num = (key: string, fallback: number) =>
@@ -874,7 +876,8 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       aria-label={`${plugin.name} plugin editor`}
       onPointerDownCapture={() => {
         const state = useDawStore.getState();
-        if (state.openPluginWindows.at(-1)?.pluginId !== plugin.id) state.openPluginWindow(trackId, plugin.id);
+        if (state.openPluginWindows.at(-1)?.pluginId !== plugin.id || state.selectedTrackId !== trackId)
+          state.openPluginWindow(trackId, plugin.id);
       }}
       style={{
         right: position ? undefined : `min(${24 + initialIndex * 28}px, 7vw)`,
@@ -882,6 +885,8 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
         top,
         maxHeight: `calc(100dvh - ${top} - 4px)`,
       }}
+      data-track-id={trackId}
+      data-insert-id={plugin.id}
       data-effect={plugin.kind}
       className="stock-editor fixed w-[554px] max-w-[calc(93vw-8px)] bg-studio-surface border border-white/[0.11] rounded-[8px] shadow-[0_24px_64px_rgba(0,0,0,0.78)] z-40 flex flex-col overflow-hidden"
     >
@@ -917,9 +922,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
           <span className="text-[12px] font-semibold text-[#F4F5F7] truncate tracking-[-0.01em]">
             {plugin.name}
           </span>
-          <span className="text-[10.5px] text-studio-muted truncate">
-            · {track?.name}
-          </span>
+
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -976,6 +979,13 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
         </div>
       </div>
 
+      <div className="insert-owner" aria-label="Insert location">
+        <i style={{background: track?.color}} />
+        <strong title={track?.name}>{track?.name}</strong>
+        <span>Insert {slotNumber}</span>
+        <span data-bypassed={plugin.bypass}>{plugin.bypass ? 'Bypassed' : clean ? 'On · Clean playback' : 'On'}</span>
+      </div>
+
       {/* Plugin Body */}
       <div className="min-h-0 overflow-auto">
         <EffectLibrary plugin={plugin} trackId={trackId}/>
@@ -999,7 +1009,7 @@ export const PluginWindowLayer: React.FC = () => {
         if (!plugin || plugin.kind === 'external') return null;
         return (
           <SinglePluginWindow
-            key={plugin.id}
+            key={JSON.stringify([win.trackId, plugin.id])}
             trackId={win.trackId}
             plugin={plugin}
             offsetIndex={idx}
