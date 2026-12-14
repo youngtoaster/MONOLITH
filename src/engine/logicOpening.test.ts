@@ -40,7 +40,8 @@ test('Logic opens saved tracks without reloading the file or waiting for workspa
   assert.ok(Number.isFinite(state().totalBars));
   assert.equal(engineBridge.getLatestFrame().playheadBeats, 12);
   assert.equal(state().hasUnsavedChanges, false);
-  assert.match(state().toastMessage ?? '', /^Loaded/);
+  assert.match(state().toastMessage ?? '', /^Audio ready/);
+  assert.ok(calls.indexOf('confirm_session_audio') > calls.indexOf('sync_daw_session'));
 });
 
 test('a stalled audio build releases the dialog and reports late failures', {timeout: 8000}, async t => {
@@ -51,10 +52,13 @@ test('a stalled audio build releases the dialog and reports late failures', {tim
   });
   await state().openProjectBundle('slow.mono', state().exportMonoBundleJson());
   assert.equal(state().workspaceModalOpen, false);
-  assert.match(state().toastMessage ?? '', /still preparing/);
+  assert.equal(state().sessionAudio?.phase, 'preparing');
+  state().clearToast();
+  assert.equal(state().sessionAudio?.phase, 'preparing');
   pending.reject(new Error('test audio error'));
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(state().toastMessage ?? '', /test audio error/);
+  assert.equal(state().sessionAudio?.phase, 'error');
+  assert.match(state().sessionAudio?.error ?? '', /test audio error/);
 });
 
 test('edits during native loading queue only the newest graph', async t => {
@@ -76,4 +80,38 @@ test('edits during native loading queue only the newest graph', async t => {
   pending.resolve();
   await Promise.all([first, second, third]);
   assert.deepEqual(builds, [110, 130]);
+});
+
+test('audio stays pending through output confirmation and supports retry without reopening', async t => {
+  const confirmation = pendingSync();
+  let attempt = 0;
+  desktop(t, async cmd => {
+    if (cmd === 'confirm_session_audio' && !attempt++) return confirmation.promise;
+    if (cmd === 'workspace_status') return state().workspace;
+  });
+  const opening = state().openProjectBundle('check.mono', state().exportMonoBundleJson());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(state().sessionAudio?.phase, 'checking');
+  assert.equal(state().toastMessage, null);
+  confirmation.reject(new Error('No device'));
+  await opening;
+  assert.match(state().sessionAudio?.error ?? '', /No device/);
+  await state().prepareSessionAudio();
+  assert.equal(state().sessionAudio, null);
+  assert.match(state().toastMessage ?? '', /^Audio ready/);
+});
+
+test('late output confirmation cannot overwrite a new session', async t => {
+  const confirmation = pendingSync();
+  desktop(t, async cmd => {
+    if (cmd === 'confirm_session_audio') return confirmation.promise;
+    if (cmd === 'workspace_status') return state().workspace;
+  });
+  const opening = state().openProjectBundle('old.mono', state().exportMonoBundleJson());
+  await new Promise(resolve => setImmediate(resolve));
+  state().importMonoBundleJson(JSON.stringify(state().exportMonoBundleJson('Other project')));
+  confirmation.resolve();
+  await opening;
+  assert.equal(state().sessionAudio, null);
+  assert.equal(state().toastMessage, null);
 });

@@ -1,3 +1,4 @@
+import { SessionAudioStatus } from './components/SessionAudioStatus';
 import { MULTIPLAYER_ENABLED } from './utils/features';
 import React, { useEffect } from 'react';
 import { ArrangeTimeline } from './components/ArrangeTimeline';
@@ -238,6 +239,7 @@ export function App() {
       <MonoBundleModal />
       <UpdateModal />
       <SplashScreen />
+      <SessionAudioStatus />
 
       {/* Transient Studio Feedback Banner */}
       {toastMessage && (

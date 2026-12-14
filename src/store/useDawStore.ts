@@ -222,6 +222,8 @@ interface DawState {
   activeRecordWavRel: string | null;
   bpmModal: BpmAnalysisModalState;
   toastMessage: string | null;
+  sessionAudio: { phase: 'preparing' | 'checking' | 'error'; started: number; error?: string } | null;
+  prepareSessionAudio: () => Promise<void>;
 
   // Real-time Multiplayer Collaboration
   collabStatus: CollabConnectionStatus;
@@ -823,6 +825,7 @@ export const useDawStore = create<DawState>((set, get) => {
     altKeyScale: 'Major',
   },
   toastMessage: null,
+  sessionAudio: null,
 
   collabStatus: 'disconnected',
   collabRoomCode: null,
@@ -1039,23 +1042,30 @@ export const useDawStore = create<DawState>((set, get) => {
     });
     // Cancel the subscription's pending sync before yielding. Scanning every
     // project in the workspace must never hold the import dialog open.
-    const request = ++openingSession;
-    const current = () => request === openingSession && get().currentBundleDir === bundleDir;
-    const ready = scheduleEngineSync(true, true);
+    const ready = get().prepareSessionAudio();
     void get().refreshWorkspaceStatus().catch(error => console.warn('Project list refresh failed', error));
     let timer: ReturnType<typeof setTimeout>;
-    const background = new Promise<void>(resolve => {
-      timer = setTimeout(() => {
-        if (current()) get().showToast('Project open. Audio is still preparing in the background.');
-        resolve();
-      }, 3000);
-    });
-    const completion = ready.then(() => {
-      if (current()) get().showToast(`Loaded ${get().projectTitle}`);
-    }, error => {
-      if (current()) get().showToast(`Project open. Audio failed to start: ${String(error)}`);
-    }).finally(() => clearTimeout(timer));
-    await Promise.race([completion, background]);
+    const background = new Promise<void>(resolve => { timer = setTimeout(resolve, 3000); });
+    await Promise.race([ready, background]).finally(() => clearTimeout(timer));
+  },
+
+  prepareSessionAudio: async () => {
+    const request = ++openingSession;
+    const started = Date.now();
+    set({ sessionAudio: { phase: 'preparing', started } });
+    try {
+      await scheduleEngineSync(true, true);
+      if (request !== openingSession) return;
+      set({ sessionAudio: { phase: 'checking', started } });
+      await engineBridge.confirmSessionAudio();
+      if (request !== openingSession) return;
+      set({ sessionAudio: null });
+      get().showToast(`Audio ready · ${get().projectTitle}`);
+    } catch (error) {
+      if (request === openingSession) {
+        set({ sessionAudio: { phase: 'error', started, error: String(error) } });
+      }
+    }
   },
 
   ensureWorkingBundleDir: async () => {
@@ -4045,8 +4055,12 @@ export const useDawStore = create<DawState>((set, get) => {
     if (!b.session.timeSigNum || !b.session.timeSigDen) {
       b.session = { ...b.session, timeSigNum: 4, timeSigDen: 4 };
     }
+    // A late completion must never announce readiness for a different project.
+    ++openingSession;
+    get().clearToast();
     const firstMidi = b.tracks.find((t) => t.kind === 'midi');
     set((s) => ({
+      sessionAudio: null,
       projectTitle: b.session.title,
       bpm: b.session.bpm,
       timeSigNum: b.session.timeSigNum,
@@ -4084,7 +4098,7 @@ export const useDawStore = create<DawState>((set, get) => {
       });
     }
     engineBridge.sendTransport('bpm', b.session.bpm);
-    get().showToast(`Loaded ${b.bundleName}`);
+
     return { ok: true, playheadBeat: b.session.playheadBeat };
   },
 

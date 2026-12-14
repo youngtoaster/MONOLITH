@@ -494,6 +494,10 @@ class NativeEngineBridge {
     }
   }
 
+  async confirmSessionAudio(): Promise<void> {
+    if (isTauriRuntime()) await invoke<void>('confirm_session_audio');
+  }
+
   sendTransport(action: string, value?: number): void {
     void this.invokeSafe('transport_command', { action, value: value ?? null });
   }

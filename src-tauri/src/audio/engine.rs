@@ -328,6 +328,7 @@ pub enum EngineCommand {
         value: f32,
     },
     SwapGraph(PreparedGraph),
+    ConfirmSession(Arc<AtomicU32>),
     SetDirectMonitoring(bool),
 }
 
@@ -624,7 +625,7 @@ impl RtProcessor {
         }
     }
 
-    fn apply_command(&mut self, cmd: EngineCommand) {
+    fn apply_command(&mut self, cmd: EngineCommand, emit_sound: bool) {
         match cmd {
             EngineCommand::Play => {
                 self.playing = true;
@@ -742,6 +743,11 @@ impl RtProcessor {
                 }
             }
             EngineCommand::SetTrackPluginParam { .. } => {}
+            // FIFO marker after SwapGraph. The fallback clock processes commands
+            // too, but only a hardware callback can confirm playback readiness.
+            EngineCommand::ConfirmSession(status) => {
+                status.store(if emit_sound { 1 } else { 2 }, Ordering::Release);
+            }
             EngineCommand::SwapGraph(next_graph) => {
                 self.bpm = next_graph.bpm.clamp(30.0, 300.0);
                 self.time_sig_num = next_graph.time_sig_num.max(1);
@@ -767,7 +773,7 @@ impl RtProcessor {
     pub fn process_interleaved(&mut self, output: &mut [f32], channels: usize, emit_sound: bool) {
         let ch = channels.max(1);
         while let Ok(cmd) = self.cmd_rx.try_recv() {
-            self.apply_command(cmd);
+            self.apply_command(cmd, emit_sound);
         }
         let mut remaining = output;
         while !remaining.is_empty() {
@@ -2173,7 +2179,7 @@ impl AudioEngineHandle {
             self.send(EngineCommand::SetMetronome(m));
         }
 
-        self.send(EngineCommand::SwapGraph(PreparedGraph {
+        self.cmd_tx.try_send(EngineCommand::SwapGraph(PreparedGraph {
             bpm: payload.bpm,
             time_sig_num: payload.time_sig_num,
             loop_enabled: payload.loop_enabled,
@@ -2184,7 +2190,7 @@ impl AudioEngineHandle {
             ref_audio,
             ref_active_b,
             ref_match_lin,
-        }));
+        })).map_err(|_| "Audio engine did not accept the session".to_string())?;
         crate::plugins::instance::retain_live_slots(&active_external_ids);
         Ok(())
     }
@@ -2491,8 +2497,8 @@ mod tests {
             ref_match_lin: 1.0,
         };
 
-        rt.apply_command(EngineCommand::SwapGraph(graph));
-        rt.apply_command(EngineCommand::Play);
+        rt.apply_command(EngineCommand::SwapGraph(graph), true);
+        rt.apply_command(EngineCommand::Play, true);
 
         let mut out = vec![0.0_f32; 512 * 2];
         let mut max_amp = 0.0_f32;
@@ -2512,7 +2518,7 @@ mod tests {
         assert_eq!(rt.playhead_samples, 505);
 
         // Seek past loop_end (16.0) to beat 20.5 and verify playback continues there without snapping to 0
-        rt.apply_command(EngineCommand::SeekBeats(20.5));
+        rt.apply_command(EngineCommand::SeekBeats(20.5), true);
         let mut past_peak = 0.0_f32;
         for _ in 0..8 {
             rt.process_interleaved(&mut out, 2, true);
@@ -2547,7 +2553,7 @@ mod tests {
             duration_seconds: 1.0,
         });
 
-        let (_cmd_tx, cmd_rx) = bounded::<EngineCommand>(64);
+        let (cmd_tx, cmd_rx) = bounded::<EngineCommand>(64);
         let (_midi_tx, midi_rx) = bounded::<RoutedMidiEvent>(64);
         let telemetry_rb = HeapRb::<TelemetrySnapshot>::new(16);
         let (telemetry_tx, _telemetry_rx) = telemetry_rb.split();
@@ -2671,8 +2677,17 @@ mod tests {
             ref_match_lin: 1.0,
         };
 
-        rt.apply_command(EngineCommand::SwapGraph(graph));
-        rt.apply_command(EngineCommand::Play);
+        let status = Arc::new(AtomicU32::new(0));
+        cmd_tx.try_send(EngineCommand::ConfirmSession(status.clone())).ok().unwrap();
+        rt.process_interleaved(&mut [0.0; 4], 2, false);
+        assert_eq!(status.load(Ordering::Acquire), 2);
+        status.store(0, Ordering::Release);
+        cmd_tx.try_send(EngineCommand::SwapGraph(graph)).ok().unwrap();
+        cmd_tx.try_send(EngineCommand::ConfirmSession(status.clone())).ok().unwrap();
+        assert_eq!(status.load(Ordering::Acquire), 0);
+        rt.process_interleaved(&mut [0.0; 4], 2, true);
+        assert_eq!(status.load(Ordering::Acquire), 1);
+        rt.apply_command(EngineCommand::Play, true);
 
         let mut out = vec![0.0_f32; 512 * 2];
         let mut aud_peak = 0.0_f32;
@@ -2687,7 +2702,7 @@ mod tests {
             "audio track targeting Master index produced silent output (peak {aud_peak})"
         );
 
-        rt.apply_command(EngineCommand::SeekBeats(2.05));
+        rt.apply_command(EngineCommand::SeekBeats(2.05), true);
         let mut midi_peak = 0.0_f32;
         for _ in 0..8 {
             rt.process_interleaved(&mut out, 2, true);

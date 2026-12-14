@@ -1090,3 +1090,27 @@ dialog.logic-progress[open] { width:min(440px,92vw); }
   .logic-review footer span { order:-1; flex-basis:100%; text-align:left; }
   .logic-review footer button:first-child { margin-right:auto; }
 }
+
+.session-audio {
+  position:fixed; bottom:15px; left:50%; transform:translateX(-50%); z-index:45;
+  width:min(344px,94vw); padding:13px 16px; border-radius:11px;
+  background:#151e27; border:1px solid #35545b; color:#eef8f7;
+  box-shadow:0 8px 32px #0009; font-size:12px;
+}
+.session-audio:has([role=progressbar]) { pointer-events:none; }
+.session-audio header { display:flex; align-items:center; gap:9px; color:#89e4db; }
+.session-audio time { margin-left:auto; font:12px 'JetBrains Mono',monospace; }
+.session-audio p { margin:5px 0 9px; color:#c2cdd7; overflow-wrap:anywhere; }
+.session-audio p[title] { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.session-audio button { padding:5px 10px; border-radius:5px; background:#354350; margin-right:8px; }
+.session-audio button:last-child { background:#89e4db; color:#102529; font-weight:700; }
+.session-audio [role=progressbar] { height:4px; background:#354651; border-radius:4px; overflow:hidden; }
+.session-audio [role=progressbar]::before {
+  content:''; display:block; width:40%; height:100%; border-radius:4px;
+  background:linear-gradient(90deg,#419d9f,#a2fff2,#419d9f);
+  animation:session-audio-pulse 1.15s ease-in-out infinite alternate;
+}
+@keyframes session-audio-pulse { to { transform:translateX(150%); } }
+@media (prefers-reduced-motion:reduce) {
+  .session-audio [role=progressbar]::before { animation:none; margin:auto; }
+}

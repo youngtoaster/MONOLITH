@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.2
+
+- A persistent loader shows elapsed time during background audio preparation. Audio ready appears once the output callback confirms the session.
+- If output is unavailable, open Audio settings and retry without importing again.
+
 ## 3.3.1
 
 - Logic imports open the saved session directly. Project discovery and native audio preparation run in the background, and a slow engine no longer keeps the import dialog open.

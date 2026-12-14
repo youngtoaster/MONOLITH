@@ -192,6 +192,22 @@ async fn sync_daw_session(state: State<'_, AppState>, payload: MixSessionSyncPay
 }
 
 #[tauri::command]
+async fn confirm_session_audio(state: State<'_, AppState>) -> Result<(), String> {
+    use std::sync::{Arc, atomic::{AtomicU32, Ordering}};
+    let status = Arc::new(AtomicU32::new(0));
+    state.engine.cmd_tx.try_send(EngineCommand::ConfirmSession(status.clone()))
+        .map_err(|_| "Audio engine is busy. Try again.".to_string())?;
+    for _ in 0..500 {
+        match status.load(Ordering::Acquire) {
+            1 => return Ok(()),
+            2 => return Err("Select an active output device in Audio Settings.".into()),
+            _ => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+    }
+    Err("Audio output did not respond. Check your device and try again.".into())
+}
+
+#[tauri::command]
 fn start_recording_take(
     state: State<'_, AppState>,
     bundle_dir: String,
@@ -982,6 +998,7 @@ pub fn run() {
             set_plugin_mode,
             set_plugin_param,
             sync_daw_session,
+            confirm_session_audio,
             start_recording_take,
             stop_recording_take,
             get_audio_devices,
