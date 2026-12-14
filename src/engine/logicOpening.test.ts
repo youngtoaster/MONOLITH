@@ -115,3 +115,36 @@ test('late output confirmation cannot overwrite a new session', async t => {
   assert.equal(state().sessionAudio, null);
   assert.equal(state().toastMessage, null);
 });
+
+test('Logic opens clean, plays without a second graph build and restores full assignments on request', async t => {
+  const builds: any[] = [];
+  const transport: string[] = [];
+  desktop(t, async (cmd, args) => {
+    if (cmd === 'sync_daw_session') builds.push(args.payload);
+    if (cmd === 'transport_command') transport.push(args.action);
+    if (cmd === 'workspace_status') return state().workspace;
+  });
+  const bundle = state().exportMonoBundleJson('Imported Logic');
+  bundle.tracks.find(track => track.kind === 'master')!.logicProjectData = 'original';
+  bundle.regions[0].clipGainDb = 12;
+  const original = JSON.stringify(bundle);
+  await state().openProjectBundle('logic.mono', bundle);
+  assert.equal(builds[0].logic_monitor, true);
+  assert.equal(builds[0].regions[0].clip_gain_db, 0);
+  for (const track of builds[0].tracks) {
+    assert.equal(track.inserts.length, 0);
+    assert.equal(track.sends.length, 0);
+    assert.equal(track.output_bus_index, null);
+    assert.equal(track.automation_enabled, false);
+  }
+  state().togglePlay();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(transport.at(-1), 'play');
+  assert.equal(builds.length, 1);
+  state().toggleLogicPlayback();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(state().isPlaying, false);
+  assert.equal(builds[1].regions[0].clip_gain_db, 12);
+  assert.ok(builds[1].tracks.some((track: any) => track.inserts.length));
+  assert.equal(JSON.stringify(bundle), original);
+});

@@ -52,6 +52,7 @@ export interface MidiPortInfoRaw {
 }
 
 export interface SessionEngineSnapshot {
+  cleanLogicPlayback?: boolean;
   bundleDir: string | null;
   bpm: number;
   timeSigNum: number;
@@ -70,6 +71,7 @@ export interface SessionEngineSnapshot {
 }
 
 export interface MixSessionSyncPayload {
+  logic_monitor: boolean;
   bundle_dir: string | null;
   bpm: number;
   time_sig_num: number;
@@ -175,6 +177,8 @@ function makeSnapshotFrame(
 }
 
 export function buildSyncPayload(state: SessionEngineSnapshot): MixSessionSyncPayload {
+  const logic = state.tracks.some(t => t.logicProjectData != null);
+  const clean = logic && state.cleanLogicPlayback;
   const trackIndexById = new Map<string, number>();
   const trackKindById = new Map<string, string>();
   state.tracks.forEach((t, idx) => {
@@ -205,18 +209,18 @@ export function buildSyncPayload(state: SessionEngineSnapshot): MixSessionSyncPa
       fader_db: t.faderDb,
       pan: t.pan,
       mute: t.mute,
-      solo: t.solo,
+      solo: clean && t.kind === 'aux' ? false : t.solo,
       solo_safe: t.soloSafe,
       record_arm: t.recordArm,
       input_monitor: t.inputMonitor,
       phase_invert: t.phaseInvert,
-      output_bus_index: outIdx,
+      output_bus_index: clean ? null : outIdx,
       group_id: t.groupId ?? null,
       vca_target_group: t.vcaTargetGroup ?? null,
       synth_patch: t.synthPatch ?? (t.kind === 'midi' ? 'analog-pad' : 'analog-pad'),
-      automation_enabled: t.automationMode !== 'Off',
+      automation_enabled: !clean && t.automationMode !== 'Off',
       automation_points: autoPoints,
-      sends: t.sends
+      sends: clean ? [] : t.sends
         .filter((s) => trackIndexById.has(s.targetBusId))
         .map((s) => ({
           target_bus_index: trackIndexById.get(s.targetBusId)!,
@@ -224,7 +228,7 @@ export function buildSyncPayload(state: SessionEngineSnapshot): MixSessionSyncPa
           pre_fader: s.preFader,
           enabled: s.enabled,
         })),
-      inserts: t.inserts.filter(ins => !(ins.logicSource && (ins.logicRecall === 'unmatched' || ins.logicRecall === 'skipped'))).map((ins) => ({
+      inserts: clean ? [] : t.inserts.filter(ins => !(ins.logicSource && (ins.logicRecall === 'unmatched' || ins.logicRecall === 'skipped'))).map((ins) => ({
         id: ins.id,
         kind: ins.kind,
         bypass: ins.bypass,
@@ -280,7 +284,7 @@ export function buildSyncPayload(state: SessionEngineSnapshot): MixSessionSyncPa
         start_beat: r.startBeat,
         duration_beats: r.durationBeats,
         offset_beats: r.offsetBeats,
-        clip_gain_db: r.clipGainDb,
+        clip_gain_db: clean ? Math.min(0, r.clipGainDb) : r.clipGainDb,
         fade_shape: {in_mode:r.fadeInMode ?? 'level',out_mode:r.fadeOutMode ?? 'level',in_curve: r.fadeInCurve ?? 0, out_curve: r.fadeOutCurve ?? 0,
           in_rate: r.fadeInRate ?? 1, out_rate: r.fadeOutRate ?? 1, in_pitch:r.fadeInPitch ?? 0, out_pitch:r.fadeOutPitch ?? 0},
         fade_in_beats: r.fadeInBeats,
@@ -299,6 +303,7 @@ export function buildSyncPayload(state: SessionEngineSnapshot): MixSessionSyncPa
     });
 
   return {
+    logic_monitor: logic,
     bundle_dir: state.bundleDir,
     bpm: state.bpm,
     time_sig_num: state.timeSigNum,
@@ -473,13 +478,31 @@ class NativeEngineBridge {
   private syncing: Promise<void> | null = null;
   private queuedSync: Promise<void> | null = null;
 
+  private lastSync: SessionEngineSnapshot | null = null;
+
+  // Avoid reloading every file and plug-in on Play for an unchanged session.
+  canResumeLogic(): boolean {
+    const prev = this.lastSync;
+    const next = this.stateProvider?.();
+    return !!(prev && next && !this.syncing && !this.queuedSync &&
+      next.tracks.some(t => t.logicProjectData != null) &&
+      prev.tracks === next.tracks && prev.regions === next.regions &&
+      prev.cleanLogicPlayback === next.cleanLogicPlayback && prev.bundleDir === next.bundleDir &&
+      prev.referenceTrack === next.referenceTrack && prev.bpm === next.bpm &&
+      prev.timeSigNum === next.timeSigNum && prev.loopEnabled === next.loopEnabled &&
+      prev.loopStartBeat === next.loopStartBeat && prev.loopEndBeat === next.loopEndBeat &&
+      prev.metronomeEnabled === next.metronomeEnabled);
+  }
+
   async syncSession(reportFailure = false): Promise<void> {
     if (!isTauriRuntime() || !this.stateProvider) return;
     const start = () => {
       this.queuedSync = null;
       const task = Promise.resolve().then(() => {
-        const payload = buildSyncPayload(this.stateProvider!());
-        return invoke<void>('sync_daw_session', { payload });
+        const snapshot = this.stateProvider!();
+        this.lastSync = null;
+        const payload = buildSyncPayload(snapshot);
+        return invoke<void>('sync_daw_session', { payload }).then(() => { this.lastSync = snapshot; });
       }).finally(() => { this.syncing = null; });
       this.syncing = task;
       return task;
@@ -1108,7 +1131,7 @@ class NativeEngineBridge {
         ceiling_dbtp: req.ceilingDbtp,
         output_dir: req.outputDir,
         base_name: req.baseName,
-        session: snap ? buildSyncPayload(snap) : null,
+        session: snap ? buildSyncPayload({ ...snap, cleanLogicPlayback: false }) : null,
       },
     });
   }

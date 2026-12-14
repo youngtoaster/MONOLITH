@@ -854,6 +854,7 @@ mod tests {
                 output_dir: out_dir.to_string_lossy().to_string(),
                 base_name: "RouteCheck".to_string(),
                 session: Some(MixSessionSyncPayload {
+                    logic_monitor: false,
                     bundle_dir: Some(bundle.to_string_lossy().to_string()),
                     bpm: 120.0,
                     time_sig_num: 4,

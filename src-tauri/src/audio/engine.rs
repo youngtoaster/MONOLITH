@@ -192,6 +192,8 @@ pub struct EngineReferenceSpec {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MixSessionSyncPayload {
+    #[serde(default)]
+    pub logic_monitor: bool,
     pub bundle_dir: Option<String>,
     pub bpm: f64,
     pub time_sig_num: u32,
@@ -263,6 +265,7 @@ pub enum TrackKindRt {
 }
 
 pub struct PreparedGraph {
+    pub logic_monitor: bool,
     pub bpm: f64,
     pub time_sig_num: u32,
     pub loop_enabled: bool,
@@ -430,6 +433,9 @@ impl PreparedRegion {
     }
 }
 
+// The meter wire format is limited to 32 channels. It must not truncate audio buses.
+const MAX_MIX_TRACKS: usize = 256;
+
 /// Real-time audio processor executed strictly inside the `cpal` audio thread
 /// (or fallback tick thread when no audio device exists).
 pub struct RtProcessor {
@@ -464,6 +470,7 @@ pub struct RtProcessor {
     playhead_samples: u64,
     last_beat: f64,
 
+    monitor_gain: f32,
     graph: PreparedGraph,
     racks: Vec<TrackDspRack>,
     synth: SynthBank,
@@ -473,11 +480,11 @@ pub struct RtProcessor {
     sidechain_keys: Vec<Vec<f32>>,
     track_bufs_l: Vec<Vec<f32>>,
     track_bufs_r: Vec<Vec<f32>>,
-    track_gr: [f32; MAX_TELEMETRY_TRACKS],
-    track_peak_l: [f32; MAX_TELEMETRY_TRACKS],
-    track_peak_r: [f32; MAX_TELEMETRY_TRACKS],
-    track_rms_l: [f32; MAX_TELEMETRY_TRACKS],
-    track_rms_r: [f32; MAX_TELEMETRY_TRACKS],
+    track_gr: [f32; MAX_MIX_TRACKS],
+    track_peak_l: [f32; MAX_MIX_TRACKS],
+    track_peak_r: [f32; MAX_MIX_TRACKS],
+    track_rms_l: [f32; MAX_MIX_TRACKS],
+    track_rms_r: [f32; MAX_MIX_TRACKS],
     master_l: Vec<f32>,
     master_r: Vec<f32>,
     input_scratch: Vec<f32>,
@@ -514,11 +521,12 @@ impl RtProcessor {
             .map(|i| 0.5 * (1.0 - (std::f32::consts::TAU * i as f32 / (FFT_WINDOW_SIZE - 1) as f32).cos()))
             .collect();
 
-        let racks = (0..MAX_TELEMETRY_TRACKS)
+        let racks = (0..MAX_MIX_TRACKS)
             .map(|_| TrackDspRack::new(sr as f32))
             .collect();
 
         let default_graph = PreparedGraph {
+            logic_monitor: false,
             bpm: 120.0,
             time_sig_num: 4,
             loop_enabled: false,
@@ -561,19 +569,20 @@ impl RtProcessor {
             direct_monitoring: true,
             playhead_samples: 0,
             last_beat: 0.0,
+            monitor_gain: 1.0,
             graph: default_graph,
             racks,
             synth: SynthBank::new(),
             sustain_down: false,
             pitch_bend_semitones: 0.0,
-            sidechain_keys: (0..MAX_TELEMETRY_TRACKS).map(|_| vec![0.0; max_block]).collect(),
-            track_bufs_l: (0..MAX_TELEMETRY_TRACKS).map(|_| vec![0.0; max_block]).collect(),
-            track_bufs_r: (0..MAX_TELEMETRY_TRACKS).map(|_| vec![0.0; max_block]).collect(),
-            track_gr: [0.0; MAX_TELEMETRY_TRACKS],
-            track_peak_l: [-96.0; MAX_TELEMETRY_TRACKS],
-            track_peak_r: [-96.0; MAX_TELEMETRY_TRACKS],
-            track_rms_l: [-96.0; MAX_TELEMETRY_TRACKS],
-            track_rms_r: [-96.0; MAX_TELEMETRY_TRACKS],
+            sidechain_keys: (0..MAX_MIX_TRACKS).map(|_| vec![0.0; max_block]).collect(),
+            track_bufs_l: (0..MAX_MIX_TRACKS).map(|_| vec![0.0; max_block]).collect(),
+            track_bufs_r: (0..MAX_MIX_TRACKS).map(|_| vec![0.0; max_block]).collect(),
+            track_gr: [0.0; MAX_MIX_TRACKS],
+            track_peak_l: [-96.0; MAX_MIX_TRACKS],
+            track_peak_r: [-96.0; MAX_MIX_TRACKS],
+            track_rms_l: [-96.0; MAX_MIX_TRACKS],
+            track_rms_r: [-96.0; MAX_MIX_TRACKS],
             master_l: vec![0.0; max_block],
             master_r: vec![0.0; max_block],
             input_scratch: vec![0.0; max_block * 2],
@@ -887,7 +896,7 @@ impl RtProcessor {
 
         // Drain hardware & virtual MIDI events into polyphonic SynthBank
         while let Ok(evt) = self.midi_rx.try_recv() {
-            let track_idx = evt.target_track_index.min(MAX_TELEMETRY_TRACKS - 1);
+            let track_idx = evt.target_track_index.min(MAX_MIX_TRACKS - 1);
             let patch = self
                 .graph
                 .tracks
@@ -918,7 +927,7 @@ impl RtProcessor {
             }
         }
 
-        let track_count = self.graph.tracks.len().min(MAX_TELEMETRY_TRACKS);
+        let track_count = self.graph.tracks.len().min(MAX_MIX_TRACKS);
         for t in 0..track_count {
             self.track_bufs_l[t][..n].fill(0.0);
             self.track_bufs_r[t][..n].fill(0.0);
@@ -1284,9 +1293,25 @@ impl RtProcessor {
         let mut sum_sq_r = 0.0_f32;
         let mut sum_lr = 0.0_f32;
 
+        // Linked gain reduction applies to live Logic monitoring only. Keep
+        // conservative headroom and avoid hard clipping summed or unstable FX.
+        let release = 1.0 / (self.sample_rate as f32 * 0.25);
         for i in 0..n {
-            let mut l = self.master_l[i].clamp(-1.5, 1.5);
-            let mut r = self.master_r[i].clamp(-1.5, 1.5);
+            let (mut l, mut r) = (self.master_l[i], self.master_r[i]);
+            if !l.is_finite() || !r.is_finite() {
+                l = 0.0;
+                r = 0.0;
+            }
+            if self.graph.logic_monitor {
+                let peak = l.abs().max(r.abs());
+                self.monitor_gain += (0.5 - self.monitor_gain) * release;
+                self.monitor_gain = self.monitor_gain.min(0.5).min(0.25 / peak.max(0.001));
+                l *= self.monitor_gain;
+                r *= self.monitor_gain;
+            } else {
+                l = l.clamp(-1.5, 1.5);
+                r = r.clamp(-1.5, 1.5);
+            }
             if self.mono_check {
                 let mid = (l + r) * 0.5;
                 l = mid;
@@ -1426,7 +1451,7 @@ impl RtProcessor {
                 lufs_integrated: self.ebur.as_ref().and_then(|m| m.loudness_global().ok()).unwrap_or(-70.0) as f32,
                 lra_lu: self.ebur.as_ref().and_then(|m| m.loudness_range().ok()).unwrap_or(0.0) as f32,
                 true_peak_dbtp: lin_to_db(peak_l.max(peak_r)),
-                track_count: track_count as u32,
+                track_count: track_count.min(MAX_TELEMETRY_TRACKS) as u32,
                 tracks: [TrackMeterSample::default(); MAX_TELEMETRY_TRACKS],
                 fft_bins: self.fft_smoothed,
                 goniometer: [(0.0, 0.0); GONIOMETER_POINTS],
@@ -1440,7 +1465,7 @@ impl RtProcessor {
                 recorded_seconds: self.recorded_samples as f32 / self.sample_rate.max(1.0) as f32,
             };
 
-            for t in 0..track_count {
+            for t in 0..track_count.min(MAX_TELEMETRY_TRACKS) {
                 snap.tracks[t] = TrackMeterSample {
                     peak_l: self.track_peak_l[t],
                     peak_r: self.track_peak_r[t],
@@ -2041,9 +2066,6 @@ impl AudioEngineHandle {
             return None;
         };
 
-        if !abs.exists() {
-            return None;
-        }
         let cache_key = format!("{}@{}", abs.to_string_lossy(), target_sr);
         if let Ok(cache) = self.audio_cache.lock() {
             if let Some(hit) = cache.get(&cache_key) {
@@ -2065,6 +2087,9 @@ impl AudioEngineHandle {
     }
 
     pub fn sync_session(&self, payload: MixSessionSyncPayload) -> Result<(), String> {
+        if payload.tracks.len() > MAX_MIX_TRACKS {
+            return Err(format!("Session exceeds the {MAX_MIX_TRACKS} channel playback limit, including buses and master."));
+        }
         let target_sr = self.current_sample_rate();
         let bundle_dir = payload.bundle_dir.as_deref().map(PathBuf::from);
         if let Ok(mut guard) = self.last_bundle_dir.lock() {
@@ -2077,7 +2102,6 @@ impl AudioEngineHandle {
         let tracks: Vec<PreparedTrack> = payload
             .tracks
             .iter()
-            .take(MAX_TELEMETRY_TRACKS)
             .map(|t| PreparedTrack {
                 kind: match t.kind.as_str() {
                     "midi" => TrackKindRt::Midi,
@@ -2124,7 +2148,7 @@ impl AudioEngineHandle {
             }
         }
 
-        let regions = payload
+        let regions: Vec<PreparedRegion> = payload
             .regions
             .iter()
             .map(|r| {
@@ -2165,6 +2189,10 @@ impl AudioEngineHandle {
             })
             .collect();
 
+        if payload.logic_monitor && !regions.iter().any(|r| !r.is_midi && !r.muted && r.audio.is_some())
+            && payload.regions.iter().any(|r| r.kind == "audio" && !r.muted && r.wav_path.is_some()) {
+            return Err("Could not load the Logic audio files. Check the project's audio folder.".into());
+        }
         let ref_audio = payload
             .reference
             .as_ref()
@@ -2180,6 +2208,7 @@ impl AudioEngineHandle {
         }
 
         self.cmd_tx.try_send(EngineCommand::SwapGraph(PreparedGraph {
+            logic_monitor: payload.logic_monitor,
             bpm: payload.bpm,
             time_sig_num: payload.time_sig_num,
             loop_enabled: payload.loop_enabled,
@@ -2356,6 +2385,7 @@ mod tests {
 
         // Build Vocal + Bus + FX + Master routing matching Vocal + Beat Session
         let graph = PreparedGraph {
+            logic_monitor: false,
             bpm: 120.0,
             time_sig_num: 4,
             loop_enabled: true,
@@ -2564,6 +2594,7 @@ mod tests {
 
         // Explicitly pass output_bus_index: Some(2) pointing to the Master track slot (legacy/external callers)
         let graph = PreparedGraph {
+            logic_monitor: false,
             bpm: 120.0,
             time_sig_num: 4,
             loop_enabled: false,
@@ -2714,6 +2745,29 @@ mod tests {
             midi_peak > 0.02,
             "MIDI track targeting Master index produced silent output (peak {midi_peak})"
         );
+
+        // Only channel 48 has a clip, with the master on channel 49. Drive it
+        // far above unity and verify the linked monitor ceiling and master mute.
+        let mut audio = rt.graph.tracks[0].clone();
+        audio.output_bus_index = None;
+        audio.inserts.clear();
+        let mut master = rt.graph.tracks[2].clone();
+        master.inserts.clear();
+        rt.graph.tracks = vec![audio; 48];
+        rt.graph.tracks.push(master);
+        rt.graph.regions.truncate(1);
+        rt.graph.regions[0].track_index = 47;
+        rt.graph.regions[0].clip_gain_lin = 100.0;
+        rt.graph.logic_monitor = true;
+        rt.apply_command(EngineCommand::SeekBeats(0.0), true);
+        for _ in 0..24 {
+            rt.process_interleaved(&mut out, 2, true);
+            assert!(out.iter().all(|v| v.is_finite() && v.abs() <= 0.25001));
+            assert!(out.iter().any(|v| v.abs() > 0.05));
+        }
+        rt.graph.tracks[48].mute = true;
+        rt.process_interleaved(&mut out, 2, true);
+        assert!(out.iter().all(|v| *v == 0.0));
     }
 }
 

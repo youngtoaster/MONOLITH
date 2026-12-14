@@ -35,6 +35,7 @@ import { StudioModalShell } from './StudioModalShell';
 
 export const ExportBounceModal: React.FC = () => {
   const open = useDawStore((s) => s.exportModalOpen);
+  const cleanLogic = useDawStore(s => s.cleanLogicPlayback);
   const setOpen = useDawStore((s) => s.setExportModalOpen);
   const projectTitle = useDawStore((s) => s.projectTitle);
   const sampleRate = useDawStore((s) => s.audioSettings.sampleRate);
@@ -130,7 +131,7 @@ export const ExportBounceModal: React.FC = () => {
       accent="amber"
       icon={<Download size={15} className="text-[#E59A3C]" />}
       title="Export audio"
-      subtitle="Export your mix or individual tracks as WAV, FLAC, or MP3."
+      subtitle={cleanLogic ? 'Clean playback is on. Export uses the full mix with effects and routing, without the live volume limit.' : 'Export your mix or individual tracks as WAV, FLAC, or MP3.'}
     >
       {errorMsg && (
         <div className="px-3.5 py-2.5 rounded-[7px] bg-[#D64550]/14 border border-[#D64550]/45 text-[#FCA5A5]">

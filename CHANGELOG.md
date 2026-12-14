@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.3
+
+- Existing and new Logic imports open in Clean playback. It routes tracks directly to master without inserts, sends, volume automation or positive region boosts. File → Enable full Logic mix restores processing for the session. Saved settings and exports keep the full mix.
+- Live Logic monitoring applies a linked peak ceiling of approximately −12 dBFS. Begin at low device volume.
+- Playback supports 256 channels including buses and master. Live track meters still report the first 32. Pressing Play on an unchanged Logic session reuses the prepared audio.
+
 ## 3.3.2
 
 - A persistent loader shows elapsed time during background audio preparation. Audio ready appears once the output callback confirms the session.

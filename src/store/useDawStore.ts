@@ -224,6 +224,8 @@ interface DawState {
   toastMessage: string | null;
   sessionAudio: { phase: 'preparing' | 'checking' | 'error'; started: number; error?: string } | null;
   prepareSessionAudio: () => Promise<void>;
+  cleanLogicPlayback: boolean;
+  toggleLogicPlayback: () => void;
 
   // Real-time Multiplayer Collaboration
   collabStatus: CollabConnectionStatus;
@@ -826,6 +828,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
   toastMessage: null,
   sessionAudio: null,
+  cleanLogicPlayback: false,
 
   collabStatus: 'disconnected',
   collabRoomCode: null,
@@ -843,6 +846,7 @@ export const useDawStore = create<DawState>((set, get) => {
         const s = get();
         return {
           bundleDir: s.currentBundleDir,
+          cleanLogicPlayback: s.cleanLogicPlayback,
           bpm: s.bpm,
           timeSigNum: s.timeSigNum,
           isPlaying: s.isPlaying,
@@ -928,7 +932,7 @@ export const useDawStore = create<DawState>((set, get) => {
           try { await get().openProjectPath(launchPath); }
           catch (error) { get().showToast(String(error)); }
         }
-        await scheduleEngineSync(true);
+        if (!get().currentBundleDir) await scheduleEngineSync(true);
         // Background non-blocking startup check against GitHub Releases
         const prefs = get().updatePrefs;
         if (prefs.auto_check_updates && !prefs.never_ask_updates) {
@@ -1049,6 +1053,14 @@ export const useDawStore = create<DawState>((set, get) => {
     await Promise.race([ready, background]).finally(() => clearTimeout(timer));
   },
 
+  toggleLogicPlayback: () => {
+    const s = get();
+    if (s.isRecording || recordingTransition || !s.tracks.some(t => t.logicProjectData != null)) return;
+    if (s.isPlaying) s.stop();
+    set({ cleanLogicPlayback: !s.cleanLogicPlayback });
+    void get().prepareSessionAudio();
+  },
+
   prepareSessionAudio: async () => {
     const request = ++openingSession;
     const started = Date.now();
@@ -1060,7 +1072,9 @@ export const useDawStore = create<DawState>((set, get) => {
       await engineBridge.confirmSessionAudio();
       if (request !== openingSession) return;
       set({ sessionAudio: null });
-      get().showToast(`Audio ready · ${get().projectTitle}`);
+      get().showToast(get().cleanLogicPlayback
+        ? 'Audio ready · Clean playback · Effects and sends off'
+        : `Audio ready · ${get().projectTitle}`);
     } catch (error) {
       if (request === openingSession) {
         set({ sessionAudio: { phase: 'error', started, error: String(error) } });
@@ -1486,9 +1500,14 @@ export const useDawStore = create<DawState>((set, get) => {
   togglePlay: () => {
     if (recordingTransition) return;
     if (get().isRecording) { get().stop(); return; }
+    if (!get().isPlaying && get().sessionAudio) return;
     const next = !get().isPlaying;
     set({ isPlaying: next, isRecording: next ? get().isRecording : false });
     if (next) {
+      if (!syncTimer && engineBridge.canResumeLogic()) {
+        engineBridge.sendTransport('play');
+        return;
+      }
       void scheduleEngineSync(true, true).then(() => {
         if (get().isPlaying) engineBridge.sendTransport('play');
       }, error => {
@@ -1642,7 +1661,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   toggleRecord: () => {
-    if (recordingTransition) return;
+    if (recordingTransition || (get().sessionAudio && !get().isRecording)) return;
     const state = get();
     if (state.isRecording) {
       get().stop();
@@ -4061,6 +4080,7 @@ export const useDawStore = create<DawState>((set, get) => {
     const firstMidi = b.tracks.find((t) => t.kind === 'midi');
     set((s) => ({
       sessionAudio: null,
+      cleanLogicPlayback: b.tracks.some(track => track.logicProjectData != null),
       projectTitle: b.session.title,
       bpm: b.session.bpm,
       timeSigNum: b.session.timeSigNum,
