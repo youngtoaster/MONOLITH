@@ -727,27 +727,6 @@ input[type="range"].mono-slider:hover::-webkit-slider-thumb {
   }
 }
 
-/* This native dialog is mounted on document.body, outside the themed workspace. */
-dialog.logic-review {
-  color-scheme: dark;
-  color: #eff3f8;
-  background: #1b2028;
-  border: 1px solid #596575;
-  box-shadow: 0 18px 72px #0009;
-}
-dialog.logic-review::backdrop { background: rgb(5 8 13 / 82%); }
-.logic-review button, .logic-review input {
-  color: #eff3f8;
-  background: #29313b;
-  border: 1px solid #566474;
-  border-radius: 5px;
-  padding: .4rem .65rem;
-}
-.logic-review button:hover, .logic-review button:focus-visible { background: #374653; }
-.logic-review button[aria-pressed=true] { background: #a5e6e1; color: #122329; }
-.logic-review small { display: block; color: #c0ccda; }
-.logic-review .logic-results { overflow: auto; max-height: 22vh; }
-.logic-results button { display: block; width: 100%; text-align: left; }
 
 /* The session rail and editor frames share the selected studio palette. */
 .studio-nav { background:var(--desk-base); border-inline-end:1px solid var(--desk-line); }
@@ -894,18 +873,6 @@ dialog.track-presets { inset:0;margin:auto;width:min(490px,94vw);max-height:85dv
   .session-icon {width:30px;height:32px;}
 }
 
-dialog.logic-review { padding:clamp(14px,3vw,28px); background:#131b23; border-color:#375057; }
-.assignment-header { padding:18px 20px; border-radius:12px; background:linear-gradient(110deg,#164449,#243040 75%); }
-.assignment-header h2 { font-size:clamp(19px,3vw,26px); font-weight:700; letter-spacing:-.035em; }
-.assignment-header p { margin-bottom:0; color:#b7dedb; }
-.assignment-note { margin:14px 2px; color:#b9ccd1; font-size:12px; }
-.logic-review fieldset { min-width:0; }
-.logic-review [aria-label="Filter assignments"] { padding:4px; border-radius:9px; background:#0c141a; width:fit-content; }
-.logic-review .assignment-list button { border-radius:8px; padding:10px 12px; overflow-wrap:anywhere; }
-.logic-review .assignment-list button small { margin-top:3px; }
-.logic-review button[aria-pressed=true] small { color:#29444a; }
-.logic-review section { padding:14px; border:1px solid #375057; border-radius:10px; }
-.logic-review fieldset > div:last-child button:last-child { background:#a5e6e1; color:#102529; font-weight:650; }
 
 /* Studio 3 workspace */
 .monolith-shell { --frame-gap:clamp(5px,.65vw,14px); }
@@ -1014,15 +981,6 @@ dialog.logic-review { padding:clamp(14px,3vw,28px); background:#131b23; border-c
 }
 @media (max-width:480px) { .settings-page > .grid { grid-template-columns:minmax(0,1fr); } }
 
-dialog.logic-review { width:min(980px,95vw); background:var(--desk-surface); color:var(--desk-ink); }
-.logic-review .assignment-header { background:var(--desk-base); border-left:3px solid #4fc3cc; border-radius:6px; }
-.assignment-workspace { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); gap:14px; margin:15px 0; align-items:start; }
-.logic-review .assignment-list { margin:0; max-height:44vh; }
-.logic-review .assignment-workspace section { background:var(--desk-base); border-color:var(--desk-line); color:var(--desk-ink); }
-.assignment-empty p { margin-top:8px; color:var(--desk-muted); font-size:12px; }
-.logic-review .assignment-list button[aria-pressed=true] { box-shadow:inset 3px 0 #6ae1dc; background:#224146; color:white; }
-.logic-review .assignment-list button[aria-pressed=true] small { color:#c8e4e3; }
-@media(max-width:700px) { .assignment-workspace { grid-template-columns:minmax(0,1fr); } .logic-review .assignment-list { max-height:30vh; } }
 
 .updates-page { display:grid; gap:12px; color:var(--desk-ink); }
 .release-cover { display:grid; align-content:center; gap:3px; padding:20px 22px; min-height:126px; color:white; border:1px solid #495659; border-radius:10px; background:linear-gradient(90deg,#101516 5%,#101516ee 33%,#10151628 100%),url('./assets/brand/studio-desk-wide.webp') 70% 50% / cover; }
@@ -1078,3 +1036,57 @@ dialog.logic-review { width:min(980px,95vw); background:var(--desk-surface); col
 [data-effect=vox-level] input {writing-mode:vertical-lr;direction:rtl;width:24px;height:106px}
 
 .rack-response {display:block;width:100%;height:76px;background:repeating-linear-gradient(#162126 0 1px,transparent 1px 19px),repeating-linear-gradient(90deg,#162126 0 1px,#080e11 1px 32px);border:1px solid #303d42;border-radius:6px;margin-bottom:12px}
+
+/* Import dialogs live outside the workspace shell. */
+dialog:is(.logic-review,.logic-progress) {
+  margin:auto; width:min(1020px,96vw); max-height:94dvh; overflow:auto;
+  color:var(--desk-ink); background:var(--desk-surface); border:1px solid var(--desk-line);
+  border-radius:14px; box-shadow:0 20px 80px #0009; font-size:13px; overflow-wrap:anywhere;
+}
+dialog:is(.logic-review,.logic-progress)::backdrop { background:#05080dd9; }
+.logic-review .assignment-header,.logic-progress[open] {
+  padding:20px 24px; background:linear-gradient(112deg,#14373c,#181b25 80%); color:#fff;
+}
+dialog.logic-progress[open] { width:min(440px,92vw); }
+.logic-progress small,.assignment-header small { color:#8be7dd; letter-spacing:.15em; font:600 11px 'JetBrains Mono',monospace; }
+.logic-progress h2,.assignment-header h2 { font-size:clamp(18px,2vw,24px); font-weight:700; letter-spacing:-.035em; margin:4px 0; }
+.logic-progress p,.assignment-header p { color:#c2d2dc; }
+.assignment-strip { display:flex; height:4px; border-radius:3px; overflow:hidden; margin-top:14px; }
+.assignment-strip i,.assignment-list [data-state]::before { background:#4bcabb; }
+.assignment-strip i[data-state=issues],.assignment-list [data-state=issues]::before { background:#efa84f; }
+.assignment-strip i[data-state=skipped],.assignment-list [data-state=skipped]::before { background:#828da4; }
+.logic-review fieldset { padding:16px; min-width:0; }
+.logic-review :is(button,input) { padding:8px 11px; border-radius:7px; border:1px solid var(--desk-line); background:var(--desk-raised); color:inherit; }
+.logic-review input { min-width:0; background:var(--desk-base); }
+.logic-review button:hover,.logic-review button:focus-visible { border-color:#4bcabb; }
+.logic-review button:disabled { opacity:.45; }
+.assignment-tools,.logic-review footer,.assignment-tools [role=group] { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.assignment-tools input,.logic-review footer span { flex:1 1 190px; }
+.assignment-tools button[aria-pressed=true],.logic-review footer button:last-child { background:#89e4db; color:#102529; font-weight:700; }
+.assignment-workspace { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:14px; margin:14px 0; }
+.assignment-list,.assignment-workspace section { max-height:45dvh; overflow:auto; background:var(--desk-base); border:1px solid var(--desk-line); border-radius:9px; padding:8px; }
+.assignment-list button,.logic-results button { display:flex; width:100%; text-align:left; align-items:center; justify-content:space-between; gap:10px; background:transparent; border-color:transparent; }
+.assignment-list button[aria-pressed=true] { background:#214147; color:white; box-shadow:inset 3px 0 #76ded4; }
+.assignment-list button[aria-pressed=true] small { color:#c8e4e3; }
+.assignment-list [data-state] { text-align:right; font-size:12px; }
+.assignment-list [data-state]::before { content:''; display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:6px; }
+.assignment-workspace small,.logic-review [role=status],.logic-review footer span,.assignment-workspace p { display:block; color:var(--desk-muted); font-size:12px; }
+.assignment-workspace section { padding:14px; }
+.assignment-workspace h3 { font-weight:700; font-size:17px; }
+.logic-review details { margin:10px 0; }
+.logic-review summary { cursor:pointer; }
+.logic-review .assignment-notes { padding:0 18px; max-height:16vh; overflow:auto; }
+.assignment-slot { padding:6px; border-bottom:1px solid var(--desk-line); }
+.assignment-workspace input,.logic-review progress,.logic-progress progress { width:100%; accent-color:#49caba; }
+.logic-results { margin:6px 0; max-height:18dvh; overflow:auto; }
+.logic-results button:hover { background:var(--desk-raised); }
+.logic-review footer { border-top:1px solid var(--desk-line); margin-top:10px; padding-top:12px; }
+.logic-review footer span { text-align:right; padding-right:6px; }
+@media(max-width:720px) {
+  .assignment-workspace { grid-template-columns:minmax(0,1fr); }
+  .assignment-list { max-height:25dvh; }
+  .assignment-workspace section { max-height:none; }
+  .logic-review fieldset { padding:10px; }
+  .logic-review footer span { order:-1; flex-basis:100%; text-align:left; }
+  .logic-review footer button:first-child { margin-right:auto; }
+}

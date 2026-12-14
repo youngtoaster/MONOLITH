@@ -62,11 +62,13 @@ test('grouped repairs restore each imported preset independently and preserve un
   const draft = replaceLogicAssignments(original, au, mono.id, [mono]);
   assert.equal(draft[0].inserts[1], retained);
   const seen: string[] = [];
+  const progress: number[][] = [];
   const fixed = await restoreImportedPluginPresets(draft, original, false, async (_slot, preset, native) => {
     assert.equal(native, false);
     seen.push(preset);
     return preset === au.WavesState ? 'UkVTVE9SRUQ=' : null;
-  });
+  }, (done, total) => progress.push([done, total]));
+  assert.deepEqual(progress, [[0,3], [1,3], [2,3]]);
   assert.deepEqual(seen, [au.WavesState, secondSource.WavesState]);
   assert.equal(fixed[0].inserts[0].stateChunkB64, 'UkVTVE9SRUQ=');
   assert.equal(fixed[0].inserts[1], retained);

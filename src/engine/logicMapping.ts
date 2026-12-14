@@ -144,12 +144,16 @@ export function replaceLogicAssignments(tracks: Track[], source: LogicInsertSour
 }
 
 export async function restoreImportedPluginPresets(tracks: Track[], original: Track[], importing: boolean,
-  convert: (insert: PluginInstance, preset: string, nativeState: boolean) => Promise<string | null>) {
+  convert: (insert: PluginInstance, preset: string, nativeState: boolean) => Promise<string | null>,
+  report?: (completed: number, total: number, name: string) => void) {
+  const total = tracks.reduce((sum, track) => sum + track.inserts.length, 0);
+  let completed = 0;
   const existing = new Set(original.flatMap(track => track.inserts));
   const result: Track[] = [];
   for (const track of tracks) {
     const inserts: PluginInstance[] = [];
     for (const insert of track.inserts) {
+      report?.(completed++, total, insert.name);
       const source = insert.logicSource;
       let state: string | null = null;
       if (source && insert.logicRecall === 'review' && (importing || !existing.has(insert))) {

@@ -9,9 +9,9 @@ import type { Track, DiscoveredExternalPlugin } from '../types/daw';
 type Props = { tracks: Track[]; library: DiscoveredExternalPlugin[]; importing: boolean; warnings: string[]; finish: (tracks: Track[] | null) => void };
 
 const FILTERS = [
-  ['all', 'Show all'],
-  ['fixed', 'Fixed'],
-  ['issues', 'Needs fixing'],
+  ['all', 'All slots'],
+  ['fixed', 'Assigned'],
+  ['issues', 'Unresolved'],
   ['skipped', 'Skipped'],
 ] as const;
 
@@ -21,43 +21,58 @@ function Review({ tracks, library, importing, warnings, finish }: Props) {
   const [active, setActive] = useState('');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>('all');
-  const [showResults, setShowResults] = useState(false);
-  const searchInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState('');
   const [notice,setNotice] = useState('');
   useEffect(() => { dialog.current?.showModal(); }, []);
-  const rows = draft.flatMap(track => track.inserts.flatMap(insert => {
+  const [search, setSearch] = useState('');
+  const [history, setHistory] = useState<Track[][]>([]);
+  const [meter, setMeter] = useState({ done: 0, total: 1 });
+  const rows = React.useMemo(() => draft.flatMap(track => track.inserts.flatMap(insert => {
     const source = insert.logicSource;
-    return source ? [{ track, insert, source, key: importedPluginKey(source), needsFix: needsImportedPluginAssignment(insert) }] : [];
-  }));
-  const issues = rows.filter(row => row.needsFix);
+    if (!source) return [];
+    const status: Exclude<typeof filter, 'all'> = needsImportedPluginAssignment(insert) ? 'issues' : insert.logicRecall === 'skipped' ? 'skipped' : 'fixed';
+    return [{ track, insert, source, key: importedPluginKey(source), status }];
+  })), [draft]);
+  const counts = { all: rows.length, fixed: 0, issues: 0, skipped: 0 };
   const groups = new Map<string, typeof rows>();
-  for (const row of issues) {
+  const visible = new Set<string>();
+  const needle = search.trim().toLowerCase();
+  for (const row of rows) {
+    counts[row.status]++;
     const group = groups.get(row.key);
     if (group) group.push(row);
     else groups.set(row.key, [row]);
+    if ((filter === 'all' || filter === row.status) &&
+      [row.track.name, row.source.Name, row.source.WavesName, row.source.Setting, row.insert.name]
+        .some(value => value?.toLowerCase().includes(needle))) visible.add(row.key);
   }
-  const current = rows.find(row => row.insert.id === active);
-  const fx = current?.source;
-  const assignments = current ? rows.filter(row => row.key === current.key) : [];
-  const presets = assignments.filter(row => row.source.WavesState);
-  const options = [...library.map(p => ({ id: p.id, name: p.name, vendor: p.vendor + ' · ' + p.format })),
-    ...STOCK_PLUGIN_CATALOG.map(p => ({ id: 'stock:' + p.kind, name: p.name, vendor: 'Monolith DSP' }))];
-  const choose = (id: string) => {
-    setActive(id);
+  const keys = [...visible].sort((a,b) => Number(groups.get(b)!.some(r => r.status === 'issues'))
+    - Number(groups.get(a)!.some(r => r.status === 'issues')));
+  const selected = visible.has(active) ? active : keys[0];
+  const assignments = groups.get(selected) ?? [];
+  const fx = assignments[0]?.source;
+  const options = React.useMemo(() => [
+    ...STOCK_PLUGIN_CATALOG.map(p => ({ id: 'stock:' + p.kind, name: p.name, vendor: 'MONOLITH DSP' })),
+    ...library.map(p => ({ id: p.id, name: p.name, vendor: p.vendor + ' · ' + p.format })),
+  ], [library]);
+  const choose = (key: string) => {
+    setActive(key);
     setQuery('');
     setNotice('');
-    setShowResults(false);
   };
-  const searchTerms = query.trim().toLowerCase().split(/\s+/);
-  const matches = options.filter(o => searchTerms.every(term => (o.name + ' ' + o.vendor).toLowerCase().includes(term)));
+  const terms = query.trim().toLowerCase().split(/\s+/);
+  const matches = options.filter(o => terms.every(term => (o.name + ' ' + o.vendor).toLowerCase().includes(term)));
   const assign = (target: string) => {
     if (!fx) return;
-    setDraft(replaceLogicAssignments(draft, fx, target, library));
-    choose('');
-    setNotice(target === 'skip' ? `Skipped ${assignments.length} matching slots. You can assign them later.` : target === 'missing'
-      ? `Left ${assignments.length} matching slots unmatched.`
-      : `Assigned ${assignments.length} matching slots. Each slot retains its own source preset.`);
+    const next = replaceLogicAssignments(draft, fx, target, library);
+    if (next.every((track,i) => track === draft[i])) {
+      setNotice('All matching slots already use this choice.');
+      return;
+    }
+    setHistory(previous => [...previous.slice(-19), draft]);
+    setDraft(next);
+    choose(keys[keys.indexOf(selected) + 1] ?? selected);
+    setNotice(`${fx.WavesName || fx.Name} · ${target === 'skip' ? 'Skipped' : options.find(o => o.id === target)?.name} · ${assignments.length} matching ${assignments.length === 1 ? 'slot' : 'slots'}`);
   };
   const exportPreset = async (preset: string) => {
     try {
@@ -73,72 +88,84 @@ function Review({ tracks, library, importing, warnings, finish }: Props) {
   const commit = async () => {
     setBusy('Applying assignments…');
     try {
-      const result = await restoreImportedPluginPresets(draft, tracks, importing, (insert, preset, nativeState) => {
-        setBusy('Checking preset · ' + insert.name);
-        return engineBridge.convertLogicPreset(insert, preset, nativeState);
-      });
+      const result = await restoreImportedPluginPresets(draft, tracks, importing,
+        (insert, preset, native) => engineBridge.convertLogicPreset(insert, preset, native),
+        (done, total, name) => {
+          setMeter({ done, total });
+          setBusy(`Checking slot ${done + 1} of ${total} · ${name}`);
+        });
       finish(result);
-    } finally { setBusy(''); }
+    } catch (error) {
+      setBusy('');
+      setNotice(String(error));
+    }
   };
-  const skipped = rows.filter(row => row.insert.logicRecall === 'skipped');
-  const fixed = rows.filter(row => !row.needsFix && row.insert.logicRecall !== 'skipped');
-  const counts = { all: rows.length, fixed: fixed.length, issues: issues.length, skipped: skipped.length };
-  const visible = filter === 'fixed' ? fixed : filter === 'skipped' ? skipped : rows;
   return <dialog ref={dialog} aria-label="Imported plug-in assignments" onCancel={e => {e.preventDefault(); if (!busy) finish(null);}}
-    className="logic-review studio-dialog m-auto w-[min(850px,95vw)] max-h-[90vh] overflow-y-auto rounded-xl border border-white/15 bg-studio-surface p-5 text-studio-ink backdrop:bg-black/70">
-    <header className="assignment-header"><h2>Imported plug-in assignments</h2>
-    <p className="my-2 text-sm">{counts.fixed} assigned · {counts.issues} need a plug-in · {counts.skipped} skipped</p></header>
-    <p className="assignment-note">Recognized Logic and Waves inserts link to MONOLITH equivalents. Review their settings or choose an installed plug-in to recall a compatible preset.</p>
-    {warnings.length > 0 && <details className="my-2 text-xs"><summary>Import notes ({warnings.length})</summary>{warnings.map((w,n) => <p key={n}>{w}</p>)}</details>}
-    <fieldset disabled={!!busy}><div className="flex flex-wrap gap-2" role="group" aria-label="Filter assignments">
-      {FILTERS.map(([value, label]) => (
-        <button key={value} type="button" aria-pressed={filter === value} onClick={() => { setFilter(value); choose(''); }}>
-          {label} ({counts[value]})
-        </button>
-      ))}
-    </div>
-    <div className="assignment-workspace"><div className="assignment-list my-3 max-h-[38vh] space-y-1 overflow-y-auto">
-      {counts[filter] === 0 && <p className="p-2 text-sm">{filter === 'issues' ? 'No slots need a replacement.' : 'No assignments to show.'}</p>}
-      {filter === 'issues' ? Array.from(groups, ([key, group]) => {
-        const first = group[0];
-        const names = [...new Set(group.map(row => row.track.name))];
-        return <button type="button" key={key} aria-pressed={current?.key === key}
-          onClick={() => choose(first.insert.id)} className="grid w-full grid-cols-2 gap-2 p-2 text-left text-sm">
-          <span>{first.source.WavesName || first.source.Name}<small className="block">{names.join(', ')}</small></span>
-          <span>{group.length} {group.length === 1 ? 'slot needs' : 'slots need'} a plug-in<small className="block">Choose replacement…</small></span>
-        </button>;
-      }) : visible.map(({track, insert, source, needsFix}) => (
-        <button type="button" key={insert.id} aria-pressed={insert.id === active}
-          onClick={() => choose(insert.id)} className="grid w-full grid-cols-2 gap-2 p-2 text-left text-sm">
-          <span>{source.WavesName || source.Name}<small className="block">{track.name} · {source.Role} Slot {source.Slot} · {source.Setting}</small></span>
-          <span>{insert.logicRecall === 'skipped' ? 'Skipped' : needsFix ? 'Choose installed plug-in…' : insert.name}<small className="block">
-            {insert.logicRecall === 'skipped' ? 'Excluded from processing' : needsFix ? 'Missing assignment' : insert.logicRecall === 'restored' ? 'Preset restored' : 'Assigned · original preset retained for manual recall'}
-          </small></span>
-        </button>
-      ))}
-    </div>
-    {current ? <section className="mb-3"><h3 className="font-semibold">Assign {current.source.WavesName || current.source.Name}</h3>
-      <p className="my-1 text-sm">Replacement applies to all {assignments.length} matching {assignments.length === 1 ? 'slot' : 'slots'} in this project.</p>
-      {filter === 'issues' && presets.length > 0 && <details className="my-2 text-sm">
-        <summary>Export original Waves presets by slot</summary>
-        {presets.map(({ track, insert, source }) => <button className="m-1" type="button" key={insert.id}
-          onClick={() => void exportPreset(source.WavesState!)}>{track.name} · Slot {source.Slot}</button>)}
-      </details>}
-      {filter !== 'issues' && current.source.WavesState && <button type="button" className="my-1"
-        onClick={() => void exportPreset(current.source.WavesState!)}>Export original Waves preset…</button>}
-      <form className="my-2 flex gap-2" onSubmit={e=>{e.preventDefault(); setShowResults(true); searchInput.current?.focus();}}>
-        <input ref={searchInput} aria-label="Search installed plug-ins" placeholder="Plug-in name or vendor" className="min-w-0 flex-1 p-2" value={query} onChange={e=>{setQuery(e.target.value);setShowResults(true);}}/>
-        <button type="submit">Search</button>
-      </form>
-      {showResults && <div className="logic-results" aria-label="Installed plug-in results">
-        {matches.length === 0 && <p className="p-2 text-sm">No installed plug-ins match this search.</p>}
-        {matches.map(o=><button type="button" key={o.id} onClick={()=>assign(o.id)}>{o.name}<small>{o.vendor}</small></button>)}
+    className="logic-review studio-dialog">
+    <header className="assignment-header">
+      <small>MONOLITH &nbsp; / &nbsp; {importing ? 'PROJECT IMPORT' : 'MIXER'}</small>
+      <h2>Imported plug-in assignments</h2>
+      <p>{groups.size} source plug-ins · {rows.length} slots across {new Set(rows.map(r => r.track.id)).size} tracks</p>
+      {rows.length > 0 && <div className="assignment-strip" aria-hidden="true">
+        {(['fixed','issues','skipped'] as const).map(status => <i key={status} data-state={status} style={{flex: counts[status]}}/>)}
       </div>}
-      <button type="button" className="my-2" onClick={()=>assign('skip')}>Don’t assign</button></section> :
-      <section className="assignment-empty"><h3>Replacement</h3><p>Select a source plug-in to match or skip its slots.</p></section>}
-    </div>
-    {notice && <p role="status" className="text-sm">{notice}</p>}
-    <div className="flex justify-end gap-3"><button onClick={()=>finish(null)}>Cancel</button><button className="hw-keycap px-3 py-2" onClick={()=>void commit()}>{busy || (importing?'Import project':'Apply assignments')}</button></div></fieldset>
+    </header>
+    {warnings.length > 0 && <details className="assignment-notes"><summary>Import notes ({warnings.length})</summary>{warnings.map((w,n) => <p key={n}>{w}</p>)}</details>}
+    <fieldset disabled={!!busy}>
+      <div className="assignment-tools">
+        <div role="group" aria-label="Filter assignments">
+          {FILTERS.map(([value, label]) => <button key={value} aria-pressed={filter === value}
+            onClick={() => { setFilter(value); choose(''); }}>{label} {counts[value]}</button>)}
+        </div>
+        <input type="search" aria-label="Find source or track" placeholder="Find a track, plug-in or preset" value={search}
+          onChange={e => {setSearch(e.target.value); choose('');}}/>
+      </div>
+      <div className="assignment-workspace">
+        <div className="assignment-list">
+          {!keys.length && <p>{!rows.length ? 'No plug-ins in this project.' : 'No groups match these filters.'}</p>}
+          {keys.map(key => {
+            const group = groups.get(key)!;
+            const first = group[0];
+            const targets = new Set(group.map(r => r.status === 'fixed' ? r.insert.name : r.status === 'issues' ? 'Needs assignment' : 'Skipped'));
+            const status = group.some(r => r.status === 'issues') ? 'issues' : first.status;
+            return <button key={key} aria-pressed={key === selected} onClick={() => choose(key)}>
+              <span>{first.source.WavesName || first.source.Name}<small>{group.length} {group.length === 1 ? 'slot' : 'slots'} · {first.track.name}{group.length > 1 ? ' …' : ''}</small></span>
+              <span data-state={status}>{targets.size > 1 ? 'Mixed assignments' : [...targets][0]}</span>
+            </button>;
+          })}
+        </div>
+        {fx && <section key={selected}>
+          <h3>{fx.WavesName || fx.Name}</h3>
+          <p>{assignments.length === 1 ? 'Changes affect this slot only.' : `Changes affect all ${assignments.length} matching slots, including any hidden by filters.`}</p>
+          <details><summary>Tracks and original presets</summary>
+            {assignments.map(({track, insert, source, status}) => <div key={insert.id} className="assignment-slot">
+              {track.name} · {source.Role} {source.Slot} · {source.Setting}
+              <small>{status === 'fixed' ? insert.name : status === 'issues' ? 'Unassigned' : 'Skipped'}{insert.logicRecall === 'restored' && ' · Preset restored'}</small>
+              {source.WavesState && <button onClick={() => void exportPreset(source.WavesState!)}>Export Waves preset</button>}
+            </div>)}
+          </details>
+          <input type="search" aria-label="Search installed plug-ins" placeholder="Search replacements by name or vendor" value={query} onChange={e => setQuery(e.target.value)}/>
+          <div className="logic-results" aria-label="Replacement plug-ins" key={query}>
+            {!matches.length && <p>No matching replacements.</p>}
+            {matches.map(o => <button key={o.id} onClick={() => assign(o.id)}>{o.name}<small>{o.vendor}</small></button>)}
+          </div>
+          <button onClick={() => assign('skip')}>Skip matching slots</button>
+        </section>}
+      </div>
+      {busy && <progress aria-label="Checking plug-in slots" value={meter.done} max={meter.total}/>}
+      <p role="status">{busy || notice || 'MONOLITH replacements may use default settings. Check the sound after import.'}</p>
+      <footer>
+        <button disabled={!history.length} onClick={() => {
+          setDraft(history[history.length - 1]);
+          setHistory(history.slice(0,-1));
+          choose('');
+          setNotice('Last assignment undone.');
+        }}>Undo</button>
+        <span>{counts.issues > 0 && `${counts.issues} unresolved · bypassed`}</span>
+        <button onClick={() => finish(null)}>Cancel</button>
+        <button onClick={() => void commit()}>{importing ? 'Import project' : 'Apply assignments'}</button>
+      </footer>
+    </fieldset>
   </dialog>;
 }
 export function reviewLogicInserts(tracks: Track[], library: DiscoveredExternalPlugin[], importing: boolean, warnings: string[] = []) {

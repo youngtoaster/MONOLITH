@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.0
+
+- Review imported plug-ins by source, search tracks and presets, inspect affected slots and undo changes before applying them.
+- Logic import now shows the current stage, plug-in checks and progress by unique audio file through session loading.
+
 ## 3.2.0
 
 - Logic and FL Studio imports now recognize 17 Logic and Waves insert families, including abbreviated names and channel variants. Opening Imported plug-in assignments also suggests replacements for unresolved slots. Skipped and manually assigned slots retain their choices.

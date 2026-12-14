@@ -995,9 +995,12 @@ export const useDawStore = create<DawState>((set, get) => {
         set({ pendingImport: {path, format: fl ? 'fl' : true}, workspaceModalOpen: true, workspaceModalMode: 'setup' });
         return;
       }
-      const dir = fl ? await (await import('../engine/flProject')).importFlProject(path,get().externalPlugins)
-        : await (await import('../engine/logicProject')).importLogicProject(path, get().externalPlugins);
-      if (dir) await get().openProjectBundle(dir);
+      if (fl) {
+        const dir = await (await import('../engine/flProject')).importFlProject(path, get().externalPlugins);
+        if (dir) await get().openProjectBundle(dir);
+      } else {
+        await (await import('../engine/logicProject')).importLogicProject(path, get().externalPlugins, get().openProjectBundle);
+      }
       return;
     }
     await get().openProjectBundle(path);
