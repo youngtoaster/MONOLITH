@@ -1,4 +1,5 @@
-import { studioEffects, isStudioEffect } from '../data/studioEffects';
+import { StudioRack } from './StudioRack';
+import { isStudioEffect } from '../data/studioEffects';
 import { EffectLibrary } from './EffectLibrary';
 import React, { useEffect, useRef, useState } from 'react';
 import { Power, X } from 'lucide-react';
@@ -263,7 +264,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
     typeof plugin.params[key] === 'boolean' ? (plugin.params[key] as boolean) : fallback;
 
   const renderBody = () => {
-    if (plugin.kind === 'sculpt-eq' || plugin.kind === 'linear-eq') {
+    if (plugin.kind === 'prism-eq' || plugin.kind === 'sculpt-eq' || plugin.kind === 'linear-eq') {
       const bands = plugin.eqBands ?? [];
       const selectedId = num('selectedBand', 1);
       const band: EqBand = bands.find((b) => b.id === selectedId) ?? bands[0];
@@ -275,7 +276,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
             <span className="text-studio-muted">
               {plugin.kind === 'linear-eq'
                 ? `Linear-Phase FIR (${num('phaseLatencySamples', 2048)} smp)`
-                : '8-Band Parametric & Dynamic EQ (rustfft)'}
+                : plugin.kind === 'prism-eq' ? '6-band parametric EQ' : '8-Band Parametric & Dynamic EQ (rustfft)'}
             </span>
             <div className="flex items-center gap-1.5">
               <span className="text-[#6A6E7A] text-[9.5px]">Scale</span>
@@ -573,13 +574,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
     }
 
     if (isStudioEffect(plugin.kind)) {
-      const spec = studioEffects[plugin.kind];
-      return <section className="pitch-console"><p>{spec.summary}</p><div>
-        {spec.controls.map(([label,key,min,max,initial,step,unit]) =>
-          <RotaryKnob key={key} label={label} size={50} min={min} max={max} step={step}
-            value={num(key,initial)} defaultValue={initial} displayValue={Number(num(key,initial).toFixed(1))+' '+unit}
-            onChange={v => setPluginParam(trackId,plugin.id,key,v)} />)}
-      </div></section>;
+      return <StudioRack kind={plugin.kind} trackId={trackId} plugin={plugin}/>;
     }
     if (plugin.kind === 'chorus') {
       return <div className="pitch-console"><div>

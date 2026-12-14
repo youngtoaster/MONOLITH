@@ -378,7 +378,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
                 track_work_l[t][i] *= pre;
                 track_work_r[t][i] *= pre;
             }
-            let _ = track_racks[t].process_block(&mut track_work_l[t][..n], &mut track_work_r[t][..n], &sidechain_keys);
+            let _ = track_racks[t].process_block(&mut track_work_l[t][..n], &mut track_work_r[t][..n], Some((beat_start,spb)), &sidechain_keys);
 
             let vca_lin = trk
                 .group_id
@@ -442,7 +442,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
             }
             let muted = trk.mute || (any_solo && !trk.solo && !trk.solo_safe);
             for i in 0..n { track_work_l[t][i] *= trk.trim_lin; track_work_r[t][i] *= trk.trim_lin; }
-            let _ = track_racks[t].process_block(&mut track_work_l[t][..n], &mut track_work_r[t][..n], &sidechain_keys);
+            let _ = track_racks[t].process_block(&mut track_work_l[t][..n], &mut track_work_r[t][..n], Some((beat_start,spb)), &sidechain_keys);
             let level = if trk.automation_enabled {
                 eval_auto_db(&trk.automation_points, beat_start).map(db_to_lin).unwrap_or(trk.fader_lin)
             } else { trk.fader_lin };
@@ -488,7 +488,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
                 master_work_l[i] = (master_work_l[i] + track_work_l[m_idx][i]) * m_gain;
                 master_work_r[i] = (master_work_r[i] + track_work_r[m_idx][i]) * m_gain;
             }
-            let _ = track_racks[m_idx].process_block(&mut master_work_l[..n], &mut master_work_r[..n], &sidechain_keys);
+            let _ = track_racks[m_idx].process_block(&mut master_work_l[..n], &mut master_work_r[..n], Some((beat_start,spb)), &sidechain_keys);
         }
 
         for i in 0..n {

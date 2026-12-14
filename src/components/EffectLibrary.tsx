@@ -1,3 +1,4 @@
+import {isStudioEffect, studioEffects} from '../data/studioEffects';
 import React, {useState} from 'react';
 import type {PluginInstance} from '../types/daw';
 import {useDawStore} from '../store/useDawStore';
@@ -30,7 +31,9 @@ export function EffectLibrary({plugin,trackId}:{plugin:PluginInstance;trackId:st
   const [saving,setSaving]=useState(false);
   const [name,setName]=useState('');
   const [,refresh]=useState(0);
-  const builtins=factory[plugin.kind];
+  const builtins=factory[plugin.kind] ?? (isStudioEffect(plugin.kind) && plugin.kind!=='bpm-counter'
+    ? [{name:'Factory default',values:Object.fromEntries(studioEffects[plugin.kind].controls.map(c=>[c[1],c[4]]))}]
+    : undefined);
   if (!builtins) return null;
   const all=[...builtins,...read(key)];
   const apply=(p:Preset)=>{

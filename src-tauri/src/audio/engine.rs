@@ -1054,6 +1054,7 @@ impl RtProcessor {
             let gr_db = self.racks[t].process_block(
                 &mut self.track_bufs_l[t][..n],
                 &mut self.track_bufs_r[t][..n],
+                active_roll.then_some((beat_start,samples_per_beat)),
                 &self.sidechain_keys[..track_count],
             );
             self.track_gr[t] = gr_db;
@@ -1147,6 +1148,7 @@ impl RtProcessor {
             let gr_db = self.racks[t].process_block(
                 &mut self.track_bufs_l[t][..n],
                 &mut self.track_bufs_r[t][..n],
+                active_roll.then_some((beat_start,samples_per_beat)),
                 &self.sidechain_keys[..track_count],
             );
             self.track_gr[t] = gr_db;
@@ -1240,6 +1242,7 @@ impl RtProcessor {
             let gr = self.racks[m_idx].process_block(
                 &mut self.master_l[..n],
                 &mut self.master_r[..n],
+                active_roll.then_some((beat_start,samples_per_beat)),
                 &self.sidechain_keys[..track_count],
             );
             self.track_gr[m_idx] = gr;

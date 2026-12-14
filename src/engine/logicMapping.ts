@@ -18,7 +18,40 @@ const logicEffects: Record<string, string> = {
   pitchcorrection: 'vocal-tune', pitchshifter: 'pitch-shift', chorus: 'chorus',
   stereodelay: 'echocraft-delay', tremolo: 'tremolo', bitcrusher: 'bitcrusher', sampledelay: 'sample-delay',
 };
+const remakeNames: Record<string, string> = {
+  bpmcounter:'bpm-counter', vocaltrf:'voice-transform', vocaltransformer:'voice-transform',
+  pshft:'pitch-shift', pitchshifter:'pitch-shift', stdelay:'twin-delay', stereodelay:'twin-delay',
+  ptverb:'platinum-room', platinumverb:'platinum-room', noisegate:'noise-gate', pedalboard:'pedalboard',
+  distortion:'distortion', pitchcor:'vocal-tune', pitchcorrection:'vocal-tune', smpledly:'sample-delay',
+  sampledelay:'sample-delay', overdrive:'overdrive', klopfgeist:'click-synth',
+  req:'prism-eq', renaissanceeq:'prism-eq', renaissanceequalizer:'prism-eq',
+  rcomp:'level-comp', renaissancecompressor:'level-comp', renaissancevox:'vox-level', rvox:'vox-level',
+  doubler:'double-track', aphexax:'air-exciter', aphexvintageauralexciter:'air-exciter', aphexauralexciter:'air-exciter',
+};
+function remakeTarget(name: string) {
+  const key = normalized(name.replace(/^(?:(?:Apple|Logic Pro(?: X)?|Waves)\s*[:·-]?\s+)/i,'')
+    .replace(/\s*\(?(?:mono[- /]stereo|dual mono|stereo|mono|m->s|m-s|\b[ms])\)?$/i,''))
+    .replace(/^(req|renaissanceeq|renaissanceequalizer|doubler)[246](?:bands?)?$/, '$1');
+  return Object.hasOwn(remakeNames,key) ? remakeNames[key] : undefined;
+}
+export function linkMissingRemakes(tracks: Track[]) {
+  return tracks.map(track=>{
+    let changed=false;
+    const inserts=track.inserts.map(insert=>{
+      const source=insert.logicSource;
+      if (!source || !needsImportedPluginAssignment(insert)) return insert;
+      const kind=remakeTarget(source.WavesName || '') ?? remakeTarget(source.Name);
+      if (!kind) return insert;
+      changed=true;
+      return {...mapLogicInsert(source,'stock:'+kind,[]),mode:insert.mode,sidechainSourceId:insert.sidechainSourceId};
+    });
+    return changed ? {...track,inserts} : track;
+  });
+}
+
 export function autoLogicTarget(fx: LogicInsertSource, library: DiscoveredExternalPlugin[]): string {
+  const remake = remakeTarget(fx.WavesName || '') ?? remakeTarget(fx.Name);
+  if (remake) return 'stock:' + remake;
   const stockName = normalized(fx.Name.replace(/^(?:Apple|Logic Pro(?: X)?)\s*[:·-]?\s+/i, '')
     .replace(/\s*\((?:stereo|mono|dual mono)\)$/i, ''));
   const stock = logicEffects[stockName];

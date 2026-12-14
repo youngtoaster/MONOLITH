@@ -15,6 +15,7 @@ export type EditorTab = 'desk' | 'waveform' | 'keymatrix' | 'master' | 'lyrics';
 export type StockPluginKind =
   | keyof typeof import('../data/studioEffects').studioEffects
   | 'chorus'
+  | 'prism-eq'
   | 'pitch-shift'
   | 'gain'
   | 'sculpt-eq'

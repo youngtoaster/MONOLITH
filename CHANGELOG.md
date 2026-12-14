@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.2.0
+
+- Logic and FL Studio imports now recognize 17 Logic and Waves insert families, including abbreviated names and channel variants. Opening Imported plug-in assignments also suggests replacements for unresolved slots. Skipped and manually assigned slots retain their choices.
+- Added Prism EQ, Contour, Twin, Atrium, Level, Latch, Rail, Edge, Ember, Vox Level, Mirror, Air, Pulse BPM Counter and Tick. PitchShift, VocalTune and Sample Offset handle the remaining three families.
+- These are MONOLITH implementations with their own defaults. Check the sound of each imported insert before mixing. Original source data is retained for reassignment.
+- Pulse estimates tempo from track meter transients during playback. Tick generates a beat-synced click during playback and export. Rail has three independently switchable pedals.
+
 ## 3.1.13
 
 - Removed the glowing dust around the startup disc using the original studio desk artwork.

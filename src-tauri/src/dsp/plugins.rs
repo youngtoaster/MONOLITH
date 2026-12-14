@@ -2,6 +2,7 @@
 //! Sculpt EQ, LinearEQ, GlueComp, MultiBand Comp, Warmth, De-Esser,
 //! Horizon Reverb, EchoCraft Delay, StereoField, Clamp Limiter, and VocalTune.
 
+mod studio;
 use biquad::{Biquad, Coefficients, DirectForm2Transposed, ToHertz, Type};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -44,6 +45,20 @@ pub enum StockPluginKind {
     Tremolo,
     Bitcrusher,
     SampleDelay,
+    PrismEq,
+    LevelComp,
+    PlatinumRoom,
+    VoiceTransform,
+    TwinDelay,
+    DoubleTrack,
+    Pedalboard,
+    BpmCounter,
+    NoiseGate,
+    VoxLevel,
+    Distortion,
+    Overdrive,
+    AirExciter,
+    ClickSynth,
     External,
 }
 
@@ -602,6 +617,7 @@ pub struct HorizonReverbProcessor {
     pre_delay_l: Vec<f32>,
     pre_delay_r: Vec<f32>,
     pre_idx: usize,
+    early: f32,
     pre_delay_samples: usize,
     comb_l: [Vec<f32>; 4],
     comb_r: [Vec<f32>; 4],
@@ -627,6 +643,7 @@ impl HorizonReverbProcessor {
             pre_delay_l: vec![0.0; max_pre],
             pre_delay_r: vec![0.0; max_pre],
             pre_idx: 0,
+            early: 0.0,
             pre_delay_samples: 1152,
             comb_l: [
                 vec![0.0; comb_lens[0]],
@@ -661,6 +678,7 @@ impl HorizonReverbProcessor {
             "Hall" => 1.15,
             _ => 1.0,
         };
+        self.early=cfg.param_f32("earlyPct",0.0).clamp(0.0,100.0)/100.0;
         let pre_ms = cfg.param_f32("preDelayMs", 24.0).clamp(0.0, 150.0);
         self.pre_delay_samples = ((pre_ms * 0.001 * sr) as usize).min(self.pre_delay_l.len().saturating_sub(1));
         let decay_sec = (cfg.param_f32("decaySec", 2.15) * alg_scale).clamp(0.2, 12.0);
@@ -722,8 +740,13 @@ impl HorizonReverbProcessor {
 
             let mid = (acc_l + acc_r) * 0.5;
             let side = (acc_l - acc_r) * 0.5 * self.width;
-            let wet_l = (mid + side) * 0.45;
-            let wet_r = (mid - side) * 0.45;
+            let mut wet_l = (mid + side) * 0.45;
+            let mut wet_r = (mid - side) * 0.45;
+            if self.early>0.0 {
+                let tap=|fraction:usize| (read_pre+pre_cap-pre_cap/fraction)%pre_cap;
+                wet_l+=self.early*(pd_l+0.55*self.pre_delay_r[tap(13)]+0.3*self.pre_delay_l[tap(6)]-wet_l);
+                wet_r+=self.early*(pd_r+0.55*self.pre_delay_l[tap(11)]+0.3*self.pre_delay_r[tap(5)]-wet_r);
+            }
             l[i] = in_l * (1.0 - self.mix) + wet_l * self.mix;
             r[i] = in_r * (1.0 - self.mix) + wet_r * self.mix;
         }
@@ -1017,7 +1040,7 @@ impl VocalTuneProcessor {
     }
 
     fn update(&mut self, cfg: &PluginSlotConfig) {
-        self.fixed_ratio = if cfg.kind == StockPluginKind::PitchShift {
+        self.fixed_ratio = if matches!(cfg.kind, StockPluginKind::PitchShift | StockPluginKind::VoiceTransform) {
             let semitones = cfg.param_f32("semitones",0.0).clamp(-12.0,12.0)
                 + cfg.param_f32("cents",0.0).clamp(-100.0,100.0)/100.0;
             Some(2.0_f32.powf(semitones/12.0))
@@ -1273,6 +1296,12 @@ impl ExternalSlotProcessor {
 }
 
 pub enum PluginEngine {
+    Meter,
+    Click(studio::Click),
+    Dynamics(studio::Dynamics),
+    Color(studio::Color),
+    StereoDelay(studio::Delay),
+    Voice(Box<studio::Voice>),
     Gain(f32),
     Eq(EqProcessor),
     GlueComp(GlueCompProcessor),
@@ -1304,12 +1333,20 @@ impl PluginSlotRuntime {
     pub fn from_config(sr: f32, cfg: &PluginSlotConfig, bpm: f64, offline: bool) -> Self {
         let engine = match cfg.kind {
             StockPluginKind::Gain => PluginEngine::Gain(10.0_f32.powf(cfg.param_f32("gainDb", 0.0).clamp(-96.0, 24.0) / 20.0)),
-            StockPluginKind::SculptEq | StockPluginKind::LinearEq => PluginEngine::Eq(EqProcessor::new(sr, cfg)),
-            StockPluginKind::GlueComp => PluginEngine::GlueComp(GlueCompProcessor::new(sr, cfg)),
+            StockPluginKind::BpmCounter => PluginEngine::Meter,
+            StockPluginKind::ClickSynth => PluginEngine::Click(studio::Click::new(cfg)),
+            StockPluginKind::VoiceTransform => PluginEngine::Voice(Box::new(studio::Voice::new(sr,cfg))),
+            StockPluginKind::TwinDelay | StockPluginKind::Pedalboard | StockPluginKind::DoubleTrack =>
+                PluginEngine::StereoDelay(studio::Delay::new(sr,cfg)),
+            StockPluginKind::NoiseGate | StockPluginKind::VoxLevel => PluginEngine::Dynamics(studio::Dynamics::new(sr,cfg)),
+            StockPluginKind::Distortion | StockPluginKind::Overdrive | StockPluginKind::AirExciter =>
+                PluginEngine::Color(studio::Color::new(sr,cfg)),
+            StockPluginKind::PrismEq | StockPluginKind::SculptEq | StockPluginKind::LinearEq => PluginEngine::Eq(EqProcessor::new(sr, cfg)),
+            StockPluginKind::LevelComp | StockPluginKind::GlueComp => PluginEngine::GlueComp(GlueCompProcessor::new(sr, cfg)),
             StockPluginKind::MultibandComp => PluginEngine::MultiBand(MultiBandProcessor::new(sr, cfg)),
             StockPluginKind::Warmth => PluginEngine::Warmth(WarmthProcessor::new(cfg)),
             StockPluginKind::DeEsser => PluginEngine::DeEsser(DeEsserProcessor::new(sr, cfg)),
-            StockPluginKind::HorizonReverb => PluginEngine::Reverb(HorizonReverbProcessor::new(sr, cfg)),
+            StockPluginKind::PlatinumRoom | StockPluginKind::HorizonReverb => PluginEngine::Reverb(HorizonReverbProcessor::new(sr, cfg)),
             StockPluginKind::EchocraftDelay => PluginEngine::Delay(EchoCraftDelayProcessor::new(sr, cfg, bpm)),
             StockPluginKind::Stereofield => PluginEngine::StereoField(StereoFieldProcessor::new(sr, cfg)),
             StockPluginKind::ClampLimiter => PluginEngine::Limiter(ClampLimiterProcessor::new(sr, cfg)),
@@ -1342,6 +1379,12 @@ impl PluginSlotRuntime {
         self.sidechain_track_index = cfg.sidechain_track_index;
         match &mut self.engine {
             PluginEngine::Gain(scale) => *scale = 10.0_f32.powf(cfg.param_f32("gainDb", 0.0).clamp(-96.0, 24.0) / 20.0),
+            PluginEngine::Meter => {},
+            PluginEngine::Click(p) => *p=studio::Click::new(cfg),
+            PluginEngine::Dynamics(p) => p.update(sr,cfg),
+            PluginEngine::Color(p) => p.update(sr,cfg),
+            PluginEngine::StereoDelay(p) => p.update(sr,cfg),
+            PluginEngine::Voice(p) => p.update(sr,cfg),
             PluginEngine::Eq(p) => p.update(sr, cfg),
             PluginEngine::GlueComp(p) => p.update(sr, cfg),
             PluginEngine::MultiBand(p) => p.update(sr, cfg),
@@ -1396,6 +1439,11 @@ impl PluginSlotRuntime {
             return 0.0;
         }
         match &mut self.engine {
+            PluginEngine::Meter | PluginEngine::Click(_) => 0.0,
+            PluginEngine::Dynamics(p) => p.process(l,r,sidechain_bus),
+            PluginEngine::Color(p) => {p.process(l,r); 0.0}
+            PluginEngine::StereoDelay(p) => {p.process(l,r); 0.0}
+            PluginEngine::Voice(p) => {p.process(sr,l,r); 0.0}
             PluginEngine::Gain(scale) => {
                 for sample in l.iter_mut().chain(r.iter_mut()) { *sample *= *scale; }
                 0.0
@@ -1549,10 +1597,14 @@ impl TrackDspRack {
         &mut self,
         l: &mut [f32],
         r: &mut [f32],
+        transport: Option<(f64,f64)>,
         sidechain_lookup: &[Vec<f32>],
     ) -> f32 {
         let mut worst_gr = 0.0_f32;
         for slot in &mut self.slots {
+            if let (PluginEngine::Click(click),Some((start,spb)))=(&slot.engine,transport) {
+                if !slot.bypass {click.render(start,spb,self.sample_rate,l,r);}
+            }
             let sc = slot
                 .sidechain_track_index
                 .and_then(|idx| sidechain_lookup.get(idx))
@@ -1575,6 +1627,40 @@ mod tests {
         let mut l=input.to_vec(); let mut r=l.clone();
         for (a,b) in l.chunks_mut(256).zip(r.chunks_mut(256)) {slot.process(48000.0,a,b,None);}
         l
+    }
+
+    #[test]
+    fn studio_inserts_process_audio_in_live_and_offline_racks() {
+        use StockPluginKind::*;
+        let source: Vec<f32> = (0..24000).map(|n| (n as f32 * 0.08).sin() * 0.6).collect();
+        for kind in [VoiceTransform, TwinDelay, PlatinumRoom, LevelComp, NoiseGate, Pedalboard,
+                     Distortion, Overdrive, VoxLevel, DoubleTrack, AirExciter] {
+            let params = serde_json::json!({"formant":4.0,"thresholdDb":-18.0,"mixPct":40.0,"driveDb":12.0});
+            let live = process_fixture(kind,params.clone(),&source,false);
+            let offline = process_fixture(kind,params,&source,true);
+            assert_eq!(live,offline,"{kind:?}");
+            assert!(live.iter().all(|x|x.is_finite()),"{kind:?}");
+            assert!(live.iter().zip(&source).any(|(x,y)|(x-y).abs()>0.001),"{kind:?}");
+        }
+        assert_eq!(process_fixture(BpmCounter,serde_json::json!({}),&source,false),source);
+    }
+
+    #[test]
+    fn click_obeys_transport_and_bypass() {
+        let mut rack = TrackDspRack::new_offline(48000.0);
+        let cfg = PluginSlotConfig {id:"tick".into(), kind:StockPluginKind::ClickSynth, bypass:false,
+            mode:ProcessingMode::Stereo, sidechain_track_index:None, external:None, eq_bands:vec![], params:HashMap::new()};
+        rack.sync_from_configs(&[cfg],120.0);
+        let mut left = [0.0;256];
+        let mut right = left;
+        rack.process_block(&mut left,&mut right,None,&[]);
+        assert_eq!(left,[0.0;256]);
+        rack.process_block(&mut left,&mut right,Some((0.0,24000.0)),&[]);
+        assert!(left.iter().any(|v|v.abs()>0.05));
+        rack.slots[0].bypass=true;
+        left.fill(0.0);
+        rack.process_block(&mut left,&mut right,Some((0.0,24000.0)),&[]);
+        assert_eq!(left,[0.0;256]);
     }
 
     #[test]
@@ -1686,7 +1772,7 @@ mod tests {
             l[i] = s;
             r[i] = s;
         }
-        let gr = rack.process_block(&mut l, &mut r, &[]);
+        let gr = rack.process_block(&mut l, &mut r, None, &[]);
         assert!(gr <= 0.0);
         let peak = l.iter().chain(r.iter()).fold(0.0_f32, |m, &v| m.max(v.abs()));
         assert!(peak.is_finite());

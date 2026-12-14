@@ -98,3 +98,26 @@ test('skip is persistent and reversible across slots without losing original set
   assert.equal(restored[0].inserts[1].logicSource?.Raw,'REVG');
   assert.equal(autoLogicTarget({...source, Manufacturer:'FL Studio', Raw:''}, []),target);
 });
+
+test('Logic and Waves abbreviations resolve to independent MONOLITH instances in both importers', () => {
+  const names = ['BPM COUNTER','REQ','VocalTrf','PShft','St-Delay','PtVerb','RComp','Noise Gate',
+    'Pedalboard','Distortion','PitchCor','SmpleDly','Overdrive','Renaissance Vox','Doubler','Aphex AX','klopfgeist'];
+  for (const Manufacturer of ['EMAG','FL Studio']) {
+    const kinds=new Set<string>();
+    for (const Name of names) {
+      const source={...au,Manufacturer,Name,WavesName:undefined};
+      const target=autoLogicTarget(source,[{...mono,name:Name+' Stereo'}]);
+      const insert=mapLogicInsert(source,target,[]);
+      assert.equal('stock:'+insert.kind,target,Name);
+      assert.equal(insert.logicRecall,'review');
+      assert.equal(insert.logicSource?.Raw,source.Raw);
+      assert.equal(needsImportedPluginAssignment(insert),false);
+      kinds.add(insert.kind);
+    }
+    assert.equal(kinds.size,names.length);
+  }
+  for (const [WavesName,kind] of [['REQ 6 Stereo','prism-eq'],['Renaissance Compressor (m)','level-comp'],
+    ['RVox Stereo','vox-level'],['Doubler4 (s)','double-track'],['Aphex Vintage Aural Exciter','air-exciter']]) {
+    assert.equal(autoLogicTarget({...au,WavesName},[mono]),'stock:'+kind);
+  }
+});

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { createRoot } from 'react-dom/client';
 import { STOCK_PLUGIN_CATALOG } from '../data/defaultSession';
-import { importedPluginKey, needsImportedPluginAssignment, replaceLogicAssignments, restoreImportedPluginPresets } from '../engine/logicMapping';
+import { linkMissingRemakes, importedPluginKey, needsImportedPluginAssignment, replaceLogicAssignments, restoreImportedPluginPresets } from '../engine/logicMapping';
 import { engineBridge } from '../engine/tauriBridge';
 import type { Track, DiscoveredExternalPlugin } from '../types/daw';
 
@@ -17,7 +17,7 @@ const FILTERS = [
 
 function Review({ tracks, library, importing, warnings, finish }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [draft, setDraft] = useState(tracks);
+  const [draft, setDraft] = useState(()=>linkMissingRemakes(tracks));
   const [active, setActive] = useState('');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>('all');
@@ -88,7 +88,7 @@ function Review({ tracks, library, importing, warnings, finish }: Props) {
     className="logic-review studio-dialog m-auto w-[min(850px,95vw)] max-h-[90vh] overflow-y-auto rounded-xl border border-white/15 bg-studio-surface p-5 text-studio-ink backdrop:bg-black/70">
     <header className="assignment-header"><h2>Imported plug-in assignments</h2>
     <p className="my-2 text-sm">{counts.fixed} assigned · {counts.issues} need a plug-in · {counts.skipped} skipped</p></header>
-    <p className="assignment-note">Waves names may end in “Stereo”. Auto-match checks that edition when the import omits a channel layout.</p>
+    <p className="assignment-note">Recognized Logic and Waves inserts link to MONOLITH equivalents. Review their settings or choose an installed plug-in to recall a compatible preset.</p>
     {warnings.length > 0 && <details className="my-2 text-xs"><summary>Import notes ({warnings.length})</summary>{warnings.map((w,n) => <p key={n}>{w}</p>)}</details>}
     <fieldset disabled={!!busy}><div className="flex flex-wrap gap-2" role="group" aria-label="Filter assignments">
       {FILTERS.map(([value, label]) => (
