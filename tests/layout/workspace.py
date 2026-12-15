@@ -13,7 +13,7 @@ with sync_playwright() as playwright:
         splash.clock.install()
         splash.clock.pause_at("2030-01-01T00:00:00")
         splash.goto(f"http://127.0.0.1:{server.server_port}/")
-        desk = splash.locator(".launch-desk img")
+        desk = splash.locator(".launch-backdrop")
         desk.evaluate("img => img.decode()")
         assert desk.evaluate("""img => {
             const box = img.getBoundingClientRect()
@@ -22,24 +22,36 @@ with sync_playwright() as playwright:
                 && Math.abs(box.x + box.width / 2 - innerWidth / 2) < 1
                 && Math.abs(box.width / box.height - 2048 / 877) < .01
         }""")
-        disc = splash.locator(".launch-desk canvas")
+        artwork = splash.locator(".launch-desk")
+        artwork.evaluate("el => Promise.all([...el.querySelectorAll('img')].map(img => img.decode()))")
+        assert artwork.locator("img").count() == 4
+        assert artwork.get_by_role("progressbar").is_visible()
+        disc = artwork.locator(".launch-disc")
+        sleeve = artwork.locator(".launch-sleeve")
         if motion == "reduce":
-            assert disc.count() == 0
+            assert artwork.evaluate("el => el.getAnimations({subtree:true}).length") == 0
         else:
-            first = disc.evaluate("c => c.toDataURL()")
-            splash.clock.fast_forward(1150)
-            spinning = disc.evaluate("c => c.toDataURL()")
-            assert spinning != first
-            splash.clock.fast_forward(1550)
-            assert disc.evaluate("c => c.toDataURL()") != spinning
-            assert disc.evaluate("""c => {
-                const ctx = c.getContext('2d')
-                const alpha = (x, y) => ctx.getImageData(x, y, 1, 1).data[3]
-                return alpha(180, 480) === 255 && alpha(60, 474) === 0 && alpha(320, 474) === 0
-            }""")
-            last = disc.evaluate("c => c.toDataURL()")
-            splash.clock.fast_forward(140)
-            assert disc.evaluate("c => c.toDataURL()") != last
+            def seek(ms):
+                artwork.evaluate("""(el, time) => {
+                    for (const animation of el.getAnimations({subtree:true})) {
+                        animation.pause()
+                        animation.currentTime = time
+                    }
+                }""", ms)
+            seek(0)
+            assert disc.bounding_box()["x"] < sleeve.bounding_box()["x"] + 50
+            seek(1400)
+            transforms = "el => [...el.children].map(img => getComputedStyle(img).transform)"
+            first = disc.evaluate(transforms)
+            seek(2200)
+            second = disc.evaluate(transforms)
+            assert len(first) == 2 and all(a != b for a, b in zip(first, second))
+            assert first[0] != first[1]
+        box = disc.bounding_box()
+        jacket = sleeve.bounding_box()
+        assert jacket["x"] < box["x"] < jacket["x"] + jacket["width"]
+        assert box["x"] + box["width"] < width
+        assert box["y"] + box["height"] < artwork.get_by_role("progressbar").bounding_box()["y"]
         splash.set_viewport_size({"width": 2560, "height": 1080})
         assert desk.evaluate("""img => {
             const box = img.getBoundingClientRect()

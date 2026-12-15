@@ -710,11 +710,39 @@ input[type="range"].mono-slider:hover::-webkit-slider-thumb {
 .launch-stage[data-leaving=true] { opacity:0; pointer-events:none; }
 .launch-stage { grid-template-columns:minmax(0, 1fr); }
 .launch-desk { position:relative; width:min(calc(100vw * 2048 / 1440), calc(100vh * 2048 / 877)); aspect-ratio:2048/877; }
-.launch-desk img { display:block; width:100%; height:100%; }
-.launch-clean-disc { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
-.launch-desk canvas { position:absolute; left:calc(100% * 1189 / 2048); top:calc(100% * 68 / 877); width:calc(100% * 600 / 2048); height:calc(100% * 810 / 877); }
+.launch-backdrop { display:block; width:100%; height:100%; }
+/* The desk photograph contains the original pressing. Extend the adjacent
+   wood grain underneath the moving jacket and disc in 2048 × 877 coordinates. */
+.launch-desk::after {
+  content:""; position:absolute; inset:24% 24.9% 11% 53%;
+  background:url('./assets/brand/launch-grain.webp') repeat-x center / 18% 100%;
+  mask-image:linear-gradient(transparent,#000 11% 93%,transparent),
+    linear-gradient(to right,transparent,#000 14% 86%,transparent);
+  mask-composite:intersect;
+  z-index:1;
+}
+.launch-disc, .launch-sleeve {
+  position:absolute; z-index:2; filter:drop-shadow(0 1.2vmin 1.2vmin #0009);
+}
+.launch-disc {
+  width:21%; aspect-ratio:1; left:38.3%; top:34.1%;
+  transform:translateX(69%);
+  animation:launch-slide 1.22s cubic-bezier(.36,0,.15,1) both;
+}
+.launch-disc img { position:absolute; inset:0; width:100%; height:100%; }
+.launch-foil { animation:launch-sheen 5.2s linear infinite; }
+.launch-print { animation:launch-turn 2.5s linear .58s infinite; }
+.launch-sleeve {
+  width:24.5%; left:36.5%; top:31.2%;
+  transform:translateX(-10%) rotate(-3deg);
+  animation:launch-open 1.22s cubic-bezier(.36,0,.15,1) both;
+}
+@keyframes launch-open { from { transform:translateX(0) rotate(0); } }
+@keyframes launch-slide { from { transform:translateX(0); } }
+@keyframes launch-turn { to { transform:rotate(1turn); } }
+@keyframes launch-sheen { to { transform:rotate(-1turn); } }
 .launch-progress {
-  position:absolute; bottom:4%; left:50%; transform:translateX(-50%);
+  position:absolute; z-index:3; bottom:3%; left:50%; transform:translateX(-50%);
   width:clamp(230px, 26%, 420px); max-width:75%; display:grid; gap:5px;
   color:#eee; font:500 clamp(9px,1.45vmin,13px)/1.3 monospace; text-align:center;
 }

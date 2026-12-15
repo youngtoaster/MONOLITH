@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.3.5
+
+- The startup screen features the MONOLITH × AWAKE holographic disc and black sleeve. The disc slides out and spins under shifting light. Reduced motion shows the artwork at rest.
+
 ## 3.3.4
 
 - Opening a plug-in selects its track and shows the track and insert position. Duplicate slot IDs in older projects are repaired on open.
