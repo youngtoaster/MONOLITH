@@ -7,6 +7,7 @@ on:
       - tools/logic-reader/**
       - src-tauri/Cargo.toml
       - src-tauri/examples/**
+      - tests/layout/factory-editors.py
       - .github/workflows/windows-release.yml
   workflow_dispatch:
 
