@@ -1,4 +1,7 @@
 import { StudioRack } from './StudioRack';
+import { FACTORY_PANELS, FactoryGroup, FactoryPeaks, SettingDisplay, SettingPlot, factoryValue, signed } from './FactoryPanel';
+import { LegacyFactoryPreview } from './LegacyFactoryPreview';
+import '../factory-editors.css';
 import { isStudioEffect } from '../data/studioEffects';
 import { EffectLibrary } from './EffectLibrary';
 import React, { useEffect, useRef, useState } from 'react';
@@ -157,6 +160,7 @@ const EqCurveCanvas: React.FC<EqDisplayProps> = ({
       }
     };
 
+    draw();
     const unsub = engineBridge.subscribe((frame) => draw(frame.fftBins));
     return unsub;
   }, [bands, plugin.mode, scaleDb, selectedBandId]);
@@ -164,6 +168,7 @@ const EqCurveCanvas: React.FC<EqDisplayProps> = ({
   return (
     <canvas
       ref={canvasRef}
+      aria-label="Equalizer response curve and master spectrum; edit each band using the controls below"
       title="Drag EQ handle to adjust Frequency & Gain · Mouse wheel over handle to adjust Q"
       onMouseDown={(e) => {
         const canvas = e.currentTarget;
@@ -224,7 +229,7 @@ const EqCurveCanvas: React.FC<EqDisplayProps> = ({
         const nextQ = Number(clamp(active.q + delta, 0.25, 12).toFixed(2));
         useDawStore.getState().updateEqBand(trackId, plugin.id, active.id, { q: nextQ });
       }}
-      className="w-full h-[156px] block rounded-[5px] border border-white/[0.08] cursor-crosshair shadow-[inset_0_2px_8px_rgba(0,0,0,0.65)]"
+      className="factory-eq-canvas w-full h-[136px] block rounded-[5px] border border-white/[0.08] cursor-crosshair shadow-[inset_0_2px_8px_rgba(0,0,0,0.65)]"
     />
   );
 };
@@ -243,8 +248,21 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
   const [initialIndex] = useState(offsetIndex);
   const [position, setPosition] = useState<{x: number; y: number} | null>(null);
   const grab = useRef<{x: number; y: number} | null>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement;
+    const editor = editorRef.current;
+    editor?.focus({ preventScroll: true });
+    return () => {
+      if (previous instanceof HTMLElement && previous !== document.body) {
+        queueMicrotask(() => {
+          if (previous.isConnected && document.activeElement === document.body) previous.focus({preventScroll: true});
+        });
+      }
+    };
+  }, []);
   const initialTop = `min(${68 + initialIndex * 24}px, 18dvh)`;
-  const top = position ? `clamp(0px, ${position.y}px, calc(100dvh - 64px))` : initialTop;
+  const top = position ? `clamp(0px, ${position.y}px, calc(100dvh - 112px))` : initialTop;
   const tracks = useDawStore((s) => s.tracks);
   const togglePluginBypass = useDawStore((s) => s.togglePluginBypass);
   const setPluginMode = useDawStore((s) => s.setPluginMode);
@@ -254,6 +272,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
   const closePluginWindow = useDawStore((s) => s.closePluginWindow);
 
   const track = tracks.find((t) => t.id === trackId);
+  const panel = plugin.kind === 'external' ? null : FACTORY_PANELS[plugin.kind];
   const slotNumber = (track?.inserts.findIndex(p => p.id === plugin.id) ?? -1) + 1;
   const clean = useDawStore(s => s.cleanLogicPlayback);
   const scSources = tracks.filter((t) => t.id !== trackId && (t.kind === 'audio' || t.kind === 'midi' || t.kind === 'aux'));
@@ -269,7 +288,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
     if (plugin.kind === 'prism-eq' || plugin.kind === 'sculpt-eq' || plugin.kind === 'linear-eq') {
       const bands = plugin.eqBands ?? [];
       const selectedId = num('selectedBand', 1);
-      const band: EqBand = bands.find((b) => b.id === selectedId) ?? bands[0];
+      const band = bands.find((b) => b.id === selectedId) ?? bands[0];
       const scaleDb = num('scaleDb', plugin.kind === 'linear-eq' ? 6 : 18);
 
       return (
@@ -277,8 +296,8 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
           <div className="flex items-center justify-between text-[10px]">
             <span className="text-studio-muted">
               {plugin.kind === 'linear-eq'
-                ? `Linear-Phase FIR (${num('phaseLatencySamples', 2048)} smp)`
-                : plugin.kind === 'prism-eq' ? '6-band parametric EQ' : '8-Band Parametric & Dynamic EQ (rustfft)'}
+                ? '8 bands · mastering scale'
+                : plugin.kind === 'prism-eq' ? '6 bands · shelves and bells' : '8 bands · static and dynamic'}
             </span>
             <div className="flex items-center gap-1.5">
               <span className="text-[#6A6E7A] text-[9.5px]">Scale</span>
@@ -287,6 +306,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                   <button
                     key={sc}
                     type="button"
+                    aria-pressed={scaleDb === sc}
                     onClick={() => setPluginParam(trackId, plugin.id, 'scaleDb', sc)}
                     className={`px-1.5 py-0.5 font-mono text-[9px] rounded-[3px] transition-colors ${
                       scaleDb === sc
@@ -301,28 +321,28 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
             </div>
           </div>
 
-          <EqCurveCanvas
-            trackId={trackId}
-            plugin={plugin}
-            scaleDb={scaleDb}
-            selectedBandId={band.id}
-            onSelectBand={(id) => setPluginParam(trackId, plugin.id, 'selectedBand', id)}
-          />
+          <SettingDisplay title={plugin.kind === 'linear-eq' ? 'Mastering EQ response' : plugin.kind === 'prism-eq' ? 'Prism response' : 'Dynamic EQ response'}
+            kind="Settings curve · master spectrum overlay" variant={plugin.kind}>
+            <EqCurveCanvas
+              trackId={trackId}
+              plugin={plugin}
+              scaleDb={scaleDb}
+              selectedBandId={band?.id ?? selectedId}
+              onSelectBand={(id) => setPluginParam(trackId, plugin.id, 'selectedBand', id)}
+            />
+            <div className="factory-axis"><span>20 Hz</span><span>{plugin.mode === 'MidSide' ? 'Amber: Mid · Cyan: Side' : 'Frequency · logarithmic'}</span><span>20 kHz</span></div>
+          </SettingDisplay>
 
           {/* Band selector row */}
-          <div className="hw-well flex items-center gap-0.5 p-0.5 rounded-[5px]">
+          <div className="factory-band-selector">
             {bands.map((b) => (
               <button
                 key={b.id}
                 type="button"
+                aria-label={`Band ${b.id}${b.enabled ? '' : ', inactive'}`}
+                aria-pressed={b.id === band?.id}
                 onClick={() => setPluginParam(trackId, plugin.id, 'selectedBand', b.id)}
-                className={`flex-1 py-1 font-mono text-[9.5px] rounded-[4px] transition-colors ${
-                  b.id === band.id
-                    ? 'bg-[#E59A3C]/20 text-[#F3B96A] font-semibold ring-1 ring-inset ring-[#E59A3C]/45'
-                    : b.enabled
-                      ? 'text-[#C8CDD6] hover:bg-white/[0.04]'
-                      : 'text-[#5A5F6B] hover:text-studio-muted'
-                }`}
+                className="factory-key"
               >
                 B{b.id}
               </button>
@@ -331,7 +351,8 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
 
           {/* Active band precision controls */}
           {band && (
-            <div className="bg-studio-base border border-white/[0.07] rounded-[6px] p-2.5 flex items-center justify-between gap-2 flex-wrap shadow-[inset_0_1px_4px_rgba(0,0,0,0.45)]">
+            <FactoryGroup title={`Band ${band.id} controls`}>
+              <div className="factory-eq-controls">
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center gap-1.5">
                   <button
@@ -380,6 +401,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                       <button
                         key={sl}
                         type="button"
+                        aria-pressed={(band.slope ?? 12) === sl}
                         onClick={() => updateEqBand(trackId, plugin.id, band.id, { slope: sl })}
                         className={`px-1.5 py-0.5 rounded-[3px] font-mono border transition-colors ${
                           (band.slope ?? 12) === sl
@@ -395,6 +417,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                   plugin.kind === 'sculpt-eq' && (
                     <button
                       type="button"
+                      aria-pressed={band.dynamicEnabled}
                       onClick={() =>
                         updateEqBand(trackId, plugin.id, band.id, {
                           dynamicEnabled: !band.dynamicEnabled,
@@ -413,7 +436,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                 )}
               </div>
 
-              <div className="flex items-center gap-3">
+              <div className="factory-key-row">
                 <RotaryKnob
                   label="Freq"
                   value={band.freq}
@@ -421,7 +444,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                   max={20000}
                   defaultValue={1000}
                   step={10}
-                  displayValue={band.freq >= 1000 ? `${(band.freq / 1000).toFixed(2)}k` : `${Math.round(band.freq)}Hz`}
+                  displayValue={band.freq >= 1000 ? factoryValue(band.freq / 1000, 'kHz') : factoryValue(Math.round(band.freq), 'Hz')}
                   onChange={(v) => updateEqBand(trackId, plugin.id, band.id, { freq: v })}
                 />
                 <RotaryKnob
@@ -461,7 +484,8 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                   />
                 )}
               </div>
-            </div>
+              </div>
+            </FactoryGroup>
           )}
         </div>
       );
@@ -475,18 +499,19 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       const curvePts: string[] = [];
       for (let db = -48; db <= 0; db += 2) {
         const out = computeCompTransferDb(db, thresh, ratio, knee);
-        const x = ((db + 48) / 48) * 140;
-        const y = 110 - ((out + 48) / 48) * 110;
-        curvePts.push(`${x.toFixed(1)},${clamp(y, 2, 108).toFixed(1)}`);
+        const x = 24 + ((db + 48) / 48) * 432;
+        const y = 94 - ((out + 48) / 48) * 83;
+        curvePts.push(`${x.toFixed(1)},${clamp(y, 4, 102).toFixed(1)}`);
       }
       return (
         <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between">
-            <div className="hw-well flex items-center gap-0.5 p-0.5 rounded-[5px]">
+          <div className="factory-key-row justify-between">
+            <div className="hw-well factory-key-row items-center gap-0.5 p-0.5 rounded-[5px]">
               {(['VCA', 'FET', 'Opto'] as const).map((c) => (
                 <button
                   key={c}
                   type="button"
+                  aria-pressed={circuit === c}
                   onClick={() => setPluginParam(trackId, plugin.id, 'circuit', c)}
                   className={`px-2.5 py-1 text-[10px] font-semibold rounded-[4px] transition-colors ${
                     circuit === c
@@ -503,21 +528,30 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
             </span>
           </div>
 
-          <div className="flex gap-3 items-center">
-            <svg width={140} height={110} className="bg-[#090A0D] border border-white/[0.08] rounded-[5px] shrink-0 shadow-[inset_0_2px_6px_rgba(0,0,0,0.6)]">
-              <line x1={0} y1={110} x2={140} y2={0} stroke="rgba(255,255,255,0.1)" strokeDasharray="3 3" />
-              <polyline fill="none" stroke="#E59A3C" strokeWidth={2} points={curvePts.join(' ')} />
-            </svg>
-            <div className="grid grid-cols-4 gap-3 flex-1">
+          <SettingDisplay title="Bus compression transfer" kind="Static compression settings" variant="glue-transfer" readings={[
+            ['Circuit', circuit], ['Threshold', factoryValue(thresh, 'dB')], ['Ratio', factoryValue(ratio, ':1')], ['Knee', factoryValue(knee, 'dB')],
+          ]}>
+            <SettingPlot label="Configured compressor curve without connection to live gain reduction">
+              <line x1={24} y1={94} x2={456} y2={11} className="factory-reference"/>
+              <polyline className="factory-trace" points={curvePts.join(' ')} />
+            </SettingPlot>
+            <div className="factory-axis"><span>Input −48 dB</span><span>0 dB</span></div>
+          </SettingDisplay>
+          <div className="factory-grid">
+            <FactoryGroup title="Compression">
               <RotaryKnob label="Thresh" value={thresh} min={-48} max={0} defaultValue={-16} step={0.5} displayValue={`${thresh.toFixed(1)}dB`} onChange={(v) => setPluginParam(trackId, plugin.id, 'thresholdDb', v)} />
               <RotaryKnob label="Ratio" value={ratio} min={1} max={20} defaultValue={3.5} step={0.5} displayValue={`${ratio.toFixed(1)}:1`} onChange={(v) => setPluginParam(trackId, plugin.id, 'ratio', v)} />
+              <RotaryKnob label="Knee" value={knee} min={0} max={12} defaultValue={3.5} step={0.5} accent="neutral" displayValue={factoryValue(knee, 'dB')} onChange={(v) => setPluginParam(trackId, plugin.id, 'kneeDb', v)} />
+            </FactoryGroup>
+            <FactoryGroup title="Detector timing">
               <RotaryKnob label="Attack" value={num('attackMs', 12)} min={0.5} max={120} defaultValue={12} step={0.5} accent="cyan" displayValue={`${num('attackMs', 12).toFixed(1)}ms`} onChange={(v) => setPluginParam(trackId, plugin.id, 'attackMs', v)} />
               <RotaryKnob label="Release" value={num('releaseMs', 140)} min={15} max={800} defaultValue={140} step={5} accent="cyan" displayValue={`${Math.round(num('releaseMs', 140))}ms`} onChange={(v) => setPluginParam(trackId, plugin.id, 'releaseMs', v)} />
-              <RotaryKnob label="Knee" value={knee} min={0} max={12} defaultValue={3.5} step={0.5} accent="neutral" displayValue={`${knee.toFixed(1)}dB`} onChange={(v) => setPluginParam(trackId, plugin.id, 'kneeDb', v)} />
               <RotaryKnob label="SC HPF" value={num('scHpfHz', 90)} min={20} max={400} defaultValue={90} step={5} accent="cyan" displayValue={`${Math.round(num('scHpfHz', 90))}Hz`} onChange={(v) => setPluginParam(trackId, plugin.id, 'scHpfHz', v)} />
+            </FactoryGroup>
+            <FactoryGroup title="Parallel output">
               <RotaryKnob label="Mix" value={num('mixPct', 100)} min={0} max={100} defaultValue={100} step={1} displayValue={`${Math.round(num('mixPct', 100))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'mixPct', v)} />
-              <RotaryKnob label="Makeup" value={num('makeupDb', 0)} min={-6} max={18} defaultValue={0} step={0.2} displayValue={`+${num('makeupDb', 0).toFixed(1)}dB`} onChange={(v) => setPluginParam(trackId, plugin.id, 'makeupDb', v)} />
-            </div>
+              <RotaryKnob label="Makeup" value={num('makeupDb', 0)} min={-6} max={18} defaultValue={0} step={0.2} displayValue={signed(num('makeupDb', 0), 'dB')} onChange={(v) => setPluginParam(trackId, plugin.id, 'makeupDb', v)} />
+            </FactoryGroup>
           </div>
         </div>
       );
@@ -532,30 +566,28 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       ];
       return (
         <div className="flex flex-col gap-2.5">
-          <div className="grid grid-cols-3 gap-2 text-[9.5px] bg-studio-base border border-white/[0.07] rounded-[5px] p-2">
-            <label className="flex items-center justify-between gap-1">
-              <span className="text-studio-muted">X1</span>
-              <input type="range" min={60} max={320} value={num('xover1Hz', 140)} onChange={(e) => setPluginParam(trackId, plugin.id, 'xover1Hz', Number(e.target.value))} className="mono-slider flex-1" />
-              <span className="font-mono text-studio-ink w-10 text-right">{Math.round(num('xover1Hz', 140))}</span>
-            </label>
-            <label className="flex items-center justify-between gap-1">
-              <span className="text-studio-muted">X2</span>
-              <input type="range" min={400} max={2400} value={num('xover2Hz', 1100)} onChange={(e) => setPluginParam(trackId, plugin.id, 'xover2Hz', Number(e.target.value))} className="mono-slider flex-1" />
-              <span className="font-mono text-studio-ink w-10 text-right">{Math.round(num('xover2Hz', 1100))}</span>
-            </label>
-            <label className="flex items-center justify-between gap-1">
-              <span className="text-studio-muted">X3</span>
-              <input type="range" min={2600} max={10000} value={num('xover3Hz', 5200)} onChange={(e) => setPluginParam(trackId, plugin.id, 'xover3Hz', Number(e.target.value))} className="mono-slider flex-1" />
-              <span className="font-mono text-studio-ink w-10 text-right">{Math.round(num('xover3Hz', 5200))}</span>
-            </label>
-          </div>
-          <div className="grid grid-cols-4 gap-2">
+          <FactoryGroup title="Crossover frequencies">
+            <div className="factory-crossover-controls w-full">
+              {([[60,320,140],[400,2400,1100],[2600,10000,5200]] as const).map(([min,max,initial], i) => {
+                const key = 'xover' + (i + 1) + 'Hz';
+                const current = num(key, initial);
+                return <label key={key}>
+                  <span>X{i + 1}</span>
+                  <input type="range" aria-label={`Crossover ${i + 1}`} aria-valuetext={factoryValue(current,'Hz')} min={min} max={max}
+                    value={current} onChange={e => setPluginParam(trackId, plugin.id, key, Number(e.target.value))} className="mono-slider"/>
+                  <output aria-hidden="true">{factoryValue(current,'Hz')}</output>
+                </label>;
+              })}
+            </div>
+          </FactoryGroup>
+          <div className="factory-band-modules">
             {bands.map((b) => (
-              <div key={b.id} className="bg-studio-base border border-white/[0.07] rounded-[6px] p-2 flex flex-col items-center gap-2">
+              <FactoryGroup key={b.id} title={b.label}>
                 <div className="w-full flex items-center justify-between text-[9px]">
-                  <span className="text-[#C8CDD6] font-medium truncate">{b.label}</span>
+                  <span className="text-[#C8CDD6] font-medium truncate">Band {b.id}</span>
                   <button
                     type="button"
+                    aria-label={`Solo band ${b.id}`}
                     aria-pressed={bool(b.sKey, false)}
                     onClick={() => setPluginParam(trackId, plugin.id, b.sKey, !bool(b.sKey, false))}
                     className={`w-4 h-4 font-semibold rounded-[3px] border text-[8px] ${
@@ -568,7 +600,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
                 <RotaryKnob label="Thresh" size={28} value={num(b.tKey, -18)} min={-42} max={0} defaultValue={-18} step={0.5} displayValue={`${num(b.tKey, -18).toFixed(0)}dB`} onChange={(v) => setPluginParam(trackId, plugin.id, b.tKey, v)} />
                 <RotaryKnob label="Ratio" size={28} accent="cyan" value={num(b.rKey, 2.5)} min={1} max={12} defaultValue={2.5} step={0.1} displayValue={`${num(b.rKey, 2.5).toFixed(1)}:1`} onChange={(v) => setPluginParam(trackId, plugin.id, b.rKey, v)} />
                 <RotaryKnob label="Gain" size={28} bipolar value={num(b.gKey, 0)} min={-6} max={9} defaultValue={0} step={0.2} displayValue={`${num(b.gKey, 0).toFixed(1)}dB`} onChange={(v) => setPluginParam(trackId, plugin.id, b.gKey, v)} />
-              </div>
+              </FactoryGroup>
             ))}
           </div>
         </div>
@@ -579,20 +611,24 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       return <StudioRack kind={plugin.kind} trackId={trackId} plugin={plugin}/>;
     }
     if (plugin.kind === 'chorus') {
-      return <div className="pitch-console"><div>
-        {([['Rate','rateHz',0.1,5,0.6,0.05,'Hz'],['Depth','depthMs',0,9,3,0.1,'ms'],['Mix','mixPct',0,100,38,1,'%']] as const).map(([label,key,min,max,initial,step,unit])=>
-          <RotaryKnob key={key} label={label} size={46} value={num(key,initial)} min={min} max={max} defaultValue={initial} step={step} displayValue={Number(num(key,initial).toFixed(2))+unit} onChange={v=>setPluginParam(trackId,plugin.id,key,v)}/>)}
-      </div></div>;
+      return <FactoryGroup title="Modulation and blend">
+        {([['Rate','rateHz',0.1,5,0.6,0.05,'Hz'],['Depth','depthMs',0,9,3,0.1,'ms'],['Mix','mixPct',0,100,38,1,'%']] as const).map(([label,key,min,max,initial,step,unit]) =>
+          <RotaryKnob key={key} label={label} size={46} value={num(key,initial)} min={min} max={max} defaultValue={initial} step={step}
+            displayValue={factoryValue(num(key,initial),unit)} onChange={v=>setPluginParam(trackId,plugin.id,key,v)}/>)}
+      </FactoryGroup>;
     }
     if (plugin.kind === 'pitch-shift') {
-      return <div className="pitch-console">
-        <output>{num('semitones',0)>0?'+':''}{num('semitones',0)} <small>st</small> {num('cents',0)>0?'+':''}{num('cents',0)} <small>ct</small></output>
-        <div>{([['Transpose','semitones',-12,12,0],['Fine','cents',-100,100,0],['Mix','mixPct',0,100,100]] as const).map(([label,key,min,max,initial])=>
-          <RotaryKnob key={key} label={label} size={44} bipolar={min<0} value={num(key,initial)} min={min} max={max} defaultValue={initial} step={1} displayValue={String(num(key,initial))} onChange={v=>setPluginParam(trackId,plugin.id,key,v)}/>)}</div></div>;
+      return <FactoryGroup title="Transpose and mix">
+        {([['Transpose','semitones',-12,12,0,'st'],['Fine','cents',-100,100,0,'ct'],['Mix','mixPct',0,100,100,'%']] as const).map(([label,key,min,max,initial,unit]) =>
+          <RotaryKnob key={key} label={label} size={44} bipolar={min<0} value={num(key,initial)} min={min} max={max} defaultValue={initial} step={1}
+            displayValue={min<0?signed(num(key,initial),unit):factoryValue(num(key,initial),unit)} onChange={v=>setPluginParam(trackId,plugin.id,key,v)}/>)}
+      </FactoryGroup>;
     }
     if (plugin.kind === 'gain') {
-      return <RotaryKnob label="Gain" size={72} bipolar value={num('gainDb', 0)} min={-96} max={24} step={0.1} defaultValue={0}
-        displayValue={num('gainDb', 0).toFixed(1) + ' dB'} onChange={v => setPluginParam(trackId, plugin.id, 'gainDb', v)} />;
+      return <FactoryGroup title="Output trim">
+        <RotaryKnob label="Gain" size={72} bipolar value={num('gainDb', 0)} min={-96} max={24} step={0.1} defaultValue={0}
+          displayValue={signed(num('gainDb',0), 'dB')} onChange={v => setPluginParam(trackId, plugin.id, 'gainDb', v)} />
+      </FactoryGroup>;
     }
 
     if (plugin.kind === 'clamp-limiter') {
@@ -600,12 +636,13 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       return (
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between gap-1.5 flex-wrap">
-            <span className="text-[10px] text-studio-muted">4× Oversampled True-Peak · ebur128 Target:</span>
-            <div className="hw-well flex gap-0.5 p-0.5 rounded-[5px]">
+            <span className="text-[10px] text-studio-muted">Delivery target presets</span>
+            <div className="hw-well factory-key-row gap-0.5 p-0.5 rounded-[5px]">
               {STREAMING_LUFS_PRESETS.map((p) => (
                 <button
                   key={p.id}
                   type="button"
+                  aria-pressed={preset === p.id}
                   onClick={() => {
                     setPluginParam(trackId, plugin.id, 'targetPreset', p.id);
                     setPluginParam(trackId, plugin.id, 'ceilingDbtp', p.ceilingDbtp);
@@ -622,12 +659,12 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
               ))}
             </div>
           </div>
-          <div className="grid grid-cols-4 gap-3 bg-studio-base border border-white/[0.07] rounded-[6px] p-3">
+          <FactoryGroup title="Limiting stage">
             <RotaryKnob label="Drive / Gain" size={40} value={num('driveDb', 4.2)} min={0} max={18} defaultValue={4.2} step={0.1} displayValue={`+${num('driveDb', 4.2).toFixed(1)} dB`} onChange={(v) => setPluginParam(trackId, plugin.id, 'driveDb', v)} />
-            <RotaryKnob label="Ceiling" size={40} accent="cyan" value={num('ceilingDbtp', -1.0)} min={-2.0} max={-0.1} defaultValue={-1.0} step={0.1} displayValue={`${num('ceilingDbtp', -1.0).toFixed(1)} dBTP`} onChange={(v) => setPluginParam(trackId, plugin.id, 'ceilingDbtp', v)} />
-            <RotaryKnob label="Lookahead" size={40} accent="neutral" value={num('lookaheadMs', 1.5)} min={0} max={5} defaultValue={1.5} step={0.1} displayValue={`${num('lookaheadMs', 1.5).toFixed(1)} ms`} onChange={(v) => setPluginParam(trackId, plugin.id, 'lookaheadMs', v)} />
+            <RotaryKnob label="Ceiling" size={40} accent="cyan" value={num('ceilingDbtp', -1.0)} min={-2.0} max={-0.1} defaultValue={-1.0} step={0.1} displayValue={factoryValue(num('ceilingDbtp', -1.0), 'dBFS')} onChange={(v) => setPluginParam(trackId, plugin.id, 'ceilingDbtp', v)} />
+            <RotaryKnob label="Lookahead setting" size={40} accent="neutral" value={num('lookaheadMs', 1.5)} min={0} max={5} defaultValue={1.5} step={0.1} displayValue={`${num('lookaheadMs', 1.5).toFixed(1)} ms`} onChange={(v) => setPluginParam(trackId, plugin.id, 'lookaheadMs', v)} />
             <RotaryKnob label="Release" size={40} accent="neutral" value={num('releaseMs', 65)} min={10} max={400} defaultValue={65} step={5} displayValue={`${Math.round(num('releaseMs', 65))} ms`} onChange={(v) => setPluginParam(trackId, plugin.id, 'releaseMs', v)} />
-          </div>
+          </FactoryGroup>
         </div>
       );
     }
@@ -636,30 +673,13 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       const bassMono = num('bassMonoHz', 125);
       return (
         <div className="flex flex-col gap-3">
-          <div className="bg-[#090A0D] border border-white/[0.08] rounded-[6px] p-2.5">
-            <div className="flex justify-between text-[9.5px] mb-1.5">
-              <span className="text-[#E59A3C] font-medium">Bass Mono-Maker Zone (&lt; {Math.round(bassMono)} Hz → Pure Mono)</span>
-              <span className="text-[#7ADCE9] font-mono">Phase-Safe: {bool('phaseSafe', true) ? 'ON' : 'OFF'}</span>
-            </div>
-            <div className="h-5 w-full bg-[#131417] rounded-[4px] overflow-hidden flex border border-white/[0.08]">
-              <div
-                className="h-full bg-[#E59A3C]/25 border-r border-[#E59A3C]/70 flex items-center justify-center font-mono text-[8.5px] text-[#F3B96A]"
-                style={{ width: `${clamp((bassMono / 400) * 55, 10, 55)}%` }}
-              >
-                MONO
-              </div>
-              <div className="flex-1 h-full bg-[#38B2C4]/15 flex items-center justify-center font-mono text-[8.5px] text-[#7ADCE9]">
-                STEREO FIELD ({Math.round(num('highWidthPct', 124))}% High)
-              </div>
-            </div>
-          </div>
-          <div className="grid grid-cols-5 gap-2">
+          <FactoryGroup title="Width and alignment">
             <RotaryKnob label="Mono Cutoff" value={bassMono} min={20} max={400} defaultValue={125} step={5} displayValue={`${Math.round(bassMono)} Hz`} onChange={(v) => setPluginParam(trackId, plugin.id, 'bassMonoHz', v)} />
             <RotaryKnob label="Low Width" accent="cyan" value={num('lowWidthPct', 0)} min={0} max={150} defaultValue={0} step={2} displayValue={`${Math.round(num('lowWidthPct', 0))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'lowWidthPct', v)} />
             <RotaryKnob label="Mid Width" accent="cyan" value={num('midWidthPct', 106)} min={0} max={200} defaultValue={100} step={2} displayValue={`${Math.round(num('midWidthPct', 106))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'midWidthPct', v)} />
             <RotaryKnob label="High Width" accent="cyan" value={num('highWidthPct', 124)} min={0} max={200} defaultValue={100} step={2} displayValue={`${Math.round(num('highWidthPct', 124))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'highWidthPct', v)} />
             <RotaryKnob label="Haas" accent="neutral" value={num('haasMs', 0.4)} min={0} max={12} defaultValue={0} step={0.1} displayValue={`${num('haasMs', 0.4).toFixed(1)} ms`} onChange={(v) => setPluginParam(trackId, plugin.id, 'haasMs', v)} />
-          </div>
+          </FactoryGroup>
         </div>
       );
     }
@@ -667,7 +687,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
     if (plugin.kind === 'vocal-tune') {
       return (
         <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2 bg-studio-base border border-white/[0.07] rounded-[6px] p-2">
+          <div className="factory-key-row justify-between bg-studio-base border border-white/[0.07] rounded-[6px] p-2">
             <div className="flex items-center gap-2 text-[10px]">
               <label className="flex items-center gap-1.5">
                 <span className="text-studio-muted">Root</span>
@@ -704,12 +724,12 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
             }}>Use project key</button>
 
           </div>
-          <div className="grid grid-cols-4 gap-3">
+          <FactoryGroup title="Correction response">
             <RotaryKnob label="Retune Speed" size={38} value={num('retuneSpeedMs', 14)} min={0} max={200} defaultValue={14} step={1} displayValue={`${Math.round(num('retuneSpeedMs', 14))} ms`} onChange={(v) => setPluginParam(trackId, plugin.id, 'retuneSpeedMs', v)} />
             <RotaryKnob label="Humanize" size={38} accent="cyan" value={num('humanizePct', 32)} min={0} max={100} defaultValue={32} step={1} displayValue={`${Math.round(num('humanizePct', 32))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'humanizePct', v)} />
             <RotaryKnob label="Correction" size={38} value={num('amountPct',100)} min={0} max={100} defaultValue={100} step={1} displayValue={num('amountPct',100)+'%'} onChange={v=>setPluginParam(trackId,plugin.id,'amountPct',v)} />
             <RotaryKnob label="Mix" size={38} value={num('mixPct', 100)} min={0} max={100} defaultValue={100} step={1} displayValue={`${Math.round(num('mixPct', 100))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'mixPct', v)} />
-          </div>
+          </FactoryGroup>
         </div>
       );
     }
@@ -717,12 +737,13 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
     if (plugin.kind === 'warmth') {
       return (
         <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between">
-            <div className="hw-well flex gap-0.5 p-0.5 rounded-[5px]">
+          <div className="factory-key-row justify-between">
+            <div className="hw-well factory-key-row gap-0.5 p-0.5 rounded-[5px]">
               {(['Tape', 'Triode Tube', 'Transformer'] as const).map((c) => (
                 <button
                   key={c}
                   type="button"
+                  aria-pressed={str('circuit', 'Tape') === c}
                   onClick={() => setPluginParam(trackId, plugin.id, 'circuit', c)}
                   className={`px-2 py-0.5 text-[10px] rounded-[4px] transition-colors ${
                     str('circuit', 'Tape') === c
@@ -736,6 +757,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
             </div>
             <button
               type="button"
+              aria-pressed={bool('autoGain', true)}
               onClick={() => setPluginParam(trackId, plugin.id, 'autoGain', !bool('autoGain', true))}
               className={`px-2 py-0.5 text-[9.5px] rounded-[4px] border transition-colors ${
                 bool('autoGain', true) ? 'bg-[#38B2C4]/15 border-[#38B2C4]/45 text-[#7ADCE9]' : 'border-white/[0.08] text-studio-muted'
@@ -744,11 +766,11 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
               Auto-Gain: {bool('autoGain', true) ? 'ON' : 'OFF'}
             </button>
           </div>
-          <div className="grid grid-cols-3 gap-4 bg-studio-base border border-white/[0.07] rounded-[6px] p-3">
+          <FactoryGroup title="Drive, bias and blend">
             <RotaryKnob label="Drive" size={40} value={num('drivePct', 28)} min={0} max={100} defaultValue={28} step={1} displayValue={`${Math.round(num('drivePct', 28))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'drivePct', v)} />
             <RotaryKnob label="Bias (Even/Odd)" size={40} bipolar accent="cyan" value={num('bias', 0.12)} min={-0.5} max={0.5} defaultValue={0} step={0.02} displayValue={num('bias', 0.12).toFixed(2)} onChange={(v) => setPluginParam(trackId, plugin.id, 'bias', v)} />
             <RotaryKnob label="Mix" size={40} accent="neutral" value={num('mixPct', 42)} min={0} max={100} defaultValue={42} step={1} displayValue={`${Math.round(num('mixPct', 42))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'mixPct', v)} />
-          </div>
+          </FactoryGroup>
         </div>
       );
     }
@@ -756,12 +778,13 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
     if (plugin.kind === 'de-esser') {
       return (
         <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between">
-            <div className="hw-well flex gap-0.5 p-0.5 rounded-[5px]">
+          <div className="factory-key-row justify-between">
+            <div className="hw-well factory-key-row gap-0.5 p-0.5 rounded-[5px]">
               {(['Split-Band', 'Wideband'] as const).map((t) => (
                 <button
                   key={t}
                   type="button"
+                  aria-pressed={str('topology', 'Split-Band') === t}
                   onClick={() => setPluginParam(trackId, plugin.id, 'topology', t)}
                   className={`px-2 py-0.5 text-[10px] rounded-[4px] transition-colors ${
                     str('topology', 'Split-Band') === t
@@ -775,6 +798,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
             </div>
             <button
               type="button"
+              aria-pressed={bool('listen', false)}
               onClick={() => setPluginParam(trackId, plugin.id, 'listen', !bool('listen', false))}
               className={`px-2 py-0.5 text-[9.5px] rounded-[4px] border transition-colors ${
                 bool('listen', false) ? 'bg-[#E59A3C]/20 border-[#E59A3C]/50 text-[#F3B96A]' : 'border-white/[0.08] text-studio-muted'
@@ -783,11 +807,11 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
               Listen Sibilance
             </button>
           </div>
-          <div className="grid grid-cols-3 gap-4 bg-studio-base border border-white/[0.07] rounded-[6px] p-3">
-            <RotaryKnob label="Frequency" size={38} accent="cyan" value={num('freqHz', 6850)} min={2000} max={12000} defaultValue={6850} step={50} displayValue={`${(num('freqHz', 6850) / 1000).toFixed(2)}k`} onChange={(v) => setPluginParam(trackId, plugin.id, 'freqHz', v)} />
+          <FactoryGroup title="Sibilance detector">
+            <RotaryKnob label="Frequency" size={38} accent="cyan" value={num('freqHz', 6850)} min={2000} max={12000} defaultValue={6850} step={50} displayValue={factoryValue(num('freqHz', 6850) / 1000, 'kHz')} onChange={(v) => setPluginParam(trackId, plugin.id, 'freqHz', v)} />
             <RotaryKnob label="Threshold" size={38} value={num('thresholdDb', -24)} min={-48} max={0} defaultValue={-24} step={0.5} displayValue={`${num('thresholdDb', -24).toFixed(1)}dB`} onChange={(v) => setPluginParam(trackId, plugin.id, 'thresholdDb', v)} />
             <RotaryKnob label="Max Range" size={38} value={num('rangeDb', -7.5)} min={-18} max={0} defaultValue={-7.5} step={0.5} displayValue={`${num('rangeDb', -7.5).toFixed(1)}dB`} onChange={(v) => setPluginParam(trackId, plugin.id, 'rangeDb', v)} />
-          </div>
+          </FactoryGroup>
         </div>
       );
     }
@@ -800,6 +824,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
               <button
                 key={alg}
                 type="button"
+                aria-pressed={str('algorithm', 'Plate') === alg}
                 onClick={() => setPluginParam(trackId, plugin.id, 'algorithm', alg)}
                 className={`px-2.5 py-0.5 text-[10px] rounded-[4px] transition-colors ${
                   str('algorithm', 'Plate') === alg
@@ -811,13 +836,13 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
               </button>
             ))}
           </div>
-          <div className="grid grid-cols-5 gap-2 bg-studio-base border border-white/[0.07] rounded-[6px] p-3">
+          <FactoryGroup title="Tail, width and blend">
             <RotaryKnob label="Pre-Delay" value={num('preDelayMs', 24)} min={0} max={150} defaultValue={24} step={1} displayValue={`${Math.round(num('preDelayMs', 24))}ms`} onChange={(v) => setPluginParam(trackId, plugin.id, 'preDelayMs', v)} />
             <RotaryKnob label="Decay" accent="cyan" value={num('decaySec', 2.15)} min={0.2} max={10} defaultValue={2.15} step={0.05} displayValue={`${num('decaySec', 2.15).toFixed(2)}s`} onChange={(v) => setPluginParam(trackId, plugin.id, 'decaySec', v)} />
-            <RotaryKnob label="Damping" accent="neutral" value={num('dampingHz', 6400)} min={800} max={16000} defaultValue={6400} step={100} displayValue={`${(num('dampingHz', 6400) / 1000).toFixed(1)}k`} onChange={(v) => setPluginParam(trackId, plugin.id, 'dampingHz', v)} />
+            <RotaryKnob label="Damping" accent="neutral" value={num('dampingHz', 6400)} min={800} max={16000} defaultValue={6400} step={100} displayValue={factoryValue(num('dampingHz', 6400) / 1000, 'kHz')} onChange={(v) => setPluginParam(trackId, plugin.id, 'dampingHz', v)} />
             <RotaryKnob label="Width" accent="cyan" value={num('widthPct', 118)} min={0} max={180} defaultValue={100} step={2} displayValue={`${Math.round(num('widthPct', 118))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'widthPct', v)} />
             <RotaryKnob label="Mix" value={num('mixPct', 100)} min={0} max={100} defaultValue={35} step={1} displayValue={`${Math.round(num('mixPct', 100))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'mixPct', v)} />
-          </div>
+          </FactoryGroup>
         </div>
       );
     }
@@ -825,12 +850,13 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
     if (plugin.kind === 'echocraft-delay') {
       return (
         <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="hw-well flex gap-0.5 p-0.5 rounded-[5px]">
+          <div className="factory-key-row justify-between">
+            <div className="hw-well factory-key-row gap-0.5 p-0.5 rounded-[5px]">
               {(['Stereo', 'Ping-Pong', 'Tape'] as const).map((st) => (
                 <button
                   key={st}
                   type="button"
+                  aria-pressed={str('style', 'Ping-Pong') === st}
                   onClick={() => setPluginParam(trackId, plugin.id, 'style', st)}
                   className={`px-2 py-0.5 text-[10px] rounded-[4px] transition-colors ${
                     str('style', 'Ping-Pong') === st
@@ -856,13 +882,14 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
             </select>
           </div>
           {str('syncDiv','1/8D')==='Free' && <label className="effect-time">Echo time <input type="range" min={10} max={2000} step={1}
+            aria-label="Echo time" aria-valuetext={factoryValue(num('timeMs',320),'ms')}
             value={num('timeMs',320)} onChange={e=>setPluginParam(trackId,plugin.id,'timeMs',Number(e.target.value))}/>{num('timeMs',320)} ms</label>}
-          <div className="grid grid-cols-4 gap-3 bg-studio-base border border-white/[0.07] rounded-[6px] p-3">
+          <FactoryGroup title="Feedback, filters and blend">
             <RotaryKnob label="Feedback" value={num('feedbackPct', 36)} min={0} max={92} defaultValue={36} step={1} displayValue={`${Math.round(num('feedbackPct', 36))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'feedbackPct', v)} />
             <RotaryKnob label="Low Cut" accent="cyan" value={num('lowCutHz', 240)} min={20} max={1200} defaultValue={240} step={10} displayValue={`${Math.round(num('lowCutHz', 240))}Hz`} onChange={(v) => setPluginParam(trackId, plugin.id, 'lowCutHz', v)} />
-            <RotaryKnob label="High Cut" accent="cyan" value={num('highCutHz', 4800)} min={1000} max={18000} defaultValue={4800} step={100} displayValue={`${(num('highCutHz', 4800) / 1000).toFixed(1)}k`} onChange={(v) => setPluginParam(trackId, plugin.id, 'highCutHz', v)} />
+            <RotaryKnob label="High Cut" accent="cyan" value={num('highCutHz', 4800)} min={1000} max={18000} defaultValue={4800} step={100} displayValue={factoryValue(num('highCutHz', 4800) / 1000, 'kHz')} onChange={(v) => setPluginParam(trackId, plugin.id, 'highCutHz', v)} />
             <RotaryKnob label="Mix" value={num('mixPct', 32)} min={0} max={100} defaultValue={32} step={1} displayValue={`${Math.round(num('mixPct', 32))}%`} onChange={(v) => setPluginParam(trackId, plugin.id, 'mixPct', v)} />
-          </div>
+          </FactoryGroup>
         </div>
       );
     }
@@ -872,7 +899,11 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
 
   return (
     <div
+      ref={editorRef}
       role="dialog"
+      tabIndex={-1}
+      data-factory-editor
+      data-family={panel?.[1]}
       aria-label={`${plugin.name} plugin editor`}
       onPointerDownCapture={() => {
         const state = useDawStore.getState();
@@ -888,7 +919,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       data-track-id={trackId}
       data-insert-id={plugin.id}
       data-effect={plugin.kind}
-      className="stock-editor fixed w-[554px] max-w-[calc(93vw-8px)] bg-studio-surface border border-white/[0.11] rounded-[8px] shadow-[0_24px_64px_rgba(0,0,0,0.78)] z-40 flex flex-col overflow-hidden"
+      className="stock-editor factory-editor fixed w-[554px] max-w-[calc(93vw-8px)] bg-studio-surface border border-white/[0.11] rounded-[8px] shadow-[0_24px_64px_rgba(0,0,0,0.78)] z-40 flex flex-col overflow-hidden"
     >
       {/* Header Bar with Stereo / Dual-Mono / Mid-Side & Sidechain Key Input */}
       <div data-plugin-titlebar
@@ -905,7 +936,7 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
         }}
         onLostPointerCapture={() => { grab.current = null; }}
         className="cursor-grab active:cursor-grabbing touch-none select-none min-h-10 shrink-0 flex-wrap py-1 bg-[#191B20] border-b border-white/[0.07] px-3.5 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="factory-title">
           <button
             type="button"
             aria-label={`Bypass ${plugin.name}`}
@@ -919,13 +950,11 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
           >
             <Power className="w-3 h-3" />
           </button>
-          <span className="text-[12px] font-semibold text-[#F4F5F7] truncate tracking-[-0.01em]">
-            {plugin.name}
-          </span>
+          <strong title={plugin.name}>{plugin.name}</strong>
 
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="factory-title-controls">
           {/* Stereo / Dual-Mono / M/S Mode Switcher */}
           <div className="hw-well flex p-0.5 rounded-[5px]">
             {(
@@ -986,10 +1015,19 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
         <span data-bypassed={plugin.bypass}>{plugin.bypass ? 'Bypassed' : clean ? 'On · Clean playback' : 'On'}</span>
       </div>
 
-      {/* Plugin Body */}
-      <div className="min-h-0 overflow-auto">
+      <div className="factory-scroll">
+        {panel && <div className="factory-face">
+          <div>
+            <div className="factory-face-code"><span>Monolith DSP</span>{panel[0]}</div>
+            <p>{panel[2]}</p>
+          </div>
+          <FactoryPeaks trackId={trackId}/>
+        </div>}
         <EffectLibrary plugin={plugin} trackId={trackId}/>
-        <div className="p-3.5 bg-studio-surface">{renderBody()}</div>
+        <div className={'factory-body' + (isStudioEffect(plugin.kind) ? '' : ' factory-legacy')}>
+          {!isStudioEffect(plugin.kind) && <LegacyFactoryPreview plugin={plugin}/>}
+          {renderBody()}
+        </div>
       </div>
     </div>
   );

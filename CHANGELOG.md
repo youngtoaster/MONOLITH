@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.38
+
+- Redesigned all 31 built-in insert editors with effect-specific displays and grouped controls. The new panels fit smaller windows and are keyboard accessible. Existing session settings, audio processing, and third-party plug-in windows are unchanged.
+- Reordering tracks no longer sends incoming MIDI to a different instrument. Held notes follow their original track through reordering and Undo, and late messages from a previous project are ignored.
+
 ## 3.3.37
 
 - Muting a VCA group now silences its pre-fader sends during playback and export, even when Solo is off. Turning down the VCA fader without muting still preserves pre-fader sends.

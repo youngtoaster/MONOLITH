@@ -3,15 +3,15 @@
 
 use crossbeam_channel::Sender;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU8, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use super::events::{MidiMessage, MidiMonitorPacket, RoutedMidiEvent};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MidiRoutingConfig {
-    /// Target instrument track index in the audio graph.
-    pub active_track_index: usize,
+    /// Stable live instrument key, independent of mixer order; zero disables the route.
+    pub active_track_key: u32,
     /// 0 = Omni (accept all 16 MIDI channels), 1..=16 = filter to single channel.
     pub channel_filter: u8,
     /// Chromatic input transpose in semitones (-24..=+24).
@@ -25,7 +25,7 @@ pub struct MidiRoutingConfig {
 impl Default for MidiRoutingConfig {
     fn default() -> Self {
         Self {
-            active_track_index: 0, // Initial armed Studio Drum Kit, until the session sends its route.
+            active_track_key: 0, // Wait for the active project to bind an instrument.
             channel_filter: 0,     // Omni
             transpose_semitones: 0,
             velocity_bias: 0,
@@ -38,7 +38,7 @@ impl Default for MidiRoutingConfig {
 /// MIDI callbacks stay strictly lock-free and never contend on UI mutexes.
 #[derive(Clone)]
 pub struct MidiRouter {
-    active_track_index: Arc<AtomicUsize>,
+    active_track_key: Arc<AtomicU32>,
     channel_filter: Arc<AtomicU8>,
     transpose_semitones: Arc<AtomicI8>,
     velocity_bias: Arc<AtomicI8>,
@@ -54,7 +54,7 @@ impl MidiRouter {
     ) -> Self {
         let def = MidiRoutingConfig::default();
         Self {
-            active_track_index: Arc::new(AtomicUsize::new(def.active_track_index)),
+            active_track_key: Arc::new(AtomicU32::new(def.active_track_key)),
             channel_filter: Arc::new(AtomicU8::new(def.channel_filter)),
             transpose_semitones: Arc::new(AtomicI8::new(def.transpose_semitones)),
             velocity_bias: Arc::new(AtomicI8::new(def.velocity_bias)),
@@ -64,12 +64,8 @@ impl MidiRouter {
         }
     }
 
-    pub fn set_active_track(&self, track_index: usize) {
-        self.active_track_index.store(track_index, Ordering::Release);
-    }
-
-    pub fn active_track(&self) -> usize {
-        self.active_track_index.load(Ordering::Acquire)
+    pub fn set_active_track(&self, track_key: u32) {
+        self.active_track_key.store(track_key, Ordering::Release);
     }
 
     pub fn set_channel_filter(&self, channel_filter: u8) {
@@ -93,7 +89,7 @@ impl MidiRouter {
 
     pub fn snapshot_config(&self) -> MidiRoutingConfig {
         MidiRoutingConfig {
-            active_track_index: self.active_track_index.load(Ordering::Relaxed),
+            active_track_key: self.active_track_key.load(Ordering::Relaxed),
             channel_filter: self.channel_filter.load(Ordering::Relaxed),
             transpose_semitones: self.transpose_semitones.load(Ordering::Relaxed),
             velocity_bias: self.velocity_bias.load(Ordering::Relaxed),
@@ -139,13 +135,14 @@ impl MidiRouter {
         let transpose = self.transpose_semitones.load(Ordering::Relaxed);
         let vel_bias = self.velocity_bias.load(Ordering::Relaxed);
         let shaped = message.transformed(transpose, vel_bias);
-        let target_track_index = self.active_track_index.load(Ordering::Acquire);
+        let target_track_key = self.active_track_key.load(Ordering::Acquire);
+        if target_track_key == 0 { return; }
 
         if self.midi_thru.load(Ordering::Relaxed) {
             let _ = self.rt_midi_tx.try_send(RoutedMidiEvent {
                 timestamp_us,
                 port_index,
-                target_track_index,
+                target_track_key,
                 message: shaped,
             });
         }
@@ -155,7 +152,7 @@ impl MidiRouter {
             timestamp_us,
             port_index,
             port_name: port_name.to_string(),
-            target_track_index,
+            target_track_key,
             message: shaped,
         });
     }
@@ -163,13 +160,14 @@ impl MidiRouter {
     /// Sends CC 123 (All Notes Off) and CC 64=0 (Sustain Up) to the active
     /// instrument track to eliminate any hung notes on disconnect or panic.
     pub fn send_all_notes_off(&self) {
-        let target_track_index = self.active_track_index.load(Ordering::Acquire);
+        let target_track_key = self.active_track_key.load(Ordering::Acquire);
+        if target_track_key == 0 { return; }
         // Prioritize All Notes Off when the callback queue is almost full.
         for cc in [(123_u8, 0_u8), (64_u8, 0_u8)] {
             let _ = self.rt_midi_tx.try_send(RoutedMidiEvent {
                 timestamp_us: 0,
                 port_index: usize::MAX,
-                target_track_index,
+                target_track_key,
                 message: MidiMessage::ControlChange {
                     channel: 1,
                     controller: cc.0,
@@ -190,6 +188,7 @@ mod tests {
         let (rt, _) = bounded(8);
         let (ui, monitor) = bounded(8);
         let router = MidiRouter::new(rt, ui);
+        router.set_active_track(1);
         let packets = [[0x90, 60, 102], [0x80, 60, 0], [0xb0, 64, 127], [0xe0, 0, 64], [0x90, 60, 0]];
         for (i, raw) in packets.iter().enumerate() {
             router.route_raw_bytes(1_234_000 + i as u64 * 1000, 1, "MIDI Controller", raw);

@@ -214,7 +214,7 @@ impl MidiMessage {
 pub struct RoutedMidiEvent {
     pub timestamp_us: u64,
     pub port_index: usize,
-    pub target_track_index: usize,
+    pub target_track_key: u32,
     pub message: MidiMessage,
 }
 
@@ -225,7 +225,7 @@ pub struct MidiMonitorPacket {
     pub timestamp_us: u64,
     pub port_index: usize,
     pub port_name: String,
-    pub target_track_index: usize,
+    pub target_track_key: u32,
     pub message: MidiMessage,
 }
 

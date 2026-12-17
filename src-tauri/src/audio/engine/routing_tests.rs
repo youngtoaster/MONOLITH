@@ -62,6 +62,7 @@ fn session(dir: &Path, reversed: bool, via_send: bool) -> MixSessionSyncPayload 
     tracks.sort_by_key(|track| track.index);
     MixSessionSyncPayload {
         tracks, logic_monitor: false, bundle_dir: Some(dir.to_string_lossy().into_owned()),
+        midi_track_keys: vec![],
         bpm: 120.0, time_sig_num: 4, loop_enabled: false, loop_start_beat: 0.0,
         loop_end_beat: 4.0, metronome_enabled: None, reference: None,
         regions: vec![EngineRegionSpec {
@@ -365,12 +366,13 @@ fn midi_print_and_monitor_stay_aligned_at_noninteger_tempo_and_multiple_rates() 
 
 #[test]
 fn midi_timeline_release_does_not_cut_live_input_of_the_same_pitch() {
-    let project = midi_session(&temp_path("midi-live"), SynthPatch::GlassKeys, &[(60, 0, 64)]);
+    let mut project = midi_session(&temp_path("midi-live"), SynthPatch::GlassKeys, &[(60, 0, 64)]);
+    project.midi_track_keys = vec![701, 0];
     let (engine, mut rt) = test_engine();
     engine.sync_session(project).unwrap();
     engine.send(EngineCommand::Play);
     let send_key = |message| engine.midi_tx.try_send(RoutedMidiEvent {
-        timestamp_us: 0, port_index: 0, target_track_index: 0, message,
+        timestamp_us: 0, port_index: 0, target_track_key: 701, message,
     }).unwrap();
     send_key(MidiMessage::NoteOn { channel: 1, note: 60, velocity: 88 });
     rt.process_interleaved(&mut [0.0; 512], 2, true);
@@ -380,6 +382,73 @@ fn midi_timeline_release_does_not_cut_live_input_of_the_same_pitch() {
     send_key(MidiMessage::NoteOff { channel: 1, note: 60, velocity: 0 });
     rt.process_interleaved(&mut [0.0; 128], 2, true);
     assert!(rt.synth.voices.iter().all(|v| !v.active || v.releasing));
+}
+
+#[test]
+fn live_midi_packets_and_held_voices_follow_the_instrument_through_reorder() {
+    use crate::midi::{io::MidiEngineManager, router::MidiRouter};
+
+    let mut project = midi_session(&temp_path("midi-live-reorder"), SynthPatch::GlassKeys, &[]);
+    project.regions.clear();
+    let mut other = channel(1, "midi", "other", None);
+    other.synth_patch = SynthPatch::AnalogPad;
+    project.tracks[1].index = 2;
+    project.tracks.insert(1, other);
+    project.midi_track_keys = vec![701, 702, 0];
+
+    let (engine, mut rt) = test_engine();
+    let (ui, monitor) = bounded(16);
+    let router = MidiRouter::new(engine.midi_tx.clone(), ui);
+    router.set_active_track(701);
+    let input = MidiEngineManager::new(router.clone());
+    engine.sync_session(project.clone()).unwrap();
+    router.route_raw_bytes(0, 1, "Controller", &[0x90, 60, 100]);
+    let mut out = [0.0; 512];
+    rt.process_interleaved(&mut out, 2, true);
+    assert!(out.iter().any(|&sample| sample != 0.0));
+    let held = |rt: &RtProcessor, note| {
+        let v = rt.synth.voices.iter().find(|v| v.active && v.timeline.is_none() && v.note == note).unwrap();
+        (v.track_index, v.age_samples, v.releasing, v.sustained)
+    };
+    assert_eq!(held(&rt, 60), (0, 256, false, false));
+
+    let mut reordered = project.clone();
+    reordered.tracks.swap(0, 1);
+    reordered.tracks[0].index = 0;
+    reordered.tracks[1].index = 1;
+    reordered.midi_track_keys.swap(0, 1);
+    engine.sync_session(reordered).unwrap();
+    // The packet went into the queue while the audio callback still used
+    // the old graph. The new graph must not interpret it as the old index.
+    input.inject_virtual_bytes(&[0x90, 62, 110]).unwrap();
+    rt.process_interleaved(&mut out, 2, true);
+    assert_eq!(held(&rt, 60), (1, 512, false, false)); // not restarted
+    assert_eq!(held(&rt, 62), (1, 256, false, false));
+    assert_eq!(rt.track_bufs_l[0][..256], [0.0; 256]);
+
+    router.route_raw_bytes(1000, 1, "Controller", &[0xb0, 64, 127]);
+    router.route_raw_bytes(2000, 1, "Controller", &[0x80, 60, 0]);
+    input.inject_virtual_bytes(&[0x80, 62, 0]).unwrap();
+    rt.process_interleaved(&mut out, 2, true);
+    assert_eq!(held(&rt, 60), (1, 768, false, true));
+    assert_eq!(held(&rt, 62), (1, 512, false, true));
+
+    engine.sync_session(project.clone()).unwrap(); // Undo order with sustain down.
+    router.route_raw_bytes(3000, 1, "Controller", &[0xb0, 64, 0]);
+    rt.process_interleaved(&mut out, 2, true);
+    assert_eq!(held(&rt, 60), (0, 1024, true, false));
+    assert_eq!(held(&rt, 62), (0, 768, true, false));
+
+    project.midi_track_keys = vec![801, 802, 0]; // re-opened project has the same track IDs
+    engine.sync_session(project).unwrap();
+    router.route_raw_bytes(4000, 1, "Controller", &[0x90, 65, 100]); // stale native key
+    rt.process_interleaved(&mut out, 2, true);
+    assert!(!rt.synth.voices.iter().any(|v| v.active));
+    assert_eq!(out, [0.0; 512]);
+    let packets: Vec<_> = monitor.try_iter().collect();
+    assert_eq!(packets.len(), 7);
+    assert!(packets.iter().all(|p| p.target_track_key == 701));
+    assert!(packets.iter().any(|p| p.port_index == usize::MAX));
 }
 
 #[test]
@@ -452,6 +521,7 @@ fn midi_jump_must_not_strike_a_drum_or_resurrect_a_superseded_note() {
 fn midi_loop_wrap_recovers_the_chord_and_keeps_a_controller_key_held() {
     let mut project = midi_session(&temp_path("midi-wrap"), SynthPatch::AnalogPad,
         &[(60, 0, 10000), (64, 0, 10000)]);
+    project.midi_track_keys = vec![701, 0];
     project.loop_enabled = true;
     project.loop_start_beat = 0.125;
     project.loop_end_beat = 0.25;
@@ -460,7 +530,7 @@ fn midi_loop_wrap_recovers_the_chord_and_keeps_a_controller_key_held() {
     engine.send(EngineCommand::SeekBeats(0.24));
     engine.send(EngineCommand::Play);
     engine.midi_tx.try_send(RoutedMidiEvent {
-        timestamp_us: 0, port_index: 0, target_track_index: 0,
+        timestamp_us: 0, port_index: 0, target_track_key: 701,
         message: MidiMessage::NoteOn { channel: 1, note: 67, velocity: 110 },
     }).unwrap();
     rt.process_interleaved(&mut [0.0; 1024], 2, true);
@@ -474,10 +544,12 @@ fn midi_loop_wrap_recovers_the_chord_and_keeps_a_controller_key_held() {
 #[test]
 fn midi_input_route_changes_release_old_controller_keys_without_cutting_the_song() {
     use crate::midi::{io::MidiEngineManager, router::MidiRouter};
-    let project = midi_session(&temp_path("midi-route"), SynthPatch::AnalogPad, &[(60, 0, 10000)]);
+    let mut project = midi_session(&temp_path("midi-route"), SynthPatch::AnalogPad, &[(60, 0, 10000)]);
+    project.midi_track_keys = vec![701, 0];
     let (engine, mut rt) = test_engine();
     let (ui, _packets) = bounded(16);
     let input = MidiEngineManager::new(MidiRouter::new(engine.midi_tx.clone(), ui));
+    input.router().set_active_track(701);
     engine.sync_session(project).unwrap();
     engine.send(EngineCommand::Play);
     input.router().route_raw_bytes(10, 1, "Keys", &[0x91, 67, 100]);

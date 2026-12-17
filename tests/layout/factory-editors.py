@@ -1,0 +1,195 @@
+"""Drive all MONOLITH factory inserts through the bundled application's mixer.
+
+Run npm run build, then python tests/layout/factory-editors.py. Edge is the
+Windows CI default. A Chromium path may be supplied as MONOLITH_CHROMIUM.
+Optional MONOLITH_FACTORY_OUT saves representative fixture-only screenshots.
+"""
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+import os
+import re
+
+from playwright.sync_api import expect, sync_playwright
+
+# Stable menu labels + independently asserted factory dashboard designs.
+CASES = {
+    'Pulse · BPM Counter': ('bpm-counter', 'tap-tempo'),
+    'Contour · Vocal Transformer': ('voice-transform', 'voice-contour'),
+    'Twin · Stereo Delay': ('twin-delay', 'twin-taps'),
+    'Atrium · PlatinumVerb': ('platinum-room', 'atrium-tail'),
+    'Level · RComp': ('level-comp', 'level-transfer'),
+    'Vox Level · Renaissance Vox': ('vox-level', 'vox-strip'),
+    'Latch · Noise Gate': ('noise-gate', 'gate-envelope'),
+    'Edge · Distortion': ('distortion', 'hard-clip'),
+    'Ember · Overdrive': ('overdrive', 'soft-drive'),
+    'Air · Aphex AX': ('air-exciter', 'air-focus'),
+    'Mirror · Doubler': ('double-track', 'double-voices'),
+    'Rail · Pedalboard': ('pedalboard', 'stomp-chain'),
+    'Tick · Klopfgeist': ('click-synth', 'clock-click'),
+    'Pulse Tremolo': ('tremolo', 'tremolo-phase'),
+    'Grain Crusher': ('bitcrusher', 'grain-staircase'),
+    'Sample Offset · Sample Delay': ('sample-delay', 'sample-ruler'),
+    'Prism EQ · REQ': ('prism-eq', 'prism-eq'),
+    'Orbit Chorus': ('chorus', 'orbit-modulation'),
+    'PitchShift · Pitch Shifter': ('pitch-shift', 'transpose-ledger'),
+    'Gain': ('gain', 'precision-trim'),
+    'Sculpt EQ · Channel EQ': ('sculpt-eq', 'sculpt-eq'),
+    'LinearEQ': ('linear-eq', 'linear-eq'),
+    'GlueComp · Compressor': ('glue-comp', 'glue-transfer'),
+    'MultiBand Comp': ('multiband-comp', 'four-band-split'),
+    'Warmth': ('warmth', 'warmth-circuit'),
+    'De-Esser': ('de-esser', 'sibilance-target'),
+    'Horizon Reverb': ('horizon-reverb', 'horizon-decay'),
+    'EchoCraft Delay': ('echocraft-delay', 'echo-clock'),
+    'StereoField': ('stereofield', 'band-width'),
+    'Clamp Limiter': ('clamp-limiter', 'limiter-targets'),
+    'VocalTune · Pitch Correction': ('vocal-tune', 'tune-target-scale'),
+}
+
+class Quiet(SimpleHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory="dist"))
+Thread(target=server.serve_forever, daemon=True).start()
+out = Path(os.environ["MONOLITH_FACTORY_OUT"]) if os.environ.get("MONOLITH_FACTORY_OUT") else None
+if out:
+    out.mkdir(parents=True, exist_ok=True)
+chromium = os.environ.get("MONOLITH_CHROMIUM")
+
+def command(page, label):
+    page.get_by_role("button", name="Commands", exact=True).click()
+    query = page.get_by_role("textbox", name="Search commands")
+    query.fill(label)
+    query.press("Enter")
+
+def inspect_viewport(editor, name):
+    assert editor.evaluate("""element => {
+        const box = element.getBoundingClientRect();
+        return box.width > 260 && box.top >= 0 && box.bottom <= innerHeight + 1 &&
+            box.left >= 0 && box.right <= innerWidth + 1;
+    }"""), (name, editor.bounding_box())
+    scroller = editor.locator(".factory-scroll")
+    assert scroller.evaluate("el => el.scrollWidth <= el.clientWidth + 1"), (name, scroller.bounding_box())
+    lowest = scroller.locator("button:not(:disabled), input[type=range], select").last
+    lowest.scroll_into_view_if_needed()
+    assert lowest.evaluate("""element => {
+        const viewport = element.closest('.factory-scroll').getBoundingClientRect();
+        const box = element.getBoundingClientRect();
+        return box.top >= viewport.top - 1 && box.bottom <= viewport.bottom + 1;
+    }"""), name
+    scroller.evaluate("el => { el.scrollTop = 0; }")
+
+def exercise(editor, page, kind):
+    if kind == 'gain':
+        gain = editor.get_by_role("slider", name="Gain", exact=True)
+        expect(gain).to_have_attribute("aria-valuetext", "0 dB")
+        gain.focus()
+        expect(gain).to_be_focused()
+        gain.press("Shift+ArrowUp")
+        expect(gain).to_have_attribute("aria-valuetext", "+0.1 dB")
+        expect(editor.get_by_label("Configured gain")).to_contain_text("+0.1")
+        gain.press("Control+z")
+        expect(gain).to_have_attribute("aria-valuetext", "0 dB")
+        gain.press("Control+Shift+z")
+        expect(gain).to_have_attribute("aria-valuetext", "+0.1 dB")
+        gain.press("Home")
+        expect(gain).to_have_attribute("aria-valuetext", "0 dB")
+        gain.press("Enter")
+        gain.press("Space")
+        expect(page.locator("[data-transport-state]")).to_have_attribute("data-transport-state", "stopped")
+    elif kind == 'pedalboard':
+        drive = editor.get_by_role("button", name="Drive pedal")
+        expect(drive).to_have_attribute("aria-pressed", "true")
+        drive.click()
+        expect(drive).to_be_focused()
+        expect(drive).to_have_attribute("aria-pressed", "false")
+        expect(editor.locator('[data-factory-display]').get_by_text('Off', exact=True)).to_be_visible()
+        drive.press("Space")
+        expect(drive).to_have_attribute("aria-pressed", "true")
+    elif kind == 'sample-delay':
+        right = editor.get_by_role("slider", name="Right", exact=True)
+        right.scroll_into_view_if_needed()
+        right.press("Shift+ArrowRight")
+        expect(right).to_have_attribute("aria-valuetext", "17 smp")
+        expect(editor.get_by_text("+17 smp", exact=True)).to_be_visible()
+        right.press("Home")
+        expect(right).to_have_attribute("aria-valuetext", "16 smp")
+    elif kind == 'bpm-counter':
+        expect(editor.get_by_label("Estimated track tempo")).to_contain_text("— — —")
+        double = editor.get_by_role("button", name="2×", exact=True)
+        double.click()
+        expect(double).to_have_attribute("aria-pressed", "true")
+        editor.get_by_role("button", name="Reset", exact=True).click()
+    elif kind == 'sculpt-eq':
+        band = editor.get_by_role("button", name="Band 1", exact=True)
+        band.click()
+        expect(band).to_have_attribute("aria-pressed", "true")
+        expect(editor.get_by_label("EQ band filter type")).to_have_value("hp")
+        editor.get_by_label("EQ band filter type").select_option("bell")
+        expect(editor.get_by_role("group", name="Band 1 controls")).to_be_visible()
+    elif kind == 'glue-comp':
+        circuit = editor.get_by_role("button", name="FET", exact=True)
+        circuit.click()
+        expect(circuit).to_have_attribute("aria-pressed", "true")
+        expect(editor.locator('[data-factory-display]').get_by_text('FET', exact=True)).to_be_visible()
+    elif kind == 'echocraft-delay':
+        editor.get_by_label("Delay tempo sync division").select_option("Free")
+        free = editor.get_by_role("slider", name="Echo time", exact=True)
+        expect(free).to_have_attribute("aria-valuetext", "320 ms")
+        free.press("ArrowRight")
+        expect(free).to_have_attribute("aria-valuetext", "321 ms")
+        expect(editor.locator("[data-factory-display]").get_by_text("321 ms", exact=True)).to_be_visible()
+    elif kind == 'clamp-limiter':
+        assert "dBTP" not in editor.locator('[data-factory-display]').inner_text()
+        expect(editor.locator('[data-factory-display]')).to_contain_text("not measured loudness")
+    elif kind == 'linear-eq':
+        assert "FIR" not in editor.inner_text()
+
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(executable_path=chromium, args=["--no-sandbox"]) if chromium else playwright.chromium.launch(channel="msedge")
+    for width, height in [(1440, 900), (640, 480)]:
+        page = browser.new_page(viewport={"width":width, "height":height}, reduced_motion="reduce")
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(f"http://127.0.0.1:{server.server_port}/")
+        page.locator(".studio-arrange").wait_for()
+        page.locator(".launch-stage").wait_for(state="detached")
+        command(page, "mixer")
+        mixer = page.get_by_test_id("desk-mixer")
+        mixer.wait_for()
+        strip = mixer.locator(".studio-mixer-strip").first
+        for label, (kind, variant) in CASES.items():
+            opener = strip.get_by_role("button", name=re.compile(r"^Insert plugin into "))
+            opener.click()
+            search = strip.get_by_role("textbox", name="Filter insert plug-ins")
+            search.fill(label)
+            strip.get_by_role("button", name=label, exact=True).click()
+            editor = page.locator(f'[data-factory-editor][data-effect="{kind}"]')
+            editor.wait_for()
+            expect(editor.locator("[data-factory-display]")).to_have_attribute("data-factory-display", variant)
+            expect(editor.locator(".factory-face-code")).to_contain_text("Monolith DSP")
+            expect(editor.get_by_label("Track output peaks", exact=True)).to_be_visible()
+            inspect_viewport(editor, label)
+            if width == 640:
+                page.set_viewport_size({"width":390, "height":480})
+                inspect_viewport(editor, label + " at 390")
+                page.set_viewport_size({"width":width, "height":height})
+            exercise(editor, page, kind)
+            if out and kind in {'sample-delay','vocal-tune','sculpt-eq','pedalboard','twin-delay','clamp-limiter','gain','bpm-counter','glue-comp','horizon-reverb'}:
+                editor.locator(".factory-scroll").evaluate("el => { el.scrollTop = 0; }")
+                editor.screenshot(path=str(out / f"{kind}-{width}.png"), animations="disabled")
+            bypass = editor.get_by_role("button", name=re.compile(r"^Bypass "))
+            bypass.click()
+            expect(bypass).to_have_attribute("aria-pressed", "true")
+            expect(editor.locator(".insert-owner")).to_contain_text("Bypassed")
+            bypass.press("Space")
+            expect(bypass).to_have_attribute("aria-pressed", "false")
+            page.keyboard.press("Escape")
+            editor.wait_for(state="detached")
+        assert not errors, errors
+        print(f"PASS {len(CASES)} distinct factory editors at {width}×{height}; compact bounds, keyboard, bypass and close", flush=True)
+        page.close()
+    browser.close()

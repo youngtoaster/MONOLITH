@@ -74,7 +74,7 @@ export interface RawMidiMonitorPacket {
   timestamp_us: number;
   port_index: number;
   port_name: string;
-  target_track_index: number;
+  target_track_key: number;
   message: Omit<MidiMonitorEvent, 'timestampMs' | 'portIndex' | 'portName' | 'targetTrackId'> |
     { kind: 'poly_aftertouch' | 'program_change' | 'channel_pressure' | 'clock' |
       'start' | 'continue' | 'stop' | 'active_sensing' };
@@ -115,6 +115,7 @@ export interface MixSessionSyncPayload {
   loop_start_beat: number;
   loop_end_beat: number;
   metronome_enabled: boolean;
+  midi_track_keys?: number[];
   tracks: Array<{
     id: string;
     index: number;
@@ -496,9 +497,12 @@ class NativeEngineBridge {
           const msg = pkt.message;
           if (!msg || (msg.kind !== 'note_on' && msg.kind !== 'note_off' &&
               msg.kind !== 'control_change' && msg.kind !== 'pitch_bend')) return;
-          const track = this.stateProvider?.().tracks[pkt.target_track_index];
-          // Ignore stale routing rather than record onto an unrelated first track.
-          if (!track || track.kind !== 'midi') return;
+          const route = this.activeMidiTrack;
+          // A late packet cannot target whichever instrument happens to
+          // occupy the old index, or cross a route/project replacement.
+          if (!route || pkt.target_track_key !== route.key) return;
+          const track = this.stateProvider?.().tracks.find(t => t.id === route.id && t.kind === 'midi');
+          if (!track) return;
           const mapped: MidiMonitorEvent = {
             ...msg,
             timestampMs: pkt.timestamp_us / 1000,
@@ -561,6 +565,25 @@ class NativeEngineBridge {
   private referenceCommand: Promise<void> | null = null;
 
   private lastSync: SessionEngineSnapshot | null = null;
+
+  // Keys are only for the active mixer and are never serialized to a .mono
+  // document. Don't reuse one after reopening even the same project.
+  private midiTrackKeys = new Map<string, number>();
+  private nextMidiTrackKey = 1;
+  private activeMidiTrack: { id: string; key: number } | null = null;
+
+  private midiTrackKey(id: string): number {
+    const existing = this.midiTrackKeys.get(id);
+    if (existing !== undefined) return existing;
+    const key = this.nextMidiTrackKey++;
+    this.midiTrackKeys.set(id, key);
+    return key;
+  }
+
+  beginMidiSession(): void {
+    this.midiTrackKeys.clear();
+    this.activeMidiTrack = null;
+  }
 
   // The native registry owns live plug-ins, not saved presets. A copied
   // project or even a reopen of the same song can have identical insert IDs.
@@ -628,6 +651,7 @@ class NativeEngineBridge {
         const snapshot = this.stateProvider!();
         this.lastSync = null;
         const payload = buildSyncPayload({ ...snapshot, tracks: this.recallLogicMix(snapshot.tracks) }, this.hostSlot);
+        payload.midi_track_keys = snapshot.tracks.map(t => t.kind === 'midi' ? this.midiTrackKey(t.id) : 0);
         return invoke<void>('sync_daw_session', { payload }).then(() => { this.lastSync = snapshot; });
       }).finally(() => { this.syncing = null; });
       this.syncing = task;
@@ -797,15 +821,18 @@ class NativeEngineBridge {
   }
 
   async setMidiRouting(config: {
-    activeTrackIndex: number;
+    activeTrackId: string;
     channelFilter: number;
     transposeSemitones: number;
     velocityBias: number;
     midiThru: boolean;
   }): Promise<void> {
+    if (!isTauriRuntime()) return;
+    const key = config.activeTrackId ? this.midiTrackKey(config.activeTrackId) : 0;
+    this.activeMidiTrack = key ? { id: config.activeTrackId, key } : null;
     await this.invokeSafe('set_midi_routing', {
       config: {
-        active_track_index: config.activeTrackIndex,
+        active_track_key: key,
         channel_filter: config.channelFilter,
         transpose_semitones: config.transposeSemitones,
         velocity_bias: config.velocityBias,

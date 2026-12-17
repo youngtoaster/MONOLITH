@@ -5,12 +5,14 @@
 
 mod cache;
 mod midi_timeline;
+mod live_midi;
 mod reference_monitor;
 mod solo;
 pub(super) use solo::{plan_solo, SoloRoute};
 use reference_monitor::ReferenceMonitor;
 pub(super) use midi_timeline::{MidiBlock, MidiTimeline};
 use cache::DecodedAudioCache;
+use live_midi::LiveMidiTracks;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use crossbeam_channel::{bounded, Receiver, Sender};
@@ -215,6 +217,8 @@ pub struct MixSessionSyncPayload {
     pub loop_end_beat: f64,
     #[serde(default)]
     pub metronome_enabled: Option<bool>,
+    #[serde(default)]
+    pub midi_track_keys: Vec<u32>,
     pub tracks: Vec<EngineTrackSpec>,
     pub regions: Vec<EngineRegionSpec>,
     pub reference: Option<EngineReferenceSpec>,
@@ -340,6 +344,7 @@ pub struct PreparedGraph {
     pub aux_order: Vec<usize>,
     pub regions: Vec<PreparedRegion>,
     midi_timeline: MidiTimeline,
+    live_midi: LiveMidiTracks,
     pub ref_audio: Option<Arc<DecodedAudio>>,
     pub ref_active_b: bool,
     pub ref_match_lin: f32,
@@ -684,6 +689,7 @@ impl RtProcessor {
             aux_order: Vec::new(),
             regions: Vec::new(),
             midi_timeline: MidiTimeline::default(),
+            live_midi: LiveMidiTracks::default(),
             ref_audio: None,
             ref_active_b: false,
             ref_match_lin: 1.0,
@@ -968,6 +974,11 @@ impl RtProcessor {
                         rack.set_low_latency(self.low_latency);
                     }
                 }
+                next_graph.live_midi.remap(&self.graph.live_midi, &mut self.synth);
+                if !next_graph.live_midi.retains_any(&self.graph.live_midi) {
+                    self.sustain_down = false;
+                    self.pitch_bend_semitones = 0.0;
+                }
                 next_graph.midi_timeline.reconcile(&mut self.synth);
                 let mut old = std::mem::replace(&mut self.graph, next_graph);
                 // Racks outlive graph swaps. If the new session has fewer
@@ -1062,13 +1073,8 @@ impl RtProcessor {
 
         // Drain hardware & virtual MIDI events into polyphonic SynthBank
         while let Ok(evt) = self.midi_rx.try_recv() {
-            let track_idx = evt.target_track_index.min(MAX_MIX_TRACKS - 1);
-            let patch = self
-                .graph
-                .tracks
-                .get(track_idx)
-                .map(|t| t.synth_patch)
-                .unwrap_or(SynthPatch::AnalogPad);
+            let Some(track_idx) = self.graph.live_midi.index(evt.target_track_key) else { continue; };
+            let patch = self.graph.tracks[track_idx].synth_patch;
             match evt.message {
                 MidiMessage::NoteOn { note, velocity, .. } => {
                     self.synth.note_on(track_idx, note, velocity, patch);
@@ -2284,6 +2290,8 @@ impl AudioEngineHandle {
             })
             .collect();
 
+        let live_midi = LiveMidiTracks::new(&payload.midi_track_keys, &tracks)?;
+
         // Pre-warm all 3rd-party VST3/CLAP instances on the control thread so the
         // real-time WASAPI audio callback never blocks on DLL loading or COM init.
         let mut active_external_ids = Vec::new();
@@ -2388,6 +2396,7 @@ impl AudioEngineHandle {
             tracks,
             aux_order,
             midi_timeline: MidiTimeline::prepare(&mut regions),
+            live_midi,
             regions,
             ref_audio,
             ref_active_b,
@@ -2604,6 +2613,7 @@ mod tests {
                 tracks,
                 regions: vec![],
                 midi_timeline: MidiTimeline::default(),
+                live_midi: LiveMidiTracks::default(),
                 ref_audio: None,
                 ref_active_b: false,
                 ref_match_lin: 1.0,
@@ -2827,6 +2837,7 @@ mod tests {
             loop_end_beat: 16.0,
             aux_order: vec![1, 2],
             midi_timeline: MidiTimeline::default(),
+            live_midi: LiveMidiTracks::default(),
             tracks: vec![
                 PreparedTrack {
                     kind: TrackKindRt::Audio,
@@ -3035,6 +3046,7 @@ mod tests {
         let mut graph = PreparedGraph {
             retired_rack_slots: Vec::with_capacity(MAX_MIX_TRACKS),
             midi_timeline: MidiTimeline::default(),
+            live_midi: LiveMidiTracks::default(),
             logic_monitor: false,
             bpm: 120.0,
             time_sig_num: 4,

@@ -146,14 +146,14 @@ impl MidiEngineManager {
     /// first. A velocity-only tweak does not affect key identity.
     pub fn update_routing(&self, config: MidiRoutingConfig) {
         let prev = self.router.snapshot_config();
-        if prev.active_track_index != config.active_track_index
+        if prev.active_track_key != config.active_track_key
             || prev.channel_filter != config.channel_filter.min(16)
             || prev.transpose_semitones != config.transpose_semitones.clamp(-24, 24)
             || prev.midi_thru != config.midi_thru
         {
             self.router.send_all_notes_off();
         }
-        self.router.set_active_track(config.active_track_index);
+        self.router.set_active_track(config.active_track_key);
         self.router.set_channel_filter(config.channel_filter);
         self.router.set_transpose(config.transpose_semitones);
         self.router.set_velocity_bias(config.velocity_bias);

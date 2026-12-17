@@ -97,10 +97,13 @@ test('desktop Tauri channel records the Rust router packets into the selected cl
   const packets = JSON.parse(readFileSync('tests/fixtures/midi-monitor.json', 'utf8'));
   const callbacks = new Map<number, (data: unknown) => void>();
   let deliver!: (data: unknown) => void;
-  let route: unknown;
+  let route: { active_track_key: number; channel_filter: number; transpose_semitones: number; velocity_bias: number; midi_thru: boolean } | undefined;
+  const graphs: { midi_track_keys: number[]; tracks: { id: string }[] }[] = [];
+  let reflectVirtual = false;
   const virtual: number[][] = [];
   let index = 0;
-  const send = (message: unknown) => deliver({ index: index++, message });
+  const send = (message: unknown, key = route!.active_track_key) =>
+    deliver({ index: index++, message: { ...(message as object), target_track_key: key } });
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
     value: { __TAURI_INTERNALS__: {
@@ -109,9 +112,19 @@ test('desktop Tauri channel records the Rust router packets into the selected cl
         callbacks.set(id, fn);
         return id;
       },
-      async invoke(cmd: string, args: { onEvent: { id: number }; config: unknown; bytes: number[] }) {
+      async invoke(cmd: string, args: { onEvent: { id: number }; config: typeof route; bytes: number[]; payload: typeof graphs[number] }) {
         if (cmd === 'set_midi_routing') route = args.config;
-        if (cmd === 'send_virtual_midi') virtual.push(args.bytes);
+        if (cmd === 'sync_daw_session') graphs.push(args.payload);
+        if (cmd === 'send_virtual_midi') {
+          virtual.push(args.bytes);
+          if (reflectVirtual) {
+            const [status, note, velocity] = args.bytes;
+            send({
+              timestamp_us: 4_000_000 + index * 500_000, port_index: 99, port_name: 'Virtual keyboard',
+              message: { kind: status >> 4 === 9 ? 'note_on' : 'note_off', note, velocity, channel: (status & 15) + 1 },
+            });
+          }
+        }
         if (cmd === 'start_midi_monitor_stream') deliver = callbacks.get(args.onEvent.id)!;
       },
     } },
@@ -125,8 +138,10 @@ test('desktop Tauri channel records the Rust router packets into the selected cl
   await engineBridge.start();
   const regions = createInitialRegions();
   begin(10, regions);
+  const drumsKey = route?.active_track_key;
+  assert.ok(drumsKey);
   assert.deepEqual(route, {
-    active_track_index: 0, channel_filter: 0, transpose_semitones: 0, velocity_bias: 0, midi_thru: true,
+    active_track_key: drumsKey, channel_filter: 0, transpose_semitones: 0, velocity_bias: 0, midi_thru: true,
   });
   send(packets[0]);
   assert.equal(state().midiRouting.lastEvent?.timestampMs, 1234);
@@ -146,7 +161,7 @@ test('desktop Tauri channel records the Rust router packets into the selected cl
   send(packets[4]);
   assert.equal(state().midiRouting.lastEvent?.kind, 'note_off');
   const lastEvent = state().midiRouting.lastEvent;
-  send({ ...packets[0], target_track_index: 999 });
+  send(packets[0], 999);
   send({ ...packets[0], message: { kind: 'clock' } });
   assert.equal(state().midiRouting.lastEvent, lastEvent);
 
@@ -156,6 +171,63 @@ test('desktop Tauri channel records the Rust router packets into the selected cl
   state().triggerVirtualMidiNote(60, 92, true);
   state().triggerVirtualMidiNote(60, 0, false);
   assert.deepEqual(virtual, [[0x96, 60, 92], [0x86, 60, 0]]);
+
+  // Both targets are armed. The old index would accept the performance on
+  // the wrong strip rather than merely dropping it.
+  state().stop();
+  useDawStore.setState({
+    ...useDawStore.getInitialState(), regions: createInitialRegions(),
+    tracks: createInitialTracks().map(trk => trk.id === 'trk_808' ? { ...trk, recordArm: true } : trk),
+  }, true);
+  state().selectTrack('trk_808');
+  state().seekToBeat(2);
+  state().toggleRecord();
+  assert.equal(state().activeRecordTrackId, 'trk_808');
+  const key = route?.active_track_key;
+  assert.ok(key && key !== drumsKey);
+  await engineBridge.syncSession(true);
+  assert.equal(graphs.at(-1)!.midi_track_keys[1], key);
+
+  const packet = (index: number, note: number, timestamp_us: number) =>
+    ({ ...packets[index], timestamp_us, message: { ...packets[index].message, note } });
+  send(packet(0, 101, 2_000_000));
+  assert.deepEqual(state().midiRouting.activeNotes, [101]);
+  state().moveTimelineTrack('trk_808', 'trk_drums', false);
+  // Key-up could come before the native graph has received the new order.
+  send(packet(1, 101, 2_500_000), key);
+  await engineBridge.syncSession(true);
+  assert.equal(graphs.at(-1)!.midi_track_keys[0], key);
+  assert.equal(graphs.at(-1)!.tracks[0].id, 'trk_808');
+  assert.equal(route?.active_track_key, key);
+  assert.equal(state().activeRecordTrackId, 'trk_808');
+  assert.deepEqual(state().midiRouting.activeNotes, []);
+
+  reflectVirtual = true;
+  state().seekToBeat(4);
+  state().triggerVirtualMidiNote(102, 110, true);
+  assert.deepEqual(state().midiRouting.activeNotes, [102]);
+  state().triggerVirtualMidiNote(102, 0, false);
+  assert.deepEqual(state().midiRouting.activeNotes, []);
+  state().stop();
+  for (const note of [101, 102]) {
+    const captured = state().regions.flatMap(clip => (clip.midiNotes ?? [])
+      .filter(n => n.pitch === note).map(n => ({ ...n, trackId: clip.trackId })));
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0].trackId, 'trk_808');
+    assert.ok(captured[0].durationBeats > 0.5);
+  }
+  state().undo(); // take
+  state().undo(); // reorder
+  await engineBridge.syncSession(true);
+  assert.equal(graphs.at(-1)!.midi_track_keys[1], key);
+  state().redo(); // reorder
+  await engineBridge.syncSession(true);
+  assert.equal(graphs.at(-1)!.midi_track_keys[0], key);
+  assert.equal(route?.active_track_key, key);
+  assert.ok(state().importMonoBundleJson(state().exportMonoBundleJson()).ok);
+  assert.notEqual(route?.active_track_key, key); // same document, new native identities
+  send(packet(0, 103, 6_000_000), key);
+  assert.equal(state().midiRouting.lastEvent, null);
 });
 
 test('record follows the manually routed instrument when several MIDI tracks are armed', () => {

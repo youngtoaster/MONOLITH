@@ -919,15 +919,13 @@ export const useDawStore = create<DawState>((set, get) => {
     const activeMidi = snapshot.tracks.find(
       (t) => t.id === reconciled.midiRouting.activeTrackId && t.kind === 'midi',
     );
-    if (activeMidi) {
-      void engineBridge.setMidiRouting({
-        activeTrackIndex: activeMidi.index,
-        channelFilter: reconciled.midiRouting.channelFilter,
-        transposeSemitones: reconciled.midiRouting.transposeSemitones,
-        velocityBias: reconciled.midiRouting.velocityBias,
-        midiThru: reconciled.midiRouting.midiThru,
-      });
-    }
+    void engineBridge.setMidiRouting({
+      activeTrackId: activeMidi?.id ?? '',
+      channelFilter: reconciled.midiRouting.channelFilter,
+      transposeSemitones: reconciled.midiRouting.transposeSemitones,
+      velocityBias: reconciled.midiRouting.velocityBias,
+      midiThru: reconciled.midiRouting.midiThru,
+    });
     scheduleEngineSync(true);
   };
 
@@ -2692,8 +2690,7 @@ export const useDawStore = create<DawState>((set, get) => {
         get().showToast(`Arm ${target.name} or route MIDI to ${armedMidi.name} before recording.`);
         return;
       }
-      // Re-send the chosen instrument's current index after track reordering.
-      // Keep the user's channel filter, transpose, velocity bias and thru setting.
+      // Route this take without changing the user's MIDI input settings.
       get().updateMidiRouting({ activeTrackId: target.id });
       set({
         ...recordMidiAtBeat(state, target, startBeat, midiTake),
@@ -4688,18 +4685,16 @@ export const useDawStore = create<DawState>((set, get) => {
     const off = changed ? allMidiNotesOff(state) : null;
     const next = off ? { ...off.midiRouting, ...patch, lastEvent: null } : requested;
     const targetTrack =
-      state.tracks.find((t) => t.id === next.activeTrackId) ??
+      state.tracks.find((t) => t.id === next.activeTrackId && t.kind === 'midi') ??
       state.tracks.find((t) => t.kind === 'midi');
-    set({ ...off, midiRouting: next });
-    if (targetTrack) {
-      void engineBridge.setMidiRouting({
-        activeTrackIndex: targetTrack.index,
-        channelFilter: next.channelFilter,
-        transposeSemitones: next.transposeSemitones,
-        velocityBias: next.velocityBias,
-        midiThru: next.midiThru,
-      });
-    }
+    set({ ...off, midiRouting: { ...next, activeTrackId: targetTrack?.id ?? '' } });
+    void engineBridge.setMidiRouting({
+      activeTrackId: targetTrack?.id ?? '',
+      channelFilter: next.channelFilter,
+      transposeSemitones: next.transposeSemitones,
+      velocityBias: next.velocityBias,
+      midiThru: next.midiThru,
+    });
   },
 
   triggerVirtualMidiNote: (pitch, velocity, isNoteOn) => {
@@ -5111,6 +5106,8 @@ export const useDawStore = create<DawState>((set, get) => {
     });
     const firstMidi = b.tracks.find((t) => t.kind === 'midi');
     engineBridge.beginPluginSession();
+    engineBridge.beginMidiSession();
+    midiKeys.release([], 0);
     set((s) => ({
       sessionAudio: null,
       launchOpenError: null,
@@ -5147,20 +5144,11 @@ export const useDawStore = create<DawState>((set, get) => {
       selectedRegionId: b.regions[0]?.id ?? null,
       selectedRegionIds: b.regions[0] ? [b.regions[0].id] : [],
       ...syncHistoryFlags(clearHistory(s.commandHistory)),
-      midiRouting: firstMidi
-        ? { ...s.midiRouting, activeTrackId: firstMidi.id }
-        : s.midiRouting,
+      midiRouting: {
+        ...s.midiRouting, activeTrackId: firstMidi?.id ?? '', activeNotes: [], sustainDown: false, lastEvent: null,
+      },
     }));
-    if (firstMidi) {
-      const mr = get().midiRouting;
-      void engineBridge.setMidiRouting({
-        activeTrackIndex: firstMidi.index,
-        channelFilter: mr.channelFilter,
-        transposeSemitones: mr.transposeSemitones,
-        velocityBias: mr.velocityBias,
-        midiThru: mr.midiThru,
-      });
-    }
+    get().updateMidiRouting({});
     engineBridge.sendTransport('bpm', b.session.bpm);
 
     return { ok: true, playheadBeat: b.session.playheadBeat };

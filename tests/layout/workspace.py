@@ -632,6 +632,60 @@ with sync_playwright() as playwright:
     page.keyboard.press("Control+y")
     assert options.all_text_contents() == recorded
     page.close()
+    # Reorder while playing a hardware note with two armed instruments.
+    # The receiving strip and held gate follow the instrument, not the row.
+    page = browser.new_page(viewport={"width": 1440, "height": 900}, reduced_motion="reduce")
+    page.add_init_script(path="tests/layout/recording-ipc.js")
+    page.goto(f"http://127.0.0.1:{server.server_port}/")
+    page.locator(".launch-stage").wait_for(state="detached")
+    page.get_by_role("dialog", name="MONOLITH Projects & Templates").get_by_role("button", name="Close modal").click()
+    arrange = page.locator(".studio-arrange")
+    drums = arrange.get_by_test_id("track-header-trk_drums")
+    bass = arrange.get_by_test_id("track-header-trk_808")
+    bass.get_by_role("button", name="Arm record on Sub 808 Bass").click()
+    bass.get_by_text("Sub 808 Bass", exact=True).click()
+    arrange.focus()
+    page.keyboard.press("r")
+    page.locator('[data-transport-state="recording"]').wait_for()
+    page.wait_for_function("""() => mockRecorder.session?.tracks[1]?.id === 'trk_808'
+        && mockRecorder.session.midi_track_keys?.[1] === mockRecorder.midiRoute?.active_track_key""")
+    bass_key = page.evaluate("mockRecorder.midiRoute.active_track_key")
+
+    def perform(note, velocity, timestamp, down):
+        page.evaluate("""([note, velocity, timestamp_us, down, key]) => mockRecorder.midi({
+          timestamp_us, port_index: 1, port_name: 'MIDI controller',
+          message: {kind: down ? 'note_on' : 'note_off', channel: 1, note, velocity}
+        }, key)""", [note, velocity, timestamp, down, bass_key])
+
+    perform(101, 110, 1_000_000, True)
+    # Drag the unselected drums by the grip, not the track header.
+    drums.locator("[data-track-grip]").first.drag_to(bass, target_position={
+        "x": 20, "y": int(bass.bounding_box()["height"]) - 4,
+    })
+    page.wait_for_function("""key => mockRecorder.session.tracks[0].id === 'trk_808'
+        && mockRecorder.session.midi_track_keys[0] === key""", arg=bass_key)
+    assert page.evaluate("mockRecorder.midiRoute.active_track_key") == bass_key
+    perform(101, 0, 1_400_000, False)
+    perform(104, 101, 1_500_000, True)
+    perform(104, 0, 1_700_000, False)
+    arrange.focus()
+    page.keyboard.press("Space")
+    page.wait_for_function("""() => {
+      const setup = mockRecorder.session;
+      const notes = setup.regions.flatMap(r => r.midi_notes.filter(n => [101, 104].includes(n.pitch))
+        .map(n => [setup.tracks[r.track_index].id, n.pitch, n.duration_beats]));
+      return notes.length === 2 && notes.every(n => n[0] === 'trk_808')
+        && notes.find(n => n[1] === 101)[2] > .8
+        && notes.find(n => n[1] === 104)[2] > .4;
+    }""")
+    page.keyboard.press("Control+z")  # recording
+    page.keyboard.press("Control+z")  # reorder
+    page.wait_for_function("""key => mockRecorder.session.tracks[1].id === 'trk_808'
+        && mockRecorder.session.midi_track_keys[1] === key""", arg=bass_key)
+    page.keyboard.press("Control+y")
+    page.wait_for_function("""key => mockRecorder.session.tracks[0].id === 'trk_808'
+        && mockRecorder.session.midi_track_keys[0] === key""", arg=bass_key)
+    page.close()
     # Two simulated vocal passes. A single gesture must create one edit,
     # redraw the chosen audio and keep both lanes available after a split.
     page = browser.new_page(viewport={"width": 1440, "height": 900}, reduced_motion="reduce")

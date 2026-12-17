@@ -27,7 +27,7 @@ export const STOCK_PLUGIN_CATALOG: StockPluginCatalogEntry[] = [
   { kind: 'pitch-shift', name: 'PitchShift · Pitch Shifter', category: 'Pitch', summary: 'Stereo transposition and fine detune' },
   { kind: 'gain', name: 'Gain', category: 'Dynamics', summary: 'Stereo gain trim in decibels' },
   { kind: 'sculpt-eq', name: 'Sculpt EQ · Channel EQ', category: 'EQ', summary: '8-band parametric & dynamic EQ with M/S routing and FFT' },
-  { kind: 'linear-eq', name: 'LinearEQ', category: 'Mastering', summary: 'Zero-phase 8-band mastering EQ with ±3/6/12 dB zoom scale' },
+  { kind: 'linear-eq', name: 'LinearEQ', category: 'Mastering', summary: '8-band mastering EQ with ±3/6/12 dB display scales' },
   { kind: 'glue-comp', name: 'GlueComp · Compressor', category: 'Dynamics', summary: 'VCA / FET / Opto compressor with parallel mix & sidechain' },
   { kind: 'multiband-comp', name: 'MultiBand Comp', category: 'Mastering', summary: '4-band crossover mastering dynamics with per-band solo' },
   { kind: 'warmth', name: 'Warmth', category: 'Tone', summary: 'Analog tape/tube harmonic exciter with auto-gain' },
@@ -35,7 +35,7 @@ export const STOCK_PLUGIN_CATALOG: StockPluginCatalogEntry[] = [
   { kind: 'horizon-reverb', name: 'Horizon Reverb', category: 'Time & Space', summary: 'Algorithmic Room, Plate & Hall stereo reverb' },
   { kind: 'echocraft-delay', name: 'EchoCraft Delay', category: 'Time & Space', summary: 'Tempo-synced Stereo, Ping-Pong & Tape delay' },
   { kind: 'stereofield', name: 'StereoField', category: 'Imaging', summary: 'Multi-band width imager & Bass Mono-Maker' },
-  { kind: 'clamp-limiter', name: 'Clamp Limiter', category: 'Mastering', summary: '4x oversampled True-Peak limiter with EBU R128 LUFS' },
+  { kind: 'clamp-limiter', name: 'Clamp Limiter', category: 'Mastering', summary: 'Stereo sample-peak limiter with loudness target presets' },
   { kind: 'vocal-tune', name: 'VocalTune · Pitch Correction', category: 'Pitch', summary: 'Real-time pitch correction with scale lock and adjustable correction strength' },
 ];
 

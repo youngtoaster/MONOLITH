@@ -96,7 +96,7 @@ export function App() {
       if (event.defaultPrevented || document.querySelector(modalSelector)) return;
       const target = event.target;
       if (target instanceof HTMLElement && (target.isContentEditable ||
-          target.closest('textarea, select, input:not([type=range]), [role=textbox]') ||
+          target.closest('textarea, select, input:not([type=range]), [role=textbox], [data-factory-editor]') ||
           target.closest(activationSelector))) return;
       event.preventDefault();
       event.stopPropagation();
@@ -105,7 +105,7 @@ export function App() {
     const releasePointerFocus = (event: MouseEvent) => {
       if (event.detail === 0 || !(event.target instanceof Element)) return;
       const control = event.target.closest<HTMLElement>('button, input[type=range], [role=slider], [role=tab]');
-      if (!control || control.hasAttribute('aria-haspopup') || control !== document.activeElement || control.closest('dialog, [aria-modal=true], [role=menu]')) return;
+      if (!control || control.hasAttribute('aria-haspopup') || control !== document.activeElement || control.closest('dialog, [aria-modal=true], [role=menu], [data-factory-editor]')) return;
       // Return pointer clicks to their own editor. A selected piano note
       // must not turn into a whole-clip deletion after clicking Quantize.
       const scope = control.closest<HTMLElement>('[data-shortcut-scope]') ??
@@ -186,7 +186,7 @@ export function App() {
         return;
       }
 
-      if (isFormEl) return;
+      if (isFormEl || target?.closest('[data-factory-editor]')) return;
 
       if (e.key === 'Enter') {
         if (target?.closest(activationSelector)) {

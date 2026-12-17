@@ -459,6 +459,7 @@ export const ArrangeTimeline: React.FC = () => {
   const setActiveEditorTab = useDawStore((s) => s.setActiveEditorTab);
 
   const trackGesture = useRef<{ id: string; startY: number; moved: boolean } | null>(null);
+  const draggedTrackClick = useRef<string | null>(null);
   const [trackDrop, setTrackDrop] = useState<{ id: string; after: boolean } | null>(null);
   const endTrackDrag = () => {
     trackGesture.current = null;
@@ -473,6 +474,7 @@ export const ArrangeTimeline: React.FC = () => {
   const trackDragHandlers = (id: string) => ({
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
       if (!e.isPrimary || e.button !== 0) return;
+      draggedTrackClick.current = null;
       trackGesture.current = { id, startY: e.clientY, moved: false };
       e.currentTarget.setPointerCapture(e.pointerId);
     },
@@ -492,8 +494,19 @@ export const ArrangeTimeline: React.FC = () => {
     onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
       if (!e.isPrimary || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
       const target = trackTargetAt(e);
-      if (trackGesture.current?.moved && target) state().moveTimelineTrack(id, target.id, target.after);
+      if (trackGesture.current?.moved) {
+        // Pointer capture can send a click back to the track name after a
+        // reorder. Do not change the performer’s MIDI target on that click.
+        draggedTrackClick.current = id;
+        if (target) state().moveTimelineTrack(id, target.id, target.after);
+      }
       endTrackDrag();
+    },
+    onClick: (e: React.MouseEvent<HTMLElement>) => {
+      if (draggedTrackClick.current === id) {
+        draggedTrackClick.current = null;
+        e.stopPropagation();
+      }
     },
     onLostPointerCapture: endTrackDrag,
     onPointerCancel: endTrackDrag,
@@ -1823,7 +1836,7 @@ export const ArrangeTimeline: React.FC = () => {
                     >
                       {/* Row 1: Color Swatch + Name + Group + Delete */}
                       <div className="flex items-center gap-1.5 min-w-0 h-[18px]">
-                        <span data-track-grip {...trackDragHandlers(track.id)}
+                        <span data-track-grip {...trackDragHandlers(track.id)} onClick={e => e.stopPropagation()}
                           title={`Drag to reorder ${track.name}`} className="cursor-grab active:cursor-grabbing shrink-0 text-studio-muted">
                           <GripVertical size={14} />
                         </span>

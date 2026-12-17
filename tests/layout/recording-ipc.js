@@ -49,9 +49,12 @@
         }
         case 'start_midi_monitor_stream': {
           let index = 0;
-          mock.midi = message => callbacks.get(args.onEvent.id)({ index: index++, message });
+          mock.midi = (message, key = mock.midiRoute?.active_track_key) => callbacks.get(args.onEvent.id)({
+            index: index++, message: { ...message, target_track_key: key },
+          });
           return;
         }
+        case 'set_midi_routing': mock.midiRoute = args.config; return;
         case 'send_virtual_midi': mock.virtual.push(args.bytes); return;
         case 'sync_daw_session': mock.graphs++; mock.session = args.payload; return;
         case 'get_update_settings': return { auto_check_updates: false, never_ask_updates: true, ignored_update_versions: [] };
