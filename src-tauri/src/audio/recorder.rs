@@ -78,7 +78,7 @@ impl DiskRecorder {
                 Ok(())
             };
 
-            while flag.load(Ordering::Relaxed) {
+            while flag.load(Ordering::Acquire) {
                 let mut drained = false;
                 while let Some(sample) = consumer.try_pop() {
                     drained = true;
@@ -108,7 +108,9 @@ impl DiskRecorder {
     }
 
     pub fn stop(mut self) -> Result<PathBuf, String> {
-        self.active.store(false, Ordering::Relaxed);
+        // Callers close the producer's write fence before Stop. Publish
+        // that completed tail before the disk thread enters its final drain.
+        self.active.store(false, Ordering::Release);
         if let Some(h) = self.handle.take() {
             h.join().map_err(|_| "Recorder thread panicked".to_string())?
         } else {

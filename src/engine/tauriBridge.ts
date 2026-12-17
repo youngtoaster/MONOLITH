@@ -776,9 +776,9 @@ class NativeEngineBridge {
     return invoke<string>('start_recording_take', { bundleDir, countIn, timeSigNum });
   }
 
-  async stopRecordingTake(bundleDir: string): Promise<RecordedTakeResult | null> {
+  async stopRecordingTake(bundleDir: string, expectedWav: string): Promise<RecordedTakeResult | { pending: true } | null> {
     if (!isTauriRuntime()) return null;
-    return invoke<RecordedTakeResult | null>('stop_recording_take', { bundleDir });
+    return invoke<RecordedTakeResult | { pending: true } | null>('stop_recording_take', { bundleDir, expectedWav });
   }
 
   async getAudioInventory(): Promise<AudioDeviceInventory> {

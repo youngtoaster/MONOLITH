@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.41
+
+- Stopping a recording no longer depends on space in the transport command queue. MONOLITH finishes writing the captured audio before adding the take to the timeline.
+- If the audio callback is still finishing its last block, use Retry finishing take. The retry keeps the same recording and waits for its captured audio instead of starting a new take.
+
 ## 3.3.40
 
 - MONOLITH blocks audio-device setting changes during count-in, recording, and while it finishes saving the take. The current audio configuration stays in use.

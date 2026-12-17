@@ -24,6 +24,8 @@ ipc = Path('tests/layout/recording-ipc.js').read_text() + """
   const m = mockRecorder;
   m.audioChanges = [];
   m.audioStarts = [];
+  m.audioStops = [];
+  m.genericStops = 0;
   __TAURI_INTERNALS__.invoke = async (cmd, args = {}) => {
     if (cmd === 'get_audio_inventory') {
       const snapshot = structuredClone(inventory);
@@ -38,6 +40,14 @@ ipc = Path('tests/layout/recording-ipc.js').read_text() + """
       if (m.holdAudioStart) {
         m.holdAudioStart = false;
         await new Promise(resolve => m.releaseAudioStart = resolve);
+      }
+    }
+    if (cmd === 'transport_command' && args.action === 'stop') m.genericStops++;
+    if (cmd === 'stop_recording_take') {
+      m.audioStops.push(args);
+      if (m.pendingStop) {
+        m.pendingStop = false;
+        return {pending: true};
       }
     }
     if (cmd === 'update_audio_config') {
@@ -172,7 +182,39 @@ with sync_playwright() as playwright:
     expect(transport).to_have_attribute('data-transport-state', 'recording')
     assert page.evaluate('mockRecorder.audioStarts.length === 2 && mockRecorder.audioStarts[1].sampleRate === 96000')
     assert page.evaluate('mockRecorder.session.regions.some(r => r.wav_path === "audio/rec01.wav")')
+    # A stopped device can still have the last PCM block owned by its
+    # callback. Keep that specific take pending, rather than sending a
+    # generic Stop that could be dropped or land on another take.
+    changes = page.evaluate('mockRecorder.audioChanges.length')
+    generic_stops = page.evaluate('mockRecorder.genericStops')
+    page.evaluate('mockRecorder.pendingStop=true')
+    record_key('Space')
+    retry = page.get_by_role('button', name='Retry finishing take', exact=True)
+    expect(retry).to_be_visible()
+    expect(transport).to_have_attribute('data-transport-state', 'stopped')
+    assert page.evaluate('mockRecorder.audioStops.map(s=>s.expectedWav)') == ['audio/rec01.wav', 'audio/rec02.wav']
+    assert page.evaluate('mockRecorder.genericStops') == generic_stops
+    assert page.evaluate('mockRecorder.session.regions.every(r=>r.wav_path!=="audio/rec02.wav")')
+    dlg = settings()
+    expect(dlg.get_by_role('status')).to_have_text(lock_text)
+    expect(dlg.get_by_role('combobox', name='Sample Rate', exact=True)).to_be_disabled()
+    close_settings()
+    record_key('r')
+    assert page.evaluate('mockRecorder.audioStarts.length') == 2
+    retry.click()
+    page.wait_for_function("typeof mockRecorder.finish === 'function'")
+    assert page.evaluate('mockRecorder.audioStops.map(s=>s.expectedWav)') == [
+        'audio/rec01.wav', 'audio/rec02.wav', 'audio/rec02.wav',
+    ]
+    page.evaluate('mockRecorder.finish(true)')
+    page.wait_for_function('mockRecorder.session.regions.some(r=>r.wav_path==="audio/rec02.wav")')
+    expect(retry).to_be_hidden()
+    assert page.evaluate('mockRecorder.audioChanges.length') == changes
+    arrange.focus()
+    page.keyboard.press('Control+z')
+    page.wait_for_function('mockRecorder.session.regions.some(r=>r.wav_path==="audio/rec01.wav")')
+    assert page.evaluate('mockRecorder.session.regions.every(r=>r.wav_path!=="audio/rec02.wav")')
     assert not errors, errors
-    print('PASS count-in/capture/finalization guard, no replay, confirmed retry and stale inventory, native rejection, Record vs pending device change', flush=True)
+    print('PASS device exclusion and a bounded pending Stop: the same take retries once, retains its prior WAV, and remains one Undo', flush=True)
     browser.close()
 server.shutdown()

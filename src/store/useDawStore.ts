@@ -158,6 +158,7 @@ interface DawState {
   isPlaying: boolean;
   isRecording: boolean;
   recordingTransition: boolean;
+  recordingStopAwaitingRetry: boolean;
   loopEnabled: boolean;
   loopStartBeat: number;
   loopEndBeat: number;
@@ -678,6 +679,7 @@ export const useDawStore = create<DawState>((set, get) => {
   // Space stops playback immediately, but the WAV and its timeline region are
   // not safe to snapshot until the native recorder has drained and decoded it.
   let finalizingTake: Promise<boolean> | null = null;
+  let pendingStop: { bundleDir: string; wavRel: string; trackId: string; beat: number; bpm: number } | null = null;
   const recordingBlocker = () => {
     if (get().recordingFailure) return 'Review the recording error before continuing.';
     if (get().isRecording || recordingBusy()) return 'Stop recording and let the take finish before continuing.';
@@ -1159,6 +1161,7 @@ export const useDawStore = create<DawState>((set, get) => {
   isPlaying: false,
   isRecording: false,
   recordingTransition: false,
+  recordingStopAwaitingRetry: false,
   loopEnabled: true,
   loopStartBeat: 0,
   loopEndBeat: 16,
@@ -2476,6 +2479,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   togglePlay: () => {
+    if (get().recordingStopAwaitingRetry) { get().stop(); return; }
     if (recordingBusy() || get().logicPlaybackBusy) return;
     if (get().isRecording) { get().stop(); return; }
     if (!get().isPlaying && get().sessionAudio) return;
@@ -2498,12 +2502,15 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   stop: () => {
+    if (finalizingTake) return;
     const state = get();
     const wasPlaying = state.isPlaying;
     const wasRecording = state.isRecording;
-    const bundleDir = state.currentBundleDir;
-    const recTrackId = state.activeRecordTrackId;
-    const recStartBeat = state.activeRecordBeatStart ?? 0;
+    const take = pendingStop ?? (wasRecording && state.activeRecordWavRel && isTauriRuntime() &&
+      state.currentBundleDir && state.activeRecordTrackId ? {
+        bundleDir: state.currentBundleDir, wavRel: state.activeRecordWavRel,
+        trackId: state.activeRecordTrackId, beat: state.activeRecordBeatStart ?? 0, bpm: state.bpm,
+      } : null);
     const midi = allMidiNotesOff(state);
     const beforeMidi = wasRecording && midiTake.changed ? historySnapshot() : null;
     if (beforeMidi) {
@@ -2512,20 +2519,24 @@ export const useDawStore = create<DawState>((set, get) => {
       midiTake = new MidiTakeHistory();
     }
 
-    engineBridge.sendTransport('stop');
-    if (!wasPlaying && !wasRecording) {
-      engineBridge.setPlayheadBeats(0);
-    }
-
-    const wavRel = state.activeRecordWavRel;
-    if (wasRecording && wavRel && isTauriRuntime() && bundleDir && recTrackId) {
-      set({ recordingTransition: true });
-      finalizingTake = engineBridge.stopRecordingTake(bundleDir).then((rec) => {
+    if (!take) {
+      engineBridge.sendTransport('stop');
+      if (!wasPlaying && !wasRecording) engineBridge.setPlayheadBeats(0);
+    } else {
+      const { bundleDir, wavRel, trackId: recTrackId, beat: recStartBeat, bpm } = take;
+      let needsRetry = false;
+      set({ recordingTransition: true, recordingStopAwaitingRetry: false });
+      finalizingTake = engineBridge.stopRecordingTake(bundleDir, wavRel).then((rec) => {
         if (!rec) throw new Error('The recorder returned no take.');
+        if ('pending' in rec) {
+          pendingStop = take;
+          needsRetry = true;
+          return false;
+        }
         if (rec.wav_relative_path !== wavRel) throw new Error('The recorder returned a different take.');
         const curr = get();
         if (curr.currentBundleDir !== bundleDir) throw new Error('The recording project changed.');
-        const durBeats = (rec.duration_seconds * state.bpm) / 60;
+        const durBeats = (rec.duration_seconds * bpm) / 60;
         if (!Number.isFinite(durBeats) || durBeats <= 0) throw new Error('No audio was captured. Check the input and count-in.');
         const recTrack = curr.tracks.find((t) => t.id === recTrackId);
         if (!recTrack) throw new Error('The recording track is no longer in this project.');
@@ -2652,8 +2663,9 @@ export const useDawStore = create<DawState>((set, get) => {
         });
         return false;
       }).finally(() => {
-        set({ recordingTransition: false });
+        if (!needsRetry) pendingStop = null;
         finalizingTake = null;
+        set({ recordingTransition: needsRetry, recordingStopAwaitingRetry: needsRetry });
       });
     }
     set({
@@ -2665,7 +2677,7 @@ export const useDawStore = create<DawState>((set, get) => {
       activeRecordWavRel: null,
     });
     if (beforeMidi) recordSnapshotTransition('Record MIDI', beforeMidi);
-    if (wasRecording && finalizingTake) get().showToast('Finishing recording…');
+    if (take && finalizingTake) get().showToast('Finishing recording…');
   },
 
   rewind: () => {

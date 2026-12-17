@@ -17,7 +17,6 @@ use audio::decode::{
 };
 use audio::engine::{
     AudioDeviceConfig, AudioDeviceInventory, AudioEngineHandle, EngineCommand, MixSessionSyncPayload,
-    RecordedTakeResult,
 };
 use audio::export::job::{CancelReply, ExportJobs, ExportProgress};
 use audio::export::{run_export, ExportRequest, ExportResult};
@@ -251,11 +250,14 @@ fn start_recording_take(
 }
 
 #[tauri::command]
-fn stop_recording_take(
+async fn stop_recording_take(
     state: State<'_, AppState>,
     bundle_dir: String,
-) -> Result<Option<RecordedTakeResult>, String> {
-    state.engine.stop_recording_take(&PathBuf::from(bundle_dir))
+    expected_wav: String,
+) -> Result<Option<audio::engine::StopRecordingResult>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.stop_recording_take(&PathBuf::from(bundle_dir), &expected_wav))
+        .await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

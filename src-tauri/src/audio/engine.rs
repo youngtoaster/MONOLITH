@@ -6,6 +6,7 @@
 mod cache;
 mod midi_timeline;
 mod live_midi;
+mod recording_gate;
 mod reference_monitor;
 mod solo;
 pub(super) use solo::{plan_solo, SoloRoute};
@@ -13,6 +14,7 @@ use reference_monitor::ReferenceMonitor;
 pub(super) use midi_timeline::{MidiBlock, MidiTimeline};
 use cache::DecodedAudioCache;
 use live_midi::LiveMidiTracks;
+pub use recording_gate::RecordingGate;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use crossbeam_channel::{bounded, Receiver, Sender};
@@ -360,6 +362,13 @@ pub struct RecordedTakeResult {
     pub transients: Vec<f64>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum StopRecordingResult {
+    Complete(RecordedTakeResult),
+    Pending { pending: bool },
+}
+
 pub enum EngineCommand {
     Play,
     Stop,
@@ -367,8 +376,8 @@ pub enum EngineCommand {
     StartRecording {
         tx: Option<ringbuf::HeapProd<f32>>,
         count_in_beats: f64,
+        gate: Arc<RecordingGate>,
     },
-    StopRecording,
     SeekBeats(f64),
     SetBpm(f64),
     SetLoop {
@@ -588,6 +597,7 @@ pub struct RtProcessor {
     midi_rx: Receiver<RoutedMidiEvent>,
     telemetry_tx: ringbuf::HeapProd<TelemetrySnapshot>,
     record_tx: Option<ringbuf::HeapProd<f32>>,
+    record_gate: Option<Arc<RecordingGate>>,
     input_rx: Arc<Mutex<Option<ringbuf::HeapCons<f32>>>>,
     reaper_tx: Sender<PreparedGraph>,
     deferred_graph: Option<PreparedGraph>,
@@ -703,6 +713,7 @@ impl RtProcessor {
             midi_rx,
             telemetry_tx,
             record_tx: None,
+            record_gate: None,
             input_rx,
             reaper_tx,
             deferred_graph: None,
@@ -808,6 +819,25 @@ impl RtProcessor {
         self.meter_reset_pending = true;
     }
 
+    fn stop_transport(&mut self) {
+        self.reset_monitor_measurement();
+        self.reference_monitor = ReferenceMonitor::default();
+        self.playing = false;
+        self.recording = false;
+        self.count_in_samples_left = 0;
+        self.count_in_total_beats = 0.0;
+        self.recorded_samples = 0;
+        self.record_tx = None;
+        self.record_gate = None;
+        self.synth.all_notes_off();
+    }
+
+    fn honor_recording_stop(&mut self) {
+        if self.record_gate.as_ref().is_some_and(|gate| gate.is_closed()) {
+            self.stop_transport();
+        }
+    }
+
     fn apply_command(&mut self, cmd: EngineCommand, emit_sound: bool) {
         match cmd {
             EngineCommand::Play => {
@@ -815,24 +845,19 @@ impl RtProcessor {
                 self.chase_midi |= !self.playing;
                 self.playing = true;
             }
-            EngineCommand::Stop => {
-                self.reset_monitor_measurement();
-                self.reference_monitor = ReferenceMonitor::default();
-                self.playing = false;
-                self.recording = false;
-                self.count_in_samples_left = 0;
-                self.count_in_total_beats = 0.0;
-                self.recorded_samples = 0;
-                self.record_tx = None;
-                self.synth.all_notes_off();
-            }
+            EngineCommand::Stop => self.stop_transport(),
             EngineCommand::Rewind => {
                 self.reset_monitor_measurement();
                 self.playhead_samples = 0;
                 self.synth.clear_timeline();
                 self.chase_midi = false;
             }
-            EngineCommand::StartRecording { tx, count_in_beats } => {
+            EngineCommand::StartRecording { tx, count_in_beats, gate } => {
+                // Stop can close a take before its Start reaches this callback.
+                if gate.is_closed() {
+                    self.stop_transport();
+                    return;
+                }
                 if !self.playing || count_in_beats > 0.1 { self.reset_monitor_measurement(); }
                 self.chase_midi |= !self.playing || count_in_beats > 0.1;
                 if count_in_beats > 0.1 { self.synth.clear_timeline(); }
@@ -843,6 +868,7 @@ impl RtProcessor {
                 }
                 self.input_phase = 0;
                 self.record_tx = tx;
+                self.record_gate = Some(gate);
                 self.recorded_samples = 0;
                 self.live_input_peak = 0.0;
                 self.count_in_total_beats = count_in_beats.max(0.0);
@@ -857,13 +883,6 @@ impl RtProcessor {
                     self.recording = true;
                     self.playing = true;
                 }
-            }
-            EngineCommand::StopRecording => {
-                self.recording = false;
-                self.count_in_samples_left = 0;
-                self.count_in_total_beats = 0.0;
-                self.recorded_samples = 0;
-                self.record_tx = None;
             }
             EngineCommand::SeekBeats(beats) => {
                 self.reset_monitor_measurement();
@@ -999,6 +1018,9 @@ impl RtProcessor {
     /// Invoked strictly inside the real-time audio callback (zero heap allocs for normal block sizes).
     pub fn process_interleaved(&mut self, output: &mut [f32], channels: usize, emit_sound: bool) {
         let ch = channels.max(1);
+        // Stop the old take before applying commands for a later take, even
+        // if all command slots were occupied when the artist pressed Stop.
+        self.honor_recording_stop();
         while let Some(cmd) = self.deferred_graph.take().map(EngineCommand::SwapGraph)
             .or_else(|| self.cmd_rx.try_recv().ok())
         {
@@ -1013,6 +1035,7 @@ impl RtProcessor {
                 cmd => self.apply_command(cmd, emit_sound),
             }
         }
+        self.honor_recording_stop();
         let mut remaining = output;
         while !remaining.is_empty() {
             let mut count = remaining.len();
@@ -1033,6 +1056,13 @@ impl RtProcessor {
         let t0 = Instant::now();
         let n = output.len() / ch;
         self.ensure_block_capacity(n);
+        // Claim the block before consuming its live input. A Stop arriving
+        // mid-capture then keeps that full block, including the final frame.
+        let record_lease = if self.recording && self.count_in_samples_left == 0 {
+            self.record_gate.as_ref().and_then(|gate| gate.begin_write())
+        } else {
+            None
+        };
 
         // Monitor and record the same rate-matched stereo signal.
         let mut input_len_frames = 0;
@@ -1057,7 +1087,7 @@ impl RtProcessor {
         };
 
         // Write live mic/line input to disk recorder when actively recording
-        if self.recording && self.count_in_samples_left == 0 {
+        if let Some(_lease) = record_lease {
             if let Some(ref mut rec_tx) = self.record_tx {
                 for f in 0..n {
                     let (il, ir) = if f < input_len_frames {
@@ -1700,7 +1730,15 @@ enum SupervisorCmd {
     Shutdown(Sender<()>),
 }
 
-type ActiveRecording = (DiskRecorder, PathBuf, String);
+struct ActiveRecording {
+    recorder: DiskRecorder,
+    absolute_wav: PathBuf,
+    relative_wav: String,
+    sample_rate: u32,
+    gate: Arc<RecordingGate>,
+}
+
+const RECORDING_STOP_WAIT: Duration = Duration::from_millis(200);
 
 const RECORDING_DEVICE_LOCKED: &str =
     "Stop recording and let the take finish before changing audio devices.";
@@ -2200,11 +2238,15 @@ impl AudioEngineHandle {
 
     pub fn shutdown(&self) {
         self.running.store(false, Ordering::Relaxed);
-        self.send(EngineCommand::StopRecording);
         self.send(EngineCommand::Stop);
         if let Ok(mut guard) = self.active_recorder.lock() {
-            if let Some((rec, _, _)) = guard.take() {
-                let _ = rec.stop();
+            if let Some(take) = guard.as_ref() {
+                take.gate.close();
+                if take.gate.wait_for_drain(RECORDING_STOP_WAIT) {
+                    if let Some(take) = guard.take() {
+                        let _ = take.recorder.stop();
+                    }
+                }
             }
         }
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -2527,54 +2569,69 @@ impl AudioEngineHandle {
         let (rec_tx, rec_rx) = HeapRb::<f32>::new(sr as usize * 8).split();
         let recorder = DiskRecorder::start(abs_wav.clone(), sr, 2, 24, rec_rx)?;
         // A full transport queue is a failed start, not a silent recording.
-        let command = EngineCommand::StartRecording { tx: Some(rec_tx), count_in_beats };
+        let gate = Arc::new(RecordingGate::default());
+        let command = EngineCommand::StartRecording {
+            tx: Some(rec_tx), count_in_beats, gate: Arc::clone(&gate),
+        };
         if commands.try_send(command).is_err() {
             let _ = recorder.stop();
             let _ = std::fs::remove_file(&abs_wav);
             return Err("The audio engine did not accept the recording. Try again.".into());
         }
-        *active = Some((recorder, abs_wav, wav_rel.clone()));
+        *active = Some(ActiveRecording {
+            recorder, absolute_wav: abs_wav, relative_wav: wav_rel.clone(), sample_rate: sr, gate,
+        });
         Ok(wav_rel)
     }
 
-    pub fn stop_recording_take(&self, bundle_dir: &Path) -> Result<Option<RecordedTakeResult>, String> {
-        self.finish_recording_take(bundle_dir, || thread::sleep(Duration::from_millis(35)))
+    pub fn stop_recording_take(
+        &self, bundle_dir: &Path, expected_wav: &str,
+    ) -> Result<Option<StopRecordingResult>, String> {
+        self.finish_recording_take(bundle_dir, expected_wav, RECORDING_STOP_WAIT)
     }
 
     fn finish_recording_take(
-        &self,
-        bundle_dir: &Path,
-        wait_for_stop_callback: impl FnOnce(),
-    ) -> Result<Option<RecordedTakeResult>, String> {
-        // Keep owning the device lane through close, decode and peak creation.
-        // Taking the DiskRecorder out does not make the hardware idle yet.
-        let mut active = self.active_recorder.lock().map_err(|e| e.to_string())?;
-        let Some((recorder, abs_wav, wav_rel)) = active.take() else {
-            return Ok(None);
+        &self, bundle_dir: &Path, expected_wav: &str, wait: Duration,
+    ) -> Result<Option<StopRecordingResult>, String> {
+        // Keep owning the device lane until all captured PCM is finalized.
+        let mut active = match self.active_recorder.try_lock() {
+            Ok(active) => active,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Ok(Some(StopRecordingResult::Pending { pending: true }));
+            }
+            Err(error) => return Err(error.to_string()),
         };
-        self.send(EngineCommand::StopRecording);
-        wait_for_stop_callback();
-
-        let finalized_path = recorder.stop()?;
-        let decoded = decode_audio_file(&finalized_path, self.current_sample_rate())?;
+        let Some(take) = active.as_ref() else { return Ok(None); };
+        if take.relative_wav != expected_wav || take.absolute_wav != bundle_dir.join(expected_wav) {
+            return Err("This Stop no longer matches the active recording take.".into());
+        }
+        take.gate.close();
+        if !take.gate.wait_for_drain(wait) {
+            // A slow callback may still own its last block. Never drain the
+            // WAV ahead of that producer or undo the stop request on retry.
+            return Ok(Some(StopRecordingResult::Pending { pending: true }));
+        }
+        let take = active.take().expect("recording held until its write fence closed");
+        let finalized = take.recorder.stop()?;
+        let decoded = decode_audio_file(&finalized, take.sample_rate)?;
         let (peaks, transients) = compute_peaks_and_transients(&decoded.left, &decoded.right, 220);
 
-        let peak_rel = wav_rel.replace("audio/", "peaks/").replace(".wav", ".peak");
+        let peak_rel = take.relative_wav.replace("audio/", "peaks/").replace(".wav", ".peak");
         let peak_abs = bundle_dir.join(&peak_rel);
         let pairs: Vec<(f32, f32)> = peaks.iter().map(|&p| (-p, p)).collect();
         let _ = write_peak_cache(&peak_abs, &pairs);
-
         let duration_seconds = decoded.duration_seconds;
-        self.audio_cache.warm(abs_wav, decoded);
+        self.audio_cache.warm(take.absolute_wav, decoded);
 
-        Ok(Some(RecordedTakeResult {
-            wav_relative_path: wav_rel,
+        Ok(Some(StopRecordingResult::Complete(RecordedTakeResult {
+            wav_relative_path: take.relative_wav,
             peak_relative_path: peak_rel,
             duration_seconds,
             peaks,
             transients,
-        }))
+        })))
     }
+
 }
 
 #[cfg(test)]
@@ -2601,7 +2658,7 @@ mod tests {
         receiver.try_recv().unwrap();
 
         let wav_rel = start(&mut active).unwrap();
-        let EngineCommand::StartRecording { tx: Some(mut tx), count_in_beats } = receiver.try_recv().unwrap() else {
+        let EngineCommand::StartRecording { tx: Some(mut tx), count_in_beats, .. } = receiver.try_recv().unwrap() else {
             panic!("missing recording command");
         };
         assert_eq!(count_in_beats, 4.0);
@@ -2609,10 +2666,10 @@ mod tests {
         assert!(receiver.is_empty());
         tx.try_push(0.25).unwrap();
         tx.try_push(-0.25).unwrap();
-        let (recorder, path, relative) = active.take().unwrap();
-        assert_eq!(relative, wav_rel);
-        assert_eq!(recorder.stop().unwrap(), path);
-        assert_eq!(hound::WavReader::open(path).unwrap().duration(), 1);
+        let take = active.take().unwrap();
+        assert_eq!(take.relative_wav, wav_rel);
+        assert_eq!(take.recorder.stop().unwrap(), take.absolute_wav);
+        assert_eq!(hound::WavReader::open(take.absolute_wav).unwrap().duration(), 1);
         std::fs::remove_dir_all(tmp).unwrap();
     }
 
@@ -2721,7 +2778,9 @@ mod tests {
 
         // The retained track still records the raw stereo input and monitors it.
         let (tx, mut captured) = HeapRb::<f32>::new(16).split();
-        rt.apply_command(EngineCommand::StartRecording { tx: Some(tx), count_in_beats: 0.0 }, true);
+        rt.apply_command(EngineCommand::StartRecording {
+            tx: Some(tx), count_in_beats: 0.0, gate: Arc::new(RecordingGate::default()),
+        }, true);
         push_stereo(&mut mic, 0.25, -0.5);
         let mut out = [0.0; 2];
         rt.process_interleaved(&mut out, 2, true);
@@ -2751,7 +2810,9 @@ mod tests {
             automation_enabled: false, automation_points: vec![], sends: vec![], inserts: vec![],
         });
         let (tx, mut recorded) = HeapRb::<f32>::new(8192).split();
-        rt.apply_command(EngineCommand::StartRecording { tx: Some(tx), count_in_beats: 0.0 }, true);
+        rt.apply_command(EngineCommand::StartRecording {
+            tx: Some(tx), count_in_beats: 0.0, gate: Arc::new(RecordingGate::default()),
+        }, true);
         let ratio = input_rate as f64 / output_rate as f64;
         let mut supplied = 0usize;
         let mut played = 0usize;
