@@ -1313,8 +1313,6 @@ class NativeEngineBridge {
     projectName: string;
     projectJson: string;
     switchActive: boolean;
-    overwrite?: boolean;
-    consumeScratch?: boolean;
   }): Promise<{ bundle_dir: string; project_json: string }> {
     if (!isTauriRuntime()) {
       throw new Error('Saving .mono bundles requires the Monolith Desktop app.');
@@ -1325,8 +1323,6 @@ class NativeEngineBridge {
       projectName: params.projectName,
       projectJson: params.projectJson,
       switchActive: params.switchActive,
-      overwrite: Boolean(params.overwrite),
-      consumeScratch: Boolean(params.consumeScratch),
     });
   }
 

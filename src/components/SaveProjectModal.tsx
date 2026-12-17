@@ -118,7 +118,7 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
     }
   };
 
-  const handleSubmit = async (overwrite = false) => {
+  const handleSubmit = async () => {
     const clean = nameInput.trim();
     if (!clean) {
       setErrorMsg('Enter a project name before saving.');
@@ -132,12 +132,11 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
         mode,
         projectName: clean,
         targetParentDir: targetDir.trim() || null,
-        overwrite,
       });
       onSaved();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg.toLowerCase().includes('already exists')) {
+      if (/already exists|a copy cannot replace/i.test(msg)) {
         setConflictPrompt(true);
       }
       setErrorMsg(msg);
@@ -180,7 +179,7 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
             <button
               type="button"
               disabled={saving || !nameInput.trim()}
-              onClick={() => void handleSubmit(false)}
+              onClick={() => void handleSubmit()}
               className="h-9 px-5 rounded-[7px] bg-[#38B2C4] hover:bg-[#49C2D4] text-[#08090E] text-[12px] font-bold flex items-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] disabled:opacity-40 transition-colors"
             >
               <Check size={14} />
@@ -216,7 +215,7 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !saving) {
-              void handleSubmit(false);
+              void handleSubmit();
             }
           }}
           placeholder="e.g. Late Night 808 Session"
@@ -273,7 +272,7 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
       </div>
 
       {errorMsg && (
-        <div
+        <div role="alert"
           className={`rounded-[8px] border px-3.5 py-2.5 flex items-start gap-2.5 ${
             conflictPrompt
               ? 'bg-[#261D12] border-[#E59A3C]/50 text-[#F4D5A6]'
@@ -288,14 +287,6 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
                 <button
                   type="button"
                   disabled={saving}
-                  onClick={() => void handleSubmit(true)}
-                  className="h-7 px-3 rounded-[5px] bg-[#E59A3C] hover:bg-[#EEAA54] text-[#08090E] text-[11px] font-bold"
-                >
-                  Overwrite Existing Bundle
-                </button>
-                <button
-                  type="button"
-                  disabled={saving}
                   onClick={() => {
                     setConflictPrompt(false);
                     setErrorMsg(null);
@@ -304,7 +295,7 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
                   }}
                   className="h-7 px-2.5 rounded-[5px] hw-keycap border border-white/[0.09] text-studio-ink text-[11px]"
                 >
-                  Rename
+                  Choose another name
                 </button>
               </div>
             )}

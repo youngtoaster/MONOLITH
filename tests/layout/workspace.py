@@ -681,11 +681,19 @@ with sync_playwright() as playwright:
             prompt = page.get_by_role("dialog", name="Save changes to")
             prompt.get_by_role("button", name="Save and close").click()
         naming = page.get_by_role("dialog", name="Name & Save Project")
+        if success:
+            naming.get_by_label("Project Name").fill("Existing")
+            naming.get_by_role("button", name="Save Project", exact=True).click()
+            naming.get_by_role("alert").get_by_text("already exists", exact=False).wait_for()
+            assert not naming.get_by_role("button", name="Overwrite", exact=False).count()
+            assert not page.evaluate("mockRecorder.saves.length")
+            naming.get_by_role("button", name="Choose another name").click()
+            assert naming.get_by_label("Project Name").evaluate("el => el === document.activeElement")
         naming.get_by_label("Project Name").fill("Chorus")
         naming.get_by_role("button", name="Save Project", exact=True).click()
         naming.wait_for(state="hidden")
         assert page.evaluate("mockRecorder.saves.length") == 1
-        assert page.evaluate("mockRecorder.saves[0].consumeScratch") == success
+        assert not page.evaluate("mockRecorder.saves[0].requestedRemoval")
         assert page.evaluate("mockRecorder.saves[0].manifest.regions.some(r=>r.wavPath==='audio/rec01.wav')") == success
         if success:
             assert not page.evaluate("mockRecorder.destroyed")

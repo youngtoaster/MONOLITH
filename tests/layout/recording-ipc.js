@@ -135,7 +135,9 @@
           return summary;
         }
         case 'workspace_save_project_as':
-          mock.saves.push({ consumeScratch: args.consumeScratch, manifest: JSON.parse(args.projectJson) });
+          if (args.overwrite) throw new Error('Overwrite requests are not supported.');
+          if (args.projectName === 'Existing') throw new Error('A project named "Existing.mono" already exists in this folder.');
+          mock.saves.push({ requestedRemoval: 'consumeScratch' in args, manifest: JSON.parse(args.projectJson) });
           return { bundle_dir: 'Studio/Projects/Chorus.mono', project_json: args.projectJson };
         case 'save_project_bundle':
           if (mock.holdWrite) {

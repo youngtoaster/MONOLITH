@@ -871,7 +871,6 @@ fn workspace_save_project_as(
     project_json: String,
     switch_active: bool,
     overwrite: Option<bool>,
-    consume_scratch: Option<bool>,
 ) -> Result<CreatedProjectResult, String> {
     let (bundle_dir, project_json) = save_project_as_bundle(
         source_bundle_dir.as_deref(),
@@ -880,7 +879,6 @@ fn workspace_save_project_as(
         &project_json,
         switch_active,
         overwrite.unwrap_or(false),
-        consume_scratch.unwrap_or(false),
     )?;
     Ok(CreatedProjectResult {
         bundle_dir,

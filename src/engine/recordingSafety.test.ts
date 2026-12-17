@@ -34,7 +34,7 @@ async function record(t: test.TestContext, scratch = false, prepareVocal = false
   let fail!: (error: Error) => void;
   const writing = new Promise<RecordedTakeResult | null>((ok, err) => { finish = ok; fail = err; });
   const commands: string[] = [];
-  const saves: Array<{ projectJson: string; consumeScratch?: boolean }> = [];
+  const saves: Array<{ projectJson: string }> = [];
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
     value: { __TAURI_INTERNALS__: { invoke: async (cmd: string, args: typeof saves[number]) => {
@@ -91,7 +91,7 @@ for (const silent of [false, true]) {
   });
 }
 
-test('first Save waits before prompting for a name or consuming a scratch folder', async t => {
+test('first Save waits before asking for a name and never requests scratch deletion', async t => {
   const { finish, saves } = await record(t, true);
   assert.equal(await state().requestSaveProject(), false);
   assert.equal(state().saveModalOpen, false);
@@ -106,7 +106,7 @@ test('first Save waits before prompting for a name or consuming a scratch folder
   assert.equal(state().saveModalOpen, true);
   await state().confirmSaveProject(rename);
   assert.equal(state().currentBundleDir, target);
-  assert.equal(saves[0].consumeScratch, true);
+  assert.ok(!('consumeScratch' in saves[0]));
   assert.equal(JSON.parse(saves[0].projectJson).regions[0].wavPath, take.wav_relative_path);
 });
 
@@ -171,7 +171,7 @@ test('disk errors cancel queued saves, persist beyond the toast and protect the 
   assert.equal(saves.length, 0);
   state().dismissRecordingFailure();
   await state().confirmSaveProject(rename);
-  assert.equal(saves[0].consumeScratch, false);
+  assert.ok(!('consumeScratch' in saves[0]));
 });
 
 for (const [reason, result] of [
@@ -224,3 +224,24 @@ test('record over a split comp without skipping the first bars of the new pass',
   assert.ok(state().importMonoBundleJson(JSON.stringify(bundle)).ok);
   assert.equal(sync().take_segments[0].source_lead_beats, 5.5);
 });
+
+for (const title of ['Untitled Session', 'Empty Studio Session']) {
+  test('reopened ' + title + ' saves in place; Save As never requests removal', async t => {
+    const { finish, saves } = await record(t);
+    state().stop();
+    finish(take);
+    await turn();
+    await state().openProjectBundle(source, state().exportMonoBundleJson(title));
+    assert.equal(state().projectNamedByUser, true);
+    assert.equal(state().scratchBundleDir, null);
+    state().setLyrics('new verse');
+    assert.equal(await state().requestSaveProject(), true);
+    assert.equal(state().saveModalOpen, false);
+    assert.equal(state().currentBundleDir, source);
+    await state().confirmSaveProject({ ...rename, mode: 'save-as' });
+    assert.equal(saves.length, 2);
+    assert.ok(!('consumeScratch' in saves[1]));
+    assert.equal(JSON.parse(saves[1].projectJson).session.notebook.lyrics, 'new verse');
+    assert.equal(state().currentBundleDir, target);
+  });
+}

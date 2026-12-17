@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.15
+
+- Save As now leaves the source project folder intact, including saved projects named Untitled Session or Empty Studio Session.
+- Save As and Save Copy require a new destination rather than replacing an existing project. Save Copy cannot target the source. Ordinary Save still updates your current project in place.
+
 ## 3.3.14
 
 - Typing lyrics, changing A/B monitoring, and other document-only edits no longer rebuild the audio engine. Audio and playback edits still update it.

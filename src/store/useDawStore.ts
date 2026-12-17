@@ -334,7 +334,6 @@ interface DawState {
     mode: SaveDialogMode;
     projectName: string;
     targetParentDir: string | null;
-    overwrite?: boolean;
   }) => Promise<string>;
   saveProjectAsTemplate: (templateName: string) => Promise<void>;
   deleteWorkspaceBundle: (bundleDir: string) => Promise<void>;
@@ -1400,14 +1399,12 @@ export const useDawStore = create<DawState>((set, get) => {
     }
     const savedBeat = parsed.playheadBeat ?? 0;
     engineBridge.setPlayheadBeats(Number.isFinite(savedBeat) ? Math.max(0, savedBeat) : 0);
-    const cleanTitle = get().projectTitle.trim();
-    const isAutoScratch =
-      /[\\/]Untitled Session(?:\s+\d+)?\.mono$/i.test(bundleDir) &&
-      (cleanTitle === 'Untitled Session' || cleanTitle === 'Empty Studio Session');
+    // A folder explicitly opened from disk is an existing project,
+    // even when the artist chose the default session name.
     set({
       currentBundleDir: bundleDir,
-      scratchBundleDir: isAutoScratch ? bundleDir : null,
-      projectNamedByUser: !isAutoScratch,
+      scratchBundleDir: null,
+      projectNamedByUser: true,
       hasUnsavedChanges: false,
       workspaceModalOpen: false,
       ...syncHistoryFlags(clearHistory(get().commandHistory)),
@@ -1667,7 +1664,7 @@ export const useDawStore = create<DawState>((set, get) => {
 
   closeSaveModal: () => set({ saveModalOpen: false }),
 
-  confirmSaveProject: async ({ mode, projectName, targetParentDir, overwrite = false }) => {
+  confirmSaveProject: async ({ mode, projectName, targetParentDir }) => {
     const generation = projectGeneration;
     if (finalizingTake) await finalizingTake;
     return orderedSave(async () => {
@@ -1700,7 +1697,6 @@ export const useDawStore = create<DawState>((set, get) => {
       }
 
       const isCopy = mode === 'save-copy';
-      const consumeScratch = !isCopy && !!currentDir && get().scratchBundleDir === currentDir;
       markManualSave();
       const changed = trackDocumentEdits();
       const bundle = await engineBridge.snapshotProjectPlugins(get().exportMonoBundleJson(cleanName));
@@ -1708,7 +1704,7 @@ export const useDawStore = create<DawState>((set, get) => {
       requireIdleProjectFiles(true);
       const saved = await engineBridge.saveProjectAs({
         sourceBundleDir: currentDir, targetParentDir, projectName: cleanName,
-        projectJson: JSON.stringify(bundle, null, 2), switchActive: !isCopy, overwrite, consumeScratch,
+        projectJson: JSON.stringify(bundle, null, 2), switchActive: !isCopy,
       });
       requireCurrent();
       if (!isCopy) {

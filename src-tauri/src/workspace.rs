@@ -645,13 +645,15 @@ fn save_to_new_destination(
     }
 }
 
+const COPY_NEEDS_DIFFERENT_DESTINATION: &str =
+    "Choose a different project name or folder. A copy cannot replace the open project.";
+
 pub fn save_bundle_to_target(
     source_bundle_dir: Option<&str>,
     projects_parent_dir: &Path,
     project_name: &str,
     project_json: &str,
-    overwrite: bool,
-    consume_scratch: bool,
+    _legacy_overwrite: bool,
 ) -> Result<(String, String), String> {
     let clean_title = project_name.trim();
     if clean_title.is_empty() {
@@ -689,25 +691,16 @@ pub fn save_bundle_to_target(
         save_mono_bundle(output, &updated)?;
         Ok(updated)
     };
-    let updated = if same_target || overwrite {
+    // Older clients can request an overwrite. Never merge another
+    // folder into a project: media can be linked to the open original.
+    let updated = if same_target {
         write(&target_dir)?
     } else {
         save_to_new_destination(projects_parent_dir, &target_dir, write)?
     };
 
-    if consume_scratch {
-        if let Some(ref src_path) = src_opt {
-            let folder_name = src_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if src_path != &target_dir
-                && src_path.starts_with(projects_parent_dir)
-                && folder_name.starts_with("Untitled Session")
-                && src_path.exists()
-            {
-                let _ = std::fs::remove_dir_all(src_path);
-            }
-        }
-    }
-
+    // Save As always keeps its source, including temporary sessions.
+    // Another open window can have saved new work into the same folder.
     Ok((target_dir.to_string_lossy().to_string(), updated))
 }
 
@@ -718,16 +711,23 @@ pub fn save_project_as_bundle(
     project_json: &str,
     switch_active: bool,
     overwrite: bool,
-    consume_scratch: bool,
 ) -> Result<(String, String), String> {
-    let settings = load_app_settings();
     let parent_dir = if let Some(custom) = target_parent_dir.map(|s| s.trim()).filter(|s| !s.is_empty()) {
         PathBuf::from(custom)
-    } else if let Some(ref root) = settings.projects_root {
+    } else if let Some(root) = load_app_settings().projects_root {
         PathBuf::from(root).join("Projects")
     } else {
         return Err("Projects Folder is not configured yet.".to_string());
     };
+
+    // Same-path Save is legitimate. Save Copy must never turn into Save,
+    // even if the proposed title sanitizes to the current folder name.
+    if !switch_active {
+        let file = format!("{}.mono", sanitize_bundle_slug(project_name));
+        if source_bundle_dir.is_some_and(|source| Path::new(source.trim()) == parent_dir.join(file)) {
+            return Err(COPY_NEEDS_DIFFERENT_DESTINATION.into());
+        }
+    }
 
     let (bundle_dir, updated) = save_bundle_to_target(
         source_bundle_dir,
@@ -735,7 +735,6 @@ pub fn save_project_as_bundle(
         project_name,
         project_json,
         overwrite,
-        consume_scratch,
     )?;
 
     if switch_active {
@@ -1525,7 +1524,7 @@ mod tests {
     }
 
     #[test]
-    fn standalone_save_as_preserves_all_media_and_existing_overwrite_semantics() {
+    fn standalone_save_as_preserves_media_and_never_replaces_an_existing_destination() {
         let studio = TemplateStudio::new();
         let root = &studio.0;
         let src = root.join("Original.mono");
@@ -1539,7 +1538,7 @@ mod tests {
             std::fs::write(path, vec![i as u8; 4097 + i]).unwrap();
         }
         let save =
-            |overwrite| save_bundle_to_target(src.to_str(), root, "Replica", &raw, overwrite, false);
+            |overwrite| save_bundle_to_target(src.to_str(), root, "Replica", &raw, overwrite);
         let (folder, copy) = save(false).unwrap();
         assert_eq!(Path::new(&folder), dest);
         assert_eq!(
@@ -1566,15 +1565,15 @@ mod tests {
         std::fs::write(src.join(assets[0]), b"changed").unwrap();
         assert!(save(false).unwrap_err().contains("already exists"));
         assert_eq!(std::fs::read(dest.join(assets[0])).unwrap(), vec![0; 4097]);
-        save(true).unwrap();
-        assert_eq!(std::fs::read(dest.join(assets[0])).unwrap(), b"changed");
-        assert!(dest.join("project.json.bak").is_file());
+        assert!(save(true).unwrap_err().contains("already exists"));
+        assert_eq!(std::fs::read(dest.join(assets[0])).unwrap(), vec![0; 4097]);
+        assert!(!dest.join("project.json.bak").exists());
         assert_eq!(load_mono_bundle(&src).unwrap(), raw);
-        assert!(save_bundle_to_target(src.to_str(), root, "Original", &raw, false, false).is_ok());
+        assert!(save_bundle_to_target(src.to_str(), root, "Original", &raw, false).is_ok());
     }
 
     #[test]
-    fn failed_new_save_as_does_not_publish_or_consume_the_scratch() {
+    fn first_save_preserves_the_working_folder_on_failure_and_success() {
         let studio = TemplateStudio::new();
         let root = &studio.0;
         let source = root.join("Untitled Session.mono");
@@ -1582,7 +1581,7 @@ mod tests {
         let raw = build_empty_studio_json("Untitled Session");
         save_mono_bundle(&source, &raw).unwrap();
         std::fs::write(source.join("audio/first.wav"), b"first take").unwrap();
-        assert!(save_bundle_to_target(source.to_str(), root, "Song", "invalid", false, true).is_err());
+        assert!(save_bundle_to_target(source.to_str(), root, "Song", "invalid", false).is_err());
         assert!(!dest.exists());
         assert_eq!(
             std::fs::read(source.join("audio/first.wav")).unwrap(),
@@ -1590,13 +1589,88 @@ mod tests {
         );
         assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
         let (_, saved) =
-            save_bundle_to_target(source.to_str(), root, "Song", &raw, false, true).unwrap();
+            save_bundle_to_target(source.to_str(), root, "Song", &raw, false).unwrap();
         assert_eq!(
             std::fs::read(dest.join("audio/first.wav")).unwrap(),
             b"first take"
         );
         assert_eq!(load_mono_bundle(&dest).unwrap(), saved);
-        assert!(!source.exists());
+        assert_eq!(load_mono_bundle(&source).unwrap(), raw);
+        assert_eq!(std::fs::read(source.join("audio/first.wav")).unwrap(), b"first take");
+    }
+
+    #[test]
+    fn save_copy_cannot_write_the_open_project_even_with_overwrite_approval() {
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let source = root.join("Band_Mix.mono");
+        let original = build_empty_studio_json("Band_Mix");
+        let edits = build_empty_studio_json("Unsaved");
+        save_mono_bundle(&source, &original).unwrap();
+        let take = source.join("audio/take.wav");
+        std::fs::write(&take, b"keep this take").unwrap();
+        let copy = |name, overwrite| {
+            save_project_as_bundle(source.to_str(), root.to_str(), name, &edits, false, overwrite)
+        };
+        for name in ["Band_Mix", "Band?Mix"] {
+            for overwrite in [false, true] {
+                assert_eq!(copy(name, overwrite).unwrap_err(), COPY_NEEDS_DIFFERENT_DESTINATION);
+            }
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&source, root.join("Alias.mono")).unwrap();
+            assert!(copy("Alias", true).unwrap_err().contains("already exists"));
+        }
+        #[cfg(windows)]
+        assert!(copy("band_mix", true).unwrap_err().contains("already exists"));
+        let (other, updated) = copy("Backup", false).unwrap();
+        assert_eq!(load_mono_bundle(Path::new(&other)).unwrap(), updated);
+        assert_eq!(std::fs::read(Path::new(&other).join("audio/take.wav")).unwrap(), b"keep this take");
+        assert_eq!(load_mono_bundle(&source).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(source.join("project.json")).unwrap(), original);
+        assert!(!source.join("project.json.bak").exists());
+        assert_eq!(std::fs::read(take).unwrap(), b"keep this take");
+    }
+
+    #[test]
+    fn saving_an_older_window_never_removes_another_windows_approved_save() {
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let (old_folder, old_doc) = write_new_bundle(
+            root, "Untitled Session", NewBundle::Project, &build_empty_studio_json("Untitled Session"),
+            |_, _| Ok(()),
+        ).unwrap();
+        std::fs::write(old_folder.join("audio/a.wav"), b"take A").unwrap();
+        let other = root.join("Band.mono");
+        let other_doc = build_empty_studio_json("Band");
+        save_mono_bundle(&other, &other_doc).unwrap();
+        std::fs::write(other.join("audio/b.wav"), b"take B").unwrap();
+        // Current clients refuse both cross-folder overwrite requests,
+        // even with a legacy approval and media linked between the projects.
+        std::fs::hard_link(other.join("audio/b.wav"), old_folder.join("audio/b.wav")).unwrap();
+        for switch_active in [true, false] {
+            assert!(save_project_as_bundle(
+                other.to_str(), root.to_str(), "Untitled Session", &other_doc, switch_active, true,
+            ).unwrap_err().contains("already exists"));
+        }
+        assert_eq!(std::fs::read(other.join("audio/b.wav")).unwrap(), b"take B");
+        // Simulate an older second window saving directly into A's working
+        // folder. Directory identity alone is not proof of ownership.
+        let approved = build_empty_studio_json("Approved save from B");
+        save_mono_bundle(&old_folder, &approved).unwrap();
+        std::fs::write(old_folder.join("Artist notes.txt"), b"local notes").unwrap();
+        let (dest, saved) = save_bundle_to_target(
+            old_folder.to_str(), root, "Mix", &old_doc, false,
+        ).unwrap();
+        assert_eq!(load_mono_bundle(&other).unwrap(), other_doc);
+        assert_eq!(std::fs::read(other.join("audio/b.wav")).unwrap(), b"take B");
+        assert_eq!(load_mono_bundle(&old_folder).unwrap(), approved);
+        assert_eq!(std::fs::read(old_folder.join("audio/b.wav")).unwrap(), b"take B");
+        assert_eq!(std::fs::read(old_folder.join("Artist notes.txt")).unwrap(), b"local notes");
+        assert_eq!(load_mono_bundle(Path::new(&dest)).unwrap(), saved);
+        assert_eq!(std::fs::read(Path::new(&dest).join("audio/a.wav")).unwrap(), b"take A");
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 3);
     }
 
     #[test]
@@ -1895,7 +1969,6 @@ mod tests {
             "Track Remix Copy",
             r#"{"format":"monolith.project.bundle","schemaVersion":1,"session":{"title":"Track"}}"#,
             false,
-            false,
         )
         .expect("save copy");
         let copy_path = PathBuf::from(&copy_dir);
@@ -1921,7 +1994,6 @@ mod tests {
             &projects_dir,
             "Track Remix Copy",
             r#"{"format":"monolith.project.bundle","schemaVersion":1,"session":{"title":"Track"}}"#,
-            false,
             false,
         )
         .unwrap_err();
