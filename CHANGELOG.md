@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.3.12
+
+- Overlapping saves now write in the order you request them, so an older save cannot overwrite newer edits. A failed save leaves your changes open for the next retry.
+- Save failures stay visible with Retry save and Save As options. Save and close no longer closes the app when the write fails.
+- Projects → Recovery adds opt-in local copies of unsaved work and referenced audio. Recovery is off by default, backs up while the project is idle, and is limited to three copies per editing session, twelve total, and 2 GiB.
+- A recovery opens as a new project without replacing the original. Invalid or canceled restores do not change which project opens next, unfinished copies stay out of Projects, and each completed backup copies the current audio.
+
 ## 3.3.11
 
 - MIDI notes play at their intended sample in both live playback and bounce, even when the audio buffer size changes.

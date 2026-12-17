@@ -34,6 +34,11 @@ export function ProjectCloseGuard() {
         state.showToast('Stop recording and let the take finish saving before closing.');
         return;
       }
+      if (state.savingProject) {
+        event.preventDefault();
+        state.showToast('Let the project finish saving before closing.');
+        return;
+      }
       if (state.stemImports.length) {
         event.preventDefault();
         state.showToast('Let the audio import finish before closing.');
@@ -42,7 +47,7 @@ export function ProjectCloseGuard() {
       if (busy.current || state.saveModalOpen || state.hasUnsavedChanges) {
         event.preventDefault();
         if (!busy.current && !state.saveModalOpen && !dialog.current?.open) {
-          setError(''); dialog.current?.showModal();
+          setError(state.projectSaveError ?? ''); dialog.current?.showModal();
         }
       }
     });
@@ -56,9 +61,11 @@ export function ProjectCloseGuard() {
   const report = (err: unknown) => { setError(String(err)); useDawStore.getState().showToast(String(err)); };
   const finishSave = async () => {
     const state = useDawStore.getState();
-    if (state.isRecording || recordingBusy() || state.recordingFailure || state.stemImports.length) return;
+    if (state.isRecording || recordingBusy() || state.recordingFailure || state.stemImports.length || state.savingProject) return;
     if (state.hasUnsavedChanges) {
-      useDawStore.getState().showToast('The project changed while saving. Save again before closing.');
+      const message = 'The project changed while saving. Save again before closing.';
+      if (dialog.current?.open) setError(message);
+      else state.showToast(message);
       return;
     }
     await getCurrentWindow().destroy();
@@ -70,7 +77,12 @@ export function ProjectCloseGuard() {
     try {
       if (await useDawStore.getState().requestSaveProject()) await finishSave();
       else {
-        awaitingName.current = useDawStore.getState().saveModalOpen;
+        const state = useDawStore.getState();
+        if (state.projectSaveError && !state.saveModalOpen) {
+          setError(state.projectSaveError);
+          return;
+        }
+        awaitingName.current = state.saveModalOpen;
         dialog.current?.close();
       }
     } catch (err) { report(err); }

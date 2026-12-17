@@ -106,6 +106,7 @@ export const TopControlBar: React.FC = () => {
   const openSaveModal = useDawStore((s) => s.openSaveModal);
   const importLocalAudioToTrack = useDawStore((s) => s.importLocalAudioToTrack);
   const hasUnsavedChanges = useDawStore((s) => s.hasUnsavedChanges);
+  const savingProject = useDawStore(s => s.savingProject);
   const splitRegionAtBeat = useDawStore((s) => s.splitRegionAtBeat);
   const duplicateSelectedRegions = useDawStore((s) => s.duplicateSelectedRegions);
   const deleteSelectedRegions = useDawStore((s) => s.deleteSelectedRegions);
@@ -326,7 +327,9 @@ export const TopControlBar: React.FC = () => {
               >
                 <div className="mx-3 mb-1.5 px-2.5 py-2 rounded-[6px] hw-well border border-white/[0.06] flex items-center justify-between gap-2 text-[10.5px] font-mono text-[#9098AA]">
                   <span className="truncate font-semibold text-[#E8ECF4]">{projectTitle}.mono</span>
-                  {hasUnsavedChanges ? (
+                  {savingProject ? (
+                    <span className="text-[9.5px] text-studio-muted shrink-0">Saving…</span>
+                  ) : hasUnsavedChanges ? (
                     <span className="px-1.5 py-0.5 rounded bg-[#E59A3C]/20 text-[#F2B15B] text-[9px] uppercase shrink-0">
                       Modified
                     </span>
@@ -567,11 +570,14 @@ export const TopControlBar: React.FC = () => {
             <button
               type="button"
               aria-label="Save Project"
-              title="Save Project (Ctrl+S)"
+              aria-busy={savingProject}
+              title={savingProject ? 'Saving project…' : 'Save Project (Ctrl+S)'}
               onClick={() => void requestSaveProject()}
               className="h-6 px-2 flex items-center gap-1 rounded-[3px] text-[10.5px] font-medium text-[#D8DCE6] hover:bg-white/[0.07] hover:text-white active:scale-[0.96] transition-colors whitespace-nowrap"
             >
-              <Save className="w-3 h-3 text-[#45C486]" />
+              {savingProject
+                ? <RefreshCw className="w-3 h-3 text-[#69CDDC] motion-safe:animate-spin" aria-hidden="true" />
+                : <Save className="w-3 h-3 text-[#45C486]" aria-hidden="true" />}
               <span>Save</span>
               {hasUnsavedChanges && (
                 <span className="w-1.5 h-1.5 rounded-full bg-[#E59A3C]" title="Unsaved changes" />

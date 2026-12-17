@@ -719,6 +719,66 @@ with sync_playwright() as playwright:
     naming.wait_for(state="hidden")
     assert page.evaluate("mockRecorder.saves.length") == 1
     assert page.evaluate("mockRecorder.saves[0].manifest.directories.audio") == ["audio/Lead.wav", "audio/Double.wav"]
+    # Two ordinary saves must keep the newer lyric even when the first
+    # native write stalls. A failed third write must offer a real retry.
+    page.get_by_role("tab", name="Lyrics", exact=True).click()
+    lyrics = page.get_by_role("textbox", name="Project lyrics")
+    page.evaluate("mockRecorder.holdWrite = true")
+    lyrics.fill("Verse 1")
+    lyrics.press("Control+s")
+    page.wait_for_function("typeof mockRecorder.releaseWrite === 'function'")
+    assert page.get_by_role("button", name="Save Project", exact=True).get_attribute("aria-busy") == "true"
+    lyrics.fill("Verse 2")
+    lyrics.press("Control+s")
+    page.evaluate("mockRecorder.close()")
+    assert page.evaluate("!mockRecorder.destroyed && mockRecorder.saves.length === 1")
+    page.evaluate("mockRecorder.releaseWrite()")
+    page.wait_for_function("mockRecorder.saves.length === 3")
+    assert page.evaluate("mockRecorder.saves.slice(1).map(s => s.manifest.session.notebook.lyrics)") == ["Verse 1", "Verse 2"]
+    lyrics.fill("Chorus")
+    page.evaluate("mockRecorder.failWrite = true")
+    lyrics.press("Control+s")
+    notice = page.get_by_role("complementary", name="Project not saved")
+    notice.get_by_text("Save failed: Disk full", exact=True).wait_for()
+    assert notice.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    notice.get_by_role("button", name="Retry save").click()
+    notice.wait_for(state="hidden")
+    assert page.evaluate("mockRecorder.saves.at(-1).manifest.session.notebook.lyrics") == "Chorus"
+    # Opt-in recovery must include both imported WAVs without masquerading
+    # as a regular Save. Drive the actual timer without waiting a minute.
+    page.evaluate("""() => {
+        const interval = window.setInterval.bind(window);
+        window.setInterval = (fn, ms, ...args) => {
+            if (ms === 60000) mockRecorder.minute = fn;
+            return interval(fn, ms, ...args);
+        };
+    }""")
+    lyrics.fill("Recovery only")
+    lyrics.press("Control+o")
+    library.get_by_role("button", name="Recovery", exact=True).click()
+    toggle = library.get_by_role("checkbox", name="Keep local recovery copies")
+    assert not toggle.is_checked()
+    toggle.check()
+    library.get_by_role("button", name="Close modal").click()
+    page.wait_for_function("typeof mockRecorder.minute === 'function'")
+    page.evaluate("mockRecorder.minute()")
+    page.wait_for_function("mockRecorder.recoveries.length === 1")
+    doc = page.evaluate("mockRecorder.recoveries[0].manifest")
+    assert doc["session"]["notebook"]["lyrics"] == "Recovery only"
+    assert doc["directories"]["audio"] == ["audio/Lead.wav", "audio/Double.wav"]
+    assert page.evaluate("mockRecorder.saves.at(-1).manifest.session.notebook.lyrics") == "Chorus"
+    lyrics.press("Control+o")
+    library.get_by_role("button", name="Recovery", exact=True).click()
+    panel = library.get_by_role("region", name="Local recovery copies")
+    remove = panel.get_by_role("button", name="Remove recovery copy", exact=False)
+    remove.click()
+    panel.get_by_role("button", name="Cancel", exact=True).click()
+    assert panel.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    assert page.evaluate("mockRecorder.recoveries.length === 1")
+    remove.click()
+    panel.get_by_role("button", name="Remove copy", exact=True).click()
+    panel.get_by_text("No recovery copies on this computer yet.").wait_for()
+    assert page.evaluate("mockRecorder.recoveries.length === 0")
     page.close()
     browser.close()
 server.shutdown()

@@ -17,11 +17,12 @@ import brandWordmark from '../assets/brand/monolith-wordmark.png';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import type { WorkspaceBundleSummary } from '../types/daw';
+import { EditRecoveryPanel } from './EditRecoveryPanel';
 import { StudioModalShell } from './StudioModalShell';
 
 const normalizePath = (path: string) => path.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
 
-type HubFilter = 'projects' | 'templates';
+type HubFilter = 'projects' | 'templates' | 'recovery';
 type HubSort = 'recent' | 'name' | 'bpm';
 
 function formatSavedStamp(raw: string): string {
@@ -41,6 +42,7 @@ export const WorkspaceSetupModal: React.FC = () => {
   const setOpen = useDawStore((s) => s.setWorkspaceModalOpen);
   const workspace = useDawStore((s) => s.workspace);
   const projectTitle = useDawStore((s) => s.projectTitle);
+  const recoveryError = useDawStore(s => s.editRecoveryError);
   const currentBundleDir = useDawStore((s) => s.currentBundleDir);
 
   const initializeProjectsFolder = useDawStore((s) => s.initializeProjectsFolder);
@@ -99,6 +101,7 @@ export const WorkspaceSetupModal: React.FC = () => {
   const templates = workspace?.templates ?? [];
 
   const filteredItems = useMemo(() => {
+    if (filter === 'recovery') return [];
     const q = searchQuery.trim().toLowerCase();
     const list: WorkspaceBundleSummary[] =
       filter === 'projects' ? [...projects] : [...templates];
@@ -451,17 +454,22 @@ export const WorkspaceSetupModal: React.FC = () => {
           <section aria-label="Saved sessions">
             <div className="library-tools">
               <div className="library-tabs">{(['projects','templates'] as const).map(tab =>
-                <button key={tab} aria-pressed={filter === tab} onClick={() => setFilter(tab)}>
+                <button key={tab} disabled={busy} aria-pressed={filter === tab} onClick={() => setFilter(tab)}>
                   {tab === 'projects' ? 'Projects' : 'Templates'} <span>{tab === 'projects' ? projects.length : templates.length}</span>
-                </button>)}</div>
-              <label className="library-search"><Search size={14}/><input type="search" aria-label="Search library"
+                </button>)}
+                {isTauriRuntime() && <button disabled={busy} aria-pressed={filter === 'recovery'} onClick={() => setFilter('recovery')}>
+                  Recovery{recoveryError && <span title={recoveryError}>!</span>}
+                </button>}
+              </div>
+              {filter !== 'recovery' && <><label className="library-search"><Search size={14}/><input type="search" aria-label="Search library"
                 placeholder="Search library" value={searchQuery} onChange={e => setSearchQuery(e.target.value)}/></label>
               <button type="button" aria-pressed={cardView} onClick={changeLayout} title="Toggle project cards">Card view</button>
               <select aria-label="Sort sessions" value={sortBy} onChange={e => setSortBy(e.target.value as HubSort)}>
                 <option value="recent">Last saved</option><option value="name">Name A–Z</option><option value="bpm">Tempo</option>
-              </select>
+              </select></>}
             </div>
-            {filteredItems.length === 0 ? <div className="library-empty"><FolderOpen size={26}/>
+            {filter === 'recovery' ? <EditRecoveryPanel busy={busy} setBusy={setBusy}/> :
+              filteredItems.length === 0 ? <div className="library-empty"><FolderOpen size={26}/>
               <h3>{searchQuery ? 'No matches' : filter === 'projects' ? 'No saved projects yet' : 'No templates yet'}</h3>
               {searchQuery && <button onClick={() => setSearchQuery('')}>Clear search</button>}
             </div> : <ul className={cardView ? "session-list session-cards" : "session-list"}>
@@ -495,7 +503,7 @@ export const WorkspaceSetupModal: React.FC = () => {
               })}
             </ul>}
           </section>
-          <details className="library-settings"><summary>Workspace &amp; session tools</summary>
+          <details className="library-settings" inert={busy}><summary>Workspace &amp; session tools</summary>
             <div><button onClick={()=>setOpen(true,'setup')}>Change projects folder</button>
               <button onClick={()=>void engineBridge.openPathInExplorer(workspace.projects_root!)}>Show projects folder</button>
               <button onClick={()=>{setOpen(false);void saveCurrentProject();}}>Save session</button>

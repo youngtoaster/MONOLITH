@@ -1,3 +1,5 @@
+import { EDIT_RECOVERY_INTERVAL_MS } from './engine/editRecovery';
+import { ProjectSaveNotice } from './components/ProjectSaveNotice';
 import { StemImportBar } from './components/StemImportBar';
 import { SessionAudioStatus } from './components/SessionAudioStatus';
 import { MULTIPLAYER_ENABLED } from './utils/features';
@@ -49,7 +51,7 @@ export function App() {
   const isRecording = useDawStore((s) => s.isRecording);
   const themeMode = useDawStore((s) => s.themeMode);
   const studioTheme = useDawStore((s) => s.studioTheme);
-  const toastMessage = useDawStore((s) => s.toastMessage);
+  const toastMessage = useDawStore(s => s.toastMessage !== s.projectSaveError ? s.toastMessage : null);
   const clearToast = useDawStore((s) => s.clearToast);
 
   useEffect(() => {
@@ -76,6 +78,15 @@ export function App() {
       collabClient.leaveSession();
     };
   }, []);
+
+  const editRecoveryEnabled = useDawStore(s => s.editRecoveryEnabled);
+  useEffect(() => {
+    if (!editRecoveryEnabled) return;
+    const timer = window.setInterval(() => {
+      void useDawStore.getState().captureEditRecovery();
+    }, EDIT_RECOVERY_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [editRecoveryEnabled]);
 
   // Studio keyboard shortcuts (Ctrl/Cmd+Z: Undo, Ctrl/Cmd+Shift+Z / Ctrl+Y: Redo, Space: Play/Pause, Enter: Rewind, C: Loop, K: Metronome, R: Record, Esc: Close overlays)
   useEffect(() => {
@@ -216,6 +227,7 @@ export function App() {
       {/* 1. Top Control Bar & Hardware LCD Display */}
       <div className="studio-console" inert={modalOpen}>
       <TopControlBar />
+      <ProjectSaveNotice />
       <StemImportBar />
 
       {/* 1b. Active Live Multiplayer Session Ribbon (in-flow, zero panel overlap) */}

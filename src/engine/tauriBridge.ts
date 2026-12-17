@@ -1,3 +1,4 @@
+import type { EditRecoverySummary } from './editRecovery';
 import { placeWaveform } from './importedAudioWindow';
 import { invoke, Channel } from '@tauri-apps/api/core';
 import { readCompWaveform } from './vocalComp';
@@ -1188,6 +1189,26 @@ class NativeEngineBridge {
       };
     }
     return invoke<WorkspaceStatus>('workspace_status');
+  }
+
+  async saveEditRecovery(sessionId: string, bundleDir: string | null, projectJson: string) {
+    return invoke<EditRecoverySummary>('save_edit_recovery', { sessionId, bundleDir, projectJson });
+  }
+
+  async listEditRecoveries() {
+    return invoke<EditRecoverySummary[]>('list_edit_recoveries');
+  }
+
+  async restoreEditRecovery(id: string) {
+    return invoke<{ bundle_dir: string; project_json: string }>('restore_edit_recovery', { id });
+  }
+
+  async recordOpenedEditRecovery(bundleDir: string) {
+    return invoke<void>('record_opened_edit_recovery', { bundleDir });
+  }
+
+  async removeEditRecovery(id: string) {
+    return invoke<void>('remove_edit_recovery', { id });
   }
 
   async saveRecoverySession(projectJson: string): Promise<void> {

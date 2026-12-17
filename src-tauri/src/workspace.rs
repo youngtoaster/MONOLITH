@@ -220,12 +220,30 @@ pub fn clear_recovery_session_json() -> Result<(), String> {
     Ok(())
 }
 
-pub fn record_last_opened_bundle(bundle_dir: &str) {
-    let mut settings = load_app_settings();
+fn mark_opened(settings: &mut AppPersistedSettings, bundle_dir: &str) {
     settings.last_opened_bundle = Some(bundle_dir.to_string());
     settings.recent_bundles.retain(|b| b != bundle_dir);
     settings.recent_bundles.insert(0, bundle_dir.to_string());
+}
+
+pub fn record_last_opened_bundle(bundle_dir: &str) {
+    let mut settings = load_app_settings();
+    mark_opened(&mut settings, bundle_dir);
     let _ = save_app_settings(&settings);
+}
+
+pub fn record_opened_edit_recovery(bundle_dir: &str) -> Result<(), String> {
+    let mut settings = load_app_settings();
+    let root = settings.projects_root.as_deref().ok_or("Projects folder is unavailable.")?;
+    let path = Path::new(bundle_dir);
+    if path.parent() != Some(&Path::new(root).join("Projects"))
+        || !path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("Recovered - ") && n.ends_with(".mono"))
+        || !path.join("project.json").is_file()
+    {
+        return Err("The restored project is no longer in Projects.".into());
+    }
+    mark_opened(&mut settings, bundle_dir);
+    save_app_settings(&settings)
 }
 
 fn sanitize_bundle_slug(name: &str) -> String {
@@ -248,7 +266,18 @@ fn sanitize_bundle_slug(name: &str) -> String {
     }
 }
 
+// A recovery folder receives its manifest before atomic publication.
+// Hide only the reserved staging name; never clean it up during discovery.
+fn is_recovery_staging(p: &Path) -> bool {
+    p.file_name().and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix(".recover-"))
+        .is_some_and(|token| token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 fn summarize_bundle(p: &Path, is_template: bool) -> Option<WorkspaceBundleSummary> {
+    if !is_template && is_recovery_staging(p) {
+        return None;
+    }
     let manifest = p.join("project.json");
     let raw = std::fs::read_to_string(&manifest).ok()?;
     let val = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
@@ -329,7 +358,8 @@ pub fn get_workspace_status() -> WorkspaceStatus {
         }
         let last_opened_bundle = settings
             .last_opened_bundle
-            .filter(|b| !b.trim().is_empty() && Path::new(b).join("project.json").exists());
+            .filter(|b| !b.trim().is_empty() && !is_recovery_staging(Path::new(b))
+                && Path::new(b).join("project.json").exists());
         WorkspaceStatus {
             needs_setup: false,
             projects_root: Some(root),
@@ -1170,6 +1200,33 @@ fn build_mastering_template_json() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_discovery_never_lists_an_unpublished_recovery_or_deletes_its_data() {
+        let dir = std::env::temp_dir().join(format!(
+            "monolith_scan_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(1)
+        ));
+        let token = "a0123456789bcdefa0123456789bcdef";
+        let stage = dir.join(format!(".recover-{token}"));
+        let valid = [
+            "recover-take", ".recover-mine", ".recover-a0123456789bcdefa0123456789bcdef.mono",
+            "Recovered - My mix.mono", ".recover-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        ];
+        for name in valid {
+            save_mono_bundle(&dir.join(name), r#"{"session":{"title":"User song"}}"#).unwrap();
+        }
+        save_mono_bundle(&stage, r#"{"session":{"title":"Still restoring"}}"#).unwrap();
+        let listed = scan_bundle_dir(&dir, false);
+        assert_eq!(listed.len(), valid.len());
+        assert!(valid.iter().all(|name| listed.iter().any(|item| &item.name == name)));
+        assert!(summarize_bundle(&stage, false).is_none());
+        assert!(stage.join("project.json").exists());
+        std::fs::rename(&stage, dir.join("Recovered - Complete.mono")).unwrap();
+        assert_eq!(scan_bundle_dir(&dir, false).len(), valid.len() + 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn recovery_staging_preserves_prior_data_on_failure_and_isolates_writers() {

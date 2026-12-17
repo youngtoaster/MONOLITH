@@ -760,6 +760,62 @@ async fn load_project_bundle(bundle_dir: String) -> Result<String, String> {
     Ok(raw)
 }
 
+fn edit_recovery_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    // Do not put session audio in the roaming profile or the project's own folder.
+    app.path().app_local_data_dir()
+        .map(|path| path.join("edit-recovery-v1"))
+        .map_err(|e| format!("Cannot locate the local recovery folder: {e}"))
+}
+
+#[tauri::command]
+async fn save_edit_recovery(
+    app: tauri::AppHandle,
+    session_id: String,
+    bundle_dir: Option<String>,
+    project_json: String,
+) -> Result<project::edit_recovery::Summary, String> {
+    let root = edit_recovery_dir(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let source = bundle_dir.map(PathBuf::from);
+        project::edit_recovery::save(&root, &session_id, source.as_deref(), &project_json)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn list_edit_recoveries(app: tauri::AppHandle) -> Result<Vec<project::edit_recovery::Summary>, String> {
+    let root = edit_recovery_dir(&app)?;
+    tokio::task::spawn_blocking(move || project::edit_recovery::list(&root))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn restore_edit_recovery(app: tauri::AppHandle, id: String) -> Result<CreatedProjectResult, String> {
+    let root = edit_recovery_dir(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let workspace = load_app_settings().projects_root
+            .filter(|dir| !dir.trim().is_empty() && std::path::Path::new(dir).is_dir())
+            .ok_or("Choose your Projects folder first.")?;
+        let bundle_dir = project::edit_recovery::restore(&root, &id, &PathBuf::from(workspace).join("Projects"))?;
+        // Read without registering this copy. Only the renderer can tell
+        // whether the active project still permits switching to it.
+        let project_json = load_mono_bundle(std::path::Path::new(&bundle_dir))?;
+        Ok(CreatedProjectResult { bundle_dir, project_json })
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn record_opened_edit_recovery(bundle_dir: String) -> Result<(), String> {
+    workspace::record_opened_edit_recovery(&bundle_dir)
+}
+
+#[tauri::command]
+async fn remove_edit_recovery(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let root = edit_recovery_dir(&app)?;
+    tokio::task::spawn_blocking(move || project::edit_recovery::remove(&root, &id))
+        .await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn save_recovery_session(project_json: String) -> Result<(), String> {
     save_recovery_session_json(&project_json)
@@ -1042,6 +1098,11 @@ pub fn run() {
             save_recovery_session,
             load_recovery_session,
             clear_recovery_session,
+            save_edit_recovery,
+            list_edit_recoveries,
+            restore_edit_recovery,
+            record_opened_edit_recovery,
+            remove_edit_recovery,
             workspace_status,
             workspace_initialize,
             workspace_create_project,

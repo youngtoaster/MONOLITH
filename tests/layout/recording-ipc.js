@@ -8,7 +8,7 @@
   let take = 0;
   let audio;
   const mock = window.mockRecorder = {
-    saves: [], destroyed: 0, virtual: [], reads: [],
+    saves: [], recoveries: [], destroyed: 0, virtual: [], reads: [],
     async close() {
       const event = 'tauri://close-requested';
       const id = listeners.get(event);
@@ -79,7 +79,30 @@
         case 'workspace_save_project_as':
           mock.saves.push({ consumeScratch: args.consumeScratch, manifest: JSON.parse(args.projectJson) });
           return { bundle_dir: 'Studio/Projects/Chorus.mono', project_json: args.projectJson };
-        case 'save_project_bundle': mock.saves.push({ manifest: JSON.parse(args.projectJson) }); return args.bundleDir;
+        case 'save_project_bundle':
+          if (mock.holdWrite) {
+            mock.holdWrite = false;
+            await new Promise(resolve => { mock.releaseWrite = resolve; });
+          }
+          if (mock.failWrite) {
+            mock.failWrite = false;
+            throw new Error('Disk full');
+          }
+          mock.saves.push({ manifest: JSON.parse(args.projectJson) });
+          return args.bundleDir;
+        case 'save_edit_recovery': {
+          const manifest = JSON.parse(args.projectJson);
+          const summary = {
+            id: String(mock.recoveries.length), title: manifest.session.title, savedAt: manifest.savedAt,
+            tracks: manifest.tracks.length, regions: manifest.regions.length, bytes: args.projectJson.length,
+          };
+          mock.recoveries.push({ manifest, summary });
+          return summary;
+        }
+        case 'list_edit_recoveries': return mock.recoveries.map(copy => copy.summary);
+        case 'remove_edit_recovery':
+          mock.recoveries = mock.recoveries.filter(copy => copy.summary.id !== args.id);
+          return;
         case 'workspace_open_explorer': mock.openedFolder = args.path; return;
         default: return null;
       }

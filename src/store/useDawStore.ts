@@ -1,3 +1,4 @@
+import { readEditRecoveryPreference, writeEditRecoveryPreference, type EditRecoverySummary } from '../engine/editRecovery';
 import { placeStemBatch } from '../engine/stemImport';
 import { paintCompRange, switchCompTake } from '../engine/vocalComp';
 import { audioTrimBounds, audioWindow, trimAudioContent, updateTrimmedGates } from '../engine/audioClipEdits';
@@ -238,6 +239,16 @@ interface DawState {
   workspace: WorkspaceStatus | null;
   currentBundleDir: string | null;
   hasUnsavedChanges: boolean;
+  savingProject: boolean;
+  editRecoveryEnabled: boolean;
+  editRecoveryBusy: boolean;
+  editRecoveryError: string | null;
+  lastEditRecoveryAt: string | null;
+  setEditRecoveryEnabled: (enabled: boolean) => void;
+  captureEditRecovery: (manual?: boolean) => Promise<EditRecoverySummary | null>;
+  restoreEditRecovery: (id: string) => Promise<void>;
+  projectSaveError: string | null;
+  dismissProjectSaveError: () => void;
   ytTools: ImporterToolStatus | null;
   activeRecordTrackId: string | null;
   activeRecordBeatStart: number | null;
@@ -611,6 +622,9 @@ export const useDawStore = create<DawState>((set, get) => {
   let openingSession = 0;
   // Unlike audio preparation, this changes only when a session is replaced.
   let projectGeneration = 0;
+  let recoverySession: string | null = null;
+  let recoveryEpoch = 0;
+  let recoveryChanged: (() => boolean) | null = null;
   let scratchCreation: { generation: number; pending: Promise<string | null> } | null = null;
   // Space stops playback immediately, but the WAV and its timeline region are
   // not safe to snapshot until the native recorder has drained and decoded it.
@@ -622,8 +636,9 @@ export const useDawStore = create<DawState>((set, get) => {
   };
   const importBlocker = () => get().stemImports.length
     ? 'Let the audio import finish before changing project files.' : null;
-  const requireIdleProjectFiles = () => {
-    const reason = recordingBlocker() ?? importBlocker();
+  const saveBlocker = () => get().savingProject ? 'Let the project finish saving first.' : null;
+  const requireIdleProjectFiles = (insideSave = false) => {
+    const reason = recordingBlocker() ?? importBlocker() ?? (insideSave ? null : saveBlocker());
     if (reason) throw new Error(reason);
   };
 
@@ -684,6 +699,42 @@ export const useDawStore = create<DawState>((set, get) => {
       sourceBeats: s.sourceBeats,
       referenceTrack: s.referenceTrack,
     };
+  };
+
+  // Serialize from plug-in capture through the native commit. Ordering only
+  // the final writes would still let an older, slow snapshot land last.
+  let writeTail = Promise.resolve();
+  let writeCount = 0;
+  const sequenceCapture = <T,>(job: () => Promise<T>): Promise<T> => {
+    const next = writeTail.then(job);
+    // A rejected Save As must not poison a later retry.
+    writeTail = next.then(() => {}, () => {});
+    return next;
+  };
+  const orderedSave = <T,>(job: () => Promise<T>): Promise<T> => {
+    const next = sequenceCapture(job);
+    if (++writeCount === 1) set({ savingProject: true });
+    return next.finally(() => {
+      if (--writeCount === 0) set({ savingProject: false });
+    });
+  };
+
+  const trackDocumentEdits = () => {
+    const revision = projectRevision;
+    const before = captureSnapshot();
+    return () => {
+      if (projectRevision !== revision) return true;
+      // Opening/recovery can precede the startup subscription. Compare
+      // immutable document references as well, never the UI or playhead.
+      const after = captureSnapshot();
+      return (Object.keys(before) as (keyof DawHistorySnapshot)[]).some(k => before[k] !== after[k]);
+    };
+  };
+
+  const refreshAfterSave = () => {
+    // The manifest is already on disk. Scanning the project catalogue
+    // must neither stall later writes nor report a false save failure.
+    void get().refreshWorkspaceStatus().catch(error => console.warn('Project list refresh failed', error));
   };
 
   const historySnapshot = () => midiTake.withoutTake(captureSnapshot());
@@ -1034,6 +1085,12 @@ export const useDawStore = create<DawState>((set, get) => {
   workspace: null,
   currentBundleDir: null,
   hasUnsavedChanges: false,
+  savingProject: false,
+  projectSaveError: null,
+  dismissProjectSaveError: () => {
+    if (get().toastMessage === get().projectSaveError) get().clearToast();
+    set({ projectSaveError: null });
+  },
   ytTools: null,
   activeRecordTrackId: null,
   activeRecordBeatStart: null,
@@ -1357,51 +1414,159 @@ export const useDawStore = create<DawState>((set, get) => {
     }
   },
 
-  saveCurrentProject: async (silent = false) => {
-    if (finalizingTake && !(await finalizingTake)) return false;
-    if (get().stemImports.length) return silent ? false : saveAfterImports();
-    const blocked = recordingBlocker();
-    if (blocked) {
-      if (!silent) get().showToast(blocked);
-      return false;
-    }
-    if (!isTauriRuntime()) {
-      if (!silent) {
-        set({ saveModalOpen: true, saveModalMode: 'first-save' });
+  editRecoveryEnabled: isTauriRuntime() && readEditRecoveryPreference(),
+  editRecoveryBusy: false,
+  editRecoveryError: null,
+  lastEditRecoveryAt: null,
+
+  setEditRecoveryEnabled: enabled => {
+    const persisted = isTauriRuntime() && writeEditRecoveryPreference(enabled);
+    // Even toggling off and immediately on invalidates a pending capture.
+    ++recoveryEpoch;
+    if (!persisted || !enabled) recoveryChanged = null;
+    // If preferences are unavailable, never start an unconfirmed background write.
+    set({
+      editRecoveryEnabled: persisted && enabled,
+      editRecoveryError: persisted ? null : 'Could not save the local recovery preference.',
+    });
+  },
+
+  captureEditRecovery: async (manual = false) => {
+    const generation = projectGeneration;
+    const epoch = recoveryEpoch;
+    const directory = get().currentBundleDir;
+    const current = () => generation === projectGeneration && epoch === recoveryEpoch &&
+      directory === get().currentBundleDir && get().editRecoveryEnabled;
+    const eligible = () => {
+      const s = get();
+      return current() && s.hasUnsavedChanges && !s.isPlaying && !recordingBlocker() &&
+        !s.stemImports.length && !s.savingProject && !s.updatingNow && !s.saveModalOpen &&
+        !s.commandHistory.activeTransaction && !s.sessionAudio && (manual || !s.workspaceModalOpen);
+    };
+    if (!isTauriRuntime() || get().editRecoveryBusy || !eligible()) return null;
+    if (!manual && recoveryChanged && !recoveryChanged()) return null;
+
+    set({ editRecoveryBusy: true });
+    try {
+      // Share only the plug-in capture queue with Save. Copying WAVs runs
+      // on a native worker and cannot stall a later manual save.
+      const changed = trackDocumentEdits();
+      const bundle = await sequenceCapture(async () =>
+        eligible() ? engineBridge.snapshotProjectPlugins(get().exportMonoBundleJson()) : null);
+      if (!bundle || !eligible() || changed()) return null;
+      recoverySession ??= crypto.randomUUID().replaceAll('-', '');
+      const result = await engineBridge.saveEditRecovery(recoverySession, directory, JSON.stringify(bundle));
+      if (!current()) return null;
+      recoveryChanged = changed;
+      set({ editRecoveryError: null, lastEditRecoveryAt: result.savedAt });
+      return result;
+    } catch (err) {
+      if (current()) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (!manual && get().editRecoveryError !== message) {
+          get().showToast('Recovery copy failed. Check Projects > Recovery.');
+        }
+        set({ editRecoveryError: message });
       }
-      return false;
+      return null;
+    } finally {
+      set({ editRecoveryBusy: false });
     }
-    let bundleDir = get().currentBundleDir;
-    const ws = get().workspace ?? (await engineBridge.getWorkspaceStatus());
-    if (!ws.projects_root && !bundleDir) {
-      set({ workspaceModalOpen: true, workspaceModalMode: 'setup' });
-      if (!silent) get().showToast('Choose a Projects Folder before saving to disk.');
-      return false;
+  },
+
+  restoreEditRecovery: async id => {
+    requireIdleProjectFiles();
+    if (get().editRecoveryBusy) throw new Error('Let the current recovery copy finish first.');
+    const generation = projectGeneration;
+    const directory = get().currentBundleDir;
+    const changed = trackDocumentEdits();
+    const stale = () => generation !== projectGeneration || directory !== get().currentBundleDir ||
+      changed() || get().updatingNow || !!recordingBlocker() || !!importBlocker() || !!saveBlocker();
+    set({ editRecoveryBusy: true });
+    try {
+      if (get().hasUnsavedChanges && !await engineBridge.confirmProjectSwitch()) return;
+      if (stale()) return;
+      const recovered = await engineBridge.restoreEditRecovery(id);
+      // The worker returns the manifest without changing Recents. An
+      // abandoned copy belongs in Projects, never in Resume project.
+      if (stale()) {
+        refreshAfterSave();
+        get().showToast('Recovery copy created in Projects. The active song changed, so it stayed open.');
+        return;
+      }
+      const parsed = parseMonoProjectBundle(recovered.project_json);
+      if (!parsed.ok) throw new Error(parsed.error);
+      await get().openProjectBundle(recovered.bundle_dir, parsed.bundle);
+      if (projectGeneration !== generation + 1 || get().currentBundleDir !== recovered.bundle_dir) return;
+      try {
+        await engineBridge.recordOpenedEditRecovery(recovered.bundle_dir);
+        refreshAfterSave();
+      } catch (error) {
+        get().showToast('Recovery opened, but Recents could not be updated: ' + String(error));
+      }
+    } finally {
+      set({ editRecoveryBusy: false });
     }
-    if (!silent && (!bundleDir || !get().projectNamedByUser)) {
-      set({ saveModalOpen: true, saveModalMode: 'first-save' });
-      return false;
-    }
-    if (!bundleDir) {
-      const created = await engineBridge.createProject(
-        null,
-        get().projectTitle || 'Untitled Session',
-      );
-      bundleDir = created.bundle_dir;
-      set({
-        currentBundleDir: bundleDir,
-        scratchBundleDir: bundleDir,
-        projectNamedByUser: false,
-      });
-    }
-    const revision = projectRevision;
-    const bundle = await engineBridge.snapshotProjectPlugins(get().exportMonoBundleJson());
-    const bundleJson = JSON.stringify(bundle, null, 2);
-    await engineBridge.saveProjectBundle(bundleDir, bundleJson);
-    set({ hasUnsavedChanges: projectRevision !== revision });
-    await get().refreshWorkspaceStatus();
-    if (!silent) get().showToast(`Saved "${get().projectTitle}" to disk`);
-    return true;
+  },
+
+  saveCurrentProject: async (silent = false) => {
+    const generation = projectGeneration;
+    if (finalizingTake && !(await finalizingTake)) return false;
+    if (generation !== projectGeneration) return false;
+    if (get().stemImports.length) return silent ? false : saveAfterImports();
+    return orderedSave(async () => {
+      if (generation !== projectGeneration) return false;
+      const blocked = recordingBlocker() ?? importBlocker();
+      if (blocked) {
+        if (!silent) get().showToast(blocked);
+        return false;
+      }
+      if (!isTauriRuntime()) {
+        if (!silent) set({ saveModalOpen: true, saveModalMode: 'first-save' });
+        return false;
+      }
+      let bundleDir = get().currentBundleDir;
+      const current = () => generation === projectGeneration && get().currentBundleDir === bundleDir;
+      try {
+        if (!bundleDir && !silent) {
+          const workspace = get().workspace ?? await engineBridge.getWorkspaceStatus();
+          if (!current()) return false;
+          if (!workspace.projects_root) {
+            set({ workspaceModalOpen: true, workspaceModalMode: 'setup' });
+            get().showToast('Choose a Projects Folder before saving to disk.');
+            return false;
+          }
+        }
+        if (!silent && (!bundleDir || !get().projectNamedByUser)) {
+          set({ saveModalOpen: true, saveModalMode: 'first-save' });
+          return false;
+        }
+        if (!bundleDir) {
+          bundleDir = await get().ensureWorkingBundleDir();
+          if (!bundleDir || !current()) return false;
+        }
+        const changed = trackDocumentEdits();
+        const bundle = await engineBridge.snapshotProjectPlugins(get().exportMonoBundleJson());
+        if (!current()) return false;
+        await engineBridge.saveProjectBundle(bundleDir, JSON.stringify(bundle, null, 2));
+        if (!current()) return false;
+        const newer = changed();
+        if (get().projectSaveError) get().dismissProjectSaveError();
+        set({ hasUnsavedChanges: newer });
+        refreshAfterSave();
+        if (!silent) get().showToast(newer
+          ? 'Saved the previous version. Newer edits are still unsaved.'
+          : 'Saved "' + bundle.session.title + '" to disk');
+        return true;
+      } catch (err) {
+        if (current()) {
+          const message = 'Save failed: ' + (err instanceof Error ? err.message : String(err));
+          set({ hasUnsavedChanges: true, projectSaveError: message });
+          if (!silent) get().showToast(message);
+        }
+        return false;
+      }
+    });
   },
 
   requestSaveProject: async () => get().saveCurrentProject(false),
@@ -1419,71 +1584,73 @@ export const useDawStore = create<DawState>((set, get) => {
   closeSaveModal: () => set({ saveModalOpen: false }),
 
   confirmSaveProject: async ({ mode, projectName, targetParentDir, overwrite = false }) => {
+    const generation = projectGeneration;
     if (finalizingTake) await finalizingTake;
-    requireIdleProjectFiles();
-    const cleanName = projectName.trim();
-    if (!cleanName) {
-      throw new Error('Enter a project name.');
-    }
-    if (!isTauriRuntime()) {
-      if (mode !== 'save-copy') {
-        set({ projectTitle: cleanName, projectNamedByUser: true, hasUnsavedChanges: false });
+    return orderedSave(async () => {
+      const currentDir = get().currentBundleDir;
+      const requireCurrent = () => {
+        if (generation !== projectGeneration || get().currentBundleDir !== currentDir) {
+          throw new Error('The session changed while saving. The active project was not replaced.');
+        }
+      };
+      requireCurrent();
+      requireIdleProjectFiles(true);
+      const cleanName = projectName.trim();
+      if (!cleanName) throw new Error('Enter a project name.');
+      if (!isTauriRuntime()) {
+        if (mode !== 'save-copy') {
+          set({ projectTitle: cleanName, projectNamedByUser: true, hasUnsavedChanges: false });
+        }
+        set({ saveModalOpen: false });
+        get().showToast((mode === 'save-copy' ? 'Prepared copy "' : 'Named project "') + cleanName + '" (browser preview mode)');
+        return cleanName;
       }
-      set({ saveModalOpen: false });
-      get().showToast(
-        mode === 'save-copy'
-          ? `Prepared copy "${cleanName}" (browser preview mode)`
-          : `Named project "${cleanName}" (browser preview mode)`,
-      );
-      return cleanName;
-    }
 
-    const ws = get().workspace ?? (await engineBridge.getWorkspaceStatus());
-    if (!ws.projects_root && !targetParentDir) {
-      set({ workspaceModalOpen: true, workspaceModalMode: 'setup', saveModalOpen: false });
-      throw new Error('Choose a Projects Folder before saving to disk.');
-    }
+      if (!targetParentDir) {
+        const ws = get().workspace ?? await engineBridge.getWorkspaceStatus();
+        requireCurrent();
+        if (!ws.projects_root) {
+          set({ workspaceModalOpen: true, workspaceModalMode: 'setup', saveModalOpen: false });
+          throw new Error('Choose a Projects Folder before saving to disk.');
+        }
+      }
 
-    const isCopy = mode === 'save-copy';
-    const currentDir = get().currentBundleDir;
-    const consumeScratch =
-      !isCopy && Boolean(get().scratchBundleDir && get().scratchBundleDir === currentDir);
-    const revision = projectRevision;
-    const bundle = await engineBridge.snapshotProjectPlugins(get().exportMonoBundleJson(cleanName));
-    const bundleJson = JSON.stringify(bundle, null, 2);
-
-    const saved = await engineBridge.saveProjectAs({
-      sourceBundleDir: currentDir,
-      targetParentDir,
-      projectName: cleanName,
-      projectJson: bundleJson,
-      switchActive: !isCopy,
-      overwrite,
-      consumeScratch,
-    });
-
-    if (!isCopy) {
-      const editedWhileSaving = projectRevision !== revision;
-      set({
-        projectTitle: cleanName,
-        currentBundleDir: saved.bundle_dir,
-        scratchBundleDir: null,
-        projectNamedByUser: true,
-        hasUnsavedChanges: false,
-        saveModalOpen: false,
+      const isCopy = mode === 'save-copy';
+      const consumeScratch = !isCopy && !!currentDir && get().scratchBundleDir === currentDir;
+      const changed = trackDocumentEdits();
+      const bundle = await engineBridge.snapshotProjectPlugins(get().exportMonoBundleJson(cleanName));
+      requireCurrent();
+      requireIdleProjectFiles(true);
+      const saved = await engineBridge.saveProjectAs({
+        sourceBundleDir: currentDir, targetParentDir, projectName: cleanName,
+        projectJson: JSON.stringify(bundle, null, 2), switchActive: !isCopy, overwrite, consumeScratch,
       });
-      set({ hasUnsavedChanges: editedWhileSaving });
-      await engineBridge.clearRecoverySession();
-      await scheduleEngineSync(true);
-      await get().refreshWorkspaceStatus();
-      get().showToast(`Saved "${cleanName}"`);
-    } else {
-      set({ saveModalOpen: false });
-      await get().refreshWorkspaceStatus();
-      get().showToast(`Saved copy "${cleanName}"`);
-    }
-
-    return saved.bundle_dir;
+      requireCurrent();
+      if (!isCopy) {
+        const newer = changed();
+        if (saved.bundle_dir !== currentDir) {
+          recoverySession = null;
+          recoveryChanged = null;
+          set({ lastEditRecoveryAt: null, editRecoveryError: null });
+        }
+        set({
+          projectTitle: cleanName, currentBundleDir: saved.bundle_dir, scratchBundleDir: null,
+          projectNamedByUser: true, saveModalOpen: false,
+        });
+        if (get().projectSaveError) get().dismissProjectSaveError();
+        set({ hasUnsavedChanges: newer });
+        // The native Save As already clears recovery when it switches the project.
+        void scheduleEngineSync(true);
+        get().showToast(newer
+          ? 'Saved "' + cleanName + '". Newer edits are still unsaved.'
+          : 'Saved "' + cleanName + '"');
+      } else {
+        set({ saveModalOpen: false });
+        get().showToast('Saved copy "' + cleanName + '"');
+      }
+      refreshAfterSave();
+      return saved.bundle_dir;
+    });
   },
 
   saveProjectAsTemplate: async (templateName) => {
@@ -1502,14 +1669,16 @@ export const useDawStore = create<DawState>((set, get) => {
     await engineBridge.deleteWorkspaceBundle(bundleDir);
     if (get().currentBundleDir === bundleDir) {
       ++projectGeneration;
-      set({ currentBundleDir: null, hasUnsavedChanges: true });
+      recoverySession = null;
+      recoveryChanged = null;
+      set({ currentBundleDir: null, lastEditRecoveryAt: null, editRecoveryError: null, hasUnsavedChanges: true, projectSaveError: null });
     }
     await get().refreshWorkspaceStatus();
     get().showToast('Deleted bundle from Projects Folder');
   },
 
   setWorkspaceModalOpen: (open, mode) => {
-    const blocked = open && (recordingBlocker() ?? importBlocker());
+    const blocked = open && (recordingBlocker() ?? importBlocker() ?? saveBlocker());
     if (blocked) return get().showToast(blocked);
     set((s) => ({
       workspaceModalOpen: open,
@@ -4290,6 +4459,8 @@ export const useDawStore = create<DawState>((set, get) => {
     // A late completion must never announce readiness for a different project.
     ++openingSession;
     ++projectGeneration;
+    recoverySession = null;
+    recoveryChanged = null;
     get().clearToast();
     // Older builds restarted the stock ID counter each launch. Repair collisions
     // before any editor or native slot can accidentally share an instance.
@@ -4305,6 +4476,9 @@ export const useDawStore = create<DawState>((set, get) => {
     const firstMidi = b.tracks.find((t) => t.kind === 'midi');
     set((s) => ({
       sessionAudio: null,
+      lastEditRecoveryAt: null,
+      editRecoveryError: null,
+      projectSaveError: null,
       stemImports: [],
       stemSaveQueued: false,
       monitoredInserts: new Set<string>(),
@@ -4433,6 +4607,7 @@ export const useDawStore = create<DawState>((set, get) => {
       const revision = projectRevision;
       const assertSafeToRestart = () => {
         const state = get();
+        if (state.savingProject) throw new Error('Let the project finish saving before updating.');
         if (state.stemImports.length) throw new Error('Let the audio import finish before updating.');
         if (state.isRecording || recordingBusy()) {
           throw new Error('Stop recording and let the take finish saving before updating.');
