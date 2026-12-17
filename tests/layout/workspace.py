@@ -1,5 +1,6 @@
 """Check workspace bounds and inspector interaction using the bundled frontend."""
 import json
+from pathlib import Path
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -903,7 +904,7 @@ with sync_playwright() as playwright:
     assert page.evaluate("!mockRecorder.accepted && !mockRecorder.cleared && !mockRecorder.destroyed")
     page.evaluate("mockRecorder.finishCreate()")
     library.wait_for(state="hidden")
-    page.wait_for_function("mockRecorder.accepted === 'Studio/Projects/Pair 2.mono' && mockRecorder.cleared")
+    page.wait_for_function("mockRecorder.accepted === 'Studio/Projects/Pair 2.mono' && !mockRecorder.cleared")
     page.get_by_role("tab", name="Lyrics", exact=True).click()
     assert lyrics.input_value() == "Recovery only"
     # An active song cannot be moved to Trash. Cancelling a different row or
@@ -1015,6 +1016,78 @@ with sync_playwright() as playwright:
     assert lyrics.input_value() == "Imported draft"
     lyrics.press("Control+s")
     page.get_by_role("dialog", name="Name & Save Project").wait_for()
+    # Restart recovery is not an escape hatch around the dirty or close
+    # guards. Neither a cancelled restore nor cancelling first Save removes it.
+    page.keyboard.press("Escape")
+    naming.wait_for(state="hidden")
+    backup["session"]["notebook"]["lyrics"] = "Before the restart"
+    page.evaluate("""raw => {
+        mockRecorder.restartBackup = { project_json: raw, revision: 'older-restart' };
+        mockRecorder.allowProjectSwitch = false;
+        mockRecorder.switchPrompts = 0;
+    }""", json.dumps(backup))
+    lyrics.press("Control+o")
+    restore_draft = library.get_by_role("button", name="Restore unsaved session")
+    restore_draft.click()
+    page.wait_for_function("mockRecorder.switchPrompts === 1")
+    assert lyrics.input_value() == "Imported draft" and library.is_visible()
+    assert page.evaluate("!!mockRecorder.restartBackup && !mockRecorder.cleared")
+    page.evaluate("() => { mockRecorder.allowProjectSwitch = true; mockRecorder.holdChoice = true; }")
+    restore_draft.click()
+    page.wait_for_function("typeof mockRecorder.finishChoice === 'function'")
+    assert library.get_by_role("button", name="Close modal").is_disabled()
+    page.keyboard.press("Escape")
+    page.evaluate("mockRecorder.close()")
+    assert page.evaluate("!mockRecorder.destroyed && !mockRecorder.cleared") and library.is_visible()
+    page.evaluate("mockRecorder.finishChoice()")
+    library.wait_for(state="hidden")
+    assert lyrics.input_value() == "Before the restart"
+    lyrics.press("Control+s")
+    naming.wait_for()
+    page.keyboard.press("Escape")
+    naming.wait_for(state="hidden")
+    assert page.evaluate("!!mockRecorder.restartBackup && !mockRecorder.cleared")
+    lyrics.press("Control+s")
+    naming.get_by_label("Project Name").fill("Recovered lyrics")
+    naming.get_by_role("button", name="Save Project", exact=True).click()
+    page.wait_for_function("mockRecorder.cleared && !mockRecorder.restartBackup")
+    assert page.evaluate("mockRecorder.saves.at(-1).manifest.session.notebook.lyrics") == "Before the restart"
+    page.close()
+    # A cold restart after Skip Setup has no Projects root. Both first
+    # launch and Ctrl+O must offer the draft before any folder is initialized.
+    page = browser.new_page(viewport={"width": 640, "height": 480}, reduced_motion="reduce")
+    pending = {"project_json": json.dumps(backup), "revision": "scratch-restart"}
+    page.add_init_script(script=Path("tests/layout/recording-ipc.js").read_text(encoding="utf-8") +
+                         "\nmockRecorder.skipSetup = true; mockRecorder.restartBackup = " + json.dumps(pending))
+    page.goto(f"http://127.0.0.1:{server.server_port}/")
+    page.locator(".launch-stage").wait_for(state="detached")
+    setup = page.get_by_role("dialog", name="MONOLITH Workspace Setup")
+    restore_draft = setup.get_by_role("button", name="Restore unsaved session")
+    restore_draft.wait_for()
+    skip = setup.get_by_role("button", name="Skip Setup")
+    skip.click()
+    page.get_by_role("tab", name="Lyrics", exact=True).click()
+    lyrics = page.get_by_role("textbox", name="Project lyrics")
+    lyrics.fill("After restart")
+    page.evaluate("mockRecorder.restartBackup.project_json = '{'")
+    lyrics.press("Control+o")
+    restore_draft.click()
+    setup.get_by_role("alert").get_by_text("Could not parse", exact=False).wait_for()
+    assert page.evaluate("!mockRecorder.switchPrompts && !mockRecorder.cleared")
+    assert lyrics.input_value() == "After restart"
+    skip.click()
+    page.evaluate("backup => { mockRecorder.restartBackup = backup; }", pending)
+    lyrics.press("Control+o")
+    restore_draft.click()
+    page.wait_for_function("mockRecorder.switchPrompts === 1")
+    assert setup.is_visible() and lyrics.input_value() == "After restart"
+    page.evaluate("mockRecorder.allowProjectSwitch = true")
+    restore_draft.click()
+    setup.wait_for(state="hidden")
+    assert lyrics.input_value() == "Before the restart"
+    lyrics.press("Control+s")
+    setup.wait_for()
+    assert page.evaluate("!!mockRecorder.restartBackup && !mockRecorder.cleared && !mockRecorder.saves.length")
     page.close()
     browser.close()
 server.shutdown()

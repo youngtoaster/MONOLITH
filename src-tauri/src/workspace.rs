@@ -15,7 +15,7 @@ use crate::audio::decode::{compute_peaks_and_transients, write_stereo_wav_24};
 use crate::audio::engine::AudioDeviceConfig;
 use crate::project::publication::{move_exclusive, BundleStage};
 use crate::project::bundle::{
-    load_mono_bundle, manifest_revision, project_writer, save_existing_mono_bundle, save_mono_bundle,
+    file_identity, load_mono_bundle, manifest_revision, project_writer, save_existing_mono_bundle, save_mono_bundle,
     save_staged_mono_bundle, write_peak_cache, Folder,
 };
 
@@ -167,6 +167,14 @@ fn replace_app_data(
     path: &Path,
     write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
 ) -> io::Result<()> {
+    stage_app_data(path, write, |tmp| std::fs::rename(tmp, path))
+}
+
+fn stage_app_data<T>(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
+    publish: impl FnOnce(&Path) -> io::Result<T>,
+) -> io::Result<T> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent() {
@@ -183,7 +191,7 @@ fn replace_app_data(
     };
     let staged = write(&mut file).and_then(|()| file.sync_all());
     drop(file);
-    let committed = staged.and_then(|()| std::fs::rename(&tmp, path));
+    let committed = staged.and_then(|()| publish(&tmp));
     if committed.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -205,26 +213,73 @@ pub fn save_app_settings(settings: &AppPersistedSettings) -> Result<(), String> 
         .map_err(|e| format!("Failed to save app settings: {e}"))
 }
 
-pub fn save_recovery_session_json(project_json: &str) -> Result<(), String> {
-    replace_app_data(&recovery_session_path(), |file| {
-        file.write_all(project_json.as_bytes())
-    })
-    .map_err(|e| format!("Cannot save recovery session: {e}"))
+// This is the single unsaved draft protected across application updates,
+// not the separate opt-in edit recovery history. Only the document that
+// accepted this exact backup may retire it, after a successful Save.
+#[derive(Debug, Serialize)]
+pub struct RestartBackup {
+    pub project_json: String,
+    pub revision: String,
 }
 
-pub fn load_recovery_session_json() -> Option<String> {
-    let path = recovery_session_path();
-    std::fs::read_to_string(&path)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-}
+const PRIOR_BACKUP: &str = "An earlier restart backup is still available in Projects. Save this draft to a project before updating. The earlier backup was not replaced.";
 
-pub fn clear_recovery_session_json() -> Result<(), String> {
-    let path = recovery_session_path();
-    if path.exists() {
-        std::fs::remove_file(&path).map_err(|e| format!("Failed clearing recovery file: {e}"))?;
+fn publish_restart(path: &Path, raw: &str) -> Result<String, String> {
+    let parent = path.parent().ok_or("Missing restart backup folder.")?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("Cannot prepare restart backup: {e}"))?;
+    let _guard = project_writer(parent)?;
+    if path.symlink_metadata().is_ok() {
+        return Err(PRIOR_BACKUP.into());
     }
-    Ok(())
+    stage_app_data(path, |file| file.write_all(raw.as_bytes()), |tmp| {
+        let receipt = format!("{}:{}", file_identity(tmp)?, manifest_revision(raw));
+        move_exclusive(tmp, path)?;
+        Ok(receipt)
+    }).map_err(|error| {
+        if error.kind() == io::ErrorKind::AlreadyExists || path.symlink_metadata().is_ok() {
+            PRIOR_BACKUP.into()
+        } else {
+            format!("Cannot save restart backup: {error}. Save the project before updating.")
+        }
+    })
+}
+
+fn read_restart(path: &Path) -> Result<Option<RestartBackup>, String> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Cannot check the restart backup: {e}")),
+        Ok(_) if !plain_workspace_entry(path, false) => return Err("Invalid restart backup file.".into()),
+        Ok(_) => {}
+    }
+    let identity = file_identity(path).map_err(|e| format!("Cannot identify restart backup: {e}"))?;
+    let project_json = std::fs::read_to_string(path).map_err(|e| format!("Cannot read restart backup: {e}"))?;
+    if !file_identity(path).is_ok_and(|id| id == identity) {
+        return Err("The restart backup changed. Reopen Projects to refresh.".into());
+    }
+    let revision = format!("{identity}:{}", manifest_revision(&project_json));
+    Ok(Some(RestartBackup { project_json, revision }))
+}
+
+fn retire_restart(path: &Path, expected: &str) -> Result<bool, String> {
+    let _guard = project_writer(path.parent().ok_or("Missing restart backup folder.")?)?;
+    let Some(current) = read_restart(path)? else { return Ok(true); };
+    if current.revision != expected {
+        return Ok(false);
+    }
+    std::fs::remove_file(path).map_err(|e| format!("Cannot retire restart backup: {e}"))?;
+    Ok(true)
+}
+
+pub fn save_recovery_session_json(project_json: &str) -> Result<String, String> {
+    publish_restart(&recovery_session_path(), project_json)
+}
+
+pub fn load_recovery_session_json() -> Result<Option<RestartBackup>, String> {
+    read_restart(&recovery_session_path())
+}
+
+pub fn clear_recovery_session_json(expected_revision: &str) -> Result<bool, String> {
+    retire_restart(&recovery_session_path(), expected_revision)
 }
 
 fn mark_opened(settings: &mut AppPersistedSettings, bundle_dir: &str) {
@@ -830,7 +885,6 @@ pub fn save_project_as_bundle(
 
     if switch_active {
         record_last_opened_bundle(&bundle_dir);
-        let _ = clear_recovery_session_json();
     }
     Ok((bundle_dir, updated, receipt))
 }
@@ -2873,6 +2927,58 @@ mod tests {
         std::fs::rename(&stage, dir.join("Recovered - Complete.mono")).unwrap();
         assert_eq!(scan_bundle_dir(&dir, false).len(), valid.len() + 1);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn restart_backup_preserves_previous_bytes_on_update_and_requires_exact_receipt() {
+        let studio = TemplateStudio::new();
+        let file = studio.0.join("scratch_recovery.mono.json");
+        let draft = build_empty_studio_json("Restart draft");
+        let revision = publish_restart(&file, &draft).unwrap();
+        let loaded = read_restart(&file).unwrap().unwrap();
+        assert_eq!(loaded.revision, revision);
+        assert_eq!(loaded.project_json, draft);
+        assert!(publish_restart(&file, "newer").unwrap_err().contains("Save this draft"));
+        assert!(!retire_restart(&file, "").unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), draft);
+        let other_writer = project_writer(&studio.0).unwrap();
+        assert!(retire_restart(&file, &revision).is_err());
+        assert!(publish_restart(&file, "second app window").is_err());
+        drop(other_writer);
+        // Replacing the contents in place must invalidate the old revision.
+        std::fs::write(&file, "a changed draft").unwrap();
+        assert!(!retire_restart(&file, &revision).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "a changed draft");
+        // Two windows restored the same old document. The slower Save must
+        // not clear a different file, even one with byte-identical JSON.
+        std::fs::rename(&file, studio.0.join("previous")).unwrap();
+        let later = publish_restart(&file, &draft).unwrap();
+        assert_ne!(revision, later);
+        assert!(!retire_restart(&file, &revision).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), draft);
+        assert!(retire_restart(&file, &later).unwrap());
+        assert!(read_restart(&file).unwrap().is_none());
+    }
+
+    #[test]
+    fn restart_backup_two_concurrent_updates_publish_one_complete_draft() {
+        let studio = TemplateStudio::new();
+        let path = studio.0.join("scratch_recovery.mono.json");
+        let barrier = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let update = |name: &str| {
+                let raw = build_empty_studio_json(name);
+                barrier.wait();
+                publish_restart(&path, &raw).map(|receipt| (receipt, raw))
+            };
+            let another = scope.spawn(move || update("Second window"));
+            [update("First window"), another.join().unwrap()]
+        });
+        let winners: Vec<_> = results.into_iter().flatten().collect();
+        assert_eq!(winners.len(), 1);
+        let saved = read_restart(&path).unwrap().unwrap();
+        assert_eq!(winners[0], (saved.revision, saved.project_json));
+        assert_eq!(std::fs::read_dir(&studio.0).unwrap().count(), 1);
     }
 
     #[test]

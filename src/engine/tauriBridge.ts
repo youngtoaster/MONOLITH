@@ -41,6 +41,11 @@ interface DiskProject {
   manifest_revision: string;
 }
 
+export interface RestartBackup {
+  project_json: string;
+  revision: string;
+}
+
 interface SavedProject {
   project_file: string;
   manifest_revision: string;
@@ -1273,19 +1278,19 @@ class NativeEngineBridge {
     return invoke<void>('remove_edit_recovery', { id });
   }
 
-  async saveRecoverySession(projectJson: string): Promise<void> {
-    if (!isTauriRuntime()) return;
-    await invoke('save_recovery_session', { projectJson });
+  async saveRecoverySession(projectJson: string): Promise<string> {
+    if (!isTauriRuntime()) throw new Error('Use the desktop app to protect an unsaved session before updating.');
+    return invoke<string>('save_recovery_session', { projectJson });
   }
 
-  async loadRecoverySession(): Promise<string | null> {
+  async loadRecoverySession(): Promise<RestartBackup | null> {
     if (!isTauriRuntime()) return null;
-    return invoke<string | null>('load_recovery_session');
+    return invoke<RestartBackup | null>('load_recovery_session');
   }
 
-  async clearRecoverySession(): Promise<void> {
-    if (!isTauriRuntime()) return;
-    await invoke('clear_recovery_session');
+  async clearRecoverySession(expectedRevision: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>('clear_recovery_session', { expectedRevision });
   }
 
   async initializeWorkspace(rootDir: string, installTemplates: boolean): Promise<WorkspaceStatus> {

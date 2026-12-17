@@ -761,7 +761,6 @@ fn save_project_bundle(
         std::path::Path::new(&bundle_dir), &project_json, expected_revision.as_deref(),
     )?;
     record_last_opened_bundle(&bundle_dir);
-    let _ = clear_recovery_session_json();
     Ok(SavedProjectResult { project_file, manifest_revision })
 }
 
@@ -852,18 +851,18 @@ async fn remove_edit_recovery(app: tauri::AppHandle, id: String) -> Result<(), S
 }
 
 #[tauri::command]
-fn save_recovery_session(project_json: String) -> Result<(), String> {
+fn save_recovery_session(project_json: String) -> Result<String, String> {
     save_recovery_session_json(&project_json)
 }
 
 #[tauri::command]
-fn load_recovery_session() -> Option<String> {
+fn load_recovery_session() -> Result<Option<workspace::RestartBackup>, String> {
     load_recovery_session_json()
 }
 
 #[tauri::command]
-fn clear_recovery_session() -> Result<(), String> {
-    clear_recovery_session_json()
+fn clear_recovery_session(expected_revision: String) -> Result<bool, String> {
+    clear_recovery_session_json(&expected_revision)
 }
 
 #[tauri::command]

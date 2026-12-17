@@ -25,7 +25,7 @@ import {
   createInitialTracks,
   createStockPlugin,
 } from '../data/defaultSession';
-import { engineBridge, isTauriRuntime, type MidiPortInfoRaw } from '../engine/tauriBridge';
+import { engineBridge, isTauriRuntime, type MidiPortInfoRaw, type RestartBackup } from '../engine/tauriBridge';
 import type {
   ActivePluginWindow,
   AppUpdateInfo,
@@ -251,6 +251,9 @@ interface DawState {
   // The version actually opened or saved by this window. Never take a newer
   // revision from a library scan, undo history or a failed write.
   currentDocumentRevision: string | null;
+  // Only set after this exact restart backup was restored or published.
+  // Never stored in a project, undo snapshot or edit-recovery checkpoint.
+  restartRevision: string | null;
   hasUnsavedChanges: boolean;
   savingProject: boolean;
   editRecoveryEnabled: boolean;
@@ -486,7 +489,7 @@ interface DawState {
   toggleMidiInputPort: (portId: string) => Promise<void>;
   setPluginManagerModalOpen: (open: boolean, targetId?: string) => void;
   setBundleModalOpen: (open: boolean) => void;
-  openProjectFile: (file?: Pick<File, 'text'>) => Promise<void>;
+  openProjectFile: (file?: Pick<File, 'text'> | RestartBackup) => Promise<void>;
   setProjectTitle: (title: string) => void;
   exportMonoBundleJson: (titleOverride?: string) => MonoProjectBundle;
   importMonoBundleJson: (json: string | MonoProjectBundle) => { ok: boolean; error?: string; playheadBeat?: number };
@@ -745,6 +748,21 @@ export const useDawStore = create<DawState>((set, get) => {
     return next.finally(() => {
       if (--writeCount === 0) set({ savingProject: false });
     });
+  };
+
+  // Never let a backup cleanup error turn an already committed Save into
+  // a failed write. The native side also checks identity under its lock:
+  // a slower second window may no longer own the backup at this path.
+  const retireRestartBackup = async (generation: number, revision: string) => {
+    const current = () => projectGeneration === generation && get().restartRevision === revision;
+    try {
+      const removed = await engineBridge.clearRecoverySession(revision);
+      if (!current()) return;
+      set({ restartRevision: null });
+      if (!removed) get().showToast('Saved. A different restart backup was kept in Projects.');
+    } catch {
+      if (current()) get().showToast('Saved. Could not remove the restart backup. Save again to retry.');
+    }
   };
 
   const trackDocumentEdits = () => {
@@ -1137,6 +1155,7 @@ export const useDawStore = create<DawState>((set, get) => {
   workspace: null,
   currentBundleDir: null,
   currentDocumentRevision: null,
+  restartRevision: null,
   hasUnsavedChanges: false,
   savingProject: false,
   projectSaveError: null,
@@ -1360,12 +1379,12 @@ export const useDawStore = create<DawState>((set, get) => {
         hasUnsavedChanges: false, workspaceModalOpen: false,
       });
       void get().prepareSessionAudio();
-      const accepted = () => projectGeneration === generation + 1 && get().currentBundleDir === created.bundle_dir;
       try {
         await engineBridge.recordCreatedProject(created.bundle_dir);
-        if (accepted()) await engineBridge.clearRecoverySession();
       } catch (error) {
-        if (accepted()) get().showToast('Project opened, but workspace history could not be updated: ' + String(error));
+        if (projectGeneration === generation + 1 && get().currentBundleDir === created.bundle_dir) {
+          get().showToast('Project opened, but workspace history could not be updated: ' + String(error));
+        }
       }
       refreshAfterSave();
     });
@@ -1378,11 +1397,13 @@ export const useDawStore = create<DawState>((set, get) => {
     const generation = projectGeneration;
     const source = get().currentBundleDir;
     const modal = get().bundleModalOpen;
+    const restart = file && 'project_json' in file ? file : null;
     const changed = trackDocumentEdits();
     const checkCurrent = () => {
       requireIdleProjectFiles(true);
       if (generation !== projectGeneration || source !== get().currentBundleDir || changed() ||
-          (modal && !get().bundleModalOpen) || bundleLoads || get().updatingNow || get().editRecoveryBusy || get().saveModalOpen) {
+          (modal && !get().bundleModalOpen) || (restart && !get().workspaceModalOpen) ||
+          bundleLoads || get().updatingNow || get().editRecoveryBusy || get().saveModalOpen) {
         throw new Error('The session changed. Your latest changes stayed open. Try again.');
       }
     };
@@ -1392,7 +1413,7 @@ export const useDawStore = create<DawState>((set, get) => {
       if (!file && !folder) return;
       checkCurrent();
       let disk = folder ? await engineBridge.loadProjectBundle(folder, true) : null;
-      const raw = file ? await file.text() : disk?.project_json;
+      const raw = file && 'text' in file ? await file.text() : restart?.project_json ?? disk?.project_json;
       checkCurrent();
       if (!raw || (folder && !disk?.manifest_revision)) throw new Error('Missing project manifest or revision.');
       let doc = readProjectManifest(raw);
@@ -1417,6 +1438,14 @@ export const useDawStore = create<DawState>((set, get) => {
           if (latest.manifest_revision !== disk.manifest_revision) {
             throw new Error('The selected project changed. Your edits stayed open. Choose the folder again.');
           }
+        }
+      }
+      if (restart) {
+        // A second window could have saved this draft while the dialog was open.
+        const current = await engineBridge.loadRecoverySession();
+        checkCurrent();
+        if (!restart.revision || current?.revision !== restart.revision || current.project_json !== raw) {
+          throw new Error('The restart backup changed. Your edits stayed open. Reopen Projects to refresh.');
         }
       }
       if (media) {
@@ -1445,6 +1474,7 @@ export const useDawStore = create<DawState>((set, get) => {
       set({
         currentBundleDir: directory, currentDocumentRevision: disk?.manifest_revision ?? null,
         scratchBundleDir: file ? directory : null, projectNamedByUser: !file,
+        restartRevision: restart?.revision ?? null,
         hasUnsavedChanges: !!file, workspaceModalOpen: false, bundleModalOpen: false,
       });
       void get().prepareSessionAudio();
@@ -1750,6 +1780,8 @@ export const useDawStore = create<DawState>((set, get) => {
         if (!silent) get().showToast(newer
           ? 'Saved the previous version. Newer edits are still unsaved.'
           : 'Saved "' + bundle.session.title + '" to disk');
+        const { restartRevision, projectNamedByUser } = get();
+        if (!newer && projectNamedByUser && restartRevision) await retireRestartBackup(generation, restartRevision);
         return true;
       } catch (err) {
         if (current()) {
@@ -1836,11 +1868,12 @@ export const useDawStore = create<DawState>((set, get) => {
         });
         if (get().projectSaveError) get().dismissProjectSaveError();
         set({ hasUnsavedChanges: newer });
-        // The native Save As already clears recovery when it switches the project.
         void scheduleEngineSync(true);
         get().showToast(newer
           ? 'Saved "' + cleanName + '". Newer edits are still unsaved.'
           : 'Saved "' + cleanName + '"');
+        const { restartRevision } = get();
+        if (!newer && restartRevision) await retireRestartBackup(generation, restartRevision);
       } else {
         set({ saveModalOpen: false });
         get().showToast('Saved copy "' + cleanName + '"');
@@ -4749,6 +4782,7 @@ export const useDawStore = create<DawState>((set, get) => {
     const firstMidi = b.tracks.find((t) => t.kind === 'midi');
     set((s) => ({
       sessionAudio: null,
+      restartRevision: null,
       lastEditRecoveryAt: null,
       editRecoveryError: null,
       projectSaveError: null,
@@ -4878,7 +4912,8 @@ export const useDawStore = create<DawState>((set, get) => {
       updateError: null,
     });
     try {
-      const revision = projectRevision;
+      const generation = projectGeneration;
+      const changed = trackDocumentEdits();
       const assertSafeToRestart = () => {
         const state = get();
         if (state.savingProject) throw new Error('Let the project finish saving before updating.');
@@ -4889,7 +4924,7 @@ export const useDawStore = create<DawState>((set, get) => {
         if ('recordingFailure' in state && state.recordingFailure) {
           throw new Error('Resolve the unfinished recording before updating.');
         }
-        if (state.currentBundleDir !== initial.currentBundleDir || projectRevision !== revision) {
+        if (state.currentBundleDir !== initial.currentBundleDir || projectGeneration !== generation || changed()) {
           throw new Error('The session changed while preparing the update. Save it and try again.');
         }
       };
@@ -4903,7 +4938,9 @@ export const useDawStore = create<DawState>((set, get) => {
           // Never replace a previous recovery with the untouched launch session.
           const scratch = await engineBridge.snapshotProjectPlugins(initial.exportMonoBundleJson());
           assertSafeToRestart();
-          await engineBridge.saveRecoverySession(JSON.stringify(scratch, null, 2));
+          const receipt = await engineBridge.saveRecoverySession(JSON.stringify(scratch, null, 2));
+          if (!receipt) throw new Error('Cannot verify the restart backup. Save your project before updating.');
+          if (generation === projectGeneration) set({ restartRevision: receipt });
         }
       }
       assertSafeToRestart();

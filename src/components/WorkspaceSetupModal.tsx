@@ -14,7 +14,7 @@ import {
 import brandEmblem from '../assets/brand/monolith-emblem.png';
 import brandLockup from '../assets/brand/monolith-lockup.png';
 import brandWordmark from '../assets/brand/monolith-wordmark.png';
-import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
+import { engineBridge, isTauriRuntime, type RestartBackup } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import { canMoveWorkspaceItem, workspacePath as normalizePath } from '../engine/workspaceRemoval';
 import type { WorkspaceBundleSummary } from '../types/daw';
@@ -97,7 +97,8 @@ export const WorkspaceSetupModal: React.FC = () => {
   }, [open, workspace]);
 
   const nameRef = React.useRef<HTMLInputElement>(null);
-  const [recovery, setRecovery] = useState<string | null>(null);
+  const [recovery, setRecovery] = useState<RestartBackup | null>(null);
+  const restartRevision = useDawStore(s => s.restartRevision);
   useEffect(() => {
     if (!open) return;
     let active = true;
@@ -107,13 +108,15 @@ export const WorkspaceSetupModal: React.FC = () => {
     setSelectedTemplateDir(null);
     setNewProjectName('Untitled Session');
     setRecovery(null);
-    if (isTauriRuntime() && !currentBundleDir) {
+    if (isTauriRuntime()) {
       void engineBridge.loadRecoverySession().then(value => {
-        if (active) setRecovery(value);
-      }).catch(() => {});
+        if (active && value?.revision !== restartRevision) setRecovery(value);
+      }).catch(err => {
+        if (active) setErrorMsg(err instanceof Error ? err.message : String(err));
+      });
     }
     return () => { active = false; };
-  }, [open, currentBundleDir]);
+  }, [open, currentBundleDir, restartRevision]);
   const projects = workspace?.projects ?? [];
   const templates = workspace?.templates ?? [];
 
@@ -170,6 +173,21 @@ export const WorkspaceSetupModal: React.FC = () => {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
+      setBusy(false);
+    }
+  };
+
+  const restoreRestartBackup = async () => {
+    if (busy || !recovery) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setFileOperation('Checking the unsaved session…');
+    try {
+      await useDawStore.getState().openProjectFile(recovery);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFileOperation(null);
       setBusy(false);
     }
   };
@@ -291,6 +309,14 @@ export const WorkspaceSetupModal: React.FC = () => {
     }
   };
 
+  // A scratch session may have been started with Skip Setup. Restoring
+  // its restart backup must not depend on a configured Projects folder.
+  const restartAction = recovery && (
+    <button type="button" className="restore-session" disabled={busy} onClick={() => void restoreRestartBackup()}>
+      Restore unsaved session <ArrowRight size={14}/>
+    </button>
+  );
+
   const lastPath = workspace?.last_opened_bundle;
   const lastTitle = projects.find(p => lastPath && normalizePath(p.bundle_dir) === normalizePath(lastPath))?.title
     ?? lastPath?.split(/[\\/]/).filter(Boolean).pop()?.replace(/\.mono$/i, '') ?? '';
@@ -341,6 +367,7 @@ export const WorkspaceSetupModal: React.FC = () => {
         ) : !workspace?.projects_root ? (
           <button
             type="button"
+            disabled={busy}
             onClick={() => {
               setOpen(false);
               showToast('Working in scratch session — set Projects Folder anytime via Projects');
@@ -368,6 +395,7 @@ export const WorkspaceSetupModal: React.FC = () => {
 
       {isSetupView ? (
         <div className="space-y-5">
+          {restartAction}
           {/* Welcome Hero Console */}
           <div className="p-5 rounded-[10px] hw-well border border-white/[0.08] flex flex-col sm:flex-row items-center gap-5">
             <img
@@ -411,7 +439,7 @@ export const WorkspaceSetupModal: React.FC = () => {
               <button
                 type="button"
                 onClick={handleBrowseFolder}
-                disabled={!isTauriRuntime()}
+                disabled={busy || !isTauriRuntime()}
                 className="h-10 px-4 rounded-[7px] hw-keycap border border-white/[0.09] text-[12px] font-semibold text-studio-ink flex items-center gap-2 disabled:opacity-40 shrink-0"
               >
                 <FolderOpen size={14} className="text-[#E59A3C]" />
@@ -459,6 +487,7 @@ export const WorkspaceSetupModal: React.FC = () => {
             {workspace?.projects_root ? (
               <button
                 type="button"
+                disabled={busy}
                 onClick={() => setOpen(true, 'hub')}
                 className="h-9 px-4 rounded-[7px] hw-keycap border border-white/[0.08] text-[12px] font-medium text-[#D5DCE6] hover:text-white"
               >
@@ -503,10 +532,7 @@ export const WorkspaceSetupModal: React.FC = () => {
               </div>
             </form>
           </div>
-          {recovery && <button className="restore-session" disabled={busy} onClick={() => {
-            const result = useDawStore.getState().importMonoBundleJson(recovery);
-            if (result.ok) setOpen(false); else setErrorMsg(result.error ?? 'Could not recover session');
-          }}>Restore unsaved session <ArrowRight size={14}/></button>}
+          {restartAction}
           <section aria-label="Saved sessions">
             <div className="library-tools">
               <div className="library-tabs">{(['projects','templates'] as const).map(tab =>

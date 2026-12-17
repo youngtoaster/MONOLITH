@@ -17,7 +17,7 @@ function setup(t: TestContext) {
     showToast: () => {},
   });
   const install = t.mock.method(engineBridge, 'downloadAndInstallUpdate', async () => {});
-  const recovery = t.mock.method(engineBridge, 'saveRecoverySession', async () => {});
+  const recovery = t.mock.method(engineBridge, 'saveRecoverySession', async () => 'a'.repeat(64));
   return { install, recovery };
 }
 
@@ -95,4 +95,44 @@ test('scratch updates snapshot plug-ins and wait for recovery to succeed', async
   const recovered = recovery.mock.calls[1].arguments[0];
   assert.ok(recovered);
   assert.equal(JSON.parse(recovered).session.title, 'Recovered scratch');
+});
+
+test('an older restart backup blocks an update instead of overwriting an unrelated draft', async t => {
+  const { install, recovery } = setup(t);
+  useDawStore.setState({ hasUnsavedChanges: true });
+  recovery.mock.mockImplementationOnce(async () => {
+    throw new Error('An earlier restart backup is still available in Projects. Save this draft to a project before updating.');
+  });
+  await state().installAvailableUpdate();
+  assert.equal(install.mock.callCount(), 0);
+  assert.equal(state().restartRevision, null);
+  assert.ok(!state().updatingNow && state().hasUnsavedChanges);
+  assert.match(state().updateError ?? '', /Save this draft/);
+});
+
+test('installer failure leaves the published draft associated only with the same project', async t => {
+  const { install } = setup(t);
+  useDawStore.setState({ hasUnsavedChanges: true });
+  install.mock.mockImplementationOnce(async () => { throw new Error('Installer unavailable'); });
+  await state().installAvailableUpdate();
+  assert.ok(!state().updatingNow && state().hasUnsavedChanges);
+  assert.equal(state().restartRevision, 'a'.repeat(64));
+  assert.match(state().updateError ?? '', /Installer unavailable/);
+  assert.ok(state().importMonoBundleJson(state().exportMonoBundleJson('Unrelated song')).ok);
+  assert.equal(state().restartRevision, null);
+});
+
+test('an edit during restart publication prevents installer launch, even before startup subscription', async t => {
+  const { install, recovery } = setup(t);
+  useDawStore.setState({ hasUnsavedChanges: true });
+  recovery.mock.mockImplementationOnce(async () => {
+    state().setLyrics('One more line');
+    return 'b'.repeat(64);
+  });
+  await state().installAvailableUpdate();
+  assert.equal(install.mock.callCount(), 0);
+  assert.equal(state().restartRevision, 'b'.repeat(64));
+  assert.equal(state().notebook.lyrics, 'One more line');
+  assert.ok(!state().updatingNow && state().hasUnsavedChanges);
+  assert.match(state().updateError ?? '', /session changed/i);
 });

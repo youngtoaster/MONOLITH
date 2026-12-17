@@ -25,7 +25,7 @@
         case 'plugin:event|listen': listeners.set(args.event, args.handler); return args.handler;
         case 'plugin:window|destroy': mock.destroyed++; return;
         case 'workspace_status': return {
-          needs_setup: false, projects_root: 'Studio', suggested_default: 'Studio', projects: mock.projects, templates: mock.templates.map(t => t.summary),
+          needs_setup: !!mock.skipSetup, projects_root: mock.skipSetup ? null : 'Studio', suggested_default: 'Studio', projects: mock.projects, templates: mock.templates.map(t => t.summary),
           last_opened_bundle: null, custom_plugin_paths: [], bounces_dir: null, library_dir: null,
         };
         case 'get_audio_inventory': return {
@@ -59,6 +59,7 @@
         case 'get_yt_tool_status': return { yt_dlp_found: false, ffmpeg_found: false, bin_dir: '' };
         case 'confirm_project_action':
           mock.switchPrompts = (mock.switchPrompts ?? 0) + 1;
+          if (mock.holdChoice) await new Promise(resolve => { mock.finishChoice = resolve; });
           return !!mock.allowProjectSwitch;
         case 'dialog_pick_mono_bundle': return mock.openFolder ?? null;
         case 'load_project_bundle':
@@ -105,7 +106,14 @@
           mock.moves.push(args.restore ? 'restore' : 'trash');
           return destination;
         }
-        case 'clear_recovery_session': mock.cleared = true; return;
+        case 'load_recovery_session': return structuredClone(mock.restartBackup ?? null);
+        case 'clear_recovery_session':
+          if (!mock.restartBackup || args.expectedRevision !== mock.restartBackup.revision) {
+            throw new Error('Cannot remove an unrelated restart backup.');
+          }
+          mock.cleared = true;
+          mock.restartBackup = null;
+          return true;
         case 'dialog_pick_audio_file': return mock.referenceFile ?? null;
         case 'analyze_reference_audio': {
           if (mock.failReference) throw new Error('Reference unavailable.');

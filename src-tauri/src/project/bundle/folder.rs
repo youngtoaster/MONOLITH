@@ -10,10 +10,10 @@ type Outcome<T> = Result<T, String>;
 const DISPLACED: &str = "The original project folder moved or was replaced. Restore it and retry, or check Projects > Recovery for a copy.";
 
 #[cfg(unix)]
-fn physical_id(path: &Path) -> io::Result<String> {
+fn physical_id(path: &Path, directory: bool) -> io::Result<String> {
     use std::os::unix::fs::MetadataExt;
     let meta = path.metadata()?;
-    if !meta.is_dir() || meta.ino() == 0 {
+    if meta.is_dir() != directory || meta.ino() == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Invalid project directory",
@@ -30,7 +30,7 @@ fn physical_id(path: &Path) -> io::Result<String> {
 }
 
 #[cfg(windows)]
-fn physical_id(path: &Path) -> io::Result<String> {
+fn physical_id(path: &Path, directory: bool) -> io::Result<String> {
     use std::mem::{size_of, MaybeUninit};
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
@@ -44,14 +44,14 @@ fn physical_id(path: &Path) -> io::Result<String> {
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)?;
     let metadata = dir.metadata()?;
-    if !metadata.is_dir() {
+    if metadata.is_dir() != directory {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Invalid project directory",
         ));
     }
     let mut info = MaybeUninit::<FILE_ID_INFO>::uninit();
-    // SAFETY: The live directory handle supplies a synchronous call; this
+    // SAFETY: The live file or directory handle supplies a synchronous call; this
     // buffer has the exact size and alignment of the requested structure.
     if unsafe {
         GetFileInformationByHandleEx(
@@ -81,11 +81,17 @@ fn physical_id(path: &Path) -> io::Result<String> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn physical_id(_path: &Path) -> io::Result<String> {
+fn physical_id(_path: &Path, _: bool) -> io::Result<String> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "Project folder identity is unavailable",
     ))
+}
+
+// Restart backups have no enclosing project folder. A newly published
+// file can have the exact same bytes without belonging to an old window.
+pub(crate) fn file_identity(path: &Path) -> io::Result<String> {
+    physical_id(path, false).map(|id| manifest_revision(&id))
 }
 
 pub(crate) struct Folder<'a> {
@@ -95,7 +101,7 @@ pub(crate) struct Folder<'a> {
 
 impl<'a> Folder<'a> {
     pub(crate) fn open(path: &'a Path) -> Outcome<Self> {
-        let identity = physical_id(path).map_err(|error| {
+        let identity = physical_id(path, true).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound || !path.is_dir() {
                 DISPLACED.into()
             } else {

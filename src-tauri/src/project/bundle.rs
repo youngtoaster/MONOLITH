@@ -8,7 +8,7 @@ use std::path::Path;
 
 mod folder;
 mod save;
-pub(crate) use folder::Folder;
+pub(crate) use folder::{file_identity, Folder};
 pub(crate) use save::writer as project_writer;
 
 fn project_entry(dir: &Path) -> Result<std::path::PathBuf, String> {
