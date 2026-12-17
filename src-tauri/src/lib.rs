@@ -896,6 +896,7 @@ fn workspace_save_project_as(
     switch_active: bool,
     overwrite: Option<bool>,
     expected_revision: Option<String>,
+    naming_scratch: Option<bool>,
 ) -> Result<CreatedProjectResult, String> {
     let saved = save_project_as_bundle(
         source_bundle_dir.as_deref(),
@@ -905,6 +906,7 @@ fn workspace_save_project_as(
         switch_active,
         overwrite.unwrap_or(false),
         expected_revision.as_deref(),
+        naming_scratch.unwrap_or(false),
     )?;
     CreatedProjectResult::committed(saved)
 }

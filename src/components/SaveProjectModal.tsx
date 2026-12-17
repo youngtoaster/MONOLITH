@@ -10,15 +10,8 @@ import {
 } from 'lucide-react';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
+import { projectFolderSlug, suggestProjectName } from '../utils/projectNames';
 import { StudioModalShell } from './StudioModalShell';
-
-function sanitizeBundlePreviewSlug(rawName: string): string {
-  const cleaned = rawName
-    .trim()
-    .replace(/[<>:"/\\|?*]/g, '_')
-    .trim();
-  return cleaned || 'Untitled Session';
-}
 
 function parentDirOf(bundlePath: string | null): string | null {
   if (!bundlePath) return null;
@@ -58,19 +51,7 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
   useEffect(() => {
     if (!open) return;
 
-    const cleanBase =
-      projectTitle.trim() && projectTitle.trim() !== 'Empty Studio Session'
-        ? projectTitle.trim()
-        : 'Untitled Session';
-
-    const suggested =
-      mode === 'first-save'
-        ? cleanBase
-        : mode === 'save-as'
-          ? `${cleanBase} v2`
-          : `${cleanBase} Copy`;
-
-    setNameInput(suggested);
+    setNameInput(suggestProjectName(projectTitle, mode, currentBundleDir));
     setTargetDir(defaultParentDir);
     setSaving(false);
     setConflictPrompt(false);
@@ -81,7 +62,7 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
       inputRef.current?.select();
     }, 30);
     return () => clearTimeout(timer);
-  }, [open, mode, projectTitle, defaultParentDir]);
+  }, [open, mode, projectTitle, currentBundleDir, defaultParentDir]);
 
   if (!open) return null;
 
@@ -99,7 +80,7 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
       ? 'Archive a standalone .mono copy on disk while staying inside your active studio session.'
       : 'Clone your session and audio stems into a new .mono bundle and switch to it.';
 
-  const previewSlug = sanitizeBundlePreviewSlug(nameInput);
+  const previewSlug = projectFolderSlug(nameInput);
   const sep = targetDir.includes('\\') ? '\\' : '/';
   const previewPath = targetDir
     ? `${targetDir.replace(/[\\/]+$/, '')}${sep}${previewSlug}.mono`

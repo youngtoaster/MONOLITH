@@ -1729,6 +1729,8 @@ export const useDawStore = create<DawState>((set, get) => {
         sourceBundleDir: currentDir, targetParentDir, projectName: cleanName,
         projectJson: JSON.stringify(bundle, null, 2), switchActive: !isCopy,
         expectedRevision: get().currentDocumentRevision,
+        namingScratch: mode === 'first-save' && !!currentDir && !get().projectNamedByUser &&
+          currentDir === get().scratchBundleDir,
       });
       requireCurrent();
       if (!isCopy) {

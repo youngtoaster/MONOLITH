@@ -1328,6 +1328,7 @@ class NativeEngineBridge {
     projectJson: string;
     switchActive: boolean;
     expectedRevision: string | null;
+    namingScratch: boolean;
   }): Promise<DiskProject> {
     if (!isTauriRuntime()) {
       throw new Error('Saving .mono bundles requires the Monolith Desktop app.');
@@ -1339,6 +1340,7 @@ class NativeEngineBridge {
       projectJson: params.projectJson,
       switchActive: params.switchActive,
       expectedRevision: params.expectedRevision,
+      namingScratch: params.namingScratch,
     });
   }
 

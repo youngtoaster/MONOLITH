@@ -34,7 +34,7 @@ async function record(t: test.TestContext, scratch = false, prepareVocal = false
   let fail!: (error: Error) => void;
   const writing = new Promise<RecordedTakeResult | null>((ok, err) => { finish = ok; fail = err; });
   const commands: string[] = [];
-  const saves: Array<{ projectJson: string }> = [];
+  const saves: Array<{ projectJson: string; namingScratch?: boolean }> = [];
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
     value: { __TAURI_INTERNALS__: { invoke: async (cmd: string, args: typeof saves[number]) => {
@@ -111,6 +111,7 @@ test('first Save waits before asking for a name and never requests scratch delet
   await state().confirmSaveProject(rename);
   assert.equal(state().currentBundleDir, target);
   assert.ok(!('consumeScratch' in saves[0]));
+  assert.equal(saves[0].namingScratch, true);
   assert.equal(JSON.parse(saves[0].projectJson).regions[0].wavPath, take.wav_relative_path);
 });
 
@@ -176,6 +177,9 @@ test('disk errors cancel queued saves, persist beyond the toast and protect the 
   state().dismissRecordingFailure();
   await state().confirmSaveProject(rename);
   assert.ok(!('consumeScratch' in saves[0]));
+  // A failed take may still be recoverable in the old folder. It no
+  // longer qualifies for reusing that destination as a first save.
+  assert.equal(saves[0].namingScratch, false);
 });
 
 for (const [reason, result] of [
@@ -245,6 +249,7 @@ for (const title of ['Untitled Session', 'Empty Studio Session']) {
     await state().confirmSaveProject({ ...rename, mode: 'save-as' });
     assert.equal(saves.length, 2);
     assert.ok(!('consumeScratch' in saves[1]));
+    assert.equal(saves[1].namingScratch, false);
     assert.equal(JSON.parse(saves[1].projectJson).session.notebook.lyrics, 'new verse');
     assert.equal(state().currentBundleDir, target);
   });

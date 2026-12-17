@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.18
+
+- Save As and Save Copy preserve the suggested v2 or Copy suffix even for long titles. If a new name resolves to the current project’s folder, MONOLITH asks for another name instead of saving over the original.
+- Ordinary Save still updates the current project, and the first Save can name its own temporary session in place.
+
 ## 3.3.17
 
 - Save prevents two windows from writing to the same project at once. Backups and project documents are staged separately, and failed writes preserve the earlier revision where rollback succeeds.

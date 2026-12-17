@@ -733,6 +733,7 @@ pub fn save_bundle_to_target(
     Ok((target_dir.to_string_lossy().to_string(), updated, receipt))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn save_project_as_bundle(
     source_bundle_dir: Option<&str>,
     target_parent_dir: Option<&str>,
@@ -741,6 +742,7 @@ pub fn save_project_as_bundle(
     switch_active: bool,
     overwrite: bool,
     expected_revision: Option<&str>,
+    naming_scratch: bool,
 ) -> Result<(String, String, String), String> {
     let parent_dir = if let Some(custom) = target_parent_dir.map(|s| s.trim()).filter(|s| !s.is_empty()) {
         PathBuf::from(custom)
@@ -750,9 +752,11 @@ pub fn save_project_as_bundle(
         return Err("Projects Folder is not configured yet.".to_string());
     };
 
-    // Same-path Save is legitimate. Save Copy must never turn into Save,
-    // even if the proposed title sanitizes to the current folder name.
-    if !switch_active {
+    // Neither Save As nor Save Copy may become an in-place Save when a
+    // proposed suffix is truncated or two titles have the same folder slug.
+    // Only explicitly naming the still-open working session for the first
+    // time may reuse its own folder. The writer still verifies its receipt.
+    if !(switch_active && naming_scratch) {
         let file = format!("{}.mono", sanitize_bundle_slug(project_name));
         if source_bundle_dir.is_some_and(|source| Path::new(source.trim()) == parent_dir.join(file)) {
             return Err(COPY_NEEDS_DIFFERENT_DESTINATION.into());
@@ -1713,7 +1717,7 @@ mod tests {
             assert!(error.contains("original project folder") && !error.contains("Save As"), "{error}");
             for switch in [false, true] {
                 let error = save_project_as_bundle(
-                    song.to_str(), parent.to_str(), "Separate", &edits, switch, false, Some(&accepted),
+                    song.to_str(), parent.to_str(), "Separate", &edits, switch, false, Some(&accepted), false,
                 ).unwrap_err();
                 assert!(error.contains("original project folder") && !error.contains("Save As"));
                 assert!(!parent.join("Separate.mono").exists());
@@ -2252,6 +2256,7 @@ mod tests {
                     active,
                     false,
                     Some(&accepted),
+                    false,
                 )
                 .unwrap_err();
                 assert!(err.contains(file), "{err}");
@@ -2393,7 +2398,7 @@ mod tests {
         std::fs::write(&take, b"keep this take").unwrap();
         let accepted = project_revision(&source, &original).unwrap();
         let copy = |name, overwrite| {
-            save_project_as_bundle(source.to_str(), root.to_str(), name, &edits, false, overwrite, Some(&accepted))
+            save_project_as_bundle(source.to_str(), root.to_str(), name, &edits, false, overwrite, Some(&accepted), false)
         };
         for name in ["Band_Mix", "Band?Mix"] {
             for overwrite in [false, true] {
@@ -2417,6 +2422,45 @@ mod tests {
     }
 
     #[test]
+    fn save_as_cannot_disguise_a_same_folder_write_as_a_new_version() {
+        use std::fs;
+        let studio = TemplateStudio::new();
+        let parent = &studio.0;
+        let long = "A".repeat(64);
+        for (original, collision) in [
+            (long.as_str(), format!("{long} v2")),
+            ("Café", "Cafè".to_owned()),
+            ("Chorus", "Chorus".to_owned()),
+            ("Take 🎙", "Take ?".to_owned()),
+        ] {
+            let slug = sanitize_bundle_slug(original);
+            assert_eq!(slug, sanitize_bundle_slug(&collision));
+            let current = parent.join(format!("{slug}.mono"));
+            let previous = build_empty_studio_json("Previous version");
+            let saved = build_empty_studio_json(original);
+            save_mono_bundle(&current, &previous).unwrap();
+            save_mono_bundle(&current, &saved).unwrap();
+            let wave = current.join("audio/lead.wav");
+            fs::write(&wave, b"original performance").unwrap();
+            let (_, _, receipt) = load_open_project(&current).unwrap();
+            let edit = build_empty_studio_json(&collision);
+            for (switch_active, naming_scratch) in [(true, false), (false, false), (false, true)] {
+                for overwrite in [false, true] {
+                    let error = save_project_as_bundle(
+                        current.to_str(), parent.to_str(), &collision, &edit,
+                        switch_active, overwrite, Some(&receipt), naming_scratch,
+                    ).unwrap_err();
+                    assert_eq!(error, COPY_NEEDS_DIFFERENT_DESTINATION);
+                }
+            }
+            assert_eq!(load_mono_bundle(&current).unwrap(), saved);
+            assert_eq!(fs::read_to_string(current.join("project.json")).unwrap(), saved);
+            assert_eq!(fs::read_to_string(current.join("project.json.bak")).unwrap(), previous);
+            assert_eq!(fs::read(wave).unwrap(), b"original performance");
+        }
+    }
+
+    #[test]
     fn saving_an_older_window_never_removes_another_windows_approved_save() {
         let studio = TemplateStudio::new();
         let root = &studio.0;
@@ -2437,7 +2481,7 @@ mod tests {
         std::fs::hard_link(other.join("audio/b.wav"), old_folder.join("audio/b.wav")).unwrap();
         for switch_active in [true, false] {
             assert!(save_project_as_bundle(
-                other.to_str(), root.to_str(), "Untitled Session", &other_doc, switch_active, true, Some(&other_receipt),
+                other.to_str(), root.to_str(), "Untitled Session", &other_doc, switch_active, true, Some(&other_receipt), false,
             ).unwrap_err().contains("already exists"));
         }
         assert_eq!(std::fs::read(other.join("audio/b.wav")).unwrap(), b"take B");
