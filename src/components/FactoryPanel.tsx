@@ -1,3 +1,4 @@
+import { FactoryGraphicLanes } from "./FactoryDirectControls";
 import { useEffect, useRef, type ReactNode } from 'react';
 import { engineBridge } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
@@ -76,12 +77,13 @@ export function SettingDisplay({ title, kind = 'Settings preview', children, rea
   return <figure className="factory-display" data-factory-display={variant} aria-label={title}>
     <figcaption><strong>{title}</strong><span>{kind}</span></figcaption>
     {children}
+    <FactoryGraphicLanes/>
     {readings && <SettingList entries={readings}/>}
   </figure>;
 }
 
 export function SettingPlot({ children, label }: {children: ReactNode; label: string}) {
-  return <svg viewBox="0 0 480 106" className="factory-plot" role="img" aria-label={label} preserveAspectRatio="none">
+  return <svg viewBox="0 0 480 106" className="factory-plot" role="group" aria-label={label} preserveAspectRatio="none">
     {[16, 40, 64, 88].map(y => <line key={y} className="factory-rule" x1="0" x2="480" y1={y} y2={y}/>)}
     {[24, 96, 168, 240, 312, 384, 456].map(x => <line key={x} className="factory-rule" x1={x} x2={x} y1="0" y2="106"/>)}
     {children}

@@ -1,3 +1,4 @@
+import { FactoryPlotHandle } from "./FactoryDirectControls";
 import { useEffect, useState, type ReactNode } from 'react';
 import { studioEffects } from '../data/studioEffects';
 import { engineBridge } from '../engine/tauriBridge';
@@ -70,30 +71,30 @@ function TempoDisplay({ trackId, bypass }: {trackId: string; bypass: boolean}) {
         {tempo ? (tempo * factor).toFixed(1) : '— — —'} <small>BPM</small>
       </output>
       <p className="factory-comment">{bypass ? 'Bypassed' : tempo ? 'Last tempo estimate' : 'Play a steady beat to measure tempo.'}</p>
-    </SettingDisplay>
     <FactoryGroup title="Estimate multiplier">
       {[0.5, 1, 2].map(n => <button type="button" className="factory-key" key={n}
         aria-pressed={n === factor} onClick={() => setFactor(n)}>{n}×</button>)}
       <button type="button" className="factory-key" onClick={() => setReset(n => n + 1)}>Reset</button>
     </FactoryGroup>
+    </SettingDisplay>
   </div>;
 }
 
-function OffsetLanes({ left, right, bound }: {left: number; right: number; bound: number}) {
+function OffsetLanes({ left, right, bound, keys }: {left: number; right: number; bound: number; keys: readonly [string,string]}) {
   return <SettingPlot label="Left and right delay positions relative to the undelayed input">
     <path d="M24 33H456 M24 75H456 M24 9V98" className="factory-reference"/>
     {[[left, 33], [right, 75]].map(([delay, y], i) => {
       const x = 24 + 432 * delay / Math.max(1, bound);
       return <g key={i}>
         <path d={'M24 ' + y + 'H' + x + 'm0 -12v24'} className={i ? 'factory-trace-alt' : 'factory-trace'}/>
-        <circle cx={x} cy={y} r="4" className={i ? 'factory-node-alt' : 'factory-node'}/>
+        <FactoryPlotHandle controlKey={keys[i]} x={x} y={y} decode={coord => (coord-24)/432*bound}/>
       </g>;
     })}
     <text x="6" y="37">L</text><text x="6" y="79">R</text>
   </SettingPlot>;
 }
 
-function RackPreview({ kind, value }: {kind: Exclude<Kind, 'bpm-counter'>; value: Read}) {
+function RackPreview({ kind, value, update }: {kind: Exclude<Kind, 'bpm-counter'>; value: Read; update:(key:string, value:number)=>void}) {
   const reading = (label: string, key: string, unit = '') => [label, factoryValue(value(key), unit)] as const;
   const mix = () => reading('Blend', 'mixPct', '%');
   switch (kind) {
@@ -105,8 +106,8 @@ function RackPreview({ kind, value }: {kind: Exclude<Kind, 'bpm-counter'>; value
           <path d="M24 35H456 M24 72H456 M240 9V98" className="factory-reference"/>
           <path d={'M240 35H' + (240 + 18 * value('semitones'))} className="factory-trace"/>
           <path d={'M240 72H' + (240 + 18 * value('formant'))} className="factory-trace-alt"/>
-          <circle cx={240 + 18 * value('semitones')} cy={35} r="5" className="factory-node"/>
-          <circle cx={240 + 18 * value('formant')} cy={72} r="5" className="factory-node-alt"/>
+          <FactoryPlotHandle controlKey="semitones" x={240 + 18 * value('semitones')} y={35}/>
+          <FactoryPlotHandle controlKey="formant" x={240 + 18 * value('formant')} y={72}/>
         </SettingPlot>
         <div className="factory-axis"><span>−12 st</span><span>Unshifted</span><span>+12 st</span></div>
       </SettingDisplay>;
@@ -116,7 +117,7 @@ function RackPreview({ kind, value }: {kind: Exclude<Kind, 'bpm-counter'>; value
         reading('Left tap', 'lMs', 'ms'), reading('Right tap', 'rMs', 'ms'),
         ['Crossfeed L / R', factoryValue(value('lCross'), '%') + ' / ' + factoryValue(value('rCross'), '%')],
       ]}>
-        <OffsetLanes left={value('lMs')} right={value('rMs')} bound={window}/>
+        <OffsetLanes left={value('lMs')} right={value('rMs')} bound={window} keys={['lMs','rMs']}/>
         <div className="factory-axis"><span>Dry input</span><span>{factoryValue(window, 'ms')}</span></div>
       </SettingDisplay>;
     }
@@ -135,6 +136,7 @@ function RackPreview({ kind, value }: {kind: Exclude<Kind, 'bpm-counter'>; value
             return <path key={d} d={'M' + x + ' 89v-' + (34 * value('earlyPct') / 100 * (1 - i * .19))} className="factory-trace-alt"/>;
           })}
           <Polyline y={t => t < x0 ? 89 : 89 - 57 * Math.exp(-6.91 * (t * domain - start) / decay)}/>
+          <FactoryPlotHandle controlKey="preDelayMs" x={24+x0*432} y={91} decode={x=>(x-24)*domain*1000/432}/>
         </SettingPlot>
         <div className="factory-axis"><span>Input</span><span>{factoryValue(domain, 's')}</span></div>
       </SettingDisplay>;
@@ -152,6 +154,7 @@ function RackPreview({ kind, value }: {kind: Exclude<Kind, 'bpm-counter'>; value
             const compression = Math.max(0, input - threshold) * (1 - 1 / value('ratio'));
             return 92 - 82 * (t + (value('makeupDb') - compression) * value('mixPct') / 6000);
           }}/>
+          <FactoryPlotHandle controlKey="thresholdDb" x={24+(threshold+60)/60*432} y={15} decode={x=>(x-24)*60/432-60}/>
         </SettingPlot>
         <div className="factory-axis"><span>Input −60 dB</span><span>0 dB</span></div>
       </SettingDisplay>;
@@ -173,6 +176,9 @@ function RackPreview({ kind, value }: {kind: Exclude<Kind, 'bpm-counter'>; value
           <path d={'M24 89L' + open + ' 20H' + release + 'L456 89Z'} fill="var(--signal)" opacity=".12"/>
           <path d={'M24 89L' + open + ' 20H' + release + 'L456 89'} className="factory-trace"/>
           <path d={'M' + open + ' 20V94 M' + release + ' 20V94'} className="factory-reference"/>
+          <path d={`M${open} 20V9 M${release} 20V65`} className="factory-trace-alt" aria-hidden="true"/>
+          <FactoryPlotHandle controlKey="attackMs" x={open} y={12} decode={x=>(x-24)*span/432}/>
+          <FactoryPlotHandle controlKey="holdMs" x={release} y={65} decode={x=>(x-open)*span/432}/>
         </SettingPlot>
       </SettingDisplay>;
     }
@@ -190,6 +196,7 @@ function RackPreview({ kind, value }: {kind: Exclude<Kind, 'bpm-counter'>; value
             const shaped = isHard ? Math.max(-1, Math.min(1, x * drive)) : Math.tanh(x * drive + .15) - Math.tanh(.15);
             return 53 - 41 * (x + (shaped - x) * value('mixPct') / 100);
           }}/>
+          <FactoryPlotHandle controlKey="driveDb" x={240+216/drive} y={12} decode={x=>-20*Math.log10(Math.max(.015,(x-240)/216))}/>
         </SettingPlot>
         <div className="factory-axis"><span>Negative input</span><span>Positive input</span></div>
       </SettingDisplay>;
@@ -203,6 +210,7 @@ function RackPreview({ kind, value }: {kind: Exclude<Kind, 'bpm-counter'>; value
           <rect x={24 + 432 * pivot} width={432 * (1 - pivot)} y="12" height="82" fill="var(--signal)" opacity=".12"/>
           <path d={'M' + (24 + 432 * pivot) + ' 8V98'} className="factory-trace"/>
           <path d="M24 74H456" className="factory-reference"/>
+          <FactoryPlotHandle controlKey="toneHz" x={24+pivot*432} y={53} decode={x=>800*15**((x-24)/432)}/>
         </SettingPlot>
         <div className="factory-axis"><span>800 Hz</span><span>12 kHz</span></div>
       </SettingDisplay>;
@@ -212,7 +220,7 @@ function RackPreview({ kind, value }: {kind: Exclude<Kind, 'bpm-counter'>; value
         reading('Left voice', 'lMs', 'ms'), reading('Right voice', 'rMs', 'ms'),
         ['Spread / detune', factoryValue(value('widthPct'), '%') + ' / ±' + factoryValue(value('detune'), 'ct')],
       ]}>
-        <OffsetLanes left={value('lMs')} right={value('rMs')} bound={90}/>
+        <OffsetLanes left={value('lMs')} right={value('rMs')} bound={90} keys={['lMs','rMs']}/>
         <div className="factory-axis"><span>Dry voice</span><span>90 ms</span></div>
       </SettingDisplay>;
     case 'pedalboard':
@@ -220,7 +228,15 @@ function RackPreview({ kind, value }: {kind: Exclude<Kind, 'bpm-counter'>; value
         ['01 Drive', value('driveOn') ? 'Engaged' : 'Off'],
         ['02 Chorus', value('chorusOn') ? 'Engaged' : 'Off'],
         ['03 Echo', value('echoOn') ? 'Engaged' : 'Off'],
-      ]}><div className="factory-axis"><span>Input</span><span>Drive → Chorus → Echo</span><span>Output</span></div></SettingDisplay>;
+      ]}>
+        <div className="factory-axis" aria-label="Pedal signal chain">
+          {(['Drive','Chorus','Echo'] as const).map(pedal=>{
+            const key=pedal.toLowerCase()+'On';
+            return <button key={pedal} type="button" className="factory-key" aria-label={pedal+' stage'}
+              aria-pressed={!!value(key)} onClick={()=>update(key,value(key)?0:1)}>{pedal}</button>;
+          })}
+        </div>
+      </SettingDisplay>;
     case 'click-synth':
       return <SettingDisplay title="Bar accent grid" kind="Transport click pattern" variant="clock-click" readings={[
         reading('Click pitch', 'pitchHz', 'Hz'), reading('First beat accent', 'accent', 'dB'), reading('Decay', 'decayMs', 'ms'),
@@ -237,6 +253,7 @@ function RackPreview({ kind, value }: {kind: Exclude<Kind, 'bpm-counter'>; value
           <path d="M24 51H456" className="factory-reference"/>
           <Polyline className="factory-trace-alt" y={t => 51 - 35 * value('depthPct') / 100 * Math.sin(Math.PI * (2*t + value('phaseDeg') / 180))}/>
           <Polyline y={t => 51 - 35 * value('depthPct') / 100 * Math.sin(Math.PI * 2 * t)}/>
+          <FactoryPlotHandle controlKey="depthPct" x={132} y={51-35*value('depthPct')/100} axis="y" span={-35}/>
         </SettingPlot>
         <div className="factory-axis"><span>0</span><span>{factoryValue(1000 / value('rateHz'), 'ms / cycle')}</span></div>
       </SettingDisplay>;
@@ -260,7 +277,7 @@ function RackPreview({ kind, value }: {kind: Exclude<Kind, 'bpm-counter'>; value
         reading('L delay', 'leftSamples', 'smp'), reading('R delay', 'rightSamples', 'smp'),
         ['R − L', signed(value('rightSamples') - value('leftSamples'), 'smp')],
       ]}>
-        <OffsetLanes left={value('leftSamples')} right={value('rightSamples')} bound={window}/>
+        <OffsetLanes left={value('leftSamples')} right={value('rightSamples')} bound={window} keys={['leftSamples','rightSamples']}/>
         <div className="factory-axis"><span>Sample 0</span><span>{factoryValue(window, 'samples')}</span></div>
       </SettingDisplay>;
     }
@@ -304,7 +321,7 @@ export function StudioRack({ kind, trackId, plugin }: {kind: Kind; trackId: stri
     return <FactoryGroup key={title} className={kind === 'pedalboard' ? 'factory-pedal' : ''} title={title}>{nodes}</FactoryGroup>;
   };
   return <section className="factory-stack">
-    <RackPreview kind={kind} value={value}/>
+    <RackPreview kind={kind} value={value} update={(key,next)=>set(trackId,plugin.id,key,next)}/>
     <div className={kind === 'vox-level' ? 'factory-stack' : 'factory-grid'}>{rackGroups[kind].map(group)}</div>
     <p className="factory-comment">{spec.summary}</p>
   </section>;

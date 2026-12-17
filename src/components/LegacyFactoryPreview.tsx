@@ -1,8 +1,10 @@
+import { useDawStore } from "../store/useDawStore";
+import { FactoryPlotHandle } from "./FactoryDirectControls";
 import type { PluginInstance } from '../types/daw';
 import { NOTE_NAMES, SCALE_INTERVALS, STREAMING_LUFS_PRESETS } from '../utils/dawMath';
 import { Polyline, SettingBar, SettingDisplay, SettingPlot, factoryValue, signed } from './FactoryPanel';
 
-export function LegacyFactoryPreview({ plugin }: { plugin: PluginInstance }) {
+export function LegacyFactoryPreview({ plugin, trackId }: { plugin: PluginInstance; trackId: string }) {
   const n = (key: string, fallback: number) => {
     const value = plugin.params[key];
     return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -32,6 +34,7 @@ export function LegacyFactoryPreview({ plugin }: { plugin: PluginInstance }) {
           <path d="M24 53H456" className="factory-reference"/>
           <Polyline y={t => 53 - 38 * depth / 9 * Math.sin(t * rate * Math.PI / 2)}/>
           <Polyline className="factory-trace-alt" y={t => 53 - 38 * depth / 9 * Math.sin(t * rate * Math.PI / 2 + Math.PI * .45)}/>
+          <FactoryPlotHandle controlKey="depthMs" x={245} y={53-38*depth/9} axis="y" span={-38}/>
         </SettingPlot>
         <div className="factory-axis"><span>0</span><span>250 ms</span></div>
       </SettingDisplay>;
@@ -62,6 +65,8 @@ export function LegacyFactoryPreview({ plugin }: { plugin: PluginInstance }) {
               className={i % 2 ? 'factory-node-alt' : 'factory-node'} opacity={plugin.params['b' + (i + 1) + 'Solo'] ? '.8' : '.23'}/>
               <text x={(start + boundaries[i + 1]) / 2} y="56" textAnchor="middle">{'B' + (i + 1)}</text>
             </g>)}
+          {freqs.map((freq,i)=><FactoryPlotHandle key={i} controlKey={'xover'+(i+1)+'Hz'} x={x(freq)} y={52}
+            decode={coord=>20 * 1000 ** ((coord-24)/432)}/>)}
         </SettingPlot>
         <div className="factory-axis"><span>20 Hz</span><span>20 kHz</span></div>
       </SettingDisplay>;
@@ -101,8 +106,8 @@ export function LegacyFactoryPreview({ plugin }: { plugin: PluginInstance }) {
         <div className="factory-patch-matrix" aria-label="Permitted correction notes">
           {NOTE_NAMES.map((note, i) => {
             const active = intervals.includes((i + 12 - rootIdx) % 12);
-            return <span key={note} className={i === rootIdx ? 'is-root' : active ? 'is-note' : undefined}
-              aria-label={note + (i === rootIdx ? ', root' : active ? ', in scale' : ', out of scale')}>{note}</span>;
+            return <button type="button" key={note} aria-pressed={i === rootIdx} onClick={()=>useDawStore.getState().setPluginParam(trackId,plugin.id,'root',note)} className={i === rootIdx ? 'is-root' : active ? 'is-note' : undefined}
+              aria-label={note + (i === rootIdx ? ', root' : active ? ', in scale' : ', out of scale')}>{note}</button>;
           })}
         </div>
       </SettingDisplay>;
@@ -123,6 +128,7 @@ export function LegacyFactoryPreview({ plugin }: { plugin: PluginInstance }) {
         <SettingPlot label="Selected detector frequency on a logarithmic axis between two and twelve kilohertz">
           <rect x={Math.max(24, center - 26)} width={Math.min(456, center + 26) - Math.max(24, center - 26)} y="12" height="78" fill="var(--signal)" opacity=".16"/>
           <path d={'M' + center + ' 7V99'} className="factory-trace"/>
+          <FactoryPlotHandle controlKey="freqHz" x={center} y={53} decode={x=>2000*6**((x-24)/432)}/>
         </SettingPlot>
         <div className="factory-axis"><span>2 kHz</span><span>12 kHz</span></div>
       </SettingDisplay>;
@@ -139,6 +145,7 @@ export function LegacyFactoryPreview({ plugin }: { plugin: PluginInstance }) {
           <path d={'M' + (24 + 432 * start / span) + ' 8V96'} className="factory-reference"/>
           <Polyline y={t => t * span <= start ? 91 : 91 - 71 * Math.exp(-6.91 * (t * span - start) / decay)}/>
           <Polyline className="factory-trace-alt" y={t => t * span <= start ? 91 : 91 - 41 * Math.exp(-8.9 * (t * span - start) / decay)}/>
+          <FactoryPlotHandle controlKey="preDelayMs" x={24+432*start/span} y={91} decode={x=>(x-24)*span*1000/432}/>
         </SettingPlot>
         <div className="factory-axis"><span>Dry input</span><span>{factoryValue(span, 's')}</span></div>
       </SettingDisplay>;
@@ -159,6 +166,7 @@ export function LegacyFactoryPreview({ plugin }: { plugin: PluginInstance }) {
             const y = style === 'Ping-Pong' && i % 2 ? 78 : 38;
             return <path key={i} className={y === 78 ? 'factory-trace-alt' : 'factory-trace'} d={'M' + x + ' ' + y + 'v-' + amplitude}/>;
           })}
+          <FactoryPlotHandle controlKey="feedbackPct" x={196.8} y={38-29*feedback} axis="y" span={-29*.92}/>
         </SettingPlot>
         <div className="factory-axis"><span>Dry input</span><span>Repeat 5</span></div>
       </SettingDisplay>;

@@ -306,7 +306,7 @@
   grid-template-columns: repeat(12,minmax(0,1fr));
   gap: 3px;
 }
-.factory-patch-matrix span {
+.factory-patch-matrix :is(span, button) {
   text-align:center; border:1px solid #42515a;
   background:#172229; color:var(--soft);
   border-radius:3px; padding: 6px 0; font: 9px/1 var(--font-mono);
@@ -373,3 +373,14 @@
 @container factory (max-width:400px) {
   .factory-band-modules { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
+
+.factory-graphic-lanes { display:grid; gap:2px; padding:4px 10px; }
+.factory-graphic-lane { display:grid; grid-template-columns:minmax(62px,1fr) minmax(85px,3fr) minmax(45px,auto); align-items:center; gap:9px; min-height:27px; font:10px "JetBrains Mono",monospace; color:#b8c3d0; }
+.factory-graphic-lane output { text-align:right; white-space:nowrap; color:#f0ce95; }
+.factory-graphic-lane input { width:100%; min-width:0; height:20px; margin:0; appearance:none; cursor:ew-resize; touch-action:pan-y; border-radius:6px; background:#171e29 linear-gradient(#415666,#415666) no-repeat left center; }
+.factory-graphic-lane input::-webkit-slider-thumb { appearance:none; width:14px; height:18px; border:2px solid #0d151d; border-radius:4px; background:#f1ba69; }
+.factory-graphic-lane input:focus-visible { outline:2px solid #a6e1ef; outline-offset:2px; }
+.factory-plot-handle { fill:#f1ba69; stroke:#111a24; stroke-width:2px; cursor:ew-resize; touch-action:none; }
+.factory-plot-handle:focus { outline:none; stroke:#d2f6ff; stroke-width:3px; }
+.factory-patch-matrix button { cursor:pointer; }
+.factory-patch-matrix button:focus-visible { outline:2px solid #a6e1ef; }
