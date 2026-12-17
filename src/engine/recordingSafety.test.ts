@@ -9,7 +9,7 @@ const state = useDawStore.getState;
 const turn = () => new Promise<void>(resolve => setImmediate(resolve));
 const take: RecordedTakeResult = {
   wav_relative_path: 'audio/rec01.wav', peak_relative_path: 'peaks/rec01.peak',
-  duration_seconds: 4, peaks: [0.1, 0.2], transients: [0.5],
+  duration_seconds: 4, capture_start_beat: 6, peaks: [0.1, 0.2], transients: [0.5],
 };
 const source = 'Studio/Projects/Untitled Session.mono';
 const target = 'Studio/Projects/Chorus.mono';
@@ -26,7 +26,7 @@ engineBridge.bindStateProvider(() => ({
 
 // Simulate the native recorder writing and decoding a WAV much more slowly
 // than the user can press Space, Save, Open, or the window's close button.
-async function record(t: test.TestContext, scratch = false, prepareVocal = false) {
+async function record(t: test.TestContext, scratch = false, prepareVocal = false, requestBeat = 6) {
   const tracks = createInitialTracks();
   const track = tracks.find(t => t.kind === 'audio')!;
   for (const t of tracks) t.recordArm = t === track;
@@ -66,7 +66,7 @@ async function record(t: test.TestContext, scratch = false, prepareVocal = false
     projectNamedByUser: !scratch, scratchBundleDir: scratch ? source : null,
   }, true);
   if (prepareVocal) state().prepareRecordingTrack();
-  engineBridge.setPlayheadBeats(6);
+  engineBridge.setPlayheadBeats(requestBeat);
   state().toggleRecord();
   await turn();
   assert.equal(state().isRecording, true);
@@ -185,6 +185,7 @@ test('disk errors cancel queued saves, persist beyond the toast and protect the 
 for (const [reason, result] of [
   ['missing', null],
   ['zero-length', { ...take, duration_seconds: 0 }],
+  ['missing capture position', { ...take, capture_start_beat: null }],
   ['mismatched', { ...take, wav_relative_path: 'audio/other.wav' }],
 ] as const) {
   test(`a ${reason} take cannot be reported as successfully saved`, async t => {
@@ -254,3 +255,18 @@ for (const title of ['Untitled Session', 'Empty Studio Session']) {
     assert.equal(state().currentBundleDir, target);
   });
 }
+
+
+test('the finalized audio follows the first captured transport beat, not a stale renderer punch request', async t => {
+  const { finish } = await record(t, false, false, 8);
+  state().stop();
+  const completed = { ...take, capture_start_beat: 9.5 };
+  finish(completed);
+  await turn();
+  const clip = state().regions.find(r => r.wavPath === take.wav_relative_path)!;
+  assert.equal(clip.startBeat, 9.5);
+  state().undo();
+  assert.equal(state().regions.length, 0);
+  state().redo();
+  assert.equal(state().regions[0].startBeat, 9.5);
+});

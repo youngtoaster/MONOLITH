@@ -361,6 +361,7 @@ pub struct RecordedTakeResult {
     pub wav_relative_path: String,
     pub peak_relative_path: String,
     pub duration_seconds: f64,
+    pub capture_start_beat: Option<f64>,
     pub peaks: Vec<f32>,
     pub transients: Vec<f64>,
 }
@@ -1091,8 +1092,12 @@ impl RtProcessor {
         };
 
         // Write live mic/line input to disk recorder when actively recording
-        if let Some(_lease) = record_lease {
+        if let Some(lease) = record_lease {
             if let Some(ref mut rec_tx) = self.record_tx {
+                if self.recorded_samples == 0 && n != 0 {
+                    let samples_per_beat = self.sample_rate * 60.0 / self.bpm.max(30.0);
+                    lease.mark_capture_start(self.playhead_samples as f64 / samples_per_beat);
+                }
                 for f in 0..n {
                     let (il, ir) = if f < input_len_frames {
                         (self.input_scratch[f * 2], self.input_scratch[f * 2 + 1])
@@ -2649,6 +2654,7 @@ impl AudioEngineHandle {
             wav_relative_path: take.relative_wav,
             peak_relative_path: peak_rel,
             duration_seconds,
+            capture_start_beat: take.gate.capture_start_beat(),
             peaks,
             transients,
         })))

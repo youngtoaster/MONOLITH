@@ -40,6 +40,7 @@
             view.setUint32(0, 0x544c4e4d, true);
             view.setUint32(4, 2, true);
             view.setFloat64(8, beat, true);
+            mock.playhead = beat;
             view.setUint32(24, playing ? 1 : 0, true);
             view.setFloat32(32, -1.72, true); // sample peak, NOT true peak
             view.setFloat32(64, -Infinity, true);
@@ -177,6 +178,9 @@
             durationSeconds: args.durationBeats * 60 / args.sessionBpm,
           };
         }
+        case 'transport_command':
+          if (args.action === 'seek') mock.playhead = args.value;
+          return;
         case 'start_recording_take':
           mock.finish = null;
           audio = 'audio/rec' + String(++take).padStart(2, '0') + '.wav';
@@ -186,6 +190,7 @@
             if (!success) return reject('Disk full');
             resolve({
               wav_relative_path: audio, peak_relative_path: audio.replace('audio/', 'peaks/').replace('.wav', '.peak'),
+              capture_start_beat: mock.captureStartBeat ?? mock.playhead ?? 0,
               duration_seconds: mock.beats ? mock.beats * 60 / mock.session.bpm : 4,
               peaks: Array.from({ length: 32 }, (_, i) => (i % 4 + take) / 10), transients: [0.5],
             });

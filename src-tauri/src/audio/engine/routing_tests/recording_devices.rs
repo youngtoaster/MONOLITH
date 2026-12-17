@@ -287,3 +287,86 @@ fn a_queued_old_arm_and_stale_stop_cannot_touch_a_later_take() {
     assert_eq!(std::fs::read(first.join(&old_wav)).unwrap(), old_bytes);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn first_pcm_position_survives_count_in_loop_wrap_and_a_pending_stop() {
+    let root = temp_path("capture-position");
+    let (engine, mut rt) = test_engine();
+    let mut stereo = [0.0; 512];
+    engine.send(EngineCommand::SetBpm(120.0));
+    engine.send(EngineCommand::SetLowLatency(true));
+    engine.send(EngineCommand::SeekBeats(8.0)); // Last renderer playhead at Record request.
+    engine.send(EngineCommand::Play);
+    for _ in 0..140 {
+        rt.process_interleaved(&mut stereo, 2, true);
+    }
+    rt.process_interleaved(&mut stereo[..320], 2, true);
+    assert_eq!(rt.playhead_samples, 228_000); // Native advanced 36,000 frames = 1.5 beats.
+    engine.send(EngineCommand::SetLoop { enabled: true, start_beat: 8.0, end_beat: 9.51 });
+    let wav = AudioEngineHandle::arm_recording(
+        &mut engine.active_recorder.lock().unwrap(), &engine.cmd_tx, &root, SR, 1.0,
+    ).unwrap();
+    let gate = engine.active_recorder.lock().unwrap().as_ref().unwrap().gate.clone();
+    rt.process_interleaved(&mut stereo, 2, true);
+    assert!(rt.count_in_samples_left > 0);
+    assert_eq!(gate.capture_start_beat(), None);
+    while rt.count_in_samples_left > 0 {
+        rt.process_interleaved(&mut stereo, 2, true);
+    }
+    assert_eq!(rt.playhead_samples, 228_000);
+    assert_eq!(gate.capture_start_beat(), None);
+    let (mut mic, receiver) = HeapRb::<f32>::new(1024).split();
+    *rt.input_rx.lock().unwrap() = Some(receiver);
+    rt.input_sr.store(SR, Ordering::Relaxed);
+    for frame in 0..256 {
+        // Synthetic 500 Hz square tone, with a level change at the loop seam.
+        let level = if frame < 240 { 0.25 } else { 0.5 };
+        let sign = if frame % 96 < 48 { 1.0 } else { -1.0 };
+        push_stereo(&mut mic, level * sign, -0.125 * sign);
+    }
+    rt.process_interleaved(&mut stereo, 2, true);
+    assert_eq!(rt.playhead_samples, 192_016); // 240 samples to loop end, then 16 after wrap.
+    assert_eq!(gate.capture_start_beat(), Some(9.5));
+
+    let outstanding = gate.begin_write().unwrap();
+    assert!(matches!(engine.finish_recording_take(&root, &wav, Duration::from_millis(2)).unwrap(),
+        Some(StopRecordingResult::Pending { pending: true })));
+    assert!(gate.is_closed() && gate.begin_write().is_none());
+    drop(outstanding);
+    let Some(StopRecordingResult::Complete(take)) = engine.stop_recording_take(&root, &wav).unwrap() else {
+        panic!("the admitted PCM did not finish on retry");
+    };
+    assert_eq!(take.capture_start_beat, Some(9.5));
+    assert_eq!(take.duration_seconds, 256.0 / f64::from(SR));
+    let path = root.join(&wav);
+    let file = hound::WavReader::open(&path).unwrap();
+    assert_eq!((file.spec().bits_per_sample, file.spec().sample_rate, file.duration()), (24, SR, 256));
+    let pcm = file.into_samples::<i32>().map(Result::unwrap).collect::<Vec<_>>();
+    for (frame, pair) in pcm.chunks_exact(2).enumerate() {
+        let peak = if frame < 240 { 2_097_151 } else { 4_194_303 };
+        let sign = if frame % 96 < 48 { 1 } else { -1 };
+        assert_eq!(pair, [peak * sign, -1_048_575 * sign]);
+    }
+    let saved = std::fs::read(&path).unwrap();
+    assert!(engine.stop_recording_take(&root, &wav).unwrap().is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    eprintln!("request=8.0 first_pcm=9.5 stop_after_wrap=8.000666667 receipt={}", serde_json::to_string(&take).unwrap());
+
+    // With no count-in and low-latency monitoring off, a later take has a
+    // new onset and another stale Stop cannot supply the first take's beat.
+    engine.send(EngineCommand::SetLoop { enabled: false, start_beat: 0.0, end_beat: 16.0 });
+    engine.send(EngineCommand::SetLowLatency(false));
+    engine.send(EngineCommand::SeekBeats(5.25));
+    let next = root.join("second-take");
+    let next_wav = AudioEngineHandle::arm_recording(
+        &mut engine.active_recorder.lock().unwrap(), &engine.cmd_tx, &next, SR, 0.0,
+    ).unwrap();
+    assert!(engine.stop_recording_take(&root, &wav).is_err());
+    rt.process_interleaved(&mut stereo, 2, true);
+    let Some(StopRecordingResult::Complete(next_take)) = engine.stop_recording_take(&next, &next_wav).unwrap() else {
+        panic!("the next take was not finalized");
+    };
+    assert_eq!(next_take.capture_start_beat, Some(5.25));
+    assert_eq!(std::fs::read(path).unwrap(), saved);
+    std::fs::remove_dir_all(root).unwrap();
+}

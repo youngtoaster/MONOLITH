@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.3.45
+
+- Recorded WAVs are placed at the timeline position where writing the take began, rather than where Record was pressed. Punch-ins land at the captured start, and stopping after a loop wrap or retrying Stop does not move the take.
+
 ## 3.3.44
 
 - Supported surround audio now imports as stereo with fixed headroom, keeping center and surround channels audible instead of dropping them. Verified inputs include 5.1 WAV with a speaker mask, 5.1 FLAC, standard 5.1 Vorbis, and 5.1 PCM CAF with a supported speaker bitmap or MPEG 5.1 A layout. The stereo mix leaves out LFE and does not create surround tracks.

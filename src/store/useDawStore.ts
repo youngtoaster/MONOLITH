@@ -679,7 +679,7 @@ export const useDawStore = create<DawState>((set, get) => {
   // Space stops playback immediately, but the WAV and its timeline region are
   // not safe to snapshot until the native recorder has drained and decoded it.
   let finalizingTake: Promise<boolean> | null = null;
-  let pendingStop: { bundleDir: string; wavRel: string; trackId: string; beat: number; bpm: number } | null = null;
+  let pendingStop: { bundleDir: string; wavRel: string; trackId: string; bpm: number } | null = null;
   const recordingBlocker = () => {
     if (get().recordingFailure) return 'Review the recording error before continuing.';
     if (get().isRecording || recordingBusy()) return 'Stop recording and let the take finish before continuing.';
@@ -2509,7 +2509,7 @@ export const useDawStore = create<DawState>((set, get) => {
     const take = pendingStop ?? (wasRecording && state.activeRecordWavRel && isTauriRuntime() &&
       state.currentBundleDir && state.activeRecordTrackId ? {
         bundleDir: state.currentBundleDir, wavRel: state.activeRecordWavRel,
-        trackId: state.activeRecordTrackId, beat: state.activeRecordBeatStart ?? 0, bpm: state.bpm,
+        trackId: state.activeRecordTrackId, bpm: state.bpm,
       } : null);
     const midi = allMidiNotesOff(state);
     const beforeMidi = wasRecording && midiTake.changed ? historySnapshot() : null;
@@ -2523,7 +2523,7 @@ export const useDawStore = create<DawState>((set, get) => {
       engineBridge.sendTransport('stop');
       if (!wasPlaying && !wasRecording) engineBridge.setPlayheadBeats(0);
     } else {
-      const { bundleDir, wavRel, trackId: recTrackId, beat: recStartBeat, bpm } = take;
+      const { bundleDir, wavRel, trackId: recTrackId, bpm } = take;
       let needsRetry = false;
       set({ recordingTransition: true, recordingStopAwaitingRetry: false });
       finalizingTake = engineBridge.stopRecordingTake(bundleDir, wavRel).then((rec) => {
@@ -2538,6 +2538,10 @@ export const useDawStore = create<DawState>((set, get) => {
         if (curr.currentBundleDir !== bundleDir) throw new Error('The recording project changed.');
         const durBeats = (rec.duration_seconds * bpm) / 60;
         if (!Number.isFinite(durBeats) || durBeats <= 0) throw new Error('No audio was captured. Check the input and count-in.');
+        const recStartBeat = rec.capture_start_beat;
+        if (recStartBeat == null || !Number.isFinite(recStartBeat) || recStartBeat < 0) {
+          throw new Error('The take was saved, but its capture position is unavailable. Import the WAV to place it manually.');
+        }
         const recTrack = curr.tracks.find((t) => t.id === recTrackId);
         if (!recTrack) throw new Error('The recording track is no longer in this project.');
         const beforeRecord = captureSnapshot();

@@ -509,6 +509,7 @@ export interface RecordedTakeResult {
   wav_relative_path: string;
   peak_relative_path: string;
   duration_seconds: number;
+  capture_start_beat: number | null;
   peaks: number[];
   transients: number[];
 }

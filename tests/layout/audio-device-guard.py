@@ -7,6 +7,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+import json
 import os
 
 from playwright.sync_api import expect, sync_playwright
@@ -178,6 +179,12 @@ with sync_playwright() as playwright:
     page.set_viewport_size({'width': 640, 'height': 480})
     expect(dlg).to_be_visible()
     close_settings()
+    # Start with an older, real transport frame. The engine's first
+    # admitted frame arrives later and is authoritative even after a retry.
+    receipt_file = os.environ.get('MONOLITH_CAPTURE_RECEIPT')
+    capture_start = json.loads(Path(receipt_file).read_text())['capture_start_beat'] if receipt_file else 9.5
+    page.evaluate('() => mockRecorder.frame(-Infinity, false, 8)')
+    page.evaluate('beat => mockRecorder.captureStartBeat = beat', capture_start)
     record_key('r')
     expect(transport).to_have_attribute('data-transport-state', 'recording')
     assert page.evaluate('mockRecorder.audioStarts.length === 2 && mockRecorder.audioStarts[1].sampleRate === 96000')
@@ -208,6 +215,7 @@ with sync_playwright() as playwright:
     ]
     page.evaluate('mockRecorder.finish(true)')
     page.wait_for_function('mockRecorder.session.regions.some(r=>r.wav_path==="audio/rec02.wav")')
+    assert page.evaluate('mockRecorder.session.regions.find(r=>r.wav_path==="audio/rec02.wav").start_beat') == capture_start
     expect(retry).to_be_hidden()
     assert page.evaluate('mockRecorder.audioChanges.length') == changes
     arrange.focus()
@@ -215,6 +223,6 @@ with sync_playwright() as playwright:
     page.wait_for_function('mockRecorder.session.regions.some(r=>r.wav_path==="audio/rec01.wav")')
     assert page.evaluate('mockRecorder.session.regions.every(r=>r.wav_path!=="audio/rec02.wav")')
     assert not errors, errors
-    print('PASS device exclusion and a bounded pending Stop: the same take retries once, retains its prior WAV, and remains one Undo', flush=True)
+    print(f'PASS device exclusion and bounded Stop retry; take anchored at {capture_start} rather than 8; prior take remains on Undo', flush=True)
     browser.close()
 server.shutdown()
