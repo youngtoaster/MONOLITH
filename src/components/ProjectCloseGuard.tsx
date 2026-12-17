@@ -33,6 +33,10 @@ export function ProjectCloseGuard() {
         state.showToast('Stop recording and let the take finish saving before closing.');
         return true;
       }
+      if (state.logicPlaybackBusy) {
+        state.showToast('Let the playback switch finish before closing.');
+        return true;
+      }
       if (state.savingProject) {
         state.showToast('Let the project finish saving before closing.');
         return true;

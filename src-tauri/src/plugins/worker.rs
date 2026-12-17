@@ -114,7 +114,7 @@ impl Worker {
         self.control(if finish_editing { Control::FinishEditing } else { Control::Parameters })
     }
     pub(super) fn set(&mut self, id: u32, value: f64) { let _ = self.control::<()>(Control::SetParameter(id, value)); }
-    pub(super) fn state(&mut self) -> String { self.control(Control::State).unwrap_or_default() }
+    pub(super) fn checked_state(&mut self) -> Result<String, String> { self.control(Control::State) }
     pub(super) fn restore(&mut self, s: &str) -> bool { self.control(Control::Restore(s.into())).unwrap_or(false) }
 
     pub(super) fn process(&mut self, l: &mut [f32], r: &mut [f32], bpm: f64) {
@@ -180,7 +180,7 @@ pub fn run() -> io::Result<()> {
                     write_json(&mut output, &controls)?;
                 }
                 Control::SetParameter(id, v) => { plugin.set_parameter(id, v); write_json(&mut output, &Result::<(),String>::Ok(()))?; }
-                Control::State => write_json(&mut output, &Result::<_,String>::Ok(plugin.get_state_chunk_b64()))?,
+                Control::State => write_json(&mut output, &plugin.checked_state_chunk_b64())?,
                 Control::Restore(s) => write_json(&mut output, &Result::<_,String>::Ok(plugin.set_state_chunk_b64(&s)))?,
             },
             _ => return Err(io::Error::other("Invalid plug-in command")),

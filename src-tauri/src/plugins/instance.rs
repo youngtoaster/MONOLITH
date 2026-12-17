@@ -1408,12 +1408,14 @@ impl HostedExternalPlugin {
     }
 
     pub fn get_state_chunk_b64(&self) -> String {
-        let Ok(mut guard) = self.backend.lock() else {
-            return String::new();
-        };
+        self.checked_state_chunk_b64().unwrap_or_default()
+    }
+
+    pub fn checked_state_chunk_b64(&self) -> Result<String, String> {
+        let mut guard = self.backend.lock().map_err(|_| "Plug-in host is unavailable")?;
         let bytes = match &mut *guard {
             #[cfg(target_os = "windows")]
-            RuntimeBackend::Worker(w) => return w.state(),
+            RuntimeBackend::Worker(w) => return w.checked_state(),
             #[cfg(target_os = "windows")]
             RuntimeBackend::Vst3(v) => v.get_state_bytes(),
             #[cfg(target_os = "windows")]
@@ -1421,11 +1423,7 @@ impl HostedExternalPlugin {
             #[cfg(not(target_os = "windows"))]
             RuntimeBackend::Unsupported => Vec::new(),
         };
-        if bytes.is_empty() {
-            String::new()
-        } else {
-            B64.encode(&bytes)
-        }
+        Ok(B64.encode(&bytes))
     }
 
     pub fn set_state_chunk_b64(&self, b64: &str) -> bool {
@@ -1647,6 +1645,39 @@ pub fn set_slot_parameter(slot_id: &str, param_id: u32, normalized: f64) -> Resu
 }
 
 /// Copy live state into a fresh offline instance without reapplying stale project values.
+// Going dry removes these workers from the graph. Unlike a normal offline
+// fallback, never substitute an old preset if the current worker fails.
+pub fn capture_logic_plugin(
+    slot_id: &str,
+    mut spec: ExternalPluginSpec,
+) -> Result<Option<ExternalPluginSpec>, String> {
+    let Some(live) = get_live_slot_instance(slot_id) else {
+        // A missing/unassigned plug-in must not be instantiated by a mode switch.
+        return Ok(None);
+    };
+    if !live.spec.same_plugin(&spec) {
+        return Err("The insert was replaced during the switch".into());
+    }
+    let controls = live.checked_parameters(true)?;
+    let state = live.checked_state_chunk_b64()?;
+    if state.is_empty() && !spec.state_chunk_b64.is_empty() {
+        return Err("The plug-in did not return its preset".into());
+    }
+    let mut values = HashMap::new();
+    for control in controls.into_iter().filter(|p| !p.read_only) {
+        if !control.value_normalized.is_finite() {
+            return Err("The plug-in returned an invalid control value".into());
+        }
+        values.insert(control.id, control.value_normalized);
+    }
+    if state.is_empty() && values.is_empty() && !spec.param_overrides.is_empty() {
+        return Err("The plug-in did not return its controls".into());
+    }
+    spec.state_chunk_b64 = state;
+    spec.param_overrides = values;
+    Ok(Some(spec))
+}
+
 pub fn refresh_offline_spec(slot_id: &str, spec: &mut ExternalPluginSpec) {
     if let Some(inst) = get_live_slot_instance(slot_id) {
         inst.snapshot_into(spec);

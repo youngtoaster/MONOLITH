@@ -281,7 +281,8 @@ interface DawState {
   prepareSessionAudio: () => Promise<void>;
   cleanLogicPlayback: boolean;
   monitoredInserts: ReadonlySet<string>;
-  toggleLogicPlayback: () => void;
+  logicPlaybackBusy: boolean;
+  toggleLogicPlayback: () => Promise<void>;
 
   // Real-time Multiplayer Collaboration
   collabStatus: CollabConnectionStatus;
@@ -1199,6 +1200,7 @@ export const useDawStore = create<DawState>((set, get) => {
   })),
   sessionAudio: null,
   cleanLogicPlayback: false,
+  logicPlaybackBusy: false,
   monitoredInserts: new Set<string>(),
 
   collabStatus: 'disconnected',
@@ -1569,6 +1571,7 @@ export const useDawStore = create<DawState>((set, get) => {
     requireIdleProjectFiles();
     const fl = logicFolder === 'fl' || /\.flp$/i.test(path);
     const logic = !fl && (logicFolder || /\.logicx(?:[\\/]|$)|(?:^|[\\/])ProjectData$/i.test(path));
+    if ((logic || fl) && get().logicPlaybackBusy) throw new Error('Let the playback switch finish before importing.');
     if (logic) {
       if (logicImportRunning) throw new Error('A Logic project import is already running.');
       logicImportRunning = true;
@@ -1688,12 +1691,37 @@ export const useDawStore = create<DawState>((set, get) => {
     await Promise.race([ready, background]).finally(() => clearTimeout(timer));
   },
 
-  toggleLogicPlayback: () => {
+  toggleLogicPlayback: async () => {
     const s = get();
-    if (s.isRecording || recordingTransition || !s.tracks.some(t => t.logicProjectData != null)) return;
+    if (s.logicPlaybackBusy || foreignImportRunning() || s.updatingNow || s.editRecoveryBusy || s.savingProject || bundleLoads ||
+        s.isRecording || recordingBusy() || s.sessionAudio?.phase === 'preparing' ||
+        !s.tracks.some(t => t.logicProjectData != null)) return;
+    const generation = projectGeneration;
+    const current = () => generation === projectGeneration && s.currentBundleDir === get().currentBundleDir;
     if (s.isPlaying) s.stop();
-    set({ cleanLogicPlayback: !s.cleanLogicPlayback, monitoredInserts: new Set<string>(), openPluginWindows: [] });
-    void get().prepareSessionAudio();
+    set({ logicPlaybackBusy: true });
+    try {
+      let edited = false;
+      if (!s.cleanLogicPlayback && isTauriRuntime() &&
+          s.tracks.some(t => t.inserts.some(p => p.kind === 'external' && p.externalPath))) {
+        const staged = await sequenceCapture(() => engineBridge.captureLogicMix(s.tracks));
+        if (!staged || !current()) return;
+        if (get().tracks !== s.tracks || get().savingProject || get().updatingNow || get().editRecoveryBusy ||
+            foreignImportRunning() || bundleLoads || get().isRecording || recordingBusy()) {
+          get().showToast('The session changed. Check your latest edits and retry the playback switch.');
+          return;
+        }
+        staged.accept();
+        edited = staged.edited;
+      }
+      set({ cleanLogicPlayback: !s.cleanLogicPlayback, monitoredInserts: new Set<string>(),
+        openPluginWindows: [], hasUnsavedChanges: get().hasUnsavedChanges || edited });
+      await get().prepareSessionAudio();
+    } catch (error) {
+      if (current()) get().showToast('Full mix kept. Check the plug-in and retry clean playback. ' + String(error));
+    } finally {
+      if (generation === projectGeneration) set({ logicPlaybackBusy: false });
+    }
   },
 
   prepareSessionAudio: async () => {
@@ -2312,7 +2340,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   togglePlay: () => {
-    if (recordingTransition) return;
+    if (recordingTransition || get().logicPlaybackBusy) return;
     if (get().isRecording) { get().stop(); return; }
     if (!get().isPlaying && get().sessionAudio) return;
     const next = !get().isPlaying;
@@ -2511,7 +2539,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   toggleRecord: () => {
-    if (get().updatingNow && !get().isRecording) return;
+    if ((get().updatingNow || get().logicPlaybackBusy) && !get().isRecording) return;
     if (recordingTransition || (get().sessionAudio && !get().isRecording)) return;
     const state = get();
     if (state.isRecording) {
@@ -3764,7 +3792,7 @@ export const useDawStore = create<DawState>((set, get) => {
   openPluginWindow: (trackId, pluginId) => {
     const track = get().tracks.find(t => t.id === trackId);
     const plugin = track?.inserts.find(p => p.id === pluginId);
-    if (!track || !plugin) return;
+    if (!track || !plugin || get().logicPlaybackBusy) return;
     if (get().selectedTrackId !== trackId || get().selectedTrackIds.length > 1) get().selectTrack(trackId);
     if (plugin.logicRecall === 'unmatched' || plugin.logicRecall === 'skipped') {
       get().showToast('Choose a replacement in File → Review imported plug-in assignments.');
@@ -3781,13 +3809,14 @@ export const useDawStore = create<DawState>((set, get) => {
       const session = openingSession;
       const epoch = engineBridge.editorOpenEpoch;
       const blocked = () => epoch === null || epoch !== engineBridge.editorOpenEpoch ||
-        foreignImportRunning() || get().updatingNow || get().editRecoveryBusy || get().savingProject || !!bundleLoads;
+        foreignImportRunning() || get().logicPlaybackBusy || get().updatingNow ||
+        get().editRecoveryBusy || get().savingProject || !!bundleLoads;
       if (blocked()) return;
       monitorInsert(trackId, pluginId);
       void scheduleEngineSync(true, true).then(() => {
         if (session !== openingSession || blocked()) return;
         const current = get().tracks.find(t => t.id === trackId)?.inserts.find(p => p.id === pluginId);
-        if (current) return engineBridge.openExternalPluginEditor(pluginId, current, title);
+        if (current) return engineBridge.openExternalPluginEditor(pluginId, engineBridge.recallLogicInsert(current), title);
       }).catch(error => {
         if (session === openingSession) get().showToast(`Could not open ${title}: ${String(error)}`);
       });
@@ -4898,7 +4927,7 @@ export const useDawStore = create<DawState>((set, get) => {
       loopStartBeat: s.loopStartBeat,
       loopEndBeat: s.loopEndBeat,
       notebook: s.notebook,
-      tracks: s.tracks,
+      tracks: engineBridge.recallLogicMix(s.tracks),
       regions: s.regions,
       sourceBeats: s.sourceBeats,
       referenceTrack: s.referenceTrack,
@@ -4946,6 +4975,7 @@ export const useDawStore = create<DawState>((set, get) => {
       monitoredInserts: new Set<string>(),
       openPluginWindows: [],
       cleanLogicPlayback: b.tracks.some(track => track.logicProjectData != null),
+      logicPlaybackBusy: false,
       projectTitle: b.session.title,
       bpm: b.session.bpm,
       timeSigNum: b.session.timeSigNum,
@@ -5071,6 +5101,7 @@ export const useDawStore = create<DawState>((set, get) => {
       const changed = trackDocumentEdits();
       const assertSafeToRestart = () => {
         const state = get();
+        if (state.logicPlaybackBusy) throw new Error('Let the playback switch finish before updating.');
         if (state.savingProject) throw new Error('Let the project finish saving before updating.');
         if (state.stemImports.length) throw new Error('Let the audio import finish before updating.');
         if (state.isRecording || recordingBusy()) {

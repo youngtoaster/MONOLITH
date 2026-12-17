@@ -742,6 +742,18 @@ async fn convert_logic_preset(
 }
 
 #[tauri::command]
+async fn capture_logic_plugin(
+    slot_id: String,
+    spec: plugins::instance::ExternalPluginSpec,
+) -> Result<Option<plugins::instance::ExternalPluginSpec>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        plugins::instance::capture_logic_plugin(&slot_id, spec)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 fn snapshot_external_plugin(
     slot_id: String,
     mut spec: plugins::instance::ExternalPluginSpec,
@@ -1253,6 +1265,7 @@ pub fn run() {
             confirm_project_action,
             scan_plugins,
             snapshot_external_plugin,
+            capture_logic_plugin,
             convert_logic_preset,
             save_logic_waves_preset,
             open_external_plugin_editor,

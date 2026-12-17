@@ -65,6 +65,7 @@ export const TopControlBar: React.FC = () => {
   const cleanLogic = useDawStore(s => s.cleanLogicPlayback);
   const sessionAudio = useDawStore(s => s.sessionAudio);
   const toggleLogicPlayback = useDawStore(s => s.toggleLogicPlayback);
+  const logicPlaybackBusy = useDawStore(s => s.logicPlaybackBusy);
   const isLogic = tracks.some(t => t.logicProjectData != null);
   const regions = useDawStore((s) => s.regions);
   const selectedRegionId = useDawStore((s) => s.selectedRegionId);
@@ -356,9 +357,9 @@ export const TopControlBar: React.FC = () => {
                     Ctrl+O
                   </span>
                 </button>
-                {isLogic && <button type="button" role="menuitem" disabled={isRecording || sessionAudio?.phase === 'preparing'}
+                {isLogic && <button type="button" role="menuitem" disabled={isRecording || logicPlaybackBusy || sessionAudio?.phase === 'preparing'}
                   title="Clean playback starts dry. Open or enable individual inserts to hear them. Exports use the full mix."
-                  onClick={() => { setFileMenuOpen(false); toggleLogicPlayback(); }}>
+                  onClick={() => { setFileMenuOpen(false); void toggleLogicPlayback(); }}>
                   <SlidersHorizontal className="w-3.5 h-3.5 text-[#89e4db]" />
                   <span>{cleanLogic ? 'Enable full Logic mix' : 'Use clean playback'}</span>
                 </button>}
@@ -644,7 +645,7 @@ export const TopControlBar: React.FC = () => {
             aria-label={isPlaying ? 'Pause' : 'Play'}
             aria-pressed={isPlaying}
             title="Play / Pause (Space)"
-            disabled={!!sessionAudio && !isPlaying}
+            disabled={logicPlaybackBusy || (!!sessionAudio && !isPlaying)}
             onClick={togglePlay}
             className={`w-7 h-7 flex items-center justify-center rounded-[4px] active:scale-[0.95] transition-colors duration-150 ${
               isPlaying
@@ -659,7 +660,7 @@ export const TopControlBar: React.FC = () => {
             aria-label={isRecording ? 'Stop Recording' : 'Record'}
             aria-pressed={isRecording}
             title="Record Armed Track (R)"
-            disabled={!!sessionAudio && !isRecording}
+            disabled={logicPlaybackBusy || (!!sessionAudio && !isRecording)}
             onClick={toggleRecord}
             className={`w-7 h-7 flex items-center justify-center rounded-[4px] active:scale-[0.95] transition-colors duration-150 ${
               isRecording

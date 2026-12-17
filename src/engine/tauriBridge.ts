@@ -19,6 +19,7 @@ import {
   ImporterToolStatus,
   MidiMonitorEvent,
   MonoProjectBundle,
+  PluginInstance,
   ProcessingMode,
   RecordedTakeResult,
   ReferenceAudioResult,
@@ -145,6 +146,10 @@ export interface MixSessionSyncPayload {
       mode: ProcessingMode;
       sidechain_track_index: number | null;
       params: Record<string, number | boolean | string>;
+      external: {
+        uid: string; path: string; format: string; name: string;
+        state_chunk_b64: string; param_overrides: Record<number, number>;
+      } | null;
       eq_bands: Array<{
         id: number;
         enabled: boolean;
@@ -381,6 +386,27 @@ export function buildSyncPayload(
   };
 }
 
+function compareEditorControls(
+  before: Record<number, number> | null,
+  current: Record<number, number> | null,
+): 'unchanged' | 'edited' | 'unverified' {
+  if (!current) return 'unverified';
+  if (!before) return 'edited';
+  let edited = Object.keys(current).some(key => !(Number(key) in before));
+  for (const [id, value] of Object.entries(before)) {
+    const now = current[Number(id)];
+    if (!Number.isFinite(now)) return 'unverified';
+    if (Math.abs(now - value) > 1e-6) edited = true;
+  }
+  return edited ? 'edited' : 'unchanged';
+}
+
+interface LogicPreset {
+  source: PluginInstance;
+  stateChunkB64: string;
+  externalParams: Record<number, number>;
+}
+
 class NativeEngineBridge {
   private listeners = new Set<TelemetryListener>();
   private midiListeners = new Set<MidiMonitorListener>();
@@ -543,6 +569,7 @@ class NativeEngineBridge {
   private hostSlot = (id: string) => `${this.hostRun}-${this.pluginSession}:${id}`;
   private hostRequests = new Set<Promise<unknown>>();
   private retiringHosts: Promise<unknown> | null = null;
+  private logicPresets = new Map<string, LogicPreset>();
   private openingEditors = new Set<Promise<void>>();
   private editorChecks = 0;
   private editorEpoch = 0;
@@ -553,6 +580,7 @@ class NativeEngineBridge {
 
   beginPluginSession(): void {
     ++this.pluginSession;
+    this.logicPresets.clear();
     this.watchedEditors.clear();
     this.openingEditors.clear();
     // The next accepted graph drops the old native slots. Keep them
@@ -592,7 +620,7 @@ class NativeEngineBridge {
         }
         const snapshot = this.stateProvider!();
         this.lastSync = null;
-        const payload = buildSyncPayload(snapshot, this.hostSlot);
+        const payload = buildSyncPayload({ ...snapshot, tracks: this.recallLogicMix(snapshot.tracks) }, this.hostSlot);
         return invoke<void>('sync_daw_session', { payload }).then(() => { this.lastSync = snapshot; });
       }).finally(() => { this.syncing = null; });
       this.syncing = task;
@@ -880,12 +908,94 @@ class NativeEngineBridge {
     return invoke('convert_logic_preset', { spec: this.buildExternalSpec(ins), preset, nativeState });
   }
 
+  // Keep worker state out of the user’s undo history. A playback-mode
+  // switch must not mutate the source insert or write a project to disk.
+  recallLogicInsert(insert: PluginInstance): PluginInstance {
+    const preset = this.logicPresets.get(insert.id);
+    if (!preset || insert.kind !== 'external') return insert;
+    const { source, stateChunkB64 } = preset;
+    if (source.externalUid !== insert.externalUid || source.externalPath !== insert.externalPath ||
+        source.externalFormat !== insert.externalFormat || source.stateChunkB64 !== insert.stateChunkB64) return insert;
+    const externalParams = { ...preset.externalParams };
+    // Local parameter changes made after capture take precedence.
+    for (const [id, value] of Object.entries(insert.externalParams ?? {})) {
+      if (value !== source.externalParams?.[Number(id)]) externalParams[Number(id)] = value;
+    }
+    return { ...insert, stateChunkB64, externalParams };
+  }
+
+  recallLogicMix(tracks: Track[]): Track[] {
+    if (!this.logicPresets.size) return tracks;
+    return tracks.map(track => ({
+      ...track, inserts: track.inserts.map(insert => this.recallLogicInsert(insert)),
+    }));
+  }
+
+  // Stage all already-live inserts first. A failure or superseding project
+  // leaves both the previous cache and the currently audible graph untouched.
+  async captureLogicMix(tracks: Track[]) {
+    const session = this.pluginSession;
+    const pending = new Map<string, LogicPreset>();
+    let edited = false;
+    ++this.editorEpoch;
+    ++this.editorChecks;
+    try {
+      await Promise.allSettled(this.openingEditors);
+      for (const track of tracks) for (const insert of track.inserts) {
+        if (session !== this.pluginSession) return;
+        if (insert.kind !== 'external' || !insert.externalPath ||
+            insert.logicRecall === 'skipped' || insert.logicRecall === 'unmatched') continue;
+        const spec = this.buildExternalSpec(this.recallLogicInsert(insert));
+        if (!spec) continue;
+        try {
+          const saved = await this.keepHostsUntil(invoke<typeof spec | null>('capture_logic_plugin', {
+            slotId: this.hostSlot(insert.id), spec,
+          }));
+          if (session !== this.pluginSession) return;
+          const watch = this.watchedEditors.get(insert.id);
+          const watched = watch && watch.path === insert.externalPath && watch.uid === insert.externalUid;
+          if (saved === null && !watched) {
+            // Missing plug-in: retain its existing preset, never load it here.
+            const previous = this.logicPresets.get(insert.id);
+            if (previous) pending.set(insert.id, previous);
+            continue;
+          }
+          if (!saved || saved.uid !== spec.uid || saved.path !== spec.path || saved.format !== spec.format ||
+              typeof saved.state_chunk_b64 !== 'string' || !saved.param_overrides) {
+            throw new Error('Could not verify its live preset.');
+          }
+          const values = saved.param_overrides;
+          if (watched) {
+            const status = compareEditorControls(watch.values, values);
+            if (status === 'unverified') throw new Error('Could not read its controls.');
+            if (status === 'edited') edited = true;
+          }
+          pending.set(insert.id, { source: insert, stateChunkB64: saved.state_chunk_b64, externalParams: values });
+        } catch (error) {
+          throw new Error(insert.name + ': ' + String(error));
+        }
+      }
+      return {
+        edited,
+        accept: () => {
+          if (session !== this.pluginSession) return;
+          this.logicPresets = pending;
+          // These editors were closed and checked before releasing the
+          // workers. Reopening one starts a new watch on the recalled host.
+          for (const id of pending.keys()) this.watchedEditors.delete(id);
+        },
+      };
+    } finally { --this.editorChecks; }
+  }
+
   async snapshotProjectPlugins(bundle: MonoProjectBundle): Promise<MonoProjectBundle> {
     if (!isTauriRuntime()) return bundle;
+    const playback = this.stateProvider?.();
     const tracks = await Promise.all(bundle.tracks.map(async (track) => ({
       ...track,
       inserts: await Promise.all(track.inserts.map(async (insert) => {
-        if (insert.kind !== 'external') return insert;
+        if (insert.kind !== 'external' ||
+            (playback?.cleanLogicPlayback && !playback.monitoredInserts?.has(insert.id))) return insert;
         const spec = this.buildExternalSpec(insert);
         if (!spec) return insert;
         const snapshot = await this.keepHostsUntil(invoke<typeof spec>('snapshot_external_plugin', {
@@ -946,14 +1056,9 @@ class NativeEngineBridge {
         const now = await this.editorValues(insert.id, true);
         // If a previously readable editor stops responding, err on the
         // side of asking rather than silently discarding an unknown edit.
-        if (!now) return 'unverified';
-        if (!watch.values) { edited = true; continue; }
-        if (Object.keys(now).some(key => !(Number(key) in watch.values!))) edited = true;
-        for (const [key, value] of Object.entries(watch.values)) {
-          const current = now[Number(key)];
-          if (!Number.isFinite(current)) return 'unverified';
-          if (Math.abs(current - value) > 1e-6) edited = true;
-        }
+        const status = compareEditorControls(watch.values, now);
+        if (status === 'unverified') return status;
+        if (status === 'edited') edited = true;
       }
       return edited ? 'edited' : 'unchanged';
     }).finally(() => { --this.editorChecks; });
@@ -1372,7 +1477,9 @@ class NativeEngineBridge {
         ceiling_dbtp: req.ceilingDbtp,
         output_dir: req.outputDir,
         base_name: req.baseName,
-        session: snap ? buildSyncPayload({ ...snap, cleanLogicPlayback: false }, this.hostSlot) : null,
+        session: snap ? buildSyncPayload({
+          ...snap, cleanLogicPlayback: false, tracks: this.recallLogicMix(snap.tracks),
+        }, this.hostSlot) : null,
       },
     });
     return snap?.tracks.some(track => track.inserts.some(i => i.kind === 'external'))

@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.25
+
+- Switching a Logic import from Full Logic Mix to Clean Playback keeps the live third-party plug-in settings. Switching back restores those settings instead of the ones that came with the import.
+- Clean Playback still leaves those effects out of the audio path. You can save while in Clean Playback without waking dormant plug-ins or losing settings captured from Full Logic Mix.
+- If MONOLITH cannot capture the running effects before switching, it keeps the current mix active and explains why it could not switch.
+
 ## 3.3.24
 
 - MONOLITH checks for edits in third-party plug-in windows before closing, switching projects, or updating. Changes to writable controls now trigger the save prompt even if the project timeline was unchanged.
