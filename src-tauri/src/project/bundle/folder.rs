@@ -72,6 +72,15 @@ fn physical_id(path: &Path, directory: bool) -> io::Result<String> {
             "Missing project directory ID",
         ));
     }
+    if !directory {
+        // NTFS name tunneling can give a staged restart file the previous
+        // draft's creation time during rename. Bind its receipt to the
+        // original volume and file ID, which survive the same-volume move.
+        return Ok(format!(
+            "win:{}:{:x?}",
+            info.VolumeSerialNumber, info.FileId.Identifier
+        ));
+    }
     Ok(format!(
         "win:{}:{:x?}:{}",
         info.VolumeSerialNumber,

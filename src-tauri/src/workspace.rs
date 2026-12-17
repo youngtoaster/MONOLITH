@@ -2954,6 +2954,9 @@ mod tests {
         std::fs::rename(&file, studio.0.join("previous")).unwrap();
         let later = publish_restart(&file, &draft).unwrap();
         assert_ne!(revision, later);
+        // An immediate reuse of the name may inherit the first draft's
+        // creation time on NTFS. The staged receipt must still match.
+        assert_eq!(read_restart(&file).unwrap().unwrap().revision, later);
         assert!(!retire_restart(&file, &revision).unwrap());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), draft);
         assert!(retire_restart(&file, &later).unwrap());

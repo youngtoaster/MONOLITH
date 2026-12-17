@@ -3,7 +3,7 @@
 ## 3.3.20
 
 - Restore unsaved session asks before replacing edits and appears even if you skipped Projects setup.
-- Saving or copying another project does not erase a pending update backup. A successful save of the recovered session clears only its own backup, not one created later in a different window.
+- Saving or copying another project does not erase a pending update backup. A successful save of the recovered session clears only its own backup, not one created later in a different window. On Windows this check survives a recent backup filename being reused.
 - If an older backup is still waiting and another update would need to back up unsaved work, MONOLITH asks you to save first rather than overwriting the earlier session.
 
 ## 3.3.19
