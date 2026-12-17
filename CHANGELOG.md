@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.32
+
+- Export no longer replaces existing recordings or earlier bounces. A repeated master gets a numbered filename in the selected folder.
+- Track Stems and Bus Stems now appear together in a new numbered folder. Tracks with similar names still get distinct files, and Show in Folder opens the completed batch.
+- MP3 export uses private temporary files. If encoding fails, MONOLITH leaves earlier exports alone and does not publish an incomplete set.
+
 ## 3.3.31
 
 - Audio export now checks the current state of running third-party effects before beginning a bounce. If a previously active effect cannot be read, MONOLITH stops instead of silently bouncing with older settings. Existing exported files stay unchanged.

@@ -124,7 +124,7 @@ export const ExportBounceModal: React.FC = () => {
         outputDir: dest,
         baseName: baseName.trim() || 'Monolith_Mix',
       });
-      setDoneResult({ ...res, outputDir: dest });
+      setDoneResult({ ...res, outputDir: res.output_dir || dest });
       // The native summary meters describe only the last file written.
       showToast(res.files.length === 1
         ? `Exported 1 file (${res.integrated_lufs.toFixed(1)} LUFS)`
@@ -311,6 +311,11 @@ export const ExportBounceModal: React.FC = () => {
                 className="h-8 px-2.5 rounded bg-studio-base border border-studio-line font-mono text-studio-ink"
               />
             </label>
+            <p className="text-[11px] text-studio-muted">
+              {scope === 'master'
+                ? 'Existing files stay intact. Repeat bounces get a numbered name.'
+                : 'Each bounce creates a new folder for the complete stem set.'}
+            </p>
             <div className="flex flex-col gap-1">
               <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
                 Output Directory
@@ -352,7 +357,7 @@ export const ExportBounceModal: React.FC = () => {
               </div>
               <div className="max-h-24 overflow-y-auto space-y-0.5 text-[10.5px] font-mono text-[#A6BEB2]">
                 {doneResult.files.map((f) => (
-                  <div key={f} className="truncate">
+                  <div key={f} className="truncate" title={f}>
                     {f}
                   </div>
                 ))}

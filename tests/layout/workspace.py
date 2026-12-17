@@ -365,7 +365,8 @@ with sync_playwright() as playwright:
                         window.bounceRequest = args.request;
                         return new Promise(resolve => {
                             window.finishBounce = () => resolve({
-                                files: ['D:/Bounces/lead.wav', 'D:/Bounces/pad.wav'],
+                                output_dir: 'D:/Bounces/Dry_Takes_Track_Stems_2',
+                                files: ['D:/Bounces/Dry_Takes_Track_Stems_2/lead.wav', 'D:/Bounces/Dry_Takes_Track_Stems_2/pad.wav'],
                                 integrated_lufs: -32.1, true_peak_dbtp: -22, dither_applied: 'None'
                             });
                         });
@@ -392,7 +393,7 @@ with sync_playwright() as playwright:
             assert "-32.1 LUFS" not in export.inner_text()
             export.get_by_placeholder("Select output folder...").fill("E:/Other")
             export.get_by_role("button", name="Open Output Folder in Explorer").click()
-            assert page.evaluate("window.openedFolder") == "D:/Bounces"
+            assert page.evaluate("window.openedFolder") == "D:/Bounces/Dry_Takes_Track_Stems_2"
             normalize.check()
             export.get_by_role("button", name="Bus Stems").click()
             assert not normalize.is_checked()

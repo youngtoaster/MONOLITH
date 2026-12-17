@@ -7,8 +7,12 @@ use flacenc::component::BitRepr;
 use flacenc::error::Verify;
 use hound::{SampleFormat, WavSpec, WavWriter};
 use serde::{Deserialize, Serialize};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+mod destination;
+use destination::ExportBatch;
 
 use super::engine::{
     db_to_lin, fader_norm_to_db, AudioEngineHandle, EngineAutoPoint, MixSessionSyncPayload,
@@ -57,6 +61,8 @@ pub struct ExportRequest {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ExportResult {
+    #[serde(default)]
+    pub output_dir: String,
     pub files: Vec<String>,
     pub integrated_lufs: f64,
     pub true_peak_dbtp: f64,
@@ -94,25 +100,6 @@ fn eval_auto_db(points: &[EngineAutoPoint], beat: f64) -> Option<f32> {
         }
     }
     points.last().map(|p| fader_norm_to_db(p.value))
-}
-
-fn sanitize_filename(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let trimmed = cleaned.trim_matches('_');
-    if trimmed.is_empty() {
-        "Monolith_Export".to_string()
-    } else {
-        trimmed.to_string()
-    }
 }
 
 /// Only touch the export plan. The renderer may still hold the original
@@ -483,9 +470,6 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
         frame_pos += n;
     }
 
-    std::fs::create_dir_all(&out_dir).map_err(|e| format!("Cannot create export dir: {e}"))?;
-
-    let safe_base = sanitize_filename(&req.base_name);
     let ext = match req.format {
         ExportFormat::Mp3320 => "mp3",
         ExportFormat::Flac => "flac",
@@ -497,60 +481,41 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
         None
     };
 
-    let mut written_files = Vec::new();
+
+    let mut batch = ExportBatch::new(out_dir, &req.scope, &req.base_name, ext)?;
     let mut final_lufs = -14.0;
     let mut final_peak = -1.0;
-
+    let mut encode = |id: &str, pcm: &mut [f32]| -> Result<(), String> {
+        (final_lufs, final_peak) = write_exported_file(
+            &batch.next_file(id), pcm, sr, &req.format, &req.dither, norm,
+        )?;
+        Ok(())
+    };
     match req.scope {
-        ExportScope::MasterMix => {
-            let out_path = out_dir.join(format!("{safe_base}_Master.{ext}"));
-            let (lufs, peak) = write_exported_file(&out_path, &mut master_pcm, sr, &req.format, &req.dither, norm)?;
-            final_lufs = lufs;
-            final_peak = peak;
-            written_files.push(out_path.to_string_lossy().to_string());
-        }
+        ExportScope::MasterMix => encode("", &mut master_pcm)?,
         ExportScope::TrackStems => {
             for (idx, trk) in tracks.iter().enumerate() {
-                if trk.kind != TrackKindRt::Audio && trk.kind != TrackKindRt::Midi {
-                    continue;
+                if matches!(trk.kind, TrackKindRt::Audio | TrackKindRt::Midi) {
+                    encode(&session.tracks[idx].id, &mut track_rendered[idx])?;
                 }
-                let tname = sanitize_filename(&session.tracks[idx].id);
-                let out_path = out_dir.join(format!("{safe_base}_STEM_{tname}.{ext}"));
-                let (lufs, peak) = write_exported_file(
-                    &out_path,
-                    &mut track_rendered[idx],
-                    sr,
-                    &req.format,
-                    &req.dither,
-                    norm,
-                )?;
-                final_lufs = lufs;
-                final_peak = peak;
-                written_files.push(out_path.to_string_lossy().to_string());
             }
         }
         ExportScope::BusStems => {
             for (idx, trk) in tracks.iter().enumerate() {
-                if trk.kind != TrackKindRt::Aux && trk.kind != TrackKindRt::Master {
-                    continue;
-                }
-                let tname = sanitize_filename(&session.tracks[idx].id);
-                let out_path = out_dir.join(format!("{safe_base}_BUS_{tname}.{ext}"));
-                let pcm = if trk.kind == TrackKindRt::Master {
-                    &mut master_pcm
-                } else {
-                    &mut track_rendered[idx]
+                let pcm = match trk.kind {
+                    TrackKindRt::Master => &mut master_pcm,
+                    TrackKindRt::Aux => &mut track_rendered[idx],
+                    _ => continue,
                 };
-                let (lufs, peak) = write_exported_file(&out_path, pcm, sr, &req.format, &req.dither, norm)?;
-                final_lufs = lufs;
-                final_peak = peak;
-                written_files.push(out_path.to_string_lossy().to_string());
+                encode(&session.tracks[idx].id, pcm)?;
             }
         }
     }
 
+    let (output_dir, files) = batch.publish()?;
     Ok(ExportResult {
-        files: written_files,
+        output_dir,
+        files,
         integrated_lufs: (final_lufs * 10.0).round() / 10.0,
         true_peak_dbtp: (final_peak * 10.0).round() / 10.0,
         dither_applied: format!("{:?}", req.dither),
@@ -602,21 +567,16 @@ fn write_exported_file(
             write_wav_pcm(&temp_wav, stereo_pcm, sample_rate, &ExportFormat::Wav24, dither)?;
             let ffmpeg_bin = crate::youtube::importer::resolve_tool_executable("ffmpeg");
             let mut cmd = Command::new(&ffmpeg_bin);
-            cmd.args([
-                "-y",
-                "-i",
-                &temp_wav.to_string_lossy(),
-                "-b:a",
-                "320k",
-                &path.to_string_lossy(),
-            ]);
+            cmd.args(["-nostdin", "-n", "-i"]).arg(&temp_wav)
+                .args(["-b:a", "320k"]).arg(path);
             #[cfg(target_os = "windows")]
             {
                 use std::os::windows::process::CommandExt;
                 cmd.creation_flags(0x0800_0000);
             }
             let status = cmd.status();
-            let _ = std::fs::remove_file(&temp_wav);
+            std::fs::remove_file(&temp_wav)
+                .map_err(|e| format!("Cannot clear the temporary MP3 input: {e}"))?;
             match status {
                 Ok(st) if st.success() => {}
                 _ => {
@@ -656,7 +616,8 @@ fn write_flac_24(path: &Path, stereo_pcm: &[f32], sample_rate: u32) -> Result<()
     flac_stream
         .write(&mut sink)
         .map_err(|e| format!("FLAC write error: {e:?}"))?;
-    std::fs::write(path, sink.as_slice()).map_err(|e| format!("Failed to write FLAC: {e}"))
+    std::fs::File::create_new(path).and_then(|mut file| file.write_all(sink.as_slice()))
+        .map_err(|e| format!("Failed to write FLAC: {e}"))
 }
 
 fn write_wav_pcm(
@@ -672,8 +633,9 @@ fn write_wav_pcm(
         _ => (24, SampleFormat::Int),
     };
 
-    let mut writer = WavWriter::create(
-        path,
+    let output = std::fs::File::create_new(path).map_err(|e| format!("Cannot create WAV: {e}"))?;
+    let mut writer = WavWriter::new(
+        BufWriter::new(output),
         WavSpec {
             channels: 2,
             sample_rate,

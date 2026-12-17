@@ -521,6 +521,7 @@ export interface ReferenceAudioResult {
 }
 
 export interface ExportResult {
+  output_dir?: string;
   files: string[];
   integrated_lufs: number;
   true_peak_dbtp: number;
