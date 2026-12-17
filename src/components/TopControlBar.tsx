@@ -369,8 +369,12 @@ export const TopControlBar: React.FC = () => {
                       setFileMenuOpen(false);
                       const st = useDawStore.getState();
                       const { reviewLogicInserts } = await import('./LogicInsertReview');
-                      const edited = await reviewLogicInserts(st.tracks, st.externalPlugins, false);
-                      if (edited) st.applyImportedPluginAssignments(st.tracks, edited);
+                      await reviewLogicInserts(st.tracks, st.externalPlugins, false, [], (edited, signal) => {
+                        if (useDawStore.getState().currentBundleDir !== st.currentBundleDir) {
+                          throw new Error('The project changed. Reopen the review in the current project.');
+                        }
+                        return st.applyImportedPluginAssignments(st.tracks, edited, signal);
+                      });
                     }}>
                     <SlidersHorizontal className="w-3.5 h-3.5 text-[#9098AA]" />
                     <span>Review imported plug-in assignments…</span>

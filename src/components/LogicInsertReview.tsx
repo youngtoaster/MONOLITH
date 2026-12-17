@@ -6,7 +6,15 @@ import { linkMissingImports, importedPluginKey, needsImportedPluginAssignment, r
 import { engineBridge } from '../engine/tauriBridge';
 import type { Track, DiscoveredExternalPlugin } from '../types/daw';
 
-type Props = { tracks: Track[]; library: DiscoveredExternalPlugin[]; importing: boolean; warnings: string[]; finish: (tracks: Track[] | null) => void };
+type ApplyReview = (tracks: Track[], signal: AbortSignal) => Promise<void>;
+type Props = {
+  tracks: Track[];
+  library: DiscoveredExternalPlugin[];
+  importing: boolean;
+  warnings: string[];
+  finish: (tracks: Track[] | null) => void;
+  applyReview?: ApplyReview;
+};
 
 const FILTERS = [
   ['all', 'All slots'],
@@ -15,13 +23,15 @@ const FILTERS = [
   ['skipped', 'Skipped'],
 ] as const;
 
-function Review({ tracks, library, importing, warnings, finish }: Props) {
+function Review({ tracks, library, importing, warnings, finish, applyReview }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState(() => importing ? tracks : linkMissingImports(tracks, library));
   const [active, setActive] = useState('');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>('all');
   const [busy, setBusy] = useState('');
+  const [pending, setPending] = useState<AbortController | null>(null);
+  useEffect(() => () => pending?.abort(), [pending]);
   const [notice,setNotice] = useState('');
   useEffect(() => { dialog.current?.showModal(); }, []);
   const [search, setSearch] = useState('');
@@ -85,22 +95,36 @@ function Review({ tracks, library, importing, warnings, finish }: Props) {
       if (saved) setNotice('Preset exported. Open it from the Waves editor’s Load menu.');
     } catch (err) { setNotice(String(err)); }
   };
+  const cancel = () => {
+    if (pending) {
+      pending.abort();
+      setBusy('Canceling…');
+    } else if (!busy) finish(null);
+  };
   const commit = async () => {
+    const request = applyReview ? new AbortController() : null;
+    setPending(request);
     setBusy('Applying assignments…');
     try {
       const result = await restoreImportedPluginPresets(draft, tracks, importing,
         (insert, preset, native) => engineBridge.convertLogicPreset(insert, preset, native),
         (done, total, name) => {
+          if (request?.signal.aborted) throw new Error('Apply canceled.');
           setMeter({ done, total });
           setBusy(`Checking slot ${done + 1} of ${total} · ${name}`);
         });
+      if (request && applyReview) {
+        setBusy('Reading current plug-in settings for Undo…');
+        await applyReview(result, request.signal);
+      }
       finish(result);
     } catch (error) {
       setBusy('');
-      setNotice(String(error));
+      setPending(null);
+      setNotice(error instanceof Error ? error.message : String(error));
     }
   };
-  return <dialog ref={dialog} aria-label="Imported plug-in assignments" onCancel={e => {e.preventDefault(); if (!busy) finish(null);}}
+  return <dialog ref={dialog} aria-label="Imported plug-in assignments" onCancel={e => {e.preventDefault(); cancel();}}
     className="logic-review studio-dialog">
     <header className="assignment-header">
       <small>MONOLITH &nbsp; / &nbsp; {importing ? 'PROJECT IMPORT' : 'MIXER'}</small>
@@ -111,8 +135,8 @@ function Review({ tracks, library, importing, warnings, finish }: Props) {
       </div>}
     </header>
     {warnings.length > 0 && <details className="assignment-notes"><summary>Import notes ({warnings.length})</summary>{warnings.map((w,n) => <p key={n}>{w}</p>)}</details>}
-    <fieldset disabled={!!busy}>
-      <div className="assignment-tools">
+    <fieldset disabled={!!busy && !pending}>
+      <div className="assignment-tools" inert={!!pending}>
         <div role="group" aria-label="Filter assignments">
           {FILTERS.map(([value, label]) => <button key={value} aria-pressed={filter === value}
             onClick={() => { setFilter(value); choose(''); }}>{label} {counts[value]}</button>)}
@@ -120,7 +144,7 @@ function Review({ tracks, library, importing, warnings, finish }: Props) {
         <input type="search" aria-label="Find source or track" placeholder="Find a track, plug-in or preset" value={search}
           onChange={e => {setSearch(e.target.value); choose('');}}/>
       </div>
-      <div className="assignment-workspace">
+      <div className="assignment-workspace" inert={!!pending}>
         <div className="assignment-list">
           {!keys.length && <p>{!rows.length ? 'No plug-ins in this project.' : 'No groups match these filters.'}</p>}
           {keys.map(key => {
@@ -155,24 +179,24 @@ function Review({ tracks, library, importing, warnings, finish }: Props) {
       {busy && <progress aria-label="Checking plug-in slots" value={meter.done} max={meter.total}/>}
       <p role="status">{busy || notice || 'MONOLITH replacements may use default settings. Check the sound after import.'}</p>
       <footer>
-        <button disabled={!history.length} onClick={() => {
+        <button disabled={!!busy || !history.length} onClick={() => {
           setDraft(history[history.length - 1]);
           setHistory(history.slice(0,-1));
           choose('');
           setNotice('Last assignment undone.');
         }}>Undo</button>
         <span>{counts.issues > 0 && `${counts.issues} unresolved · bypassed`}</span>
-        <button onClick={() => finish(null)}>Cancel</button>
-        <button onClick={() => void commit()}>{importing ? 'Import project' : 'Apply assignments'}</button>
+        <button disabled={pending?.signal.aborted} onClick={cancel}>{pending ? 'Cancel apply' : 'Cancel'}</button>
+        <button disabled={!!busy} onClick={() => void commit()}>{importing ? 'Import project' : 'Apply assignments'}</button>
       </footer>
     </fieldset>
   </dialog>;
 }
-export function reviewLogicInserts(tracks: Track[], library: DiscoveredExternalPlugin[], importing: boolean, warnings: string[] = []) {
+export function reviewLogicInserts(tracks: Track[], library: DiscoveredExternalPlugin[], importing: boolean, warnings: string[] = [], applyReview?: ApplyReview) {
   return new Promise<Track[] | null>(resolve => {
     const host = document.body.appendChild(document.createElement('div'));
     const root = createRoot(host);
     const finish = (value: Track[] | null) => { root.unmount(); host.remove(); resolve(value); };
-    root.render(<Review {...{tracks,library,importing,warnings,finish}}/>);
+    root.render(<Review {...{tracks,library,importing,warnings,finish,applyReview}}/>);
   });
 }

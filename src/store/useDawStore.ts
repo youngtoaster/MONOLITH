@@ -11,7 +11,7 @@ import { loadMidiInputTiming, saveMidiInputTiming, MIDI_TICKS, type MidiInputTim
 import { MidiTakeHistory } from '../engine/midiTakeHistory';
 import { auxFeedbackTrack, blockedAuxDestinations } from '../engine/auxRouting';
 import { applyTrackPreset, type TrackPreset } from '../engine/trackPresets';
-import { departingPlugins, rememberHistoryDeparture, rememberPresets } from '../utils/pluginHistory';
+import { departingPlugins, rememberHistoryDeparture, rememberPresets, restoreDormantPresets } from '../utils/pluginHistory';
 import { isSessionNotebook } from '../utils/sessionNotebook';
 import type { SessionNotebook, SongSection } from '../types/daw';
 import { create } from 'zustand';
@@ -415,7 +415,7 @@ interface DawState {
   colorTrack: (id: string, color: string) => void;
   crossfadeClips: (from: string, to: string, beats: number, equalPower: boolean | 'sCurve') => void;
   updateTrack: (trackId: string, patch: Partial<Track>) => void;
-  applyImportedPluginAssignments: (original: Track[], edited: Track[]) => void;
+  applyImportedPluginAssignments: (original: Track[], edited: Track[], signal?: AbortSignal) => Promise<void>;
   setTrackFaderLinked: (trackId: string, faderDb: number) => void;
   toggleTrackMuteLinked: (trackId: string) => void;
   toggleTrackSolo: (trackId: string) => void;
@@ -1002,6 +1002,10 @@ export const useDawStore = create<DawState>((set, get) => {
     const blocked = recordingBlocker();
     if (blocked) return get().showToast(blocked);
     if (snapshot) {
+      const state = get();
+      if (state.cleanLogicPlayback) {
+        snapshot = restoreDormantPresets(state.tracks, state.monitoredInserts, state.commandHistory, history, snapshot);
+      }
       applySnapshotStateAndSyncEngine(snapshot, syncHistoryFlags(history));
     } else if (lyrics) {
       set(s => ({ notebook: { ...s.notebook, lyrics: lyrics.value }, ...syncHistoryFlags(history) }));
@@ -3413,7 +3417,9 @@ export const useDawStore = create<DawState>((set, get) => {
     );
   },
 
-  applyImportedPluginAssignments: (original, edited) => {
+  applyImportedPluginAssignments: async (original, edited, signal) => {
+    const canceled = 'Apply canceled. Your current assignments are unchanged.';
+    if (signal?.aborted) throw new Error(canceled);
     const originals = new Map(original.map(track => [track.id, track.inserts]));
     const updated = new Map(edited.filter(track => track.inserts !== originals.get(track.id))
       .map(track => [track.id, track.inserts]));
@@ -3421,8 +3427,7 @@ export const useDawStore = create<DawState>((set, get) => {
     const current = get().tracks;
     const currentById = new Map(current.map(track => [track.id, track]));
     if ([...updated.keys()].some(id => currentById.get(id)?.inserts !== originals.get(id))) {
-      get().showToast('Plug-in assignments changed during review. Reopen the review to apply your changes.');
-      return;
+      throw new Error('Plug-in assignments changed during review. Reopen the review to apply your changes.');
     }
 
     const tracks = current.map(track => {
@@ -3430,13 +3435,28 @@ export const useDawStore = create<DawState>((set, get) => {
       return inserts ? { ...track, inserts } : track;
     });
     const activeSlots = new Set(tracks.flatMap(track => track.inserts.map(insert => insert.id)));
-    withHistory('Apply imported plug-in assignments', () => {
-      set(state => ({
-        tracks,
-        openPluginWindows: state.openPluginWindows.filter(window => activeSlots.has(window.pluginId)),
-      }));
-    });
-    void scheduleEngineSync(true);
+    const label = 'Apply imported plug-in assignments';
+    const apply = () => set(state => ({
+      tracks,
+      openPluginWindows: state.openPluginWindows.filter(window => activeSlots.has(window.pluginId)),
+    }));
+    const leaving = isTauriRuntime() ? departingPlugins(current, tracks) : [];
+    if (!leaving.length) {
+      withHistory(label, apply);
+      void scheduleEngineSync(true);
+      return;
+    }
+    // A single group choice can replace several different live sounds.
+    // Keep each old preset by slot, and commit the entire review or none of it.
+    let refused = 'The session changed. Reopen the review to apply your changes.';
+    await retireForHistory(leaving, presets => {
+      const before = rememberPresets(historySnapshot(), presets);
+      apply();
+      recordSnapshotTransition(label, before);
+      void scheduleEngineSync(true);
+      refused = '';
+    }, 'Assignments kept', { signal, onError: message => { refused = message; } });
+    if (refused) throw new Error(signal?.aborted ? canceled : refused);
   },
 
   setTrackFaderLinked: (trackId, faderDb) => {

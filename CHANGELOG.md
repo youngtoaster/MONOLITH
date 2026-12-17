@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.30
+
+- Undoing Skip or a replacement in imported plug-in assignments now restores each effect's own live settings. Grouped changes keep settings separate for each track and leave already-correct assignments untouched.
+- Canceling an assignment change or encountering an unreadable plug-in leaves the current assignments in place.
+- In Logic Clean Playback, undoing an unrelated edit no longer resets settings on an effect you restored. Intentional preset edits still undo and redo normally, and Clean Playback does not start dormant effects.
+
 ## 3.3.29
 
 - Applying a track preset now preserves the current track's third-party plug-in settings for Undo. Newer settings on either side survive when you Undo or Redo the change.

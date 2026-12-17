@@ -380,3 +380,82 @@ test('ambiguous Open failure does not turn a later null capture into permission 
   assert.match(state().toastMessage!, /Insert kept.*verify/);
   assert.equal(live.writes.length, 0);
 });
+
+for (const jump of [false, true]) test(
+  'Clean keeps the restored preset across an older fader ' + (jump ? 'history jump' : 'Undo'),
+  async t => {
+    const { live, doc } = await studio(t);
+    const [voice, other] = state().tracks;
+    state().setTrackFaderLinked(other.id, -11);
+    await tick();
+    live.value = 0.3125;
+    live.chunk = 'bmV3';
+    await state().toggleLogicPlayback();
+    await state().removePlugin(voice.id, gain.id);
+    await tick();
+    assert.equal(state().tracks[0].inserts.length, 0);
+    if (jump) await state().jumpHistoryTo(0);
+    else {
+      await state().undo();
+      assert.equal(await state().requestSaveProject(), true);
+      assert.equal(live.writes.at(-1)!.tracks[0].inserts[0].stateChunkB64, 'bmV3');
+      await state().undo();
+    }
+    await tick();
+    assert.equal(state().tracks[1].faderDb, other.faderDb);
+    assert.equal(await state().requestSaveProject(), true);
+    const saved = live.writes.at(-1)!.tracks[0].inserts[0];
+    assert.equal(saved.stateChunkB64, 'bmV3');
+    assert.equal(saved.externalParams?.[7], 0.3125);
+    assert.equal(live.active, false);
+    assert.equal(live.snapshots, 0);
+    const older = state().commandHistory.future[0];
+    assert.ok(older.kind === 'session');
+    assert.equal(older.before.tracks[0].inserts[0].stateChunkB64, gain.stateChunkB64);
+    await state().redo();
+    assert.equal(state().tracks[0].inserts[0].stateChunkB64, 'bmV3');
+    await state().redo();
+    await tick();
+    assert.equal(state().tracks[0].inserts.length, 0);
+    await state().jumpHistoryTo(0);
+    assert.equal(live.active, false);
+    await state().toggleLogicPlayback();
+    assert.equal(live.value, 0.3125);
+    assert.equal(live.chunk, 'bmV3');
+    assert.ok(state().importMonoBundleJson(doc).ok);
+    assert.equal(state().exportMonoBundleJson().tracks[0].inserts[0].stateChunkB64, gain.stateChunkB64);
+    assert.equal(state().commandHistory.past.length, 0);
+  },
+);
+
+for (const change of ['chunk', 'controls', 'identity']) test(
+  'Clean Undo still honors an intentional plug-in change: ' + change,
+  async t => {
+    const initial = { ...gain, externalParams: { 7: 0.125 } };
+    const { live } = await studio(t, false, initial);
+    const voice = state().tracks[0];
+    const replacement = { ...initial };
+    if (change === 'chunk') replacement.stateChunkB64 = 'ZWRpdA==';
+    if (change === 'controls') replacement.externalParams = { 7: 0.5 };
+    if (change === 'identity') replacement.externalUid = 'another';
+    state().updateTrack(voice.id, { inserts: [replacement] });
+    state().setTrackFaderLinked(voice.id, -9);
+    await tick();
+    live.value = 0.3125;
+    live.chunk = 'bmV3';
+    await state().toggleLogicPlayback();
+    await state().removePlugin(voice.id, gain.id);
+    await tick();
+    await state().jumpHistoryTo(1);
+    const restored = state().tracks[0].inserts[0];
+    assert.equal(restored.stateChunkB64, 'bmV3');
+    assert.equal(restored.externalParams?.[7], 0.3125);
+    await state().undo();
+    await tick();
+    assert.deepEqual(state().tracks[0].inserts[0], initial);
+    assert.equal(await state().requestSaveProject(), true);
+    assert.deepEqual(live.writes.at(-1)!.tracks[0].inserts[0], initial);
+    assert.equal(live.active, false);
+    assert.equal(live.snapshots, 0);
+  },
+);
