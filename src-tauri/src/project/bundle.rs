@@ -3,16 +3,27 @@
 //! - `<project>.mono/audio/*.wav`
 //! - `<project>.mono/peaks/*.peak`
 
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
+mod folder;
+mod save;
+pub(crate) use folder::Folder;
+pub(crate) use save::writer as project_writer;
+
 fn project_entry(dir: &Path) -> Result<std::path::PathBuf, String> {
-    let default = dir.join("Project.monolith");
-    let mut entries = std::fs::read_dir(dir).map_err(|e| e.to_string())?
-        .filter_map(Result::ok).map(|e| e.path())
-        .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("monolith")));
-    let entry = entries.next().unwrap_or(default);
-    if entries.next().is_some() { return Err("Multiple .monolith files share this project folder. Keep each project with its media in its own folder.".into()); }
-    Ok(entry)
+    let mut entry = None;
+    for item in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let path = item.map_err(|e| format!("Cannot read the project folder: {e}"))?.path();
+        if !path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("monolith")) {
+            continue;
+        }
+        let meta = path.metadata().map_err(|e| format!("Cannot check {}: {e}",path.display()))?;
+        if meta.is_file() && entry.replace(path).is_some() {
+            return Err("Multiple .monolith files share this project folder. Keep each project with its media in its own folder.".into());
+        }
+    }
+    Ok(entry.unwrap_or_else(|| dir.join("Project.monolith")))
 }
 
 fn project_filename_stem(title: &str) -> String {
@@ -29,16 +40,91 @@ fn project_filename_stem(title: &str) -> String {
     stem.to_owned()
 }
 
-pub fn save_mono_bundle(bundle_dir: &Path, project_json: &str) -> Result<String, String> {
-    std::fs::create_dir_all(bundle_dir.join("audio"))
-        .map_err(|e| format!("Cannot create audio directory: {e}"))?;
-    std::fs::create_dir_all(bundle_dir.join("peaks"))
-        .map_err(|e| format!("Cannot create peaks directory: {e}"))?;
+pub(crate) fn manifest_revision(raw: &str) -> String {
+    use std::fmt::Write;
+    let mut revision = String::with_capacity(64);
+    for byte in Sha256::digest(raw.as_bytes()) {
+        write!(&mut revision, "{byte:02x}").unwrap();
+    }
+    revision
+}
 
-    let manifest_path = bundle_dir.join("project.json");
-    // Stage separately per process so concurrent app instances cannot share a temp file.
-    let stamp = format!("{}-{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
-    let tmp_path = bundle_dir.join(format!("project-{stamp}.tmp"));
+// Test fixture for a previously opened bundle. Production receipts come
+// only from the directory read guard or the original writer itself.
+#[cfg(test)]
+pub fn project_revision(dir: &Path, raw: &str) -> Result<String, String> {
+    Ok(Folder::open(dir)?.receipt(raw))
+}
+
+/// Sample the directory identity on both sides of the read. A folder
+/// appearing at the same path mid-load cannot inherit the old document.
+pub fn load_open_project(path: &Path) -> Result<(String, String, String), String> {
+    let root = if path.is_file() { path.parent().unwrap_or(path) } else { path };
+    let folder = Folder::open(root)?;
+    let raw = load_mono_bundle(path)?;
+    folder.verify()?;
+    let receipt = folder.receipt(&raw);
+    Ok((root.to_string_lossy().into_owned(), raw, receipt))
+}
+
+/// New, private bundles are written by the creator. Existing open projects
+/// must use the checked path below, never silently recreate a moved source.
+pub fn save_mono_bundle(bundle_dir: &Path, project_json: &str) -> Result<String, String> {
+    save_staged_mono_bundle(bundle_dir, project_json).map(|(entry, _)| entry)
+}
+
+/// Mint the receipt inside the original writer. A public path can be moved
+/// and occupied by a different project the instant the stage is published.
+pub(crate) fn save_staged_mono_bundle(
+    bundle_dir: &Path, project_json: &str,
+) -> Result<(String, String), String> {
+    std::fs::create_dir_all(bundle_dir).map_err(|e| format!("Cannot create project folder: {e}"))?;
+    let writer = project_writer(bundle_dir)?;
+    let entry = write_locked(&writer.folder, project_json)?;
+    Ok((entry, writer.folder.receipt(project_json)))
+}
+
+pub fn save_existing_mono_bundle(
+    bundle_dir: &Path,
+    project_json: &str,
+    expected_revision: Option<&str>,
+) -> Result<(String, String), String> {
+    // Check under the same lock as publication and Trash/Restore. Checking
+    // the folder first is essential: even an exact duplicate of a document
+    // can point at a completely different performance in a different folder.
+    let writer = project_writer(bundle_dir)?;
+    let expected = writer.folder.expected_hash(expected_revision)?;
+    let changed = "This project changed on disk. Use Save As with a new name to keep your edits without replacing the other version.";
+    let current = load_mono_bundle(bundle_dir)
+        .map_err(|e| format!("Cannot verify the open project: {e}"))?;
+    if expected != manifest_revision(&current) {
+        return Err(changed.into());
+    }
+    // Older bundles may contain only the clickable entry or only project.json.
+    // If both exist and disagree, neither version is safe to overwrite.
+    match std::fs::read_to_string(bundle_dir.join("project.json")) {
+        Ok(mirror) if mirror != current => return Err(changed.into()),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("Cannot verify project.json: {error}"));
+        }
+        _ => {}
+    }
+    drop(current);
+    let entry = write_locked(&writer.folder, project_json)?;
+    Ok((entry, writer.folder.receipt(project_json)))
+}
+
+fn write_locked(folder: &Folder<'_>, project_json: &str) -> Result<String, String> {
+    folder.verify()?;
+    let bundle_dir = folder.path;
+    for name in ["audio", "peaks"] {
+        let child = bundle_dir.join(name);
+        if let Err(error) = std::fs::create_dir(&child) {
+            if error.kind() != std::io::ErrorKind::AlreadyExists || !child.is_dir() {
+                return Err(format!("Cannot create {name} directory: {error}"));
+            }
+        }
+    }
     let previous = project_entry(bundle_dir)?;
     let title = serde_json::from_str::<serde_json::Value>(project_json).ok()
         .and_then(|value| value.pointer("/session/title").and_then(|v| v.as_str()).map(str::to_owned))
@@ -48,26 +134,7 @@ pub fn save_mono_bundle(bundle_dir: &Path, project_json: &str) -> Result<String,
         None if previous.exists() => previous.clone(),
         None => bundle_dir.join(format!("{}.monolith", project_filename_stem(bundle_dir.file_stem().and_then(|s| s.to_str()).unwrap_or("untitled")))),
     };
-    let entry_tmp = bundle_dir.join(format!("entry-{stamp}.tmp"));
-    std::fs::write(&entry_tmp, project_json).map_err(|e| format!("Cannot stage project file: {e}"))?;
-    let bak_path = bundle_dir.join("project.json.bak");
-
-    std::fs::write(&tmp_path, project_json)
-        .map_err(|e| format!("Cannot write temp project.json: {e}"))?;
-    if manifest_path.exists() {
-        let _ = std::fs::copy(&manifest_path, &bak_path);
-
-    }
-    // Move the old entry instead of leaving a second clickable copy. This also
-    // updates the displayed casing on case-insensitive Windows volumes.
-    if previous.is_file() && previous != project_file {
-        std::fs::rename(&previous, &project_file)
-            .map_err(|e| format!("Cannot rename project file to {}: {e}", project_file.display()))?;
-    }
-    std::fs::rename(&tmp_path, &manifest_path)
-        .map_err(|e| format!("Cannot finalize project.json: {e}"))?;
-
-    std::fs::rename(&entry_tmp, &project_file).map_err(|e| format!("Cannot save {}: {e}", project_file.display()))?;
+    save::publish(folder, &previous, &project_file, project_json)?;
     Ok(project_file.to_string_lossy().to_string())
 }
 
@@ -105,3 +172,6 @@ pub fn write_peak_cache(peak_path: &Path, peaks: &[(f32, f32)]) -> Result<(), St
     }
     std::fs::write(peak_path, &bytes).map_err(|e| format!("Peak cache write error: {e}"))
 }
+
+#[cfg(test)]
+mod save_tests;

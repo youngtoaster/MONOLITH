@@ -765,6 +765,13 @@ with sync_playwright() as playwright:
     notice = page.get_by_role("complementary", name="Project not saved")
     notice.get_by_text("Save failed: Disk full", exact=True).wait_for()
     assert notice.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    assert notice.get_by_role("button", name="Save As").count() == 1
+    page.evaluate("mockRecorder.folderMoved = true")
+    notice.get_by_role("button", name="Retry save").click()
+    notice.get_by_text("Restore it and retry", exact=False).wait_for()
+    assert not notice.get_by_role("button", name="Save As").count()
+    assert lyrics.input_value() == "Chorus" and page.evaluate("mockRecorder.saves.length === 3")
+    page.evaluate("mockRecorder.folderMoved = false")
     notice.get_by_role("button", name="Retry save").click()
     notice.wait_for(state="hidden")
     assert page.evaluate("mockRecorder.saves.at(-1).manifest.session.notebook.lyrics") == "Chorus"

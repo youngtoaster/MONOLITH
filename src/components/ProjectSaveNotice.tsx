@@ -8,6 +8,9 @@ export function ProjectSaveNotice() {
   const saveAs = useDawStore(s => s.openSaveModal);
   const dismiss = useDawStore(s => s.dismissProjectSaveError);
   if (!error) return null;
+  // The missing source could now contain another song's same-named takes.
+  // For ordinary disk errors and newer edits in the same folder, keep Save As.
+  const cannotLocateSource = /original project folder/i.test(error);
   return (
     <aside className="project-save-notice" aria-label="Project not saved">
       <TriangleAlert size={15} aria-hidden="true" />
@@ -15,7 +18,9 @@ export function ProjectSaveNotice() {
       <button type="button" disabled={saving} onClick={() => void retry()}>
         {saving ? 'Saving…' : 'Retry save'}
       </button>
-      <button type="button" disabled={saving} onClick={() => saveAs('save-as')}>Save As…</button>
+      {!cannotLocateSource && (
+        <button type="button" disabled={saving} onClick={() => saveAs('save-as')}>Save As…</button>
+      )}
       <button type="button" aria-label="Dismiss save error" title="Keep editing" onClick={dismiss}>
         <X size={14} aria-hidden="true" />
       </button>

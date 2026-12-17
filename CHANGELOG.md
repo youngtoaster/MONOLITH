@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.3.17
+
+- Save prevents two windows from writing to the same project at once. Backups and project documents are staged separately, and failed writes preserve the earlier revision where rollback succeeds.
+- An older window can no longer overwrite a newer save in the original project, recreate a project moved to Trash, or save into a replacement folder. Unsaved edits stay open so you can recover or retry them.
+- Save As still lets you keep a separate version after another window saves newer edits to the same folder. If the original folder was replaced, project copies, templates and recovery snapshots refuse to copy audio from the replacement.
+- Trash and Restore respect an active save. New copies and recovered projects keep the identity of the folder they actually created.
+
 ## 3.3.16
 
 - Projects now moves inactive projects and templates to a reversible local Trash after confirmation. Restore preserves the entire project folder, including recordings and notes, and never replaces a project already using the name. The open project cannot be moved to Trash.

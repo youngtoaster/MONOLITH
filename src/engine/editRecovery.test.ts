@@ -14,7 +14,7 @@ const recovered = 'Studio/Projects/Recovered.mono';
 function desktop(t: test.TestContext, delay = '') {
   const prefs = new Map<string, string>();
   const calls: string[] = [];
-  const copies: { sessionId: string; bundleDir: string; projectJson: string }[] = [];
+  const copies: { sessionId: string; bundleDir: string; projectJson: string; expectedRevision: string | null }[] = [];
   let finish!: () => void;
   const gate = new Promise<void>(resolve => { finish = resolve; });
   const step = async (cmd: string) => {
@@ -37,16 +37,21 @@ function desktop(t: test.TestContext, delay = '') {
         case 'confirm_project_action': return mock.allow;
         case 'restore_edit_recovery':
           if (mock.fail) throw new Error('Damaged media');
-          return { bundle_dir: recovered,
+          return { bundle_dir: recovered, manifest_revision: 'c'.repeat(64),
             project_json: mock.invalid ? 'bad' : JSON.stringify(state().exportMonoBundleJson('Recovered')) };
         case 'load_project_bundle': // Ordinary loads also change Recents, so must not run speculatively.
         case 'record_opened_edit_recovery':
           mock.last = args.bundleDir;
           mock.recents = [args.bundleDir, ...mock.recents.filter(path => path !== args.bundleDir)];
-          if (cmd === 'load_project_bundle') return JSON.stringify(state().exportMonoBundleJson('Recovered'));
+          if (cmd === 'load_project_bundle') return {
+            bundle_dir: args.bundleDir, project_json: JSON.stringify(state().exportMonoBundleJson('Recovered')),
+            manifest_revision: 'e'.repeat(64),
+          };
           return;
-        case 'workspace_save_project_as': return { bundle_dir: 'Studio/Projects/New.mono', project_json: args.projectJson };
-        case 'save_project_bundle': return old;
+        case 'workspace_save_project_as': return {
+          bundle_dir: 'Studio/Projects/New.mono', project_json: args.projectJson, manifest_revision: 'f'.repeat(64),
+        };
+        case 'save_project_bundle': return { project_file: old, manifest_revision: 'd'.repeat(64) };
       }
     },
   } } });
@@ -55,7 +60,7 @@ function desktop(t: test.TestContext, delay = '') {
     return bundle;
   });
   useDawStore.setState({
-    ...useDawStore.getInitialState(), currentBundleDir: old, projectNamedByUser: true,
+    ...useDawStore.getInitialState(), currentBundleDir: old, currentDocumentRevision: 'folder:opened', projectNamedByUser: true,
     tracks: createInitialTracks(), regions: [], projectTitle: 'Original',
     notebook: { sections: [], mixes: [], lyrics: 'Verse 1' },
     refreshWorkspaceStatus: async () => {}, prepareSessionAudio: async () => {},
@@ -103,6 +108,7 @@ test('automatic recovery only copies changed edits and never performs Save or cl
   await state().captureEditRecovery(true);
   assert.deepEqual(copies.map(c => JSON.parse(c.projectJson).session.notebook.lyrics), ['Verse 1', 'New chorus', 'New chorus']);
   assert.deepEqual(new Set(copies.map(c => c.bundleDir)), new Set([old]));
+  assert.deepEqual(new Set(copies.map(c => c.expectedRevision)), new Set(['folder:opened']));
   assert.equal(new Set(copies.map(c => c.sessionId)).size, 1);
   assert.match(copies[0].sessionId, /^[a-f0-9]{32}$/);
   assert.equal(state().currentBundleDir, old);
@@ -196,6 +202,7 @@ test('reopen and Save As cannot rotate recovery copies from the previous project
   await state().captureEditRecovery(true);
   assert.equal(new Set(copies.map(c => c.sessionId)).size, 3);
   assert.equal(copies[2].bundleDir, 'Studio/Projects/New.mono');
+  assert.equal(copies[2].expectedRevision, 'f'.repeat(64));
 });
 
 test('opening a recovery copy honors cancel and opens a new project only after confirmation', async t => {
@@ -210,6 +217,7 @@ test('opening a recovery copy honors cancel and opens a new project only after c
   await state().restoreEditRecovery('one');
   assert.equal(state().projectTitle, 'Recovered');
   assert.equal(state().currentBundleDir, recovered);
+  assert.equal(state().currentDocumentRevision, 'c'.repeat(64));
   assert.deepEqual([mock.last, mock.recents], [recovered, [recovered, old]]);
   assert.equal(calls.filter(cmd => cmd === 'record_opened_edit_recovery').length, 1);
   assert.ok(!calls.includes('load_project_bundle'));

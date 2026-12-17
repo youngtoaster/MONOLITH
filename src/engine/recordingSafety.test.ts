@@ -43,11 +43,13 @@ async function record(t: test.TestContext, scratch = false, prepareVocal = false
         case 'workspace_status': return workspace;
         case 'start_recording_take': return take.wav_relative_path;
         case 'stop_recording_take': return writing;
-        case 'save_project_bundle': saves.push(args); return source;
+        case 'save_project_bundle':
+          saves.push(args); return { project_file: source, manifest_revision: 'b'.repeat(64) };
         case 'workspace_save_project_as':
-          saves.push(args); return { bundle_dir: target, project_json: args.projectJson };
+          saves.push(args); return { bundle_dir: target, project_json: args.projectJson, manifest_revision: 'c'.repeat(64) };
         case 'confirm_project_action': return false;
-        case 'load_project_bundle': return JSON.stringify(state().exportMonoBundleJson('Other song'));
+        case 'load_project_bundle':
+          return { bundle_dir: target, project_json: JSON.stringify(state().exportMonoBundleJson('Other song')), manifest_revision: 'a'.repeat(64) };
       }
     } } },
   });
@@ -60,7 +62,8 @@ async function record(t: test.TestContext, scratch = false, prepareVocal = false
   });
   useDawStore.setState({
     ...useDawStore.getInitialState(), tracks, selectedTrackId: track.id, regions: [],
-    currentBundleDir: source, workspace, projectNamedByUser: !scratch, scratchBundleDir: scratch ? source : null,
+    currentBundleDir: source, currentDocumentRevision: 'a'.repeat(64), workspace,
+    projectNamedByUser: !scratch, scratchBundleDir: scratch ? source : null,
   }, true);
   if (prepareVocal) state().prepareRecordingTrack();
   engineBridge.setPlayheadBeats(6);
@@ -83,6 +86,7 @@ for (const silent of [false, true]) {
     assert.equal(recordingBusy(), false);
     assert.equal(commands.filter(c => c === 'stop_recording_take').length, 1);
     assert.equal(saves.length, 1);
+    assert.equal(state().currentDocumentRevision, 'b'.repeat(64));
     const [clip] = JSON.parse(saves[0].projectJson).regions;
     assert.equal(clip.wavPath, take.wav_relative_path);
     assert.equal(clip.startBeat, 6);
@@ -231,7 +235,7 @@ for (const title of ['Untitled Session', 'Empty Studio Session']) {
     state().stop();
     finish(take);
     await turn();
-    await state().openProjectBundle(source, state().exportMonoBundleJson(title));
+    await state().openProjectBundle(source, state().exportMonoBundleJson(title), 'a'.repeat(64));
     assert.equal(state().projectNamedByUser, true);
     assert.equal(state().scratchBundleDir, null);
     state().setLyrics('new verse');

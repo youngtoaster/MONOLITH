@@ -34,7 +34,7 @@ function studio(t: test.TestContext, delay = '', reject = '') {
   };
   Object.defineProperty(globalThis, 'window', {
     configurable: true, value: { __TAURI_INTERNALS__: {
-      async invoke(cmd: string, args: { slotId: string; sourceBundleDir: string; templateName: string; projectJson: string }) {
+      async invoke(cmd: string, args: { slotId: string; sourceBundleDir: string; templateName: string; projectJson: string; expectedRevision: string | null }) {
         calls.push(cmd);
         if (delay === cmd) { delay = ''; await hold; }
         if (reject === cmd) { reject = ''; throw new Error('Failed at ' + cmd); }
@@ -44,19 +44,20 @@ function studio(t: test.TestContext, delay = '', reject = '') {
             return { state_chunk_b64: 'bmV3', param_overrides: { 4: 0.85 } };
           case 'workspace_save_as_template':
             assert.equal(args.sourceBundleDir, original);
+            assert.equal(args.expectedRevision, 'folder:opened');
             assert.equal(args.templateName, 'Vocals');
             templates.push(JSON.parse(args.projectJson));
             return summary;
           case 'save_project_bundle':
             saves.push(JSON.parse(args.projectJson));
-            return original;
+            return { project_file: original, manifest_revision: 'b'.repeat(64) };
           case 'workspace_status': return { ...workspace, templates: templates.length ? [summary] : [] };
         }
       },
     } },
   });
   useDawStore.setState({
-    ...useDawStore.getInitialState(), currentBundleDir: original, projectNamedByUser: true, workspace,
+    ...useDawStore.getInitialState(), currentBundleDir: original, currentDocumentRevision: 'folder:opened', projectNamedByUser: true, workspace,
     hasUnsavedChanges: true, projectSaveError: 'Unresolved save error', tracks, regions: [], projectTitle: 'Original',
     notebook: { sections: [], mixes: [], lyrics: 'First chorus' },
   }, true);

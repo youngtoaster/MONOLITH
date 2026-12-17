@@ -35,6 +35,17 @@ import {
 } from '../types/daw';
 import { createEmptyTelemetryFrame, decodeTelemetryFrameInto } from '../utils/telemetryProtocol';
 
+interface DiskProject {
+  bundle_dir: string;
+  project_json: string;
+  manifest_revision: string;
+}
+
+interface SavedProject {
+  project_file: string;
+  manifest_revision: string;
+}
+
 export type TelemetryListener = (frame: DecodedTelemetryFrame) => void;
 export type MidiMonitorListener = (event: MidiMonitorEvent) => void;
 
@@ -1240,8 +1251,10 @@ class NativeEngineBridge {
     return invoke<WorkspaceStatus>('workspace_status');
   }
 
-  async saveEditRecovery(sessionId: string, bundleDir: string | null, projectJson: string) {
-    return invoke<EditRecoverySummary>('save_edit_recovery', { sessionId, bundleDir, projectJson });
+  async saveEditRecovery(
+    sessionId: string, bundleDir: string | null, projectJson: string, expectedRevision: string | null,
+  ) {
+    return invoke<EditRecoverySummary>('save_edit_recovery', { sessionId, bundleDir, projectJson, expectedRevision });
   }
 
   async listEditRecoveries() {
@@ -1249,7 +1262,7 @@ class NativeEngineBridge {
   }
 
   async restoreEditRecovery(id: string) {
-    return invoke<{ bundle_dir: string; project_json: string }>('restore_edit_recovery', { id });
+    return invoke<DiskProject>('restore_edit_recovery', { id });
   }
 
   async recordOpenedEditRecovery(bundleDir: string) {
@@ -1286,11 +1299,11 @@ class NativeEngineBridge {
     templateBundleDir: string | null,
     projectName: string,
     deferActivation = false,
-  ): Promise<{ bundle_dir: string; project_json: string }> {
+  ): Promise<DiskProject> {
     if (!isTauriRuntime()) {
       throw new Error('Creating disk .mono bundles requires the Monolith Desktop app.');
     }
-    return invoke<{ bundle_dir: string; project_json: string }>('workspace_create_project', {
+    return invoke<DiskProject>('workspace_create_project', {
       templateBundleDir,
       projectName,
       deferActivation,
@@ -1301,11 +1314,11 @@ class NativeEngineBridge {
     return invoke<void>('workspace_record_created_project', { bundleDir });
   }
 
-  async saveProjectBundle(bundleDir: string, projectJson: string): Promise<string> {
+  async saveProjectBundle(bundleDir: string, projectJson: string, expectedRevision: string | null): Promise<SavedProject> {
     if (!isTauriRuntime()) {
       throw new Error('Saving .mono bundles requires the Monolith Desktop app.');
     }
-    return invoke<string>('save_project_bundle', { bundleDir, projectJson });
+    return invoke<SavedProject>('save_project_bundle', { bundleDir, projectJson, expectedRevision });
   }
 
   async saveProjectAs(params: {
@@ -1314,30 +1327,33 @@ class NativeEngineBridge {
     projectName: string;
     projectJson: string;
     switchActive: boolean;
-  }): Promise<{ bundle_dir: string; project_json: string }> {
+    expectedRevision: string | null;
+  }): Promise<DiskProject> {
     if (!isTauriRuntime()) {
       throw new Error('Saving .mono bundles requires the Monolith Desktop app.');
     }
-    return invoke<{ bundle_dir: string; project_json: string }>('workspace_save_project_as', {
+    return invoke<DiskProject>('workspace_save_project_as', {
       sourceBundleDir: params.sourceBundleDir,
       targetParentDir: params.targetParentDir,
       projectName: params.projectName,
       projectJson: params.projectJson,
       switchActive: params.switchActive,
+      expectedRevision: params.expectedRevision,
     });
   }
 
-  async loadProjectBundle(bundleDir: string): Promise<string> {
+  async loadProjectBundle(bundleDir: string): Promise<DiskProject> {
     if (!isTauriRuntime()) {
       throw new Error('Loading .mono bundles requires the Monolith Desktop app.');
     }
-    return invoke<string>('load_project_bundle', { bundleDir });
+    return invoke<DiskProject>('load_project_bundle', { bundleDir });
   }
 
   async saveAsTemplate(
     sourceBundleDir: string | null,
     templateName: string,
-    projectJson: string
+    projectJson: string,
+    expectedRevision: string | null,
   ): Promise<WorkspaceBundleSummary> {
     if (!isTauriRuntime()) {
       throw new Error('Saving templates requires the Monolith Desktop app.');
@@ -1346,6 +1362,7 @@ class NativeEngineBridge {
       sourceBundleDir,
       templateName,
       projectJson,
+      expectedRevision,
     });
   }
 

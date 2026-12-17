@@ -247,6 +247,9 @@ interface DawState {
   workspaceModalMode: 'setup' | 'hub';
   workspace: WorkspaceStatus | null;
   currentBundleDir: string | null;
+  // The version actually opened or saved by this window. Never take a newer
+  // revision from a library scan, undo history or a failed write.
+  currentDocumentRevision: string | null;
   hasUnsavedChanges: boolean;
   savingProject: boolean;
   editRecoveryEnabled: boolean;
@@ -326,7 +329,7 @@ interface DawState {
   createProjectFromTemplate: (templateBundleDir: string | null, projectName: string) => Promise<void>;
   pendingImport: {path: string; format: true | 'fl'} | null;
   openProjectPath: (path: string, logicFolder?: boolean | 'fl') => Promise<void>;
-  openProjectBundle: (bundleDir: string, saved?: MonoProjectBundle) => Promise<void>;
+  openProjectBundle: (bundleDir: string, saved?: MonoProjectBundle, revision?: string) => Promise<void>;
   ensureWorkingBundleDir: () => Promise<string | null>;
   saveCurrentProject: (silent?: boolean) => Promise<boolean>;
   requestSaveProject: () => Promise<boolean>;
@@ -1131,6 +1134,7 @@ export const useDawStore = create<DawState>((set, get) => {
   workspaceModalMode: 'setup',
   workspace: null,
   currentBundleDir: null,
+  currentDocumentRevision: null,
   hasUnsavedChanges: false,
   savingProject: false,
   projectSaveError: null,
@@ -1349,7 +1353,8 @@ export const useDawStore = create<DawState>((set, get) => {
       if (get().isPlaying) get().stop();
       engineBridge.setPlayheadBeats(0);
       set({
-        currentBundleDir: created.bundle_dir, scratchBundleDir: null, projectNamedByUser: true,
+        currentBundleDir: created.bundle_dir, currentDocumentRevision: created.manifest_revision,
+        scratchBundleDir: null, projectNamedByUser: true,
         hasUnsavedChanges: false, workspaceModalOpen: false,
       });
       void get().prepareSessionAudio();
@@ -1385,14 +1390,18 @@ export const useDawStore = create<DawState>((set, get) => {
     await get().openProjectBundle(path);
   },
 
-  openProjectBundle: async (bundleDir, saved) => {
+  openProjectBundle: async (bundleDir, saved, revision) => {
     requireIdleProjectFiles();
     // A successful Logic save already registered the bundle and its audio cache.
     let raw: string | MonoProjectBundle | undefined = saved;
     if (raw == null) {
       ++bundleLoads;
-      try { raw = await engineBridge.loadProjectBundle(bundleDir); }
-      finally { --bundleLoads; }
+      try {
+        const loaded = await engineBridge.loadProjectBundle(bundleDir);
+        bundleDir = loaded.bundle_dir;
+        raw = loaded.project_json;
+        revision = loaded.manifest_revision;
+      } finally { --bundleLoads; }
     }
     if (/\.monolith$|[\\/]project\.json$/i.test(bundleDir)) {
       bundleDir = bundleDir.slice(0, Math.max(bundleDir.lastIndexOf('/'), bundleDir.lastIndexOf('\\')) + 1);
@@ -1411,6 +1420,7 @@ export const useDawStore = create<DawState>((set, get) => {
     // even when the artist chose the default session name.
     set({
       currentBundleDir: bundleDir,
+      currentDocumentRevision: revision ?? null,
       scratchBundleDir: null,
       projectNamedByUser: true,
       hasUnsavedChanges: false,
@@ -1477,6 +1487,7 @@ export const useDawStore = create<DawState>((set, get) => {
       if (get().currentBundleDir) return get().currentBundleDir;
       set({
         currentBundleDir: created.bundle_dir,
+        currentDocumentRevision: created.manifest_revision,
         scratchBundleDir: created.bundle_dir,
         projectNamedByUser: false,
       });
@@ -1541,7 +1552,9 @@ export const useDawStore = create<DawState>((set, get) => {
         eligible() ? engineBridge.snapshotProjectPlugins(get().exportMonoBundleJson()) : null);
       if (!bundle || !eligible() || changed()) return null;
       recoverySession ??= crypto.randomUUID().replaceAll('-', '');
-      const result = await engineBridge.saveEditRecovery(recoverySession, directory, JSON.stringify(bundle));
+      const result = await engineBridge.saveEditRecovery(
+        recoverySession, directory, JSON.stringify(bundle), get().currentDocumentRevision,
+      );
       if (!current()) return null;
       recoveryChanged = changed;
       set({ editRecoveryError: null, lastEditRecoveryAt: result.savedAt });
@@ -1582,7 +1595,7 @@ export const useDawStore = create<DawState>((set, get) => {
       }
       const parsed = parseMonoProjectBundle(recovered.project_json);
       if (!parsed.ok) throw new Error(parsed.error);
-      await get().openProjectBundle(recovered.bundle_dir, parsed.bundle);
+      await get().openProjectBundle(recovered.bundle_dir, parsed.bundle, recovered.manifest_revision);
       if (projectGeneration !== generation + 1 || get().currentBundleDir !== recovered.bundle_dir) return;
       try {
         await engineBridge.recordOpenedEditRecovery(recovered.bundle_dir);
@@ -1637,11 +1650,13 @@ export const useDawStore = create<DawState>((set, get) => {
         const changed = trackDocumentEdits();
         const bundle = await engineBridge.snapshotProjectPlugins(get().exportMonoBundleJson());
         if (!current()) return false;
-        await engineBridge.saveProjectBundle(bundleDir, JSON.stringify(bundle, null, 2));
+        const saved = await engineBridge.saveProjectBundle(
+          bundleDir, JSON.stringify(bundle, null, 2), get().currentDocumentRevision,
+        );
         if (!current()) return false;
         const newer = changed();
         if (get().projectSaveError) get().dismissProjectSaveError();
-        set({ hasUnsavedChanges: newer });
+        set({ hasUnsavedChanges: newer, currentDocumentRevision: saved.manifest_revision });
         refreshAfterSave();
         if (!silent) get().showToast(newer
           ? 'Saved the previous version. Newer edits are still unsaved.'
@@ -1713,6 +1728,7 @@ export const useDawStore = create<DawState>((set, get) => {
       const saved = await engineBridge.saveProjectAs({
         sourceBundleDir: currentDir, targetParentDir, projectName: cleanName,
         projectJson: JSON.stringify(bundle, null, 2), switchActive: !isCopy,
+        expectedRevision: get().currentDocumentRevision,
       });
       requireCurrent();
       if (!isCopy) {
@@ -1724,6 +1740,7 @@ export const useDawStore = create<DawState>((set, get) => {
         }
         set({
           projectTitle: cleanName, currentBundleDir: saved.bundle_dir, scratchBundleDir: null,
+          currentDocumentRevision: saved.manifest_revision,
           projectNamedByUser: true, saveModalOpen: false,
         });
         if (get().projectSaveError) get().dismissProjectSaveError();
@@ -1758,7 +1775,9 @@ export const useDawStore = create<DawState>((set, get) => {
       markManualSave();
       const bundle = await engineBridge.snapshotProjectPlugins(get().exportMonoBundleJson(cleanName));
       checkSource();
-      const saved = await engineBridge.saveAsTemplate(source, cleanName, JSON.stringify(bundle, null, 2));
+      const saved = await engineBridge.saveAsTemplate(
+        source, cleanName, JSON.stringify(bundle, null, 2), get().currentDocumentRevision,
+      );
       if (!current()) return;
       // The template is an independent copy. Never clear the original's
       // dirty flag or save warning, even when catalogue refresh succeeds.

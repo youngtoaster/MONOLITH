@@ -18,6 +18,8 @@ const name = { mode: 'save-as' as const, projectName: 'New', targetParentDir: 'S
 
 function desktop(t: test.TestContext, delay = '', failure = '') {
   const writes: string[][] = [];
+  const expected: (string | null)[] = [];
+  const receipt = (version: number) => version.toString(16).padStart(64, '0');
   const order: string[] = [];
   let finish!: () => void;
   const hold = new Promise<void>(resolve => { finish = resolve; });
@@ -32,32 +34,36 @@ function desktop(t: test.TestContext, delay = '', failure = '') {
   });
   Object.defineProperty(globalThis, 'window', {
     configurable: true, value: { __TAURI_INTERNALS__: {
-      async invoke(cmd: string, args: { bundleDir: string; projectJson: string; sourceBundleDir: string }) {
+      async invoke(cmd: string, args: { bundleDir: string; projectJson: string; sourceBundleDir: string; expectedRevision: string | null }) {
         switch (cmd) {
           case 'workspace_status': await step('workspace'); return workspace;
+          case 'load_project_bundle':
+            return { bundle_dir: old, project_json: JSON.stringify(state().exportMonoBundleJson('Old')), manifest_revision: receipt(0) };
           case 'workspace_save_project_as': {
+            expected.push(args.expectedRevision);
             await step('rename');
             writes.push([renamed, JSON.parse(args.projectJson).session.notebook.lyrics]);
-            return { bundle_dir: renamed, project_json: args.projectJson };
+            return { bundle_dir: renamed, project_json: args.projectJson, manifest_revision: receipt(writes.length) };
           }
           case 'save_project_bundle': {
+            expected.push(args.expectedRevision);
             await step('write');
             writes.push([args.bundleDir, JSON.parse(args.projectJson).session.notebook.lyrics]);
-            return args.bundleDir;
+            return { project_file: args.bundleDir, manifest_revision: receipt(writes.length) };
           }
         }
       },
     } },
   });
   useDawStore.setState({
-    ...useDawStore.getInitialState(), currentBundleDir: old, projectNamedByUser: true, workspace,
+    ...useDawStore.getInitialState(), currentBundleDir: old, currentDocumentRevision: receipt(0), projectNamedByUser: true, workspace,
     hasUnsavedChanges: true, tracks: createInitialTracks(), regions: [], projectTitle: 'Old',
     notebook: { sections: [], mixes: [], lyrics: 'Verse 1' },
   }, true);
   t.after(async () => {
     finish(); await tick(); state().clearToast(); Reflect.deleteProperty(globalThis, 'window');
   });
-  return { finish, writes, order };
+  return { finish, writes, order, expected, receipt };
 }
 
 for (const delay of ['snapshot', 'write']) {
@@ -337,4 +343,40 @@ test('a tempo gesture after Ctrl+S cannot erase the just-saved tempo on one Undo
   state().setBpm(138);
   state().undo();
   assert.equal(state().bpm, 135);
+});
+
+test('a loaded receipt advances for repeat Save and autosave but not for Save Copy', async t => {
+  const { expected, receipt } = desktop(t);
+  useDawStore.setState({ currentDocumentRevision: null });
+  await state().openProjectBundle(old + '/old.monolith');
+  assert.equal(state().currentBundleDir, old);
+  assert.equal(state().currentDocumentRevision, receipt(0));
+  state().setLyrics('Window A');
+  assert.equal(await state().requestSaveProject(), true);
+  assert.equal(state().currentDocumentRevision, receipt(1));
+  await state().confirmSaveProject({ ...name, mode: 'save-copy' });
+  assert.equal(state().currentDocumentRevision, receipt(1));
+  state().setLyrics('Later');
+  assert.equal(await state().saveCurrentProject(true), true);
+  assert.equal(state().currentDocumentRevision, receipt(3));
+  await state().confirmSaveProject(name);
+  assert.equal(state().currentDocumentRevision, receipt(4));
+  assert.equal(await state().requestSaveProject(), true);
+  assert.deepEqual(expected, [0, 1, 1, 3, 4].map(receipt));
+});
+
+test('failed saves keep the accepted receipt even if a scan sees a newer document', async t => {
+  const { expected, receipt } = desktop(t, '', 'write');
+  state().setLyrics('Keep my line');
+  assert.equal(await state().requestSaveProject(), false);
+  assert.equal(state().currentDocumentRevision, receipt(0));
+  assert.equal(state().hasUnsavedChanges, true);
+  useDawStore.setState({ workspace: { ...workspace, projects: [{
+    name: 'Old.mono', title: 'Old', bundle_dir: old, manifest_revision: receipt(99), is_template: false,
+    track_count: 1, region_count: 0, bpm: 120, sample_rate: 48000, key_root: 'C', key_scale: 'Minor', saved_at: '',
+  }] } });
+  assert.equal(await state().requestSaveProject(), true);
+  assert.deepEqual(expected, [receipt(0), receipt(0)]);
+  assert.equal(state().currentDocumentRevision, receipt(1));
+  assert.equal(state().notebook.lyrics, 'Keep my line');
 });

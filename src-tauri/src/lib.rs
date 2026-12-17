@@ -28,7 +28,7 @@ use midi::events::MidiMonitorPacket;
 use midi::io::{MidiEngineManager, MidiPortInfo};
 use midi::router::{MidiRouter, MidiRoutingConfig};
 use plugins::host::{scan_system_plugins, DiscoveredPlugin};
-use project::bundle::{load_mono_bundle, save_mono_bundle};
+use project::bundle::{load_open_project, save_existing_mono_bundle, Folder};
 use updater::{
     check_github_latest_release, download_and_install_github_update, AppUpdateInfo,
     AppUpdatePreferences, UpdateProgressEvent,
@@ -67,6 +67,27 @@ struct AppState {
 struct CreatedProjectResult {
     bundle_dir: String,
     project_json: String,
+    manifest_revision: String,
+}
+
+impl CreatedProjectResult {
+    fn committed((bundle_dir, project_json, manifest_revision): (String, String, String)) -> Result<Self, String> {
+        // Check the receipt issued by the writer. Never stamp an older
+        // document with the identity of a new occupant at its public path.
+        Folder::source(Some(std::path::Path::new(&bundle_dir)), Some(&manifest_revision))?;
+        Ok(Self { bundle_dir, project_json, manifest_revision })
+    }
+
+    fn load(path: &str) -> Result<Self, String> {
+        let (bundle_dir, project_json, manifest_revision) = load_open_project(std::path::Path::new(path))?;
+        Ok(Self { bundle_dir, project_json, manifest_revision })
+    }
+}
+
+#[derive(Serialize)]
+struct SavedProjectResult {
+    project_file: String,
+    manifest_revision: String,
 }
 
 
@@ -731,22 +752,25 @@ fn set_external_plugin_state(
 }
 
 #[tauri::command]
-fn save_project_bundle(bundle_dir: String, project_json: String) -> Result<String, String> {
-    let out = save_mono_bundle(&PathBuf::from(&bundle_dir), &project_json)?;
+fn save_project_bundle(
+    bundle_dir: String,
+    project_json: String,
+    expected_revision: Option<String>,
+) -> Result<SavedProjectResult, String> {
+    let (project_file, manifest_revision) = save_existing_mono_bundle(
+        std::path::Path::new(&bundle_dir), &project_json, expected_revision.as_deref(),
+    )?;
     record_last_opened_bundle(&bundle_dir);
     let _ = clear_recovery_session_json();
-    Ok(out)
+    Ok(SavedProjectResult { project_file, manifest_revision })
 }
 
 #[tauri::command]
-async fn load_project_bundle(bundle_dir: String) -> Result<String, String> {
-    let source = PathBuf::from(&bundle_dir);
-    let raw = tokio::task::spawn_blocking(move || load_mono_bundle(&source))
+async fn load_project_bundle(bundle_dir: String) -> Result<CreatedProjectResult, String> {
+    let loaded = tokio::task::spawn_blocking(move || CreatedProjectResult::load(&bundle_dir))
         .await.map_err(|e| e.to_string())??;
-    let path = std::path::Path::new(&bundle_dir);
-    let root = if path.is_file() { path.parent().unwrap_or(path) } else { path };
-    record_last_opened_bundle(&root.to_string_lossy());
-    Ok(raw)
+    record_last_opened_bundle(&loaded.bundle_dir);
+    Ok(loaded)
 }
 
 fn edit_recovery_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -763,11 +787,12 @@ async fn save_edit_recovery(
     session_id: String,
     bundle_dir: Option<String>,
     project_json: String,
+    expected_revision: Option<String>,
 ) -> Result<project::edit_recovery::Summary, String> {
     let root = edit_recovery_dir(&app)?;
     tokio::task::spawn_blocking(move || {
         let source = bundle_dir.map(PathBuf::from);
-        project::edit_recovery::save(&root, &session_id, source.as_deref(), &project_json)
+        project::edit_recovery::save(&root, &session_id, source.as_deref(), &project_json, expected_revision.as_deref())
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -785,11 +810,9 @@ async fn restore_edit_recovery(app: tauri::AppHandle, id: String) -> Result<Crea
         let workspace = load_app_settings().projects_root
             .filter(|dir| !dir.trim().is_empty() && std::path::Path::new(dir).is_dir())
             .ok_or("Choose your Projects folder first.")?;
-        let bundle_dir = project::edit_recovery::restore(&root, &id, &PathBuf::from(workspace).join("Projects"))?;
-        // Read without registering this copy. Only the renderer can tell
-        // whether the active project still permits switching to it.
-        let project_json = load_mono_bundle(std::path::Path::new(&bundle_dir))?;
-        Ok(CreatedProjectResult { bundle_dir, project_json })
+        // Recovery does not activate a copy until the renderer accepts it.
+        let restored = project::edit_recovery::restore(&root, &id, &PathBuf::from(workspace).join("Projects"))?;
+        CreatedProjectResult::committed(restored)
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -837,12 +860,12 @@ async fn workspace_create_project(
     defer_activation: Option<bool>,
 ) -> Result<CreatedProjectResult, String> {
     tokio::task::spawn_blocking(move || {
-        let (bundle_dir, project_json) = if defer_activation.unwrap_or(false) {
+        let created = if defer_activation.unwrap_or(false) {
             workspace::create_unopened_project(template_bundle_dir.as_deref(), &project_name)?
         } else {
             create_project_from_template(template_bundle_dir.as_deref(), &project_name)?
         };
-        Ok(CreatedProjectResult { bundle_dir, project_json })
+        CreatedProjectResult::committed(created)
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -856,9 +879,10 @@ async fn workspace_save_as_template(
     source_bundle_dir: Option<String>,
     template_name: String,
     project_json: String,
+    expected_revision: Option<String>,
 ) -> Result<WorkspaceBundleSummary, String> {
     tokio::task::spawn_blocking(move || {
-        save_project_as_template(source_bundle_dir.as_deref(), &template_name, &project_json)
+        save_project_as_template(source_bundle_dir.as_deref(), &template_name, &project_json, expected_revision.as_deref())
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -871,19 +895,18 @@ fn workspace_save_project_as(
     project_json: String,
     switch_active: bool,
     overwrite: Option<bool>,
+    expected_revision: Option<String>,
 ) -> Result<CreatedProjectResult, String> {
-    let (bundle_dir, project_json) = save_project_as_bundle(
+    let saved = save_project_as_bundle(
         source_bundle_dir.as_deref(),
         target_parent_dir.as_deref(),
         &project_name,
         &project_json,
         switch_active,
         overwrite.unwrap_or(false),
+        expected_revision.as_deref(),
     )?;
-    Ok(CreatedProjectResult {
-        bundle_dir,
-        project_json,
-    })
+    CreatedProjectResult::committed(saved)
 }
 
 #[tauri::command]

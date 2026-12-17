@@ -1,6 +1,6 @@
 //! Opt-in local edit recovery. Independent of both the real project and the
 //! updater's scratch recovery file. Only committed version directories count.
-use super::bundle::save_mono_bundle;
+use super::bundle::{save_staged_mono_bundle, Folder};
 use super::media::{media_plan, stage_media, Media};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -190,7 +190,14 @@ fn payload_size(json_bytes: u64, files: &[Media]) -> Outcome<u64> {
     Ok(bytes)
 }
 
-pub fn save(root: &Path, session: &str, bundle: Option<&Path>, raw: &str) -> Outcome<Summary> {
+pub fn save(
+    root: &Path,
+    session: &str,
+    bundle: Option<&Path>,
+    raw: &str,
+    expected_revision: Option<&str>,
+) -> Outcome<Summary> {
+    let source = Folder::source(bundle, expected_revision)?;
     let owner = owner(session)?;
     let doc = validate_project(raw)?;
     let files = media_plan(&doc, bundle, Some(FILE_LIMIT))?;
@@ -244,6 +251,9 @@ pub fn save(root: &Path, session: &str, bundle: Option<&Path>, raw: &str) -> Out
         }
         fs::create_dir(&staging).map_err(|e| e.to_string())?;
         let result = (|| {
+            if let Some(source) = &source {
+                source.verify()?;
+            }
             stage_media(&mut entry.files, bundle, &staging)?;
             write_new(&staging.join("project.json"), raw.as_bytes())?;
             let index = serde_json::to_vec(&entry).map_err(|e| e.to_string())?;
@@ -251,6 +261,9 @@ pub fn save(root: &Path, session: &str, bundle: Option<&Path>, raw: &str) -> Out
                 return Err("Recovery index too large.".into());
             }
             write_new(&staging.join("index.json"), &index)?;
+            if let Some(source) = &source {
+                source.verify()?;
+            }
             fs::rename(&staging, root.join(&key))
                 .map_err(|e| format!("Cannot publish recovery: {e}"))?;
             if let Some(old) = rotate {
@@ -267,7 +280,7 @@ pub fn save(root: &Path, session: &str, bundle: Option<&Path>, raw: &str) -> Out
     })
 }
 
-pub fn restore(root: &Path, key: &str, projects: &Path) -> Outcome<String> {
+pub fn restore(root: &Path, key: &str, projects: &Path) -> Outcome<(String, String, String)> {
     locked(root, || {
         let entry = read_entry(root, key)?;
         let source = root.join(key);
@@ -311,16 +324,15 @@ pub fn restore(root: &Path, key: &str, projects: &Path) -> Outcome<String> {
             doc["session"]["title"] = format!("Recovered - {}", entry.summary.title).into();
             doc["bundleName"] = folder.into();
             doc["savedAt"] = Utc::now().to_rfc3339().into();
-            save_mono_bundle(
-                &pending,
-                &serde_json::to_string(&doc).map_err(|e| e.to_string())?,
-            )?;
+            let document = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+            let (_, receipt) = save_staged_mono_bundle(&pending, &document)?;
             if target.exists() {
                 return Err("The recovery destination already exists. Try again.".into());
             }
             fs::rename(&pending, &target)
                 .map_err(|e| format!("Cannot publish restored project: {e}"))?;
-            Ok(target.to_string_lossy().into_owned())
+            Folder::source(Some(&target), Some(&receipt))?;
+            Ok((target.to_string_lossy().into_owned(), document, receipt))
         })();
         if result.is_err() {
             let _ = fs::remove_dir_all(&pending);
@@ -333,10 +345,16 @@ pub fn restore(root: &Path, key: &str, projects: &Path) -> Outcome<String> {
 mod tests {
     use super::*;
     use crate::audio::decode::{decode_audio_file, write_stereo_wav_24};
-    use crate::project::bundle::load_mono_bundle;
+    use crate::project::bundle::{load_mono_bundle, save_mono_bundle};
     use crate::project::media::relative;
     use serde_json::json;
     use std::path::PathBuf;
+
+    // The ordinary recovery fixtures begin with an already-open source.
+    fn save(root: &Path, session: &str, bundle: Option<&Path>, raw: &str) -> Outcome<Summary> {
+        let receipt = bundle.map(|path| crate::project::bundle::project_revision(path, raw)).transpose()?;
+        super::save(root, session, bundle, raw, receipt.as_deref())
+    }
 
     struct Temp(PathBuf);
     impl Temp {
@@ -391,7 +409,7 @@ mod tests {
         );
         fs::write(&wav, b"source replaced").unwrap();
         fs::rename(&original, tmp.0.join("Moved.mono")).unwrap();
-        let recovered = PathBuf::from(restore(&root, &second.id, &tmp.0).unwrap());
+        let recovered = PathBuf::from(restore(&root, &second.id, &tmp.0).unwrap().0);
         let restored: Value = serde_json::from_str(&load_mono_bundle(&recovered).unwrap()).unwrap();
         assert_eq!(restored["session"]["title"], "Recovered - Song");
         assert_eq!(restored["session"]["notebook"]["lyrics"], "New chorus");
@@ -399,7 +417,7 @@ mod tests {
         assert_eq!(before.left, after.left);
         assert_eq!(before.right, after.right);
         fs::write(recovered.join("audio/take.wav"), b"restored copy edited").unwrap();
-        let duplicate = PathBuf::from(restore(&root, &second.id, &tmp.0).unwrap());
+        let duplicate = PathBuf::from(restore(&root, &second.id, &tmp.0).unwrap().0);
         assert_ne!(duplicate, recovered);
         assert_eq!(
             decode_audio_file(&duplicate.join("audio/take.wav"), 48000)
@@ -409,6 +427,33 @@ mod tests {
         );
         assert_eq!(list(&root).unwrap().len(), 2);
         assert_eq!(load_mono_bundle(&tmp.0.join("Moved.mono")).unwrap(), saved);
+    }
+
+    #[test]
+    fn displaced_media_cannot_enter_recovery_or_replace_a_verified_copy() {
+        let tmp = Temp::new();
+        let root = tmp.0.join("edits");
+        let original = tmp.0.join("Original.mono");
+        let raw = song("Viewed in both windows", true);
+        save_mono_bundle(&original, &raw).unwrap();
+        fs::write(original.join("audio/take.wav"), b"the original take").unwrap();
+        let receipt = crate::project::bundle::project_revision(&original, &raw).unwrap();
+        let session = id();
+        let capture = |revision| super::save(&root, &session, Some(&original), &raw, revision);
+        assert!(capture(None).is_err());
+        let first = capture(Some(&receipt)).unwrap();
+        fs::rename(&original, tmp.0.join("Moved.mono")).unwrap();
+        save_mono_bundle(&original, &raw).unwrap();
+        fs::write(original.join("audio/take.wav"), b"a different take").unwrap();
+        assert!(capture(Some(&receipt)).unwrap_err().contains("original project folder"));
+        let saved = list(&root).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, first.id);
+        let (restored, recovered, receipt) = restore(&root, &first.id, &tmp.0.join("Projects")).unwrap();
+        let (_, current, actual) = crate::project::bundle::load_open_project(Path::new(&restored)).unwrap();
+        assert_eq!((recovered, receipt), (current, actual));
+        assert_eq!(fs::read(Path::new(&restored).join("audio/take.wav")).unwrap(), b"the original take");
+        assert_eq!(fs::read(original.join("audio/take.wav")).unwrap(), b"a different take");
     }
 
     #[test]
@@ -453,7 +498,7 @@ mod tests {
         let third = save(&root, &session, Some(&tmp.0), &raw).unwrap();
         let projects = tmp.0.join("Projects");
         assert!(restore(&root, &second.id, &projects).is_err());
-        let recovered = PathBuf::from(restore(&root, &third.id, &projects).unwrap());
+        let recovered = PathBuf::from(restore(&root, &third.id, &projects).unwrap().0);
         assert_eq!(fs::read(recovered.join("audio/take.wav")).unwrap(), updated);
         assert_eq!(fs::read(backup(&first)).unwrap(), original);
     }

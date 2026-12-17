@@ -61,7 +61,7 @@
         case 'workspace_create_project': {
           if (!args.templateBundleDir) {
             mock.scratchDeferred = args.deferActivation;
-            return { bundle_dir: source, project_json: '{}' };
+            return { bundle_dir: source, project_json: '{}', manifest_revision: 'a'.repeat(64) };
           }
           if (!args.deferActivation) throw new Error('Template must wait for activation.');
           const item = mock.templates.find(t => t.summary.bundle_dir === args.templateBundleDir);
@@ -70,7 +70,7 @@
           const project = structuredClone(item.manifest);
           project.session.title = args.projectName + ' 2';
           project.session.playheadBeat = 0;
-          return { bundle_dir: 'Studio/Projects/' + project.session.title + '.mono', project_json: JSON.stringify(project) };
+          return { bundle_dir: 'Studio/Projects/' + project.session.title + '.mono', project_json: JSON.stringify(project), manifest_revision: 'b'.repeat(64) };
         }
         case 'workspace_record_created_project':
           if (args.bundleDir === source) mock.scratchAccepted = args.bundleDir;
@@ -143,6 +143,7 @@
           };
         });
         case 'workspace_save_as_template': {
+          if (mock.activeRevision && args.expectedRevision !== mock.activeRevision) throw new Error('Stale template source');
           if (mock.templates.some(t => t.summary.title === args.templateName)) {
             throw new Error('Template already exists. Choose a different template name.');
           }
@@ -161,8 +162,13 @@
           if (args.overwrite) throw new Error('Overwrite requests are not supported.');
           if (args.projectName === 'Existing') throw new Error('A project named "Existing.mono" already exists in this folder.');
           mock.saves.push({ requestedRemoval: 'consumeScratch' in args, manifest: JSON.parse(args.projectJson) });
-          return { bundle_dir: 'Studio/Projects/Chorus.mono', project_json: args.projectJson };
+          mock.activeRevision = 'c'.repeat(64);
+          return { bundle_dir: 'Studio/Projects/Chorus.mono', project_json: args.projectJson, manifest_revision: mock.activeRevision };
         case 'save_project_bundle':
+          if (mock.activeRevision && args.expectedRevision !== mock.activeRevision) throw new Error('Stale project revision');
+          if (mock.folderMoved) {
+            throw new Error('The original project folder moved or was replaced. Restore it and retry, or check Projects > Recovery for a copy.');
+          }
           if (mock.holdWrite) {
             mock.holdWrite = false;
             await new Promise(resolve => { mock.releaseWrite = resolve; });
@@ -172,8 +178,10 @@
             throw new Error('Disk full');
           }
           mock.saves.push({ manifest: JSON.parse(args.projectJson) });
-          return args.bundleDir;
+          mock.activeRevision = mock.saves.length.toString(16).padStart(64, '0');
+          return { project_file: args.bundleDir, manifest_revision: mock.activeRevision };
         case 'save_edit_recovery': {
+          if (mock.activeRevision && args.expectedRevision !== mock.activeRevision) throw new Error('Stale recovery source');
           const manifest = JSON.parse(args.projectJson);
           const summary = {
             id: String(mock.recoveries.length), title: manifest.session.title, savedAt: manifest.savedAt,

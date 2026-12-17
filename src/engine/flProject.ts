@@ -152,7 +152,7 @@ export async function importFlProject(path: string, library: DiscoveredExternalP
     else {clip.muted=true;clip.name='Unreadable · '+clip.name;}
   }
   bundle.directories={audio:[...assets.values()].map(a=>a.wav_relative_path),peaks:[...assets.values()].map(a=>a.peak_relative_path)};
-  await engineBridge.saveProjectBundle(created.bundle_dir,JSON.stringify(bundle));
+  await engineBridge.saveProjectBundle(created.bundle_dir,JSON.stringify(bundle),created.manifest_revision);
   if(errors.size) await invoke('show_project_import_message',{message:'These clips were saved as muted placeholders:\n'+[...errors].map(([p,e])=>p+' — '+e).join('\n')});
   return created.bundle_dir;
 }

@@ -34,12 +34,14 @@ function desktop(t: test.TestContext, blocked = '') {
           case 'workspace_status': return workspace;
           case 'workspace_create_project':
             scratch.push(args.deferActivation ? 'deferred' : 'eager');
-            return { bundle_dir: 'Untitled.mono', project_json: '{}' };
+            return { bundle_dir: 'Untitled.mono', project_json: '{}', manifest_revision: 'a'.repeat(64) };
           case 'workspace_record_created_project':
             activations.push([args.bundleDir, state().currentBundleDir]);
             return;
           case 'show_project_import_message': messages.push(args.message); return;
-          case 'save_project_bundle': saves.push(JSON.parse(args.projectJson).directories.audio); return;
+          case 'save_project_bundle':
+            saves.push(JSON.parse(args.projectJson).directories.audio);
+            return { project_file: args.bundleDir, manifest_revision: 'b'.repeat(64) };
           case 'import_local_audio': {
             const path = args.sourcePath;
             calls.push(path);
@@ -305,6 +307,7 @@ test('an accepted scratch does not fail its first import when the catalogue is t
   assert.equal(state().regions[0]?.wavPath, 'audio/Lead.wav');
   assert.equal(state().projectNamedByUser, false);
   assert.equal(state().scratchBundleDir, 'Untitled.mono');
+  assert.equal(state().currentDocumentRevision, 'a'.repeat(64));
 });
 
 test('a different destination chosen during scratch creation retains Resume project', async t => {

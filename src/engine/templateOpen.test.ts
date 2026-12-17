@@ -39,7 +39,7 @@ function desktop(t: test.TestContext, options: { hold?: string; reject?: string;
           case 'workspace_create_project':
             deferred = args.deferActivation === true;
             assert.equal(args.templateBundleDir, template);
-            return { bundle_dir: destination, project_json: options.malformed ? '{}' : JSON.stringify(copy) };
+            return { bundle_dir: destination, manifest_revision: 'b'.repeat(64), project_json: options.malformed ? '{}' : JSON.stringify(copy) };
           case 'workspace_record_created_project':
             activeAtAcceptance = state().currentBundleDir;
             assert.equal(args.bundleDir, destination);
@@ -116,6 +116,7 @@ test('a successful numbered project is accepted only after import and while the 
   assert.equal(deferred(), true);
   assert.equal(accepted(), destination);
   assert.equal(state().currentBundleDir, destination);
+  assert.equal(state().currentDocumentRevision, 'b'.repeat(64));
   assert.equal(state().workspace?.last_opened_bundle, destination);
   assert.equal(state().projectTitle, 'Copy 2');
   assert.equal(state().notebook.lyrics, 'Template chorus');

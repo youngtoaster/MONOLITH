@@ -29,7 +29,7 @@ function desktop(t: test.TestContext, delay = '') {
       }
       if (cmd === 'save_project_bundle') {
         writes.push(JSON.parse(args.projectJson));
-        return args.bundleDir;
+        return { project_file: args.bundleDir, manifest_revision: 'b'.repeat(64) };
       }
     },
   } } });

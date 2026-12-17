@@ -84,13 +84,13 @@ export function buildLogicMixer(logic: LogicProject, plugins: DiscoveredExternal
 }
 
 export async function importLogicProject(path: string, plugins: DiscoveredExternalPlugin[],
-  openBundle: (dir: string, saved: MonoProjectBundle) => Promise<void>) {
+  openBundle: (dir: string, saved: MonoProjectBundle, revision: string) => Promise<void>) {
   const progress = logicProgress();
   try {
     const saved = await processLogicProject(path, plugins, progress);
     if (saved) {
       progress.update('Opening session', `${saved.bundle.tracks.length} tracks · ${saved.bundle.regions.length} regions`);
-      await openBundle(saved.dir, saved.bundle);
+      await openBundle(saved.dir, saved.bundle, saved.revision);
     }
   } finally {
     progress.dispose();
@@ -149,6 +149,6 @@ async function processLogicProject(path: string, plugins: DiscoveredExternalPlug
   }
   bundle.directories = { audio: [...assets.values()].map(a => a.wav_relative_path), peaks: [...assets.values()].map(a => a.peak_relative_path) };
   progress.update('Saving project', `${files} audio files · ${bundle.regions.length} regions`, files, files);
-  await engineBridge.saveProjectBundle(created.bundle_dir, JSON.stringify(bundle));
-  return { dir: created.bundle_dir, bundle };
+  const saved = await engineBridge.saveProjectBundle(created.bundle_dir, JSON.stringify(bundle), created.manifest_revision);
+  return { dir: created.bundle_dir, bundle, revision: saved.manifest_revision };
 }
