@@ -228,7 +228,7 @@ test('project switch, deletion and restart are blocked during a write without bl
   const pending = state().requestSaveProject();
   await tick();
   await assert.rejects(state().openProjectBundle('Different.mono'), /saving/i);
-  await assert.rejects(state().deleteWorkspaceBundle(old), /saving/i);
+  await assert.rejects(state().moveWorkspaceBundle(old), /saving/i);
   state().setWorkspaceModalOpen(true, 'hub');
   assert.equal(state().workspaceModalOpen, false);
   useDawStore.setState({ updateInfo: {

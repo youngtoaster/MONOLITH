@@ -278,7 +278,7 @@ test('file operations and updates cannot move or replace a scratch bundle during
   state().setWorkspaceModalOpen(true, 'hub');
   assert.equal(state().workspaceModalOpen, false);
   assert.equal(await state().saveCurrentProject(true), false);
-  await assert.rejects(state().deleteWorkspaceBundle('Old.mono'), /audio import/i);
+  await assert.rejects(state().moveWorkspaceBundle('Old.mono'), /audio import/i);
   await assert.rejects(state().createProjectFromTemplate(null, 'Other'), /audio import/i);
   await assert.rejects(state().openProjectBundle('Other.mono'), /audio import/i);
   useDawStore.setState({ updateInfo: {

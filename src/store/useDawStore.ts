@@ -1,3 +1,4 @@
+import { canMoveWorkspaceItem } from '../engine/workspaceRemoval';
 import { referenceGainDb, sameReferenceSource, withReferenceGain } from '../engine/referenceLevels';
 import { readEditRecoveryPreference, writeEditRecoveryPreference, type EditRecoverySummary } from '../engine/editRecovery';
 import { placeStemBatch } from '../engine/stemImport';
@@ -51,6 +52,7 @@ import type {
   TimelineRegion,
   Track,
   TrackKind,
+  WorkspaceBundleSummary,
   WorkspaceStatus,
   YouTubeTaskProgress,
 } from '../types/daw';
@@ -336,7 +338,7 @@ interface DawState {
     targetParentDir: string | null;
   }) => Promise<string>;
   saveProjectAsTemplate: (templateName: string) => Promise<void>;
-  deleteWorkspaceBundle: (bundleDir: string) => Promise<void>;
+  moveWorkspaceBundle: (bundleDir: string, confirmed?: WorkspaceBundleSummary, action?: 'trash' | 'restore') => Promise<void>;
   setWorkspaceModalOpen: (open: boolean, mode?: 'setup' | 'hub') => void;
   refreshHardwareInventory: () => Promise<void>;
   refreshYtTools: () => Promise<void>;
@@ -624,6 +626,7 @@ export const useDawStore = create<DawState>((set, get) => {
   });
   let historyDepth = 0;
   let workspaceRequest = 0;
+  let bundleLoads = 0;
   let midiScanRevision = 0;
   let openingSession = 0;
   // Unlike audio preparation, this changes only when a session is replaced.
@@ -1385,7 +1388,12 @@ export const useDawStore = create<DawState>((set, get) => {
   openProjectBundle: async (bundleDir, saved) => {
     requireIdleProjectFiles();
     // A successful Logic save already registered the bundle and its audio cache.
-    const raw = saved ?? await engineBridge.loadProjectBundle(bundleDir);
+    let raw: string | MonoProjectBundle | undefined = saved;
+    if (raw == null) {
+      ++bundleLoads;
+      try { raw = await engineBridge.loadProjectBundle(bundleDir); }
+      finally { --bundleLoads; }
+    }
     if (/\.monolith$|[\\/]project\.json$/i.test(bundleDir)) {
       bundleDir = bundleDir.slice(0, Math.max(bundleDir.lastIndexOf('/'), bundleDir.lastIndexOf('\\')) + 1);
       if (bundleDir.length > 3) bundleDir = bundleDir.replace(/[\\/]$/, '');
@@ -1763,17 +1771,35 @@ export const useDawStore = create<DawState>((set, get) => {
     });
   },
 
-  deleteWorkspaceBundle: async (bundleDir) => {
+  moveWorkspaceBundle: async (bundleDir, confirmed, action = 'trash') => {
     requireIdleProjectFiles();
-    await engineBridge.deleteWorkspaceBundle(bundleDir);
-    if (get().currentBundleDir === bundleDir) {
-      ++projectGeneration;
-      recoverySession = null;
-      recoveryChanged = null;
-      set({ currentBundleDir: null, lastEditRecoveryAt: null, editRecoveryError: null, hasUnsavedChanges: true, projectSaveError: null });
-    }
-    await get().refreshWorkspaceStatus();
-    get().showToast('Deleted bundle from Projects Folder');
+    const generation = projectGeneration;
+    const restore = action === 'restore';
+    return orderedSave(async () => {
+      requireIdleProjectFiles(true);
+      const { workspace, workspaceModalOpen, currentBundleDir, editRecoveryBusy, updatingNow, saveModalOpen } = get();
+      if (!workspace || !workspaceModalOpen || !confirmed || confirmed.bundle_dir !== bundleDir ||
+          generation !== projectGeneration || bundleLoads || editRecoveryBusy || updatingNow || saveModalOpen ||
+          (!restore && !(confirmed.is_template ? workspace.templates : workspace.projects).includes(confirmed))) {
+        throw new Error('Review this project in the library and confirm the move again.');
+      }
+      if (!canMoveWorkspaceItem(workspace.projects_root, confirmed, currentBundleDir, restore)) {
+        throw new Error('Only an inactive project or template in this workspace can be moved here.');
+      }
+      const destination = await engineBridge.moveWorkspaceBundle(bundleDir, confirmed.manifest_revision, currentBundleDir, restore);
+      // A completed move must not look like a failed operation if a catalogue
+      // rescan is slow or unavailable. Never detach the live song.
+      if (get().workspace === workspace) {
+        const section = confirmed.is_template ? 'templates' : 'projects';
+        const others = workspace[section].filter(row => row.bundle_dir !== (restore ? destination : bundleDir));
+        set({ workspace: {
+          ...workspace,
+          [section]: restore ? [{ ...confirmed, bundle_dir: destination }, ...others] : others,
+          last_opened_bundle: workspace.last_opened_bundle === bundleDir ? null : workspace.last_opened_bundle,
+        } });
+      }
+      refreshAfterSave();
+    });
   },
 
   setWorkspaceModalOpen: (open, mode) => {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.16
+
+- Projects now moves inactive projects and templates to a reversible local Trash after confirmation. Restore preserves the entire project folder, including recordings and notes, and never replaces a project already using the name. The open project cannot be moved to Trash.
+- Save As and Save Copy check that the new project has all its referenced audio, including take lanes, beats, and references. If a file is missing, the original stays open and no incomplete copy appears in Projects.
+- New copies cannot be created inside the source project’s media folders. Ordinary Save in place is unchanged, and missing waveform caches do not block copies.
+
 ## 3.3.15
 
 - Save As now leaves the source project folder intact, including saved projects named Untitled Session or Empty Studio Session.

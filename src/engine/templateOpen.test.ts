@@ -108,7 +108,7 @@ test('a successful numbered project is accepted only after import and while the 
   const pending = create();
   await tick();
   assert.equal(state().savingProject, true);
-  await assert.rejects(state().deleteWorkspaceBundle(source), /saving/i);
+  await assert.rejects(state().moveWorkspaceBundle(source), /saving/i);
   await assert.rejects(state().openProjectBundle('Other.mono'), /saving/i);
   finish();
   await pending;

@@ -42,7 +42,7 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::State;
 use tokio::time::{interval, Duration};
 use workspace::{
-    clear_recovery_session_json, create_project_from_template, delete_workspace_bundle,
+    clear_recovery_session_json, create_project_from_template, move_workspace_bundle,
     get_workspace_status, initialize_workspace, load_app_settings, load_recovery_session_json,
     open_external_url_in_browser, open_path_in_explorer, pick_audio_file_dialog,
     pick_audio_files_dialog, pick_folder_dialog, pick_mono_bundle_dialog,
@@ -887,8 +887,29 @@ fn workspace_save_project_as(
 }
 
 #[tauri::command]
-fn workspace_delete_bundle(bundle_dir: String) -> Result<(), String> {
-    delete_workspace_bundle(&bundle_dir)
+async fn workspace_list_trash() -> Result<Vec<workspace::TrashedBundle>, String> {
+    tokio::task::spawn_blocking(workspace::list_workspace_trash).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn workspace_move_bundle(
+    state: State<'_, AppState>,
+    bundle_dir: String,
+    expected_revision: String,
+    active_bundle_dir: Option<String>,
+    restore: bool,
+) -> Result<String, String> {
+    let _guard = state.graph_update.lock().await;
+    let playback = state.engine.get_last_bundle_dir();
+    tokio::task::spawn_blocking(move || {
+        move_workspace_bundle(
+            &bundle_dir,
+            &expected_revision,
+            active_bundle_dir.as_deref(),
+            playback.as_deref(),
+            restore,
+        )
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1106,7 +1127,8 @@ pub fn run() {
             workspace_record_created_project,
             workspace_save_project_as,
             workspace_save_as_template,
-            workspace_delete_bundle,
+            workspace_list_trash,
+            workspace_move_bundle,
             workspace_open_explorer,
             open_external_url,
             dialog_pick_folder,

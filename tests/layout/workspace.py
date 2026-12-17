@@ -899,6 +899,51 @@ with sync_playwright() as playwright:
     page.wait_for_function("mockRecorder.accepted === 'Studio/Projects/Pair 2.mono' && mockRecorder.cleared")
     page.get_by_role("tab", name="Lyrics", exact=True).click()
     assert lyrics.input_value() == "Recovery only"
+    # An active song cannot be moved to Trash. Cancelling a different row or
+    # changing tabs withdraws confirmation before the simulated native call.
+    page.locator(".studio-arrange").focus()
+    page.keyboard.press("Control+o")
+    library.locator(".session-row").get_by_text("Pair 2", exact=True).wait_for()
+    assert not library.get_by_role("button", name="Move Pair 2 to Trash", exact=True).count()
+    remove = library.get_by_role("button", name="Move Old mix to Trash", exact=True)
+    confirm = library.get_by_role("group", name="Confirm moving Old mix to Trash")
+    remove.click()
+    assert "Old mix.mono" in confirm.inner_text() and "restore" in confirm.inner_text()
+    assert confirm.get_by_role("button", name="Cancel").evaluate("button => button === document.activeElement")
+    assert confirm.get_by_role("button", name="Move to Trash", exact=True).evaluate("""button => {
+        const box = button.getBoundingClientRect()
+        return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+    }""")
+    confirm.get_by_role("button", name="Cancel").click()
+    assert not confirm.count()
+    remove.click()
+    library.get_by_role("button", name="Templates", exact=False).click()
+    library.locator(".library-tabs").get_by_role("button", name="Projects", exact=False).click()
+    assert not confirm.count() and page.evaluate("mockRecorder.moves.length") == 0
+    remove.click()
+    confirm.get_by_role("button", name="Move to Trash", exact=True).click()
+    remove.wait_for(state="detached")
+    assert page.evaluate("mockRecorder.moves") == ["trash"]
+    assert library.locator(".session-row").get_by_text("Pair 2", exact=True).is_visible()
+    assert "Moved “Old mix” to Trash." in library.locator(".library-notice").inner_text()
+    library.get_by_role("button", name="View Trash", exact=True).click()
+    trash = library.get_by_role("region", name="Workspace Trash")
+    restore = trash.get_by_role("button", name="Restore Old mix", exact=True)
+    restore.wait_for()
+    assert not trash.get_by_role("button", name="Delete", exact=False).count()
+    page.evaluate("mockRecorder.restoreConflict = true")
+    restore.click()
+    assert "already exists" in trash.get_by_role("alert").inner_text()
+    assert page.evaluate("mockRecorder.moves") == ["trash"] and restore.is_enabled()
+    page.evaluate("mockRecorder.restoreConflict = false")
+    restore.click()
+    remove.wait_for()
+    assert page.evaluate("mockRecorder.moves") == ["trash", "restore"]
+    assert "Restored “Old mix” to Projects." in library.locator(".library-notice").inner_text()
+    assert page.evaluate("mockRecorder.accepted") == "Studio/Projects/Pair 2.mono"
+    assert library.locator(".session-row").get_by_text("Pair 2", exact=True).is_visible()
+    page.keyboard.press("Escape")
+    assert lyrics.input_value() == "Recovery only"
     page.close()
     browser.close()
 server.shutdown()

@@ -8,7 +8,7 @@
   let take = 0;
   let audio;
   const mock = window.mockRecorder = {
-    graphs: 0, saves: [], templates: [], recoveries: [], destroyed: 0, virtual: [], reads: [],
+    graphs: 0, saves: [], projects: [], trashed: [], moves: [], templates: [], recoveries: [], destroyed: 0, virtual: [], reads: [],
     async close() {
       const event = 'tauri://close-requested';
       const id = listeners.get(event);
@@ -25,7 +25,7 @@
         case 'plugin:event|listen': listeners.set(args.event, args.handler); return args.handler;
         case 'plugin:window|destroy': mock.destroyed++; return;
         case 'workspace_status': return {
-          needs_setup: false, projects_root: 'Studio', suggested_default: 'Studio', projects: [], templates: mock.templates.map(t => t.summary),
+          needs_setup: false, projects_root: 'Studio', suggested_default: 'Studio', projects: mock.projects, templates: mock.templates.map(t => t.summary),
           last_opened_bundle: null, custom_plugin_paths: [], bounces_dir: null, library_dir: null,
         };
         case 'get_audio_inventory': return {
@@ -74,8 +74,31 @@
         }
         case 'workspace_record_created_project':
           if (args.bundleDir === source) mock.scratchAccepted = args.bundleDir;
-          else mock.accepted = args.bundleDir;
+          else {
+            mock.accepted = args.bundleDir;
+            mock.projects = ['Pair 2', 'Old mix'].map((title, index) => ({
+              ...mock.templates[0].summary, is_template: false, name: title + '.mono', title,
+              bundle_dir: 'Studio/Projects/' + title + '.mono', manifest_revision: (index ? 'a' : 'b').repeat(64),
+            }));
+          }
           return;
+        case 'workspace_list_trash': return structuredClone(mock.trashed);
+        case 'workspace_move_bundle': {
+          const original = 'Studio/Projects/Old mix.mono';
+          const archived = 'Studio/.monolith-trash-v1/Projects/' + 'a'.repeat(32) + '/Old mix.mono';
+          if (args.bundleDir !== (args.restore ? archived : original) || args.activeBundleDir !== mock.accepted ||
+              args.expectedRevision !== 'a'.repeat(64)) throw new Error('Wrong project or unconfirmed move.');
+          if (args.restore && mock.restoreConflict) throw new Error('Old mix.mono already exists. The copy in Trash is unchanged.');
+          const incoming = args.restore ? mock.trashed : mock.projects;
+          const outgoing = args.restore ? mock.projects : mock.trashed;
+          const at = incoming.findIndex(row => row.bundle_dir === args.bundleDir);
+          if (at < 0) throw new Error('Missing library item.');
+          const [row] = incoming.splice(at, 1);
+          const destination = args.restore ? original : archived;
+          outgoing.push({ ...row, bundle_dir: destination, trashed_at: new Date().toISOString() });
+          mock.moves.push(args.restore ? 'restore' : 'trash');
+          return destination;
+        }
         case 'clear_recovery_session': mock.cleared = true; return;
         case 'dialog_pick_audio_file': return mock.referenceFile ?? null;
         case 'analyze_reference_audio': {

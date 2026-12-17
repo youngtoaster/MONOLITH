@@ -7,13 +7,14 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::audio::decode::{compute_peaks_and_transients, write_stereo_wav_24};
 use crate::audio::engine::AudioDeviceConfig;
-use crate::project::publication::BundleStage;
+use crate::project::publication::{move_exclusive, BundleStage};
 use crate::project::bundle::{load_mono_bundle, save_mono_bundle, write_peak_cache};
 
 fn default_true() -> bool {
@@ -64,6 +65,9 @@ pub struct WorkspaceBundleSummary {
     pub track_count: usize,
     pub region_count: usize,
     pub saved_at: String,
+    /// Identifies the exact manifest the user saw when confirming removal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_revision: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -286,6 +290,23 @@ fn is_recovery_staging(p: &Path) -> bool {
         .is_some_and(|token| token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+fn supported_bundle(doc: &serde_json::Value) -> bool {
+    doc["format"] == "monolith.project.bundle"
+        && doc["schemaVersion"] == 1
+        && doc["session"].is_object()
+        && doc["tracks"].is_array()
+        && doc["regions"].is_array()
+}
+
+fn manifest_revision(raw: &str) -> String {
+    use std::fmt::Write;
+    let mut revision = String::with_capacity(64);
+    for byte in Sha256::digest(raw.as_bytes()) {
+        write!(&mut revision, "{byte:02x}").unwrap();
+    }
+    revision
+}
+
 fn summarize_bundle(p: &Path, is_template: bool) -> Option<WorkspaceBundleSummary> {
     if !is_template && is_recovery_staging(p) {
         return None;
@@ -311,6 +332,7 @@ fn summarize_bundle(p: &Path, is_template: bool) -> Option<WorkspaceBundleSummar
         .unwrap_or_else(|_| Utc::now().to_rfc3339());
 
     Some(WorkspaceBundleSummary {
+        manifest_revision: (supported_bundle(&val) && is_project_folder(p)).then(|| manifest_revision(&raw)),
         name: bundle_name,
         title,
         bundle_dir: p.to_string_lossy().to_string(),
@@ -344,7 +366,10 @@ fn scan_bundle_dir(dir: &Path, is_template: bool) -> Vec<WorkspaceBundleSummary>
 }
 
 pub fn get_workspace_status() -> WorkspaceStatus {
-    let settings = load_app_settings();
+    workspace_status_for(load_app_settings())
+}
+
+fn workspace_status_for(settings: AppPersistedSettings) -> WorkspaceStatus {
     let suggested = default_projects_folder().to_string_lossy().to_string();
     let valid_root = settings
         .projects_root
@@ -354,6 +379,9 @@ pub fn get_workspace_status() -> WorkspaceStatus {
 
     if let Some(root) = valid_root {
         let root_path = PathBuf::from(&root);
+        let trash = root_path.join(TRASH);
+        let trash = trash.canonicalize().ok().filter(|_| plain_workspace_entry(&trash, true));
+        let archived = |path: &Path| trash.as_ref().is_some_and(|folder| path.starts_with(folder));
         let mut projects = scan_bundle_dir(&root_path.join("Projects"), false);
         let templates = scan_bundle_dir(&root_path.join("Templates"), true);
         let mut known: std::collections::HashSet<PathBuf> = projects.iter().chain(&templates)
@@ -361,7 +389,7 @@ pub fn get_workspace_status() -> WorkspaceStatus {
         for path in &settings.recent_bundles {
             let dir = Path::new(path);
             if let Ok(identity) = dir.canonicalize() {
-                if known.insert(identity) {
+                if !archived(&identity) && known.insert(identity) {
                     if let Some(item) = summarize_bundle(dir, false) {
                         projects.push(item);
                     }
@@ -371,7 +399,8 @@ pub fn get_workspace_status() -> WorkspaceStatus {
         let last_opened_bundle = settings
             .last_opened_bundle
             .filter(|b| !b.trim().is_empty() && !is_recovery_staging(Path::new(b))
-                && Path::new(b).join("project.json").exists());
+                && Path::new(b).join("project.json").exists()
+                && !Path::new(b).canonicalize().is_ok_and(|path| archived(&path)));
         WorkspaceStatus {
             needs_setup: false,
             projects_root: Some(root),
@@ -420,21 +449,6 @@ pub fn initialize_workspace(root_dir: &str, install_templates: bool) -> Result<W
     Ok(get_workspace_status())
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dst).map_err(|e| format!("Failed to create dir {}: {e}", dst.display()))?;
-    let entries = std::fs::read_dir(src).map_err(|e| format!("Cannot read {}: {e}", src.display()))?;
-    for entry in entries.flatten() {
-        let sp = entry.path();
-        let dp = dst.join(entry.file_name());
-        if sp.is_dir() {
-            copy_dir_recursive(&sp, &dp)?;
-        } else {
-            std::fs::copy(&sp, &dp).map_err(|e| format!("Copy error {}: {e}", sp.display()))?;
-        }
-    }
-    Ok(())
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum NewBundle {
     Project,
@@ -479,12 +493,7 @@ fn write_new_bundle(
     }
     let mut doc: serde_json::Value =
         serde_json::from_str(raw).map_err(|e| format!("Invalid project JSON: {e}"))?;
-    if doc["format"] != "monolith.project.bundle"
-        || doc["schemaVersion"] != 1
-        || !doc["session"].is_object()
-        || !doc["tracks"].is_array()
-        || !doc["regions"].is_array()
-    {
+    if !supported_bundle(&doc) {
         return Err("Unsupported or incomplete project manifest.".into());
     }
     let mut stage = BundleStage::new(parent)?;
@@ -659,9 +668,6 @@ pub fn save_bundle_to_target(
     if clean_title.is_empty() {
         return Err("Enter a project name before saving.".to_string());
     }
-    std::fs::create_dir_all(projects_parent_dir)
-        .map_err(|e| format!("Cannot create destination directory: {e}"))?;
-
     let slug = sanitize_bundle_slug(clean_title);
     let target_dir = projects_parent_dir.join(format!("{slug}.mono"));
     let src_opt = source_bundle_dir
@@ -671,19 +677,11 @@ pub fn save_bundle_to_target(
     let same_target = src_opt.as_ref().map(|s| s == &target_dir).unwrap_or(false);
 
     let write = |output: &Path| -> Result<String, String> {
-        if let Some(ref src_path) = src_opt {
-            if src_path.exists() && src_path != &target_dir {
-                for sub in ["audio", "peaks"] {
-                    let s_sub = src_path.join(sub);
-                    if s_sub.exists() {
-                        copy_dir_recursive(&s_sub, &output.join(sub))?;
-                    }
-                }
-            }
-        }
-
         let mut val: serde_json::Value =
             serde_json::from_str(project_json).map_err(|e| format!("Invalid project JSON: {e}"))?;
+        if !same_target {
+            crate::project::media::copy_project_media(&val, src_opt.as_deref(), output)?;
+        }
         val["bundleName"] = json!(format!("{slug}.mono"));
         val["savedAt"] = json!(Utc::now().to_rfc3339());
         val["session"]["title"] = json!(clean_title);
@@ -696,6 +694,9 @@ pub fn save_bundle_to_target(
     let updated = if same_target {
         write(&target_dir)?
     } else {
+        if let Some(source) = &src_opt {
+            crate::project::media::check_copy_parent(source, projects_parent_dir)?;
+        }
         save_to_new_destination(projects_parent_dir, &target_dir, write)?
     };
 
@@ -744,22 +745,207 @@ pub fn save_project_as_bundle(
     Ok((bundle_dir, updated))
 }
 
-pub fn delete_workspace_bundle(bundle_dir: &str) -> Result<(), String> {
+// A recent project can live anywhere. Only a direct, real project folder
+// under Projects or Templates can be removed from the library.
+fn plain_workspace_entry(path: &Path, directory: bool) -> bool {
+    let Ok(meta) = path.symlink_metadata() else { return false };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    if directory { meta.is_dir() } else { meta.is_file() }
+}
+
+// There is no automatic expiry or purge. The source folder itself moves
+// with all audio, alternate takes and user files. Each removal gets its own
+// slot so two projects with the same name can coexist without a sidecar.
+const TRASH: &str = ".monolith-trash-v1";
+
+#[derive(Debug, Serialize)]
+pub struct TrashedBundle {
+    #[serde(flatten)]
+    pub item: WorkspaceBundleSummary,
+    pub trashed_at: String,
+}
+
+fn removal_stamp(slot: &Path) -> Option<DateTime<Utc>> {
+    let name = slot.file_name()?.to_str()?;
+    if name.len() != 32 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(DateTime::from_timestamp_nanos(i64::from_str_radix(&name[..16], 16).ok()?))
+}
+
+fn plain_directory(path: &Path, create: bool) -> Result<bool, String> {
+    if create {
+        if let Err(e) = std::fs::create_dir(path) {
+            if e.kind() != io::ErrorKind::AlreadyExists {
+                return Err(format!("Cannot prepare Trash: {e}"));
+            }
+        }
+    }
+    if plain_workspace_entry(path, true) {
+        return Ok(true);
+    }
+    if !create && path.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+        return Ok(false);
+    }
+    Err("Trash is unavailable. Check the workspace folders.".into())
+}
+
+fn is_project_folder(path: &Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("mono"))
+        && plain_workspace_entry(path, true)
+        && plain_workspace_entry(&path.join("project.json"), false)
+}
+
+fn read_trash(root: &Path) -> Result<Vec<TrashedBundle>, String> {
+    let mut items = vec![];
+    let trash = root.join(TRASH);
+    if !plain_directory(&trash, false)? {
+        return Ok(items);
+    }
+    for kind in ["Projects", "Templates"] {
+        let group = trash.join(kind);
+        if !plain_directory(&group, false)? {
+            continue;
+        }
+        for entry in std::fs::read_dir(&group).map_err(|e| e.to_string())? {
+            let slot = entry.map_err(|e| e.to_string())?.path();
+            let Some(stamp) = removal_stamp(&slot) else { continue };
+            if !plain_workspace_entry(&slot, true) { continue; }
+            for entry in std::fs::read_dir(&slot).map_err(|e| e.to_string())? {
+                let path = entry.map_err(|e| e.to_string())?.path();
+                if !is_project_folder(&path) { continue; }
+                if let Some(item) = summarize_bundle(&path, kind == "Templates") {
+                    if item.manifest_revision.is_some() {
+                        items.push(TrashedBundle { item, trashed_at: stamp.to_rfc3339() });
+                    }
+                }
+            }
+        }
+    }
+    items.sort_by(|a, b| b.trashed_at.cmp(&a.trashed_at));
+    Ok(items)
+}
+
+pub fn list_workspace_trash() -> Result<Vec<TrashedBundle>, String> {
+    let root = load_app_settings().projects_root.ok_or("Projects Folder is not configured.")?;
+    read_trash(Path::new(&root))
+}
+
+fn move_confirmed_bundle(
+    root: &Path,
+    target: &Path,
+    expected_revision: &str,
+    active: Option<&Path>,
+    playback: Option<&Path>,
+    restore: bool,
+) -> Result<PathBuf, String> {
+    let invalid = "Only a managed .mono project or template can be moved here.";
+    let parent = target.parent().ok_or(invalid)?;
+    let trash = root.join(TRASH);
+    let group = if restore { parent.parent().ok_or(invalid)? } else { parent };
+    let kind = match group.file_name().and_then(|name| name.to_str()) {
+        Some(kind @ ("Projects" | "Templates")) => kind,
+        _ => return Err(invalid.into()),
+    };
+    let library = root.join(kind);
+    let removed = trash.join(kind);
+    if !plain_workspace_entry(&library, true)
+        || (restore && (group != removed || removal_stamp(parent).is_none()
+            || !plain_workspace_entry(&trash, true) || !plain_workspace_entry(&removed, true)
+            || !plain_workspace_entry(parent, true)))
+        || (!restore && parent != library)
+        || !is_project_folder(target)
+    {
+        return Err(invalid.into());
+    }
+    let folder = target.canonicalize().map_err(|_| invalid)?;
+    let studio = root.canonicalize().map_err(|_| invalid)?;
+    if folder.ancestors().nth(if restore { 4 } else { 2 }) != Some(studio.as_path()) {
+        return Err(invalid.into());
+    }
+    // The last successfully prepared graph may still be playing even
+    // after a different project opened and failed audio preparation.
+    for protected in [active, playback].into_iter().flatten() {
+        let protected = protected.canonicalize()
+            .map_err(|_| "Cannot verify the current project's location. Close and reopen it first.")?;
+        if protected.starts_with(&folder) || folder.starts_with(protected) {
+            return Err("This project is in use. Open a different project first.".into());
+        }
+    }
+    let changed = "This project changed. Reopen Projects and check it before moving it.";
+    let raw = std::fs::read_to_string(folder.join("project.json")).map_err(|_| changed)?;
+    if expected_revision != manifest_revision(&raw)
+        || !serde_json::from_str(&raw).is_ok_and(|doc| supported_bundle(&doc))
+        || load_mono_bundle(&folder).as_deref() != Ok(raw.as_str())
+    {
+        return Err(changed.into());
+    }
+    let name = target.file_name().ok_or(invalid)?;
+    let destination = if restore {
+        library.join(name)
+    } else {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static SEQUENCE: AtomicU32 = AtomicU32::new(0);
+        plain_directory(&trash, true)?;
+        plain_directory(&removed, true)?;
+        let slot = removed.join(format!(
+            "{:016x}{:08x}{:08x}",
+            Utc::now().timestamp_nanos_opt().ok_or("Invalid system date.")?,
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&slot).map_err(|e| format!("Cannot reserve space in Trash: {e}"))?;
+        slot.join(name)
+    };
+    match move_exclusive(&folder, &destination) {
+        Ok(()) => {
+            if restore {
+                // Only remove the exact, now-empty slot. Never remove any
+                // other files in it or search for abandoned slots to purge.
+                let _ = std::fs::remove_dir(parent);
+            }
+            Ok(destination)
+        }
+        Err(error) => {
+            if !restore {
+                if let Some(slot) = destination.parent() { let _ = std::fs::remove_dir(slot); }
+            }
+            if restore && destination.symlink_metadata().is_ok() {
+                return Err(format!(
+                    "{} already exists. Move it elsewhere first. The copy in Trash is unchanged.",
+                    name.to_string_lossy()
+                ));
+            }
+            Err(format!("Could not move the project: {error}"))
+        }
+    }
+}
+
+pub fn move_workspace_bundle(
+    bundle_dir: &str,
+    expected_revision: &str,
+    active_bundle_dir: Option<&str>,
+    playback: Option<&Path>,
+    restore: bool,
+) -> Result<String, String> {
     let settings = load_app_settings();
-    let root = settings
-        .projects_root
-        .ok_or_else(|| "Projects Folder is not configured.".to_string())?;
-    let root_path = PathBuf::from(root);
-    let target = PathBuf::from(bundle_dir);
-    let inside_projects = target.starts_with(root_path.join("Projects"));
-    let inside_templates = target.starts_with(root_path.join("Templates"));
-    if !inside_projects && !inside_templates {
-        return Err("Refusing to delete a folder outside Monolith Projects/Templates.".to_string());
-    }
-    if target.exists() {
-        std::fs::remove_dir_all(&target).map_err(|e| format!("Delete error: {e}"))?;
-    }
-    Ok(())
+    let root = settings.projects_root.as_deref().ok_or("Projects Folder is not configured.")?;
+    let moved = move_confirmed_bundle(
+        Path::new(root),
+        Path::new(bundle_dir),
+        expected_revision,
+        active_bundle_dir.map(Path::new),
+        playback,
+        restore,
+    )?;
+    Ok(moved.to_string_lossy().into_owned())
 }
 
 pub fn open_path_in_explorer(target_path: &str) -> Result<(), String> {
@@ -1367,6 +1553,199 @@ mod tests {
         }
     }
 
+    fn removal_fixture(root: &Path, name: &str) -> (PathBuf, String) {
+        let folder = root.join(name);
+        let raw = build_empty_studio_json("Fixture");
+        save_mono_bundle(&folder, &raw).unwrap();
+        std::fs::write(folder.join("audio/take.wav"), b"retain all takes").unwrap();
+        (folder, manifest_revision(&raw))
+    }
+
+    #[test]
+    fn only_the_confirmed_inactive_library_entry_can_be_removed() {
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let (current, _) = removal_fixture(root, "Projects/Current.mono");
+        let (playing, _) = removal_fixture(root, "Projects/Playing.mono");
+        let (other, revision) = removal_fixture(root, "Projects/Other.mono");
+        let remove = |target: &Path, revision: &str| {
+            move_confirmed_bundle(root, target, revision, Some(&current), Some(&playing), false)
+        };
+        for protected in [&current, &playing] {
+            let item = summarize_bundle(protected, false).unwrap();
+            let error = remove(protected, &item.manifest_revision.unwrap()).unwrap_err();
+            assert!(error.contains("in use"));
+            assert_eq!(std::fs::read(protected.join("audio/take.wav")).unwrap(), b"retain all takes");
+        }
+        assert!(remove(&other, "").is_err());
+        let mut edited: serde_json::Value =
+            serde_json::from_str(&load_mono_bundle(&other).unwrap()).unwrap();
+        // Same save time and name, new musical content: older approval cannot apply.
+        edited["session"]["bpm"] = json!(142);
+        save_mono_bundle(&other, &edited.to_string()).unwrap();
+        assert!(remove(&other, &revision).unwrap_err().contains("changed"));
+        assert!(other.join("audio/take.wav").is_file());
+        let approved = summarize_bundle(&other, false).unwrap().manifest_revision.unwrap();
+        remove(&other, &approved).unwrap();
+        assert!(!other.exists());
+        assert!(current.is_dir() && playing.is_dir());
+        let (template, revision) = removal_fixture(root, "Templates/Voice.mono");
+        remove(&template, &revision).unwrap();
+        assert!(!template.exists());
+    }
+
+    #[test]
+    fn trash_restores_the_entire_original_folder_and_never_replaces_a_newer_project() {
+        for kind in ["Projects", "Templates"] {
+            let studio = TemplateStudio::new();
+            let root = &studio.0;
+            let name = format!("{kind}/Voice.mono");
+            let (original, revision) = removal_fixture(root, &name);
+            let manifest = load_mono_bundle(&original).unwrap();
+            std::fs::write(original.join("lyric notes.txt"), b"extra").unwrap();
+            std::fs::write(original.join("peaks/noise.peak"), b"cached").unwrap();
+            let archived = move_confirmed_bundle(root, &original, &revision, None, None, false).unwrap();
+            assert!(!original.exists());
+            assert_eq!(load_mono_bundle(&archived).unwrap(), manifest);
+            assert!(scan_bundle_dir(&root.join(kind), kind == "Templates").is_empty());
+            let rows = read_trash(root).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].item.is_template, kind == "Templates");
+            assert_eq!(Path::new(&rows[0].item.bundle_dir), archived);
+            assert!(DateTime::parse_from_rfc3339(&rows[0].trashed_at).is_ok());
+            // A second project with the same name arrived after the move.
+            let (_, second_revision) = removal_fixture(root, &name);
+            std::fs::write(original.join("audio/take.wav"), b"newer take").unwrap();
+            let restore = || move_confirmed_bundle(root, &archived, &revision, None, None, true);
+            assert!(restore().unwrap_err().contains("already exists"));
+            assert_eq!(std::fs::read(original.join("audio/take.wav")).unwrap(), b"newer take");
+            assert_eq!(std::fs::read(archived.join("audio/take.wav")).unwrap(), b"retain all takes");
+            let newer = move_confirmed_bundle(root, &original, &second_revision, None, None, false).unwrap();
+            assert_eq!(read_trash(root).unwrap().len(), 2);
+            assert_ne!(archived, newer);
+            assert!(move_confirmed_bundle(root, &archived, &revision, Some(&archived), None, true).is_err());
+            assert!(move_confirmed_bundle(root, &archived, "stale", None, None, true).is_err());
+            assert_eq!(restore().unwrap(), original);
+            assert_eq!(load_mono_bundle(&original).unwrap(), manifest);
+            assert_eq!(std::fs::read(original.join("lyric notes.txt")).unwrap(), b"extra");
+            assert_eq!(std::fs::read(original.join("peaks/noise.peak")).unwrap(), b"cached");
+            assert_eq!(std::fs::read(original.join("audio/take.wav")).unwrap(), b"retain all takes");
+            assert_eq!(std::fs::read(newer.join("audio/take.wav")).unwrap(), b"newer take");
+            assert_eq!(read_trash(root).unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn trash_items_do_not_return_to_projects_or_resume_through_recents() {
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let (original, revision) = removal_fixture(root, "Projects/Voice.mono");
+        let (external, _) = removal_fixture(root, "Other/Session.mono");
+        let moved = move_confirmed_bundle(root, &original, &revision, None, None, false).unwrap();
+        let moved = moved.to_string_lossy().into_owned();
+        let settings = AppPersistedSettings {
+            projects_root: Some(root.to_string_lossy().into_owned()),
+            recent_bundles: vec![moved.clone(), external.to_string_lossy().into_owned()],
+            last_opened_bundle: Some(moved),
+            ..AppPersistedSettings::default()
+        };
+        let ws = workspace_status_for(settings);
+        assert!(ws.last_opened_bundle.is_none());
+        assert_eq!(ws.projects.len(), 1);
+        assert_eq!(Path::new(&ws.projects[0].bundle_dir), external);
+        assert_eq!(read_trash(root).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn abandoned_or_unrecognized_trash_folders_are_never_reused_or_purged() {
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        assert!(read_trash(root).unwrap().is_empty());
+        assert!(!root.join(TRASH).exists());
+        let stale = root.join(TRASH).join("Projects/00000000000000000000000000000000");
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join("notes.txt"), b"unrelated").unwrap();
+        let (outside, revision) = removal_fixture(root, &format!("{TRASH}/Projects/unmanaged/Old.mono"));
+        let (valid, approved) = removal_fixture(root, "Projects/Temporary.mono");
+        assert!(read_trash(root).unwrap().is_empty());
+        assert!(move_confirmed_bundle(root, &outside, &revision, None, None, true).is_err());
+        let moved = move_confirmed_bundle(root, &valid, &approved, None, None, false).unwrap();
+        let extra = moved.parent().unwrap().join("other.txt");
+        std::fs::write(&extra, b"another file").unwrap();
+        move_confirmed_bundle(root, &moved, &approved, None, None, true).unwrap();
+        assert_eq!(std::fs::read(stale.join("notes.txt")).unwrap(), b"unrelated");
+        assert_eq!(std::fs::read(extra).unwrap(), b"another file");
+        assert!(outside.join("audio/take.wav").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trash_never_traverses_a_linked_destination_or_slot() {
+        use std::os::unix::fs::symlink;
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let (original, revision) = removal_fixture(root, "Projects/My Song.mono");
+        let (outside, _) = removal_fixture(root, "External/Old.mono");
+        symlink(root.join("External"), root.join(TRASH)).unwrap();
+        assert!(move_confirmed_bundle(root, &original, &revision, None, None, false).is_err());
+        assert!(read_trash(root).is_err());
+        assert!(original.is_dir() && outside.is_dir());
+        let other = TemplateStudio::new();
+        let slot_dir = other.0.join(TRASH).join("Projects");
+        std::fs::create_dir_all(&slot_dir).unwrap();
+        std::fs::create_dir(other.0.join("Projects")).unwrap();
+        let slot = slot_dir.join("00000000000000000000000000000000");
+        symlink(root.join("Projects"), &slot).unwrap();
+        assert!(read_trash(&other.0).unwrap().is_empty());
+        assert!(move_confirmed_bundle(&other.0, &slot.join("My Song.mono"), &revision, None, None, true).is_err());
+        assert!(original.join("audio/take.wav").exists());
+    }
+
+    #[test]
+    fn removal_rejects_external_nested_or_ambiguous_projects() {
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        for name in [
+            "Projects/Notes",
+            "Projects/Session.mono/audio/Other.mono",
+            "External/Other.mono",
+            "Projects/../Elsewhere.mono",
+            "Projects/.recover-0123456789abcdef0123456789abcdef",
+        ] {
+            let (folder, revision) = removal_fixture(root, name);
+            assert!(move_confirmed_bundle(root, &folder, &revision, None, None, false).is_err());
+            assert!(folder.join("audio/take.wav").exists());
+        }
+        let (folder, revision) = removal_fixture(root, "Projects/Conflict.mono");
+        std::fs::write(folder.join("fixture.monolith"), b"different content").unwrap();
+        assert!(move_confirmed_bundle(root, &folder, &revision, None, None, false).is_err());
+        std::fs::write(folder.join("project.json"), b"{}").unwrap();
+        std::fs::write(folder.join("fixture.monolith"), b"{}").unwrap();
+        assert!(move_confirmed_bundle(root, &folder, &manifest_revision("{}"), None, None, false).is_err());
+        assert!(folder.join("audio/take.wav").exists());
+        assert!(move_confirmed_bundle(root, &root.join("Projects"), "", None, None, false).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_does_not_follow_folder_links_or_aliases_of_the_current_session() {
+        use std::os::unix::fs::symlink;
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let (folder, revision) = removal_fixture(root, "Projects/Source.mono");
+        let alias = root.join("Projects/Alias.mono");
+        symlink(&folder, &alias).unwrap();
+        assert!(move_confirmed_bundle(root, &alias, &revision, None, None, false).is_err());
+        assert!(move_confirmed_bundle(root, &folder, &revision, Some(&alias), None, false).is_err());
+        assert!(move_confirmed_bundle(root, &folder, &revision, Some(&folder.join("audio")), None, false).is_err());
+        let (external, revision) = removal_fixture(root, "Elsewhere/Voice.mono");
+        symlink(root.join("Elsewhere"), root.join("Templates")).unwrap();
+        let linked = root.join("Templates/Voice.mono");
+        assert!(move_confirmed_bundle(root, &linked, &revision, None, None, false).is_err());
+        assert!(external.join("audio/take.wav").exists());
+        assert!(folder.join("audio/take.wav").exists());
+    }
+
     #[test]
     fn same_name_templates_are_exclusive_and_parallel_projects_are_numbered() {
         let studio = TemplateStudio::new();
@@ -1570,6 +1949,131 @@ mod tests {
         assert!(!dest.join("project.json.bak").exists());
         assert_eq!(load_mono_bundle(&src).unwrap(), raw);
         assert!(save_bundle_to_target(src.to_str(), root, "Original", &raw, false).is_ok());
+    }
+
+    #[test]
+    fn missing_required_audio_cannot_create_a_broken_project_or_copy() {
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let src = root.join("Original.mono");
+        let original = build_empty_studio_json("Original");
+        save_mono_bundle(&src, &original).unwrap();
+        let file = "audio/missing.wav";
+        // An incomplete file list must not conceal a missing take, reference or beat.
+        for (field, value) in [
+            ("directories", json!({"audio":[file],"peaks":[]})),
+            ("regions", json!([{"wavPath":file}])),
+            (
+                "regions",
+                json!([{"takeFolder":{"takes":[{"wavPath":file}]}}]),
+            ),
+            ("sourceBeats", json!([{"wavRelativePath":file}])),
+            ("referenceTrack", json!({"loaded":true,"filePath":file})),
+        ] {
+            let mut doc: serde_json::Value = serde_json::from_str(&original).unwrap();
+            doc[field] = value;
+            for active in [false, true] {
+                let err = save_project_as_bundle(
+                    src.to_str(),
+                    root.to_str(),
+                    "Replica",
+                    &doc.to_string(),
+                    active,
+                    false,
+                )
+                .unwrap_err();
+                assert!(err.contains(file), "{err}");
+                assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+                assert_eq!(load_mono_bundle(&src).unwrap(), original);
+            }
+        }
+    }
+
+    #[test]
+    fn retry_after_relink_keeps_nested_audio_and_allows_missing_optional_peak_cache() {
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let src = root.join("Original.mono");
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&build_empty_studio_json("Original")).unwrap();
+        doc["regions"] = json!([{"wavPath":"audio/takes/lead.wav","peakCachePath":"peaks/lead.peak"}]);
+        doc["directories"] = json!({"audio":["audio/takes/lead.wav"],"peaks":["peaks/lead.peak"]});
+        let raw = doc.to_string();
+        save_mono_bundle(&src, &raw).unwrap();
+        let save = |source| save_bundle_to_target(source, root, "Replica", &raw, false);
+        assert!(save(None).is_err());
+        let path = "audio/takes/lead.wav";
+        let wav = src.join(path);
+        std::fs::create_dir(wav.parent().unwrap()).unwrap();
+        std::fs::write(&wav, b"").unwrap();
+        assert!(save(src.to_str()).unwrap_err().contains(path));
+        assert!(!root.join("Replica.mono").exists());
+        // In-place Save can still preserve edits while audio is offline.
+        assert!(save_bundle_to_target(src.to_str(), root, "Original", &raw, false).is_ok());
+        std::fs::write(&wav, b"restored take").unwrap();
+        let (copy, updated) = save(src.to_str()).unwrap();
+        let copy = Path::new(&copy);
+        assert_eq!(load_mono_bundle(copy).unwrap(), updated);
+        assert!(!copy.join("peaks/lead.peak").exists());
+        std::fs::write(&wav, b"new take").unwrap();
+        assert_eq!(std::fs::read(copy.join(path)).unwrap(), b"restored take");
+    }
+
+    #[test]
+    fn copy_cannot_recurse_into_its_own_stage_or_create_nested_destinations() {
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let src = root.join("Original.mono");
+        let original = build_empty_studio_json("Original");
+        save_mono_bundle(&src, &original).unwrap();
+        let nested = |parent: &Path| {
+            let err =
+                save_bundle_to_target(src.to_str(), parent, "Replica", &original, false).unwrap_err();
+            assert!(err.contains("outside"), "{err}");
+        };
+        for kind in ["audio", "peaks"] {
+            let dir = src.join(kind);
+            nested(&dir);
+            nested(&dir.join("new folder"));
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        }
+        #[cfg(unix)]
+        {
+            let linked = root.join("Shortcut");
+            std::os::unix::fs::symlink(src.join("audio"), &linked).unwrap();
+            nested(&linked.join("extra"));
+            assert!(!src.join("audio/extra").exists());
+        }
+        assert_eq!(load_mono_bundle(&src).unwrap(), original);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_cycles_and_external_links_abort_without_publishing_a_partial_copy() {
+        use std::os::unix::fs::symlink;
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let outside = root.join("private.wav");
+        std::fs::write(&outside, b"outside session").unwrap();
+        let original = build_empty_studio_json("Original");
+        for (name, target) in [
+            ("Linked", outside.clone()),
+            ("Cyclic", root.join("Cyclic.mono/audio")),
+            ("Broken", root.join("gone")),
+        ] {
+            let src = root.join(format!("{name}.mono"));
+            save_mono_bundle(&src, &original).unwrap();
+            std::fs::write(src.join("peaks/keep.peak"), b"cache").unwrap();
+            symlink(target, src.join("audio/link")).unwrap();
+            let before = std::fs::read_dir(root).unwrap().count();
+            let err =
+                save_bundle_to_target(src.to_str(), root, "Replica", &original, false).unwrap_err();
+            assert!(err.contains("link"), "{err}");
+            assert!(!root.join("Replica.mono").exists());
+            assert_eq!(std::fs::read_dir(root).unwrap().count(), before);
+            assert_eq!(load_mono_bundle(&src).unwrap(), original);
+            assert_eq!(std::fs::read(&outside).unwrap(), b"outside session");
+        }
     }
 
     #[test]

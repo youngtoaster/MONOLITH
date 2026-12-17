@@ -62,7 +62,7 @@ impl Drop for BundleStage {
 }
 
 #[cfg(windows)]
-fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
+pub(crate) fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
     let encode = |path: &Path| -> io::Result<Vec<u16>> {
@@ -89,7 +89,7 @@ fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
+pub(crate) fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let source = CString::new(source.as_os_str().as_bytes())?;
@@ -125,7 +125,7 @@ fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn move_exclusive(_: &Path, _: &Path) -> io::Result<()> {
+pub(crate) fn move_exclusive(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "Exclusive bundle publication is unavailable.",

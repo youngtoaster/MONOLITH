@@ -888,6 +888,19 @@ dialog.track-presets { inset:0;margin:auto;width:min(490px,94vw);max-height:85dv
 .library-empty {display:grid;justify-items:center;gap:7px;padding:32px;border:1px dashed var(--desk-line,#445055);border-radius:10px;}
 .library-confirm,.library-settings div,.library-settings form {display:flex;align-items:center;flex-wrap:wrap;gap:12px;}
 .library-confirm {width:100%;padding:10px;background:var(--studio-surface,#202329);}
+.library-confirm p {flex:1 1 230px;overflow-wrap:anywhere;font-size:12px;line-height:1.5;}
+.library-confirm button {padding:7px 10px;border:1px solid var(--desk-line,#414a50);border-radius:6px;font-weight:600;}
+.library-confirm button:last-child {background:#efb477;color:#211a14;border-color:transparent;}
+.library-notice,.trash-intro,.session-trash li {display:flex;gap:12px;align-items:center;padding:10px 8px;}
+.library-notice {flex-wrap:wrap;font-size:12px;padding:8px 12px;margin-bottom:8px;border-radius:6px;background:var(--desk-raised,#283238);}
+.library-notice span {flex:1 1 150px;overflow-wrap:anywhere;}
+.library-notice button {font-weight:600;padding:5px;color:var(--mono-accent,#efb477);}
+.trash-intro p,.session-trash time,.session-trash small {font-size:12px;line-height:1.5;color:var(--studio-muted,#abb5bd);}
+.trash-intro p {flex:1;}
+.trash-intro button {padding:7px;}
+.session-trash .session-name {flex:1 1 215px;min-width:0;}
+.session-trash .session-name small {display:block;overflow-wrap:anywhere;}
+.session-trash .session-actions button:last-child {display:flex;gap:6px;align-items:center;border-radius:6px;background:var(--desk-raised,#283238);padding:8px 12px;font-weight:600;}
 .library-settings {margin-top:20px;font-size:12px;}
 .library-settings summary {cursor:pointer;color:var(--studio-muted,#aeb9bd);}
 .library-settings div,.library-settings form {margin-top:12px;}

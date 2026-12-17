@@ -88,7 +88,7 @@ test('template capture locks project files and queues later edits for their own 
   const template = state().saveProjectAsTemplate('Vocals');
   await tick();
   assert.equal(state().savingProject, true);
-  await assert.rejects(state().deleteWorkspaceBundle(original), /saving/i);
+  await assert.rejects(state().moveWorkspaceBundle(original), /saving/i);
   await assert.rejects(state().openProjectBundle('Other.mono'), /saving/i);
   state().setLyrics('New chorus');
   const save = state().requestSaveProject();

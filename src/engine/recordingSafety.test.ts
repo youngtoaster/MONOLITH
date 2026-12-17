@@ -139,7 +139,7 @@ test('project switches and target removal cannot orphan an in-flight take', asyn
   await assert.rejects(state().openProjectPath(target), /recording/i);
   await assert.rejects(state().openProjectBundle(target, current), /recording/i);
   await assert.rejects(state().createProjectFromTemplate(null, 'Other'), /recording/i);
-  await assert.rejects(state().deleteWorkspaceBundle(source), /recording/i);
+  await assert.rejects(state().moveWorkspaceBundle(source), /recording/i);
   assert.equal(state().importMonoBundleJson(current).ok, false);
   state().deleteTrack(track.id);
   state().deleteSelectedTracks([track.id]);

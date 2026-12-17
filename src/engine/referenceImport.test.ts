@@ -71,7 +71,7 @@ test('reference analysis blocks destructive switches, queues Save and does not s
   await tick();
   assert.equal(state().stemSaveQueued, true);
   assert.equal(await state().saveCurrentProject(true), false);
-  await assert.rejects(state().deleteWorkspaceBundle('Original.mono'), /import/i);
+  await assert.rejects(state().moveWorkspaceBundle('Original.mono'), /import/i);
   await assert.rejects(state().openProjectBundle('Another.mono'), /import/i);
   assert.equal(calls.filter(cmd => cmd === 'analyze_reference_audio').length, 1);
   assert.equal(writes.length, 0);

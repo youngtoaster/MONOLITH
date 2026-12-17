@@ -16,13 +16,13 @@ import brandLockup from '../assets/brand/monolith-lockup.png';
 import brandWordmark from '../assets/brand/monolith-wordmark.png';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
+import { canMoveWorkspaceItem, workspacePath as normalizePath } from '../engine/workspaceRemoval';
 import type { WorkspaceBundleSummary } from '../types/daw';
+import { WorkspaceTrashPanel } from './WorkspaceTrashPanel';
 import { EditRecoveryPanel } from './EditRecoveryPanel';
 import { StudioModalShell } from './StudioModalShell';
 
-const normalizePath = (path: string) => path.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
-
-type HubFilter = 'projects' | 'templates' | 'recovery';
+type HubFilter = 'projects' | 'templates' | 'recovery' | 'trash';
 type HubSort = 'recent' | 'name' | 'bpm';
 
 function formatSavedStamp(raw: string): string {
@@ -51,8 +51,9 @@ export const WorkspaceSetupModal: React.FC = () => {
   const saveCurrentProject = useDawStore((s) => s.saveCurrentProject);
   const openSaveModal = useDawStore((s) => s.openSaveModal);
   const saveProjectAsTemplate = useDawStore((s) => s.saveProjectAsTemplate);
-  const deleteWorkspaceBundle = useDawStore((s) => s.deleteWorkspaceBundle);
+  const moveWorkspaceBundle = useDawStore((s) => s.moveWorkspaceBundle);
   const showToast = useDawStore((s) => s.showToast);
+  const clearToast = useDawStore((s) => s.clearToast);
 
   const [folderInput, setFolderInput] = useState('');
   const [installTemplates, setInstallTemplates] = useState(true);
@@ -72,13 +73,27 @@ export const WorkspaceSetupModal: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [fileOperation, setFileOperation] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [confirmDeleteDir, setConfirmDeleteDir] = useState<string | null>(null);
+  const [moveNotice, setMoveNotice] = useState<{ message: string; moved: boolean } | null>(null);
+  const changeTab = (tab: HubFilter) => {
+    setMoveNotice(null);
+    setErrorMsg(null);
+    setFilter(tab);
+  };
+  const [confirmTrash, setConfirmTrash] = useState<WorkspaceBundleSummary | null>(null);
+  const confirmation = React.useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!confirmTrash) return;
+    confirmation.current?.scrollIntoView({ block: 'nearest' });
+  }, [confirmTrash]);
+
+  useEffect(() => {
+    setConfirmTrash(null);
+  }, [open, mode, currentBundleDir, workspace, filter, searchQuery, sortBy, cardView]);
 
   useEffect(() => {
     if (!open || !workspace) return;
     setFolderInput(workspace.projects_root ?? workspace.suggested_default);
     setErrorMsg(null);
-    setConfirmDeleteDir(null);
   }, [open, workspace]);
 
   const nameRef = React.useRef<HTMLInputElement>(null);
@@ -87,6 +102,7 @@ export const WorkspaceSetupModal: React.FC = () => {
     if (!open) return;
     let active = true;
     setFilter('projects');
+    setMoveNotice(null);
     setSearchQuery('');
     setSelectedTemplateDir(null);
     setNewProjectName('Untitled Session');
@@ -102,7 +118,7 @@ export const WorkspaceSetupModal: React.FC = () => {
   const templates = workspace?.templates ?? [];
 
   const filteredItems = useMemo(() => {
-    if (filter === 'recovery') return [];
+    if (filter === 'recovery' || filter === 'trash') return [];
     const q = searchQuery.trim().toLowerCase();
     const list: WorkspaceBundleSummary[] =
       filter === 'projects' ? [...projects] : [...templates];
@@ -233,12 +249,45 @@ export const WorkspaceSetupModal: React.FC = () => {
       await saveProjectAsTemplate(name);
       setTemplateSaveName('');
       setSearchQuery('');
-      setFilter('templates');
+      changeTab('templates');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setFileOperation(null);
       setBusy(false);
+    }
+  };
+
+  const removeConfirmed = async (item: WorkspaceBundleSummary) => {
+    if (busy || confirmTrash !== item) return;
+    setConfirmTrash(null);
+    setErrorMsg(null);
+    setBusy(true);
+    setMoveNotice(null);
+    setFileOperation('Moving “' + item.title + '” to Trash…');
+    try {
+      await moveWorkspaceBundle(item.bundle_dir, item, 'trash');
+      setMoveNotice({ message: 'Moved “' + item.title + '” to Trash.', moved: true });
+      if (selectedTemplateDir === item.bundle_dir) setSelectedTemplateDir(null);
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+      setFileOperation(null);
+    }
+  };
+
+  const restoreItem = async (item: WorkspaceBundleSummary) => {
+    setBusy(true);
+    setFileOperation('Restoring “' + item.title + '”…');
+    try {
+      await moveWorkspaceBundle(item.bundle_dir, item, 'restore');
+      setSearchQuery('');
+      setFilter(item.is_template ? 'templates' : 'projects');
+      setMoveNotice({ message: 'Restored “' + item.title + '” to ' + (item.is_template ? 'Templates.' : 'Projects.'), moved: false });
+    } finally {
+      setBusy(false);
+      setFileOperation(null);
     }
   };
 
@@ -461,32 +510,42 @@ export const WorkspaceSetupModal: React.FC = () => {
           <section aria-label="Saved sessions">
             <div className="library-tools">
               <div className="library-tabs">{(['projects','templates'] as const).map(tab =>
-                <button key={tab} disabled={busy} aria-pressed={filter === tab} onClick={() => setFilter(tab)}>
+                <button key={tab} disabled={busy} aria-pressed={filter === tab} onClick={() => changeTab(tab)}>
                   {tab === 'projects' ? 'Projects' : 'Templates'} <span>{tab === 'projects' ? projects.length : templates.length}</span>
                 </button>)}
-                {isTauriRuntime() && <button disabled={busy} aria-pressed={filter === 'recovery'} onClick={() => setFilter('recovery')}>
+                {isTauriRuntime() && <button disabled={busy} aria-pressed={filter === 'recovery'} onClick={() => changeTab('recovery')}>
                   Recovery{recoveryError && <span title={recoveryError}>!</span>}
                 </button>}
+                {isTauriRuntime() && <button disabled={busy} aria-pressed={filter === 'trash'} onClick={() => changeTab('trash')}>
+                  Trash
+                </button>}
               </div>
-              {filter !== 'recovery' && <><label className="library-search"><Search size={14}/><input type="search" aria-label="Search library"
+              {filter !== 'recovery' && filter !== 'trash' && <><label className="library-search"><Search size={14}/><input type="search" aria-label="Search library"
                 placeholder="Search library" value={searchQuery} onChange={e => setSearchQuery(e.target.value)}/></label>
               <button type="button" aria-pressed={cardView} onClick={changeLayout} title="Toggle project cards">Card view</button>
               <select aria-label="Sort sessions" value={sortBy} onChange={e => setSortBy(e.target.value as HubSort)}>
                 <option value="recent">Last saved</option><option value="name">Name A–Z</option><option value="bpm">Tempo</option>
               </select></>}
             </div>
-            {filter === 'recovery' ? <EditRecoveryPanel busy={busy} setBusy={setBusy}/> :
+            {moveNotice && <div className="library-notice">
+              <span role="status">{moveNotice.message}</span>
+              {moveNotice.moved && <button type="button" disabled={busy} onClick={() => changeTab('trash')}>View Trash</button>}
+              <button type="button" aria-label="Dismiss library message" onClick={() => setMoveNotice(null)}>Dismiss</button>
+            </div>}
+            {filter === 'trash' ? <WorkspaceTrashPanel key={workspace.projects_root} busy={busy} onRestore={restoreItem}/> :
+              filter === 'recovery' ? <EditRecoveryPanel busy={busy} setBusy={setBusy}/> :
               filteredItems.length === 0 ? <div className="library-empty"><FolderOpen size={26}/>
               <h3>{searchQuery ? 'No matches' : filter === 'projects' ? 'No saved projects yet' : 'No templates yet'}</h3>
               {searchQuery && <button onClick={() => setSearchQuery('')}>Clear search</button>}
             </div> : <ul className={cardView ? "session-list session-cards" : "session-list"}>
               {filteredItems.map(item => {
                 const choose = () => {
+                  setConfirmTrash(null);
                   if (!item.is_template) { void openPath(item.bundle_dir); return; }
                   setSelectedTemplateDir(item.bundle_dir);
                   nameRef.current?.focus(); nameRef.current?.select();
                 };
-                const managed = normalizePath(item.bundle_dir).startsWith(normalizePath(workspace.projects_root!)+'/'+(item.is_template ? 'templates/' : 'projects/'));
+                const removable = canMoveWorkspaceItem(workspace.projects_root, item, currentBundleDir);
                 return <li key={item.bundle_dir}>
                   <button className="session-row" disabled={busy} onClick={choose} title={item.bundle_dir}>
                     <span className="session-icon" style={{'--record-hue': String([...item.title].reduce((n,c)=>n+c.charCodeAt(0)*7,0)%360)} as React.CSSProperties}>
@@ -498,13 +557,17 @@ export const WorkspaceSetupModal: React.FC = () => {
                   </button>
                   <div className="session-actions">
                     <button type="button" title="Show in folder" aria-label={'Show '+item.title+' in folder'} onClick={() => void engineBridge.openPathInExplorer(item.bundle_dir)}><FolderOpen size={15}/></button>
-                    {managed && <button type="button" disabled={busy} title="Delete from disk" aria-label={'Delete '+item.title} onClick={() => setConfirmDeleteDir(item.bundle_dir)}><Trash2 size={14}/></button>}
+                    {removable && <button type="button" disabled={busy} title="Move to Trash" aria-label={'Move '+item.title+' to Trash'}
+                      aria-expanded={confirmTrash === item} onClick={() => {
+                        // Don't let a previous action's transient banner cover the confirmation.
+                        clearToast();
+                        setConfirmTrash(item);
+                      }}><Trash2 size={14}/></button>}
                   </div>
-                  {confirmDeleteDir === item.bundle_dir && <div className="library-confirm">
-                    Delete {item.title} from disk?
-                    <button disabled={busy} onClick={()=>setConfirmDeleteDir(null)}>Cancel</button>
-                    <button disabled={busy} onClick={async()=>{setBusy(true); try {await deleteWorkspaceBundle(item.bundle_dir); setConfirmDeleteDir(null);}
-                      catch(error){setErrorMsg(String(error));} finally {setBusy(false);}}}>Delete</button>
+                  {removable && confirmTrash === item && <div ref={confirmation} className="library-confirm" role="group" aria-label={'Confirm moving ' + item.title + ' to Trash'}>
+                    <p><strong>Move “{item.title}” to Trash?</strong> Close it in other windows first. You can restore {item.name} and its files from Trash.</p>
+                    <button type="button" autoFocus disabled={busy} onClick={() => setConfirmTrash(null)}>Cancel</button>
+                    <button type="button" disabled={busy} onClick={() => void removeConfirmed(item)}>Move to Trash</button>
                   </div>}
                 </li>;
               })}

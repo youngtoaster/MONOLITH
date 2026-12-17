@@ -446,6 +446,11 @@ export interface WorkspaceBundleSummary {
   track_count: number;
   region_count: number;
   saved_at: string;
+  manifest_revision?: string;
+}
+
+export interface TrashedBundle extends WorkspaceBundleSummary {
+  trashed_at: string;
 }
 
 export interface WorkspaceStatus {

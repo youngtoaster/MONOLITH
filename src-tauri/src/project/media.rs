@@ -48,6 +48,13 @@ fn check_references(doc: &Value, listed: &HashSet<String>) -> Outcome<()> {
         }
         Ok(())
     };
+    visit_references(doc, check)
+}
+
+fn visit_references(
+    doc: &Value,
+    mut check: impl FnMut(&Value, &str) -> Outcome<()>,
+) -> Outcome<()> {
     for region in doc["regions"].as_array().into_iter().flatten() {
         let takes = region["takeFolder"]["takes"]
             .as_array()
@@ -185,4 +192,151 @@ pub(super) fn stage_media(files: &mut [Media], source: Option<&Path>, dest: &Pat
 pub(crate) fn copy_template_media(doc: &Value, source: Option<&Path>, dest: &Path) -> Outcome<()> {
     let mut media = media_plan(doc, source, None)?;
     stage_media(&mut media, source, dest)
+}
+
+// Save As and Save Copy include alternate takes and unlisted media, unlike
+// an explicit template. Check before making folders, even for a typed path
+// whose last components do not exist yet.
+pub(crate) fn check_copy_parent(source: &Path, parent: &Path) -> Outcome<()> {
+    let existing = parent
+        .ancestors()
+        .find(|path| path.exists())
+        .unwrap_or(Path::new(""));
+    let ancestor = if existing.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        existing
+    };
+    let destination = ancestor
+        .canonicalize()
+        .map_err(|e| format!("Cannot access destination: {e}"))?
+        .join(parent.strip_prefix(existing).map_err(|e| e.to_string())?);
+    let base = source
+        .canonicalize()
+        .map_err(|e| format!("Cannot locate the original project folder: {e}"))?;
+    for kind in ["audio", "peaks"] {
+        let folder = base.join(kind);
+        if destination.starts_with(folder.canonicalize().unwrap_or(folder)) {
+            return Err(
+                "Choose a folder outside the open project's audio and peaks folders.".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn required_audio(doc: &Value) -> Outcome<HashSet<String>> {
+    let mut required = HashSet::new();
+    // Older manifests sometimes lack a complete file list. Check both
+    // that list and every live clip, comp take, beat and reference.
+    if let Some(files) = doc["directories"].get("audio") {
+        for item in files.as_array().ok_or("Invalid project audio list.")? {
+            required.insert(relative(
+                item.as_str().ok_or("Invalid audio path.")?,
+                "audio",
+            )?);
+        }
+    }
+    visit_references(doc, |path, kind| {
+        if kind == "audio" && !path.is_null() && path != "" {
+            required.insert(relative(path.as_str().ok_or("Invalid audio path.")?, kind)?);
+        }
+        Ok(())
+    })?;
+    Ok(required)
+}
+
+fn check_audio(root: Option<&Path>, files: &HashSet<String>) -> Outcome<()> {
+    for file in files {
+        if !root.is_some_and(|base| {
+            base.join(file)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() > 0)
+        }) {
+            return Err(format!(
+                "Cannot copy {file}. Restore the missing or empty audio file and try again."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn linked_entry(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        // A Windows junction need not be reported as a symbolic link.
+        if meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.is_symlink()
+}
+
+/// Only writes below the newly reserved, empty staging folder. Failure
+/// prevents publication; don't skip unreadable entries or follow links.
+pub(crate) fn copy_project_media(doc: &Value, source: Option<&Path>, stage: &Path) -> Outcome<()> {
+    let required = required_audio(doc)?;
+    check_audio(source, &required)?;
+    let Some(source) = source else { return Ok(()) };
+    // Recheck the resolved path now that all destination directories exist.
+    check_copy_parent(source, stage)?;
+    let mut pending = Vec::new();
+    for kind in ["audio", "peaks"] {
+        let from = source.join(kind);
+        match from.symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(meta) if meta.is_dir() && !linked_entry(&meta) => {
+                pending.push((from, stage.join(kind)))
+            }
+            _ => {
+                return Err(format!(
+                    "Cannot copy {kind}. Use a local project folder, not a link."
+                ))
+            }
+        }
+    }
+    while let Some((from, to)) = pending.pop() {
+        fs::create_dir(&to).map_err(|e| format!("Cannot create media folder: {e}"))?;
+        let entries =
+            fs::read_dir(&from).map_err(|e| format!("Cannot read {}: {e}", from.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("Cannot list {}: {e}", from.display()))?;
+            let src = entry.path();
+            let dst = to.join(entry.file_name());
+            let meta = src
+                .symlink_metadata()
+                .map_err(|e| format!("Cannot read {}: {e}", src.display()))?;
+            if linked_entry(&meta) || (!meta.is_file() && !meta.is_dir()) {
+                return Err(format!(
+                    "Use a local file or folder instead of a link: {}",
+                    src.display()
+                ));
+            }
+            if meta.is_dir() {
+                pending.push((src, dst));
+                continue;
+            }
+            let input =
+                File::open(&src).map_err(|e| format!("Cannot read {}: {e}", src.display()))?;
+            let mut output =
+                File::create_new(&dst).map_err(|e| format!("Cannot create media copy: {e}"))?;
+            let bytes = std::io::copy(&mut input.take(meta.len()), &mut output)
+                .map_err(|e| format!("Cannot copy {}: {e}", src.display()))?;
+            let after = src.symlink_metadata().map_err(|e| e.to_string())?;
+            if bytes != meta.len()
+                || !after.is_file()
+                || after.len() != bytes
+                || stamp(&after) != stamp(&meta)
+            {
+                return Err(format!(
+                    "{} changed. Try again when editing has stopped.",
+                    src.display()
+                ));
+            }
+        }
+    }
+    // A missing peak cache can be regenerated. A missing take cannot.
+    check_audio(Some(stage), &required)
 }

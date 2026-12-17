@@ -28,6 +28,7 @@ import {
   TimelineRegion,
   Track,
   WorkspaceBundleSummary,
+  TrashedBundle,
   WorkspaceStatus,
   YouTubeTaskProgress,
   YouTubeVideoInfo,
@@ -1348,9 +1349,13 @@ class NativeEngineBridge {
     });
   }
 
-  async deleteWorkspaceBundle(bundleDir: string): Promise<void> {
-    if (!isTauriRuntime()) return;
-    await invoke('workspace_delete_bundle', { bundleDir });
+  async listWorkspaceTrash(): Promise<TrashedBundle[]> {
+    return invoke<TrashedBundle[]>('workspace_list_trash');
+  }
+
+  async moveWorkspaceBundle(bundleDir: string, expectedRevision: string, activeBundleDir: string | null, restore: boolean): Promise<string> {
+    if (!isTauriRuntime()) throw new Error('Manage project files in the desktop app.');
+    return invoke<string>('workspace_move_bundle', { bundleDir, expectedRevision, activeBundleDir, restore });
   }
 
   async openPathInExplorer(path: string): Promise<void> {
