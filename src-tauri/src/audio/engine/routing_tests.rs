@@ -21,7 +21,7 @@ fn test_engine() -> (AudioEngineHandle, RtProcessor) {
         config: Mutex::new(AudioDeviceConfig::default()),
         active_sr: Arc::new(AtomicU32::new(SR)),
         audio_cache: DecodedAudioCache::default(),
-        active_recorder: Mutex::new(None),
+        active_recorder: Arc::new(Mutex::new(None)),
         last_session: Mutex::new(None),
     };
     let rt = RtProcessor::new(
@@ -943,3 +943,5 @@ fn delayed_reference_controls_are_bound_to_the_accepted_project_and_wav() {
 mod solo;
 mod bounded_export;
 mod export_cancel;
+
+mod recording_devices;

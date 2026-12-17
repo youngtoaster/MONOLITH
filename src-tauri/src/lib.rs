@@ -273,13 +273,19 @@ async fn update_audio_config(
     state: State<'_, AppState>,
     config: AudioDeviceConfig,
 ) -> Result<AudioDeviceInventory, String> {
-    let mut settings = load_app_settings();
-    settings.audio_config = config.clone();
-    let _ = save_app_settings(&settings);
-    let _guard = state.graph_update.lock().await;
+    // Rejected changes are not queued behind graph work and must not be
+    // written as the choice to use on the next launch.
+    state.engine.check_audio_config_idle()?;
+    let _guard = state.graph_update.try_lock()
+        .map_err(|_| "The audio engine is still updating. Try changing Audio Settings again.".to_string())?;
     let engine = state.engine.clone();
-    tokio::task::spawn_blocking(move || engine.apply_audio_config(config))
-        .await.map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        engine.apply_audio_config(config, |applied| {
+            let mut settings = load_app_settings();
+            settings.audio_config = applied.clone();
+            let _ = save_app_settings(&settings);
+        })
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

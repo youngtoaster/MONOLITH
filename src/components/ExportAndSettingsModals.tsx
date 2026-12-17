@@ -29,7 +29,7 @@ import {
 import { UpdatesPage } from './UpdatesPage';
 import { auxFeedbackTrack } from '../engine/auxRouting';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
-import { useDawStore } from '../store/useDawStore';
+import { RECORDING_AUDIO_SETTINGS_LOCK, useDawStore } from '../store/useDawStore';
 import type { DitherMode, ExportFormat, ExportProgress, ExportResult, ExportScope } from '../types/daw';
 import { computeLatencyMs, STREAMING_LUFS_PRESETS } from '../utils/dawMath';
 import { STUDIO_THEMES } from '../utils/themes';
@@ -465,6 +465,9 @@ export const AudioSettingsModal: React.FC = () => {
   const open = useDawStore((s) => s.audioSettingsModalOpen);
   const setOpen = useDawStore((s) => s.setAudioSettingsModalOpen);
   const settings = useDawStore((s) => s.audioSettings);
+  const audioBusy = useDawStore(s => s.audioConfigBusy);
+  const audioError = useDawStore(s => s.audioConfigError);
+  const audioLocked = useDawStore(s => s.isRecording || s.recordingTransition);
   const update = useDawStore((s) => s.updateAudioSettings);
   const toggleMidi = useDawStore((s) => s.toggleMidiInputPort);
   const midiPortBusy = useDawStore(s => s.midiPortBusy);
@@ -613,6 +616,13 @@ export const AudioSettingsModal: React.FC = () => {
         </span>
       </div>
 
+      {audioLocked || audioBusy ? <p role="status" id="audio-settings-status" className="text-[12px] text-[#F3C08A]">
+        {audioLocked ? RECORDING_AUDIO_SETTINGS_LOCK : 'Applying audio device settings…'}
+      </p> : null}
+      {audioError && <p role="alert" className="text-[12px] text-[#F9A3A3] break-words">{audioError}</p>}
+      <fieldset disabled={audioLocked || audioBusy}
+        aria-describedby={audioLocked || audioBusy ? 'audio-settings-status' : undefined}
+        className="grid min-w-0 gap-3 disabled:opacity-50">
           <div className="grid grid-cols-2 gap-3">
             <label className="flex flex-col gap-1.5">
               <span className="text-studio-muted">Windows Audio Backend</span>
@@ -709,6 +719,7 @@ export const AudioSettingsModal: React.FC = () => {
             </label>
           </div>
 
+      </fieldset>
       </>}
       {page === 'MIDI' && <>
           <div className="space-y-1.5">

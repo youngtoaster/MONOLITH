@@ -1700,6 +1700,11 @@ enum SupervisorCmd {
     Shutdown(Sender<()>),
 }
 
+type ActiveRecording = (DiskRecorder, PathBuf, String);
+
+const RECORDING_DEVICE_LOCKED: &str =
+    "Stop recording and let the take finish before changing audio devices.";
+
 pub struct AudioEngineHandle {
     pub cmd_tx: Sender<EngineCommand>,
     pub midi_tx: Sender<RoutedMidiEvent>,
@@ -1710,7 +1715,7 @@ pub struct AudioEngineHandle {
     supervisor_tx: Sender<SupervisorCmd>,
     active_sr: Arc<std::sync::atomic::AtomicU32>,
     audio_cache: DecodedAudioCache,
-    active_recorder: Mutex<Option<(DiskRecorder, PathBuf, String)>>,
+    active_recorder: Arc<Mutex<Option<ActiveRecording>>>,
     last_session: Mutex<Option<MixSessionSyncPayload>>,
 }
 
@@ -1747,6 +1752,8 @@ impl AudioEngineHandle {
         let active_sr = Arc::new(std::sync::atomic::AtomicU32::new(config.sample_rate.max(44_100)));
         let (sup_tx, sup_rx) = bounded::<SupervisorCmd>(16);
         let (init_tx, init_rx) = bounded::<AudioDeviceInventory>(1);
+        let active_recorder = Arc::new(Mutex::new(None));
+        let recording_sup = Arc::clone(&active_recorder);
 
         let rt_sup = Arc::clone(&rt);
         let in_sup = Arc::clone(&input_rx);
@@ -1789,6 +1796,10 @@ impl AudioEngineHandle {
                             let preferred = host.default_output_device().and_then(|device| device.name().ok());
                             let active = active_streams.stream_active.then_some(&active_streams.active_output_name);
                             if preferred.as_ref() != active {
+                                // Following the system default also rebuilds the input
+                                // stream and may change its rate. Never do that mid-take.
+                                let Ok(recording) = recording_sup.try_lock() else { continue; };
+                                if recording.is_some() { continue; }
                                 active_streams.shutdown();
                                 active_streams = Self::build_streams(&mut init_cfg, &rt_sup, &in_sup, &in_sr_sup);
                                 sr_sup.store(active_streams.active_sample_rate, Ordering::Relaxed);
@@ -1832,7 +1843,7 @@ impl AudioEngineHandle {
             supervisor_tx: sup_tx,
             active_sr,
             audio_cache: DecodedAudioCache::default(),
-            active_recorder: Mutex::new(None),
+            active_recorder,
             last_session: Mutex::new(None),
         }
     }
@@ -2202,7 +2213,29 @@ impl AudioEngineHandle {
         }
     }
 
-    pub fn apply_audio_config(&self, next_cfg: AudioDeviceConfig) -> Result<AudioDeviceInventory, String> {
+    pub fn check_audio_config_idle(&self) -> Result<(), String> {
+        self.audio_config_guard().map(|_| ())
+    }
+
+    fn audio_config_guard(&self) -> Result<std::sync::MutexGuard<'_, Option<ActiveRecording>>, String> {
+        let recorder = self.active_recorder.try_lock().map_err(|_| {
+            "Audio devices are busy. Let the current setup or take finish, then try again."
+                .to_string()
+        })?;
+        if recorder.is_some() {
+            return Err(RECORDING_DEVICE_LOCKED.into());
+        }
+        Ok(recorder)
+    }
+
+    pub fn apply_audio_config(
+        &self,
+        next_cfg: AudioDeviceConfig,
+        remember_applied: impl FnOnce(&AudioDeviceConfig),
+    ) -> Result<AudioDeviceInventory, String> {
+        // Reserve the device lane until the supervisor's acknowledgement and
+        // graph re-sync. Record cannot read the old sample rate while we wait.
+        let _recorder = self.audio_config_guard()?;
         let (tx, rx) = crossbeam_channel::bounded(1);
         self.supervisor_tx
             .send(SupervisorCmd::Configure(next_cfg.clone(), tx))
@@ -2213,7 +2246,7 @@ impl AudioEngineHandle {
 
         {
             let mut cfg_guard = self.config.lock().map_err(|e| e.to_string())?;
-            cfg_guard.output_device = next_cfg.output_device;
+            cfg_guard.output_device = next_cfg.output_device.clone();
             cfg_guard.input_device = inv.active_input.clone();
             cfg_guard.sample_rate = inv.sample_rate;
             cfg_guard.buffer_size = inv.buffer_size;
@@ -2226,6 +2259,7 @@ impl AudioEngineHandle {
                 let _ = self.sync_session(payload);
             }
         }
+        remember_applied(&next_cfg);
         Ok(inv)
     }
 
@@ -2459,24 +2493,29 @@ impl AudioEngineHandle {
     }
 
     pub fn start_recording_take(&self, bundle_dir: &Path, count_in: bool, time_sig_num: u32) -> Result<String, String> {
-        let sr = self.current_sample_rate();
+        let mut recorder = self.active_recorder.try_lock().map_err(|_| {
+            "Wait for the audio device change or the previous take to finish, then press Record again."
+                .to_string()
+        })?;
+        if recorder.is_some() {
+            return Err("Stop the current recording before starting a new take.".into());
+        }
         let inventory = self.get_device_inventory();
         if !inventory.stream_active || inventory.active_input.is_empty() || inventory.active_input == "None" {
             return Err("Choose an active input and output in Studio settings before recording.".into());
         }
         let count_in_beats = if count_in { time_sig_num.max(1) as f64 } else { 0.0 };
-        Self::arm_recording(&self.active_recorder, &self.cmd_tx, bundle_dir, sr, count_in_beats)
+        Self::arm_recording(&mut recorder, &self.cmd_tx, bundle_dir, self.current_sample_rate(), count_in_beats)
     }
 
     fn arm_recording(
-        active: &Mutex<Option<(DiskRecorder, PathBuf, String)>>,
+        active: &mut Option<ActiveRecording>,
         commands: &Sender<EngineCommand>,
         bundle_dir: &Path,
         sr: u32,
         count_in_beats: f64,
     ) -> Result<String, String> {
-        let mut guard = active.lock().map_err(|e| e.to_string())?;
-        if guard.is_some() {
+        if active.is_some() {
             return Err("Stop the current recording before starting a new take.".into());
         }
         let stamp = chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f");
@@ -2494,22 +2533,28 @@ impl AudioEngineHandle {
             let _ = std::fs::remove_file(&abs_wav);
             return Err("The audio engine did not accept the recording. Try again.".into());
         }
-        *guard = Some((recorder, abs_wav, wav_rel.clone()));
+        *active = Some((recorder, abs_wav, wav_rel.clone()));
         Ok(wav_rel)
     }
 
     pub fn stop_recording_take(&self, bundle_dir: &Path) -> Result<Option<RecordedTakeResult>, String> {
-        self.send(EngineCommand::StopRecording);
-        thread::sleep(Duration::from_millis(35));
+        self.finish_recording_take(bundle_dir, || thread::sleep(Duration::from_millis(35)))
+    }
 
-        let active = {
-            let mut guard = self.active_recorder.lock().map_err(|e| e.to_string())?;
-            guard.take()
-        };
-
-        let Some((recorder, abs_wav, wav_rel)) = active else {
+    fn finish_recording_take(
+        &self,
+        bundle_dir: &Path,
+        wait_for_stop_callback: impl FnOnce(),
+    ) -> Result<Option<RecordedTakeResult>, String> {
+        // Keep owning the device lane through close, decode and peak creation.
+        // Taking the DiskRecorder out does not make the hardware idle yet.
+        let mut active = self.active_recorder.lock().map_err(|e| e.to_string())?;
+        let Some((recorder, abs_wav, wav_rel)) = active.take() else {
             return Ok(None);
         };
+        self.send(EngineCommand::StopRecording);
+        wait_for_stop_callback();
+
         let finalized_path = recorder.stop()?;
         let decoded = decode_audio_file(&finalized_path, self.current_sample_rate())?;
         let (peaks, transients) = compute_peaks_and_transients(&decoded.left, &decoded.right, 220);
@@ -2546,25 +2591,25 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
         ));
-        let active = Mutex::new(None);
+        let mut active = None;
         let (commands, receiver) = bounded(1);
-        let start = || AudioEngineHandle::arm_recording(&active, &commands, &tmp, 48_000, 4.0);
+        let start = |active: &mut Option<ActiveRecording>| AudioEngineHandle::arm_recording(active, &commands, &tmp, 48_000, 4.0);
         commands.try_send(EngineCommand::Stop).unwrap();
-        assert!(start().unwrap_err().contains("did not accept"));
-        assert!(active.lock().unwrap().is_none());
+        assert!(start(&mut active).unwrap_err().contains("did not accept"));
+        assert!(active.is_none());
         assert_eq!(std::fs::read_dir(tmp.join("audio")).unwrap().count(), 0);
         receiver.try_recv().unwrap();
 
-        let wav_rel = start().unwrap();
+        let wav_rel = start(&mut active).unwrap();
         let EngineCommand::StartRecording { tx: Some(mut tx), count_in_beats } = receiver.try_recv().unwrap() else {
             panic!("missing recording command");
         };
         assert_eq!(count_in_beats, 4.0);
-        assert!(start().unwrap_err().contains("current recording"));
+        assert!(start(&mut active).unwrap_err().contains("current recording"));
         assert!(receiver.is_empty());
         tx.try_push(0.25).unwrap();
         tx.try_push(-0.25).unwrap();
-        let (recorder, path, relative) = active.lock().unwrap().take().unwrap();
+        let (recorder, path, relative) = active.take().unwrap();
         assert_eq!(relative, wav_rel);
         assert_eq!(recorder.stop().unwrap(), path);
         assert_eq!(hound::WavReader::open(path).unwrap().duration(), 1);

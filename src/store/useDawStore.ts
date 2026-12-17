@@ -31,6 +31,7 @@ import type {
   ActivePluginWindow,
   AppUpdateInfo,
   AppUpdatePreferences,
+  AudioDeviceInventory,
   AudioDeviceSettings,
   AutomationMode,
   BpmAnalysisModalState,
@@ -156,6 +157,7 @@ interface DawState {
   // Transport & top bar toggles
   isPlaying: boolean;
   isRecording: boolean;
+  recordingTransition: boolean;
   loopEnabled: boolean;
   loopStartBeat: number;
   loopEndBeat: number;
@@ -225,6 +227,8 @@ interface DawState {
   referenceImportError: string | null;
   dismissReferenceError: () => void;
   audioSettings: AudioDeviceSettings;
+  audioConfigBusy: boolean;
+  audioConfigError: string | null;
   midiPortBusy: string | null;
   midiPortError: string | null;
   midiRouting: MidiRoutingState;
@@ -490,7 +494,7 @@ interface DawState {
   // Actions — Modals, Settings, .mono Bundle
   setExportModalOpen: (open: boolean) => void;
   setAudioSettingsModalOpen: (open: boolean) => void;
-  updateAudioSettings: (patch: Partial<AudioDeviceSettings>) => void;
+  updateAudioSettings: (patch: Partial<AudioDeviceSettings>) => Promise<void>;
   toggleMidiInputPort: (portId: string) => Promise<void>;
   setPluginManagerModalOpen: (open: boolean, targetId?: string) => void;
   setBundleModalOpen: (open: boolean) => void;
@@ -504,8 +508,25 @@ interface DawState {
   clearToast: () => void;
 }
 
-let recordingTransition = false;
-export const recordingBusy = () => recordingTransition;
+export const RECORDING_AUDIO_SETTINGS_LOCK =
+  'Stop recording and let the take finish before changing Audio Settings.';
+export const recordingBusy = () => useDawStore.getState().recordingTransition;
+
+function withAudioInventory(settings: AudioDeviceSettings, inv: AudioDeviceInventory): AudioDeviceSettings {
+  const rate = inv.sample_rate;
+  const size = inv.buffer_size;
+  return {
+    ...settings,
+    outputDevice: inv.selected_output,
+    inputDevice: inv.active_input || inv.input_devices[0] || settings.inputDevice,
+    availableOutputs: inv.output_devices,
+    availableInputs: inv.input_devices,
+    streamActive: inv.stream_active,
+    sampleRate: rate === 44100 || rate === 96000 ? rate : 48000,
+    bufferSize: size === 64 || size === 128 || size === 256 || size === 512 || size === 1024
+      ? size : settings.bufferSize,
+  };
+}
 let projectRevision = 0;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
@@ -645,6 +666,7 @@ export const useDawStore = create<DawState>((set, get) => {
   let foreignImport: 'Logic' | 'FL Studio' | null = null;
   const foreignImportRunning = () => foreignImport !== null;
   let midiScanRevision = 0;
+  let audioInventoryRevision = 0;
   let openingSession = 0;
   // Unlike audio preparation, this changes only when a session is replaced.
   let projectGeneration = 0;
@@ -1136,6 +1158,7 @@ export const useDawStore = create<DawState>((set, get) => {
 
   isPlaying: false,
   isRecording: false,
+  recordingTransition: false,
   loopEnabled: true,
   loopStartBeat: 0,
   loopEndBeat: 16,
@@ -1210,6 +1233,8 @@ export const useDawStore = create<DawState>((set, get) => {
   referenceImportError: null,
   dismissReferenceError: () => set({ referenceImportError: null }),
   audioSettings: DEFAULT_AUDIO_SETTINGS,
+  audioConfigBusy: false,
+  audioConfigError: null,
   midiPortBusy: null,
   midiPortError: null,
   midiRouting: {
@@ -2244,6 +2269,8 @@ export const useDawStore = create<DawState>((set, get) => {
 
   refreshHardwareInventory: async () => {
     const revision = ++midiScanRevision;
+    const readAudioRevision = ++audioInventoryRevision;
+    const audioChanging = get().audioConfigBusy;
     const [inv, midi] = await Promise.all([
       engineBridge.getAudioInventory(),
       engineBridge.getMidiInputs().then(
@@ -2251,30 +2278,18 @@ export const useDawStore = create<DawState>((set, get) => {
         err => ({ ports: null, error: `Could not refresh MIDI inputs: ${err instanceof Error ? err.message : String(err)}` }),
       ),
     ]);
-    // A slow scan must not roll back a newer connection result.
-    const applyMidi = revision === midiScanRevision && get().midiPortBusy === null;
-    set((s) => ({
-      midiPortError: applyMidi ? midi.error : s.midiPortError,
-      audioSettings: {
-        ...s.audioSettings,
-        outputDevice: inv.selected_output,
-        inputDevice: inv.active_input || inv.input_devices[0] || s.audioSettings.inputDevice,
-        availableOutputs: inv.output_devices,
-        availableInputs: inv.input_devices,
-        streamActive: inv.stream_active,
-        sampleRate:
-          inv.sample_rate === 44100 || inv.sample_rate === 96000 ? inv.sample_rate : 48000,
-        bufferSize:
-          inv.buffer_size === 64 ||
-          inv.buffer_size === 128 ||
-          inv.buffer_size === 256 ||
-          inv.buffer_size === 512 ||
-          inv.buffer_size === 1024
-            ? inv.buffer_size
-            : 256,
-        midiInputs: applyMidi && midi.ports ? midiInputsFrom(midi.ports) : s.audioSettings.midiInputs,
-      },
-    }));
+    // A slow scan must not roll back a newer connection or audio-device result.
+    set((s) => {
+      const applyMidi = revision === midiScanRevision && s.midiPortBusy === null;
+      const applyAudio = !audioChanging && !s.audioConfigBusy && readAudioRevision === audioInventoryRevision;
+      return {
+        midiPortError: applyMidi ? midi.error : s.midiPortError,
+        audioSettings: {
+          ...(applyAudio ? withAudioInventory(s.audioSettings, inv) : s.audioSettings),
+          midiInputs: applyMidi && midi.ports ? midiInputsFrom(midi.ports) : s.audioSettings.midiInputs,
+        },
+      };
+    });
   },
 
   refreshYtTools: async () => {
@@ -2461,7 +2476,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   togglePlay: () => {
-    if (recordingTransition || get().logicPlaybackBusy) return;
+    if (recordingBusy() || get().logicPlaybackBusy) return;
     if (get().isRecording) { get().stop(); return; }
     if (!get().isPlaying && get().sessionAudio) return;
     const next = !get().isPlaying;
@@ -2504,7 +2519,7 @@ export const useDawStore = create<DawState>((set, get) => {
 
     const wavRel = state.activeRecordWavRel;
     if (wasRecording && wavRel && isTauriRuntime() && bundleDir && recTrackId) {
-      recordingTransition = true;
+      set({ recordingTransition: true });
       finalizingTake = engineBridge.stopRecordingTake(bundleDir).then((rec) => {
         if (!rec) throw new Error('The recorder returned no take.');
         if (rec.wav_relative_path !== wavRel) throw new Error('The recorder returned a different take.');
@@ -2637,7 +2652,7 @@ export const useDawStore = create<DawState>((set, get) => {
         });
         return false;
       }).finally(() => {
-        recordingTransition = false;
+        set({ recordingTransition: false });
         finalizingTake = null;
       });
     }
@@ -2661,10 +2676,14 @@ export const useDawStore = create<DawState>((set, get) => {
 
   toggleRecord: () => {
     if ((get().updatingNow || get().logicPlaybackBusy) && !get().isRecording) return;
-    if (recordingTransition || (get().sessionAudio && !get().isRecording)) return;
+    if (recordingBusy() || (get().sessionAudio && !get().isRecording)) return;
     const state = get();
     if (state.isRecording) {
       get().stop();
+      return;
+    }
+    if (state.audioConfigBusy) {
+      state.showToast('Wait for Audio Settings to finish, then press Record again.');
       return;
     }
 
@@ -2683,7 +2702,7 @@ export const useDawStore = create<DawState>((set, get) => {
     const startBeat = engineBridge.getLatestFrame().playheadBeats;
 
     if (armedAudio && isTauriRuntime() && !(armedMidi?.recordArm && !armedAudio.recordArm)) {
-      recordingTransition = true;
+      set({ recordingTransition: true });
       void (async () => {
         try {
           const bundleDir = await get().ensureWorkingBundleDir();
@@ -2719,7 +2738,7 @@ export const useDawStore = create<DawState>((set, get) => {
           );
         } catch (err) {
           get().showToast(`Record start failed: ${err instanceof Error ? err.message : String(err)}`);
-        } finally { recordingTransition = false; }
+        } finally { set({ recordingTransition: false }); }
       })();
       return;
     }
@@ -3214,7 +3233,7 @@ export const useDawStore = create<DawState>((set, get) => {
   setMixerStripWidth: (px) => set({ mixerStripWidthPx: clamp(px, 96, 200) }),
 
   prepareRecordingTrack: () => {
-    if (get().isRecording || recordingTransition) return;
+    if (get().isRecording || recordingBusy()) return;
     get().addTrack('audio');
     const { selectedTrackId, audioSettings } = get();
     withHistory('Prepare vocal recording', () => set(s => ({
@@ -4997,31 +5016,29 @@ export const useDawStore = create<DawState>((set, get) => {
   setExportModalOpen: (open) => set({ exportModalOpen: open }),
   setAudioSettingsModalOpen: (open) => set({ audioSettingsModalOpen: open }),
 
-  updateAudioSettings: (patch) => {
-    const next = { ...get().audioSettings, ...patch };
-    set({ audioSettings: next });
-    void engineBridge.updateAudioConfig(next).then((inv) => {
-      if (!inv) return;
-      set((s) => ({
-        audioSettings: {
-          ...s.audioSettings,
-          inputDevice: inv.active_input || s.audioSettings.inputDevice,
-          availableOutputs: inv.output_devices,
-          availableInputs: inv.input_devices,
-          streamActive: inv.stream_active,
-          sampleRate:
-            inv.sample_rate === 44100 || inv.sample_rate === 96000 ? inv.sample_rate : 48000,
-          bufferSize:
-            inv.buffer_size === 64 ||
-            inv.buffer_size === 128 ||
-            inv.buffer_size === 256 ||
-            inv.buffer_size === 512 ||
-            inv.buffer_size === 1024
-              ? inv.buffer_size
-              : s.audioSettings.bufferSize,
-        },
-      }));
-    });
+  updateAudioSettings: async (patch) => {
+    const state = get();
+    if (state.isRecording || state.recordingTransition) {
+      set({ audioConfigError: RECORDING_AUDIO_SETTINGS_LOCK });
+      return;
+    }
+    if (state.audioConfigBusy) return; // Never queue a manual change.
+    const next = { ...state.audioSettings, ...patch };
+    ++audioInventoryRevision;
+    if (!isTauriRuntime()) {
+      set({ audioSettings: next, audioConfigError: null });
+      return;
+    }
+    set({ audioConfigBusy: true, audioConfigError: null });
+    try {
+      const inventory = await engineBridge.updateAudioConfig(next);
+      if (!inventory) throw new Error('The audio engine did not confirm the change.');
+      set(s => ({ audioSettings: withAudioInventory({ ...s.audioSettings, ...patch }, inventory) }));
+    } catch (err) {
+      set({ audioConfigError: err instanceof Error ? err.message : String(err) });
+    } finally {
+      set({ audioConfigBusy: false });
+    }
   },
 
   toggleMidiInputPort: async (portId) => {

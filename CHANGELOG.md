@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.40
+
+- MONOLITH blocks audio-device setting changes during count-in, recording, and while it finishes saving the take. The current audio configuration stays in use.
+- Once the take has finished saving, retry the setting change in Audio Settings. A blocked change is not applied automatically.
+
 ## 3.3.39
 
 - FL Studio imports now publish a complete project only after its audio and project files are ready. A failed or canceled import leaves no partial project in Projects or Recents.
