@@ -105,6 +105,11 @@ test('a saved preset survives full / clean / full and dry Save without running a
   assert.deepEqual(live.graphs.at(-1)!.tracks[0].inserts, []);
   assert.equal(live.writes.length, 1);
   assert.equal(await state().refreshPluginEdits(), undefined);
+  const dry = await state().captureManifestBackup();
+  assert.equal(dry.tracks[0].inserts[0].stateChunkB64, 'c2F2ZWQ=');
+  assert.equal(dry.tracks[0].inserts[0].externalParams?.[7], 0.1875);
+  assert.equal(live.active, false);
+  assert.equal(live.snapshots, 1);
   assert.equal(await state().requestSaveProject(), true);
   assert.equal(live.checks, 1);
   assert.equal(live.snapshots, 1);

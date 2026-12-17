@@ -495,6 +495,7 @@ interface DawState {
   openProjectFile: (input?: string | Pick<File, 'text'> | RestartBackup) => Promise<void>;
   setProjectTitle: (title: string) => void;
   exportMonoBundleJson: (titleOverride?: string) => MonoProjectBundle;
+  captureManifestBackup: () => Promise<MonoProjectBundle>;
   importMonoBundleJson: (json: string | MonoProjectBundle) => { ok: boolean; error?: string; playheadBeat?: number };
   showToast: (msg: string) => void;
   clearToast: () => void;
@@ -4910,6 +4911,28 @@ export const useDawStore = create<DawState>((set, get) => {
     withHistory('Rename Project', () => {
       set({ projectTitle });
     }),
+
+  // The JSON backup is a read-only capture, not a project Save. Use the
+  // same live presets and ordering as Save without advancing any checkpoint,
+  // replacing Undo, clearing the dirty indicator, or changing the active path.
+  captureManifestBackup: () => {
+    const generation = projectGeneration;
+    const directory = get().currentBundleDir;
+    const changed = trackDocumentEdits();
+    const check = () => {
+      requireIdleProjectFiles(true);
+      if (generation !== projectGeneration || directory !== get().currentBundleDir || changed() ||
+          get().logicPlaybackBusy || foreignImportRunning() || get().updatingNow) {
+        throw new Error('The session changed. Review your latest edits and export the JSON backup again.');
+      }
+    };
+    return sequenceCapture(async () => {
+      check();
+      const bundle = await engineBridge.snapshotProjectPlugins(get().exportMonoBundleJson());
+      check();
+      return bundle;
+    });
+  },
 
   exportMonoBundleJson: (titleOverride) => {
     const s = get();

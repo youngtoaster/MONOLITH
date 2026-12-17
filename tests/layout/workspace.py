@@ -971,6 +971,7 @@ with sync_playwright() as playwright:
     page.get_by_role("menuitem", name="Import / Export .mono Manifest...").click()
     files = page.get_by_role("dialog", name="Project files")
     page.set_viewport_size({"width": 640, "height": 480})
+    assert "JSON backups do not contain audio" in files.inner_text()
     with page.expect_download() as downloaded:
         files.get_by_role("button", name="Export JSON Backup").click()
     backup = json.loads(downloaded.value.path().read_bytes())

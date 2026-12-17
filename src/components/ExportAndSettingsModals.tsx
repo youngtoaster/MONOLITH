@@ -1191,34 +1191,40 @@ export const MonoBundleModal: React.FC = () => {
 
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [opening, setOpening] = useState(false);
+  const [operation, setOperation] = useState<'open' | 'backup' | null>(null);
   useEffect(() => { if (open) setLoadError(null); }, [open]);
 
   if (!open) return null;
 
   const bundle = exportMonoBundleJson();
 
-  const handleDownloadJson = () => {
-    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+  const handleDownloadJson = async () => {
+    const backup = await useDawStore.getState().captureManifestBackup();
+    if (!useDawStore.getState().bundleModalOpen) return;
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${projectTitle.replace(/[^a-z0-9_-]+/gi, '_')}.mono.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast('Exported project manifest JSON');
+    try {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${backup.session.title.replace(/[^a-z0-9_-]+/gi, '_')}.mono.json`;
+      a.click();
+      showToast('Prepared project manifest JSON');
+    } finally {
+      URL.revokeObjectURL(url);
+    }
   };
 
-  const handleOpen = async (file?: File) => {
-    if (opening) return;
-    setOpening(true);
+  const run = async (action: 'open' | 'backup', file?: File) => {
+    if (operation) return;
+    setOperation(action);
     setLoadError(null);
     try {
-      await openProjectFile(file);
+      if (action === 'backup') await handleDownloadJson();
+      else await openProjectFile(file);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
-      setOpening(false);
+      setOperation(null);
     }
   };
 
@@ -1226,7 +1232,7 @@ export const MonoBundleModal: React.FC = () => {
     <StudioModalShell
       open={open}
       onClose={() => setOpen(false)}
-      closeDisabled={opening}
+      closeDisabled={operation !== null}
       maxWidthClass="max-w-[560px]"
       ariaLabel="Project files"
       accent="amber"
@@ -1234,14 +1240,14 @@ export const MonoBundleModal: React.FC = () => {
       title="Project files"
       subtitle="Inspect active session bundle, import manifests, or save portable copies"
     >
-      {opening && <p role="status">Opening project…</p>}
+      {operation && <p role="status">{operation === 'open' ? 'Opening project…' : 'Preparing JSON backup…'}</p>}
       {loadError && (
         <div role="alert" className="break-words px-3.5 py-2.5 rounded-[7px] bg-[#D64550]/14 border border-[#D64550]/45 text-[#FCA5A5]">
           {loadError}
         </div>
       )}
 
-        <fieldset disabled={opening} className="min-w-0 space-y-4 disabled:opacity-60">
+        <fieldset disabled={operation !== null} className="min-w-0 space-y-4 disabled:opacity-60">
           <label className="flex flex-col gap-1.5">
             <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
               Session Title
@@ -1309,7 +1315,7 @@ export const MonoBundleModal: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => void handleOpen()}
+              onClick={() => void run('open')}
               disabled={!isTauriRuntime()}
               className="h-9 px-3 rounded bg-[#1E2129] hover:bg-[#272B35] border border-studio-line text-[#D8DCE6] flex items-center justify-center gap-1.5 disabled:opacity-40"
             >
@@ -1326,7 +1332,7 @@ export const MonoBundleModal: React.FC = () => {
                 onChange={e => {
                   const file = e.currentTarget.files?.[0];
                   e.currentTarget.value = ''; // A cancelled or repaired backup can be selected again.
-                  if (file) void handleOpen(file);
+                  if (file) void run('open', file);
                 }}
                 className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
               />
@@ -1347,7 +1353,7 @@ export const MonoBundleModal: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={handleDownloadJson}
+              onClick={() => void run('backup')}
               className="h-8 px-4 inline-flex items-center gap-1.5 font-bold bg-[#E59A3C] hover:bg-[#EEAA54] text-[#08090E] rounded-[6px] shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
             >
               <Download className="w-3.5 h-3.5" />

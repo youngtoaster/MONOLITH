@@ -513,3 +513,67 @@ for (const response of ['changed', 'empty', 'invalid']) {
     assert.equal(writes.length, 0);
   });
 }
+
+
+test('a JSON backup captures live knobs without saving, altering Undo, or advancing the editor baseline', async t => {
+  const { hosts, graphs, panel, writes } = studio(t);
+  await engineBridge.syncSession(true);
+  await engineBridge.openExternalPluginEditor(gain.id, gain);
+  panel.value = 0.1875;
+  hosts.set(graphs[0], 'bGl2ZQ==');
+  const before = state();
+  const backup = await state().captureManifestBackup();
+  assert.equal(backup.tracks[0].inserts[0].stateChunkB64, 'bGl2ZQ==');
+  assert.equal(backup.tracks[0].inserts[0].externalParams?.[7], 0.1875);
+  assert.equal(backup.tracks[0].inserts[0].id, gain.id);
+  assert.equal(state().currentBundleDir, before.currentBundleDir);
+  assert.equal(state().currentDocumentRevision, before.currentDocumentRevision);
+  assert.equal(state().commandHistory, before.commandHistory);
+  assert.equal(state().hasUnsavedChanges, false);
+  assert.equal(panel.showing, true);
+  assert.deepEqual(writes, []);
+  await state().refreshPluginEdits();
+  assert.equal(state().hasUnsavedChanges, true);
+});
+
+test('backup failures keep draft lyrics and the project warning, and can retry without a disk save', async t => {
+  const { panel, writes } = studio(t);
+  await engineBridge.syncSession(true);
+  state().setLyrics('Save these lyrics separately');
+  // The fixture does not install the app's startup dirty-state subscription.
+  useDawStore.setState({ hasUnsavedChanges: true, projectSaveError: 'Original is read-only' });
+  const history = state().commandHistory;
+  panel.snapshot = 'interrupted';
+  await assert.rejects(state().captureManifestBackup(), /host stopped responding/);
+  panel.snapshot = 'healthy';
+  const backup = await state().captureManifestBackup();
+  assert.equal(backup.session.notebook?.lyrics, 'Save these lyrics separately');
+  assert.equal(state().commandHistory, history);
+  assert.equal(state().hasUnsavedChanges, true);
+  assert.equal(state().projectSaveError, 'Original is read-only');
+  assert.deepEqual(writes, []);
+});
+
+test('a JSON backup of a missing plug-in preserves the exact original preset without opening its editor', async t => {
+  const { panel, doc, requests, writes } = studio(t);
+  panel.snapshot = 'missing';
+  const backup = await state().captureManifestBackup();
+  assert.deepEqual(backup.tracks[0].inserts[0], doc.tracks[0].inserts[0]);
+  assert.deepEqual(requests.map(([cmd]) => cmd), ['snapshot_external_plugin']);
+  assert.deepEqual(writes, []);
+});
+
+for (const change of ['edit', 'reopen'] as const) {
+  test('a delayed JSON backup cannot publish a stale draft after ' + change, async t => {
+    const { release, writes, doc } = studio(t, 'snapshot_external_plugin');
+    await engineBridge.syncSession(true);
+    const pending = state().captureManifestBackup();
+    await tick();
+    if (change === 'edit') state().setLyrics('Newer revision');
+    else assert.ok(state().importMonoBundleJson(doc).ok);
+    release();
+    await assert.rejects(pending, /session changed/);
+    assert.deepEqual(writes, []);
+    if (change === 'edit') assert.equal(state().notebook.lyrics, 'Newer revision');
+  });
+}

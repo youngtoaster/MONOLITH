@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.27
+
+- Export JSON Backup now includes the project's current third-party plug-in settings, even when they have not been saved to the project yet.
+- A failed plug-in capture or a project switch during export stops the download rather than creating a backup with older settings. Export does not save the project or change undo history.
+- JSON backups still include project data and media references only, not recordings. Keep the original project folder to retain its audio.
+
 ## 3.3.26
 
 - Save, Save As, Save Copy, and edit recovery no longer overwrite a project with older settings after a running plug-in stops responding or fails to save its state. MONOLITH leaves the previously saved files intact and reports the problem.
