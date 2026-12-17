@@ -42,7 +42,7 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::State;
 use tokio::time::{interval, Duration};
 use workspace::{
-    clear_recovery_session_json, create_project_from_template, move_workspace_bundle,
+    clear_recovery_session_json, create_and_open_empty_project, move_workspace_bundle,
     get_workspace_status, initialize_workspace, load_app_settings, load_recovery_session_json,
     open_external_url_in_browser, open_path_in_explorer, pick_audio_file_dialog,
     pick_audio_files_dialog, pick_folder_dialog, pick_mono_bundle_dialog,
@@ -766,9 +766,16 @@ fn save_project_bundle(
 
 #[tauri::command]
 async fn load_project_bundle(bundle_dir: String, defer_activation: Option<bool>) -> Result<CreatedProjectResult, String> {
-    let loaded = tokio::task::spawn_blocking(move || CreatedProjectResult::load(&bundle_dir))
-        .await.map_err(|e| e.to_string())??;
-    if !defer_activation.unwrap_or(false) {
+    let deferred = defer_activation.unwrap_or(false);
+    let loaded = tokio::task::spawn_blocking(move || {
+        if deferred {
+            let selected = workspace::load_selected_project(std::path::Path::new(&bundle_dir))?;
+            CreatedProjectResult::committed(selected)
+        } else {
+            CreatedProjectResult::load(&bundle_dir)
+        }
+    }).await.map_err(|e| e.to_string())??;
+    if !deferred {
         record_last_opened_bundle(&loaded.bundle_dir);
     }
     Ok(loaded)
@@ -880,12 +887,18 @@ async fn workspace_create_project(
     template_bundle_dir: Option<String>,
     project_name: String,
     defer_activation: Option<bool>,
+    expected_template_revision: Option<String>,
 ) -> Result<CreatedProjectResult, String> {
     tokio::task::spawn_blocking(move || {
         let created = if defer_activation.unwrap_or(false) {
-            workspace::create_unopened_project(template_bundle_dir.as_deref(), &project_name)?
+            workspace::create_unopened_project(
+                template_bundle_dir.as_deref(), &project_name, expected_template_revision.as_deref(),
+            )?
         } else {
-            create_project_from_template(template_bundle_dir.as_deref(), &project_name)?
+            if template_bundle_dir.is_some() || expected_template_revision.is_some() {
+                return Err("Choose the template again in Projects. A template copy cannot open before validation.".into());
+            }
+            create_and_open_empty_project(&project_name)?
         };
         CreatedProjectResult::committed(created)
     }).await.map_err(|e| e.to_string())?
@@ -936,6 +949,12 @@ fn workspace_save_project_as(
 #[tauri::command]
 async fn workspace_list_trash() -> Result<Vec<workspace::TrashedBundle>, String> {
     tokio::task::spawn_blocking(workspace::list_workspace_trash).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn workspace_has_project_markers(path: PathBuf) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || workspace::has_project_markers(&path))
+        .await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1177,6 +1196,7 @@ pub fn run() {
             workspace_save_project_as,
             workspace_save_as_template,
             workspace_list_trash,
+            workspace_has_project_markers,
             workspace_move_bundle,
             workspace_open_explorer,
             open_external_url,

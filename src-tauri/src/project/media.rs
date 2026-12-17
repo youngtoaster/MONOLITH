@@ -194,8 +194,16 @@ pub(crate) fn copy_template_media(doc: &Value, source: Option<&Path>, dest: &Pat
     stage_media(&mut media, source, dest)
 }
 
-// Only the manifest importer requires this policy. A failed, zero-byte take
-// is not a recording. Missing or empty peak caches can instead be regenerated.
+/// A new project opened from a template must contain playable media. Check
+/// staged bytes before publication, without treating peak caches as audio.
+pub(crate) fn copy_playable_template_media(doc: &Value, source: &Path, dest: &Path) -> Outcome<()> {
+    let mut files = media_plan(doc, Some(source), None)?;
+    stage_media(&mut files, Some(source), dest)?;
+    check_staged_audio(&files, dest, "Restore the template audio or choose another template.")
+}
+
+// A failed, zero-byte take is not a recording. Missing or empty peak
+// caches can instead be regenerated when importing a manifest.
 pub(crate) fn copy_manifest_media(doc: &Value, source: &Path, dest: &Path) -> Outcome<()> {
     let mut files = media_plan(doc, Some(source), None)?;
     for file in &files {
@@ -205,11 +213,15 @@ pub(crate) fn copy_manifest_media(doc: &Value, source: &Path, dest: &Path) -> Ou
     }
     files.retain(|file| file.bytes > 0);
     stage_media(&mut files, Some(source), dest)?;
+    check_staged_audio(&files, dest, "Restore the recording and try again.")
+}
+
+fn check_staged_audio(files: &[Media], dest: &Path, next_step: &str) -> Outcome<()> {
     // Check the bytes about to be published, not a second read of a
     // potentially changing source. A valid header alone is not audio.
     for file in files.iter().filter(|file| file.relative.starts_with("audio/")) {
         crate::audio::decode::check_audio_start(&dest.join(&file.relative))
-            .map_err(|e| format!("Cannot play {}: {e}. Restore the recording and try again.", file.relative))?;
+            .map_err(|e| format!("Cannot play {}: {e}. {next_step}", file.relative))?;
     }
     Ok(())
 }

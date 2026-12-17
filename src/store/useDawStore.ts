@@ -1,5 +1,5 @@
 import { manifestUsesMedia, readProjectManifest, sameBundlePath } from '../engine/manifestImport';
-import { canMoveWorkspaceItem } from '../engine/workspaceRemoval';
+import { canMoveWorkspaceItem, workspacePath } from '../engine/workspaceRemoval';
 import { referenceGainDb, sameReferenceSource, withReferenceGain } from '../engine/referenceLevels';
 import { readEditRecoveryPreference, writeEditRecoveryPreference, type EditRecoverySummary } from '../engine/editRecovery';
 import { placeStemBatch } from '../engine/stemImport';
@@ -245,6 +245,7 @@ interface DawState {
   projectNamedByUser: boolean;
   scratchBundleDir: string | null;
   workspaceModalOpen: boolean;
+  launchOpenError: string | null;
   workspaceModalMode: 'setup' | 'hub';
   workspace: WorkspaceStatus | null;
   currentBundleDir: string | null;
@@ -489,7 +490,7 @@ interface DawState {
   toggleMidiInputPort: (portId: string) => Promise<void>;
   setPluginManagerModalOpen: (open: boolean, targetId?: string) => void;
   setBundleModalOpen: (open: boolean) => void;
-  openProjectFile: (file?: Pick<File, 'text'> | RestartBackup) => Promise<void>;
+  openProjectFile: (input?: string | Pick<File, 'text'> | RestartBackup) => Promise<void>;
   setProjectTitle: (title: string) => void;
   exportMonoBundleJson: (titleOverride?: string) => MonoProjectBundle;
   importMonoBundleJson: (json: string | MonoProjectBundle) => { ok: boolean; error?: string; playheadBeat?: number };
@@ -1151,6 +1152,7 @@ export const useDawStore = create<DawState>((set, get) => {
   projectNamedByUser: false,
   scratchBundleDir: null,
   workspaceModalOpen: false,
+  launchOpenError: null,
   workspaceModalMode: 'setup',
   workspace: null,
   currentBundleDir: null,
@@ -1303,7 +1305,11 @@ export const useDawStore = create<DawState>((set, get) => {
         const launchPath = await engineBridge.launchProjectPath();
         if (launchPath) {
           try { await get().openProjectPath(launchPath); }
-          catch (error) { get().showToast(String(error)); }
+          catch (error) {
+            // A transient toast can disappear underneath the launch screen.
+            const message = error instanceof Error ? error.message : String(error);
+            set({ launchOpenError: 'Could not open the selected project. ' + message });
+          }
         }
         if (!get().currentBundleDir) await scheduleEngineSync(true);
         // Background non-blocking startup check against GitHub Releases
@@ -1352,24 +1358,55 @@ export const useDawStore = create<DawState>((set, get) => {
     const source = get().currentBundleDir;
     const changed = trackDocumentEdits();
     const current = () => generation === projectGeneration && source === get().currentBundleDir;
-    const stale = () => !current() || changed() || get().updatingNow || get().saveModalOpen ||
+    // The creation itself owns one writer slot. A Save queued behind it
+    // must not lose its project generation when this operation switches.
+    const saveQueued = () => writeCount > 1;
+    const stale = () => !current() || changed() || saveQueued() || get().updatingNow || get().saveModalOpen ||
       !!recordingBlocker() || !!importBlocker() || get().editRecoveryBusy;
+    const stopBeforeCopy = () => {
+      if (!stale()) return false;
+      if (current()) get().showToast(saveQueued()
+        ? 'The template did not open. Finish saving your current project, then try again.'
+        : 'The session changed. Review your latest edits before switching.');
+      return true;
+    };
     return orderedSave(async () => {
-      if (stale()) return;
-      if (get().hasUnsavedChanges && !await engineBridge.confirmProjectSwitch()) return;
-      if (stale()) {
-        if (current()) get().showToast('The session changed. Review your latest edits before switching.');
-        return;
+      if (stopBeforeCopy()) return;
+      let templateRevision: string | null = null;
+      if (templateBundleDir) {
+        // Validate the exact on-disk document before asking to leave the song.
+        // The copy must use this same folder and manifest after confirmation.
+        try {
+          const template = await engineBridge.loadProjectBundle(templateBundleDir, true);
+          if (!template.manifest_revision || !sameBundlePath(template.bundle_dir, templateBundleDir)) {
+            throw new Error('Could not verify the selected template folder.');
+          }
+          readProjectManifest(template.project_json);
+          templateRevision = template.manifest_revision;
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          throw new Error('Cannot use this template. Choose another template or restore a valid copy. Your project was not changed. ' + reason);
+        }
+        if (stopBeforeCopy()) return;
       }
+      if (get().hasUnsavedChanges && !await engineBridge.confirmProjectSwitch()) return;
+      if (stopBeforeCopy()) return;
       // The worker stages and publishes a standalone copy. Only an accepted
       // result can replace the session, update Resume or clear recovery.
-      const created = await engineBridge.createProject(templateBundleDir, name, true);
+      const created = await engineBridge.createProject(templateBundleDir, name, true, templateRevision);
       if (stale()) {
         refreshAfterSave();
-        if (current()) get().showToast('Copy created in Projects. Your newer edits stayed open.');
+        if (current()) get().showToast('Copy created in Projects. Your current project stayed open.');
         return;
       }
-      const parsed = get().importMonoBundleJson(created.project_json);
+      if (!created.bundle_dir || !created.manifest_revision || sameBundlePath(created.bundle_dir, templateBundleDir) ||
+          sameBundlePath(created.bundle_dir, source)) {
+        throw new Error('Could not verify the new project folder. Your current project stayed open.');
+      }
+      // Check the final native response too: a malformed result must never
+      // reach the renderer's project state or advance workspace history.
+      const doc = readProjectManifest(created.project_json);
+      const parsed = get().importMonoBundleJson(doc);
       if (!parsed.ok) throw new Error(parsed.error ?? 'Failed parsing created project bundle.');
       if (get().isPlaying) get().stop();
       engineBridge.setPlayheadBeats(0);
@@ -1392,8 +1429,11 @@ export const useDawStore = create<DawState>((set, get) => {
 
   // File > Project files used to bypass the open confirmation entirely.
   // File reads, native prompts and media copies can all finish after edits.
-  openProjectFile: async file => {
+  openProjectFile: async input => {
     requireIdleProjectFiles();
+    const selectedPath = typeof input === 'string' ? input : null;
+    const file = typeof input === 'string' ? undefined : input;
+    const library = get().workspaceModalOpen;
     const generation = projectGeneration;
     const source = get().currentBundleDir;
     const modal = get().bundleModalOpen;
@@ -1402,20 +1442,30 @@ export const useDawStore = create<DawState>((set, get) => {
     const checkCurrent = () => {
       requireIdleProjectFiles(true);
       if (generation !== projectGeneration || source !== get().currentBundleDir || changed() ||
-          (modal && !get().bundleModalOpen) || (restart && !get().workspaceModalOpen) ||
+          (modal && !get().bundleModalOpen) || ((library || restart) && !get().workspaceModalOpen) ||
           bundleLoads || get().updatingNow || get().editRecoveryBusy || get().saveModalOpen) {
         throw new Error('The session changed. Your latest changes stayed open. Try again.');
       }
     };
     return orderedSave(async () => {
       checkCurrent();
-      const folder = file ? null : await engineBridge.pickMonoBundle(get().workspace?.projects_root);
+      const folder = file ? null : selectedPath ?? await engineBridge.pickMonoBundle(get().workspace?.projects_root);
       if (!file && !folder) return;
       checkCurrent();
       let disk = folder ? await engineBridge.loadProjectBundle(folder, true) : null;
       const raw = file && 'text' in file ? await file.text() : restart?.project_json ?? disk?.project_json;
       checkCurrent();
       if (!raw || (folder && !disk?.manifest_revision)) throw new Error('Missing project manifest or revision.');
+      if (folder && disk) {
+        // A shell-opened .monolith or project.json binds to its containing
+        // directory. A folder selection must never resolve to a different song.
+        const selected = workspacePath(folder);
+        const returned = workspacePath(disk.bundle_dir);
+        const containing = selected.replace(/\/(?:[^/]+\.monolith|project\.json)$/, '');
+        if (!returned || (selected !== returned && containing !== returned)) {
+          throw new Error('The selected file does not belong to this project folder. Choose the original .mono folder.');
+        }
+      }
       let doc = readProjectManifest(raw);
       let media: string | null = null;
       if (file && manifestUsesMedia(doc)) {
@@ -1435,7 +1485,7 @@ export const useDawStore = create<DawState>((set, get) => {
         if (folder && disk) {
           const latest = await engineBridge.loadProjectBundle(folder, true);
           checkCurrent();
-          if (latest.manifest_revision !== disk.manifest_revision) {
+          if (latest.manifest_revision !== disk.manifest_revision || latest.bundle_dir !== disk.bundle_dir) {
             throw new Error('The selected project changed. Your edits stayed open. Choose the folder again.');
           }
         }
@@ -1491,9 +1541,9 @@ export const useDawStore = create<DawState>((set, get) => {
   pendingImport: null,
   openProjectPath: async (path, logicFolder = false) => {
     requireIdleProjectFiles();
-    if (get().hasUnsavedChanges && !await engineBridge.confirmProjectSwitch()) return;
     const fl = logicFolder === 'fl' || /\.flp$/i.test(path);
     if (fl || logicFolder || /\.logicx(?:[\\/]|$)|(?:^|[\\/])ProjectData$/i.test(path)) {
+      if (get().hasUnsavedChanges && !await engineBridge.confirmProjectSwitch()) return;
       if (!get().workspace?.projects_root) {
         set({ pendingImport: {path, format: fl ? 'fl' : true}, workspaceModalOpen: true, workspaceModalMode: 'setup' });
         return;
@@ -1506,7 +1556,9 @@ export const useDawStore = create<DawState>((set, get) => {
       }
       return;
     }
-    await get().openProjectBundle(path);
+    // Library, Resume, Open File and shell launch all use the same guarded
+    // native selection. Foreign importers keep their own completed outputs.
+    await get().openProjectFile(path);
   },
 
   openProjectBundle: async (bundleDir, saved, revision) => {
@@ -1950,6 +2002,7 @@ export const useDawStore = create<DawState>((set, get) => {
     if (blocked) return get().showToast(blocked);
     set((s) => ({
       workspaceModalOpen: open,
+      launchOpenError: open ? s.launchOpenError : null,
       workspaceModalMode: mode ?? s.workspaceModalMode,
     }));
   },
@@ -4782,6 +4835,7 @@ export const useDawStore = create<DawState>((set, get) => {
     const firstMidi = b.tracks.find((t) => t.kind === 'midi');
     set((s) => ({
       sessionAudio: null,
+      launchOpenError: null,
       restartRevision: null,
       lastEditRecoveryAt: null,
       editRecoveryError: null,

@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.3.21
+
+- Projects, Resume, and opening a linked project file now validate the project before asking whether to replace unsaved work. Invalid or changed files leave the current session, undo history, and Recents intact.
+- The Projects folder picker recognizes renamed MONOLITH folders before searching for nearby Logic or FL Studio projects. Standalone JSON backups are still available through Import JSON.
+- Creating a project from a template now rejects invalid project data and required audio that cannot play its first frame. Failed copies leave the template, current work, and Recents unchanged.
+- When Save is queued during template creation, it still targets the original project. Edits made while copying stay in the original project; a finished copy remains separate unless it was opened.
+
 ## 3.3.20
 
 - Restore unsaved session asks before replacing edits and appears even if you skipped Projects setup.

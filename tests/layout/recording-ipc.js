@@ -26,7 +26,7 @@
         case 'plugin:window|destroy': mock.destroyed++; return;
         case 'workspace_status': return {
           needs_setup: !!mock.skipSetup, projects_root: mock.skipSetup ? null : 'Studio', suggested_default: 'Studio', projects: mock.projects, templates: mock.templates.map(t => t.summary),
-          last_opened_bundle: null, custom_plugin_paths: [], bounces_dir: null, library_dir: null,
+          last_opened_bundle: mock.lastOpened ?? null, custom_plugin_paths: [], bounces_dir: null, library_dir: null,
         };
         case 'get_audio_inventory': return {
           output_devices: ['Out'], input_devices: ['Mic'], active_output: 'Out', selected_output: 'Out',
@@ -61,16 +61,47 @@
           mock.switchPrompts = (mock.switchPrompts ?? 0) + 1;
           if (mock.holdChoice) await new Promise(resolve => { mock.finishChoice = resolve; });
           return !!mock.allowProjectSwitch;
+        case 'launch_project_path': return mock.launchFile ?? null;
+        case 'dialog_project_file': return mock.openFile ?? null;
         case 'dialog_pick_mono_bundle': return mock.openFolder ?? null;
+        case 'workspace_has_project_markers': return args.path === mock.markedProject;
+        case 'fl_files':
+          mock.flLookups = (mock.flLookups ?? 0) + 1;
+          return mock.flCandidates ?? [];
+        case 'list_logic_projects':
+          mock.logicLookups = (mock.logicLookups ?? 0) + 1;
+          if (!mock.logicCandidates?.length) throw new Error('No Logic projects found.');
+          return mock.logicCandidates;
+        case 'read_logic_project':
+          mock.logicReader = args.path;
+          throw new Error('Stopped at Logic reader.');
+        case 'show_logic_import_error': return;
+        case 'read_fl_project':
+          mock.flReader = args.path;
+          throw new Error('Stopped at FL Studio reader.');
         case 'load_project_bundle':
-          if (!args.deferActivation || args.bundleDir !== mock.openFolder) throw new Error('Unexpected open.');
+          mock.folderLoads = (mock.folderLoads ?? 0) + 1;
+          if (!args.deferActivation) throw new Error('Projects must not update Recents before acceptance.');
+          if (mock.documents?.[args.bundleDir]) return structuredClone(mock.documents[args.bundleDir]);
+          const template = mock.templates.find(t => t.summary.bundle_dir === args.bundleDir);
+          if (template) return { bundle_dir: args.bundleDir, project_json: JSON.stringify(template.manifest), manifest_revision: 'd'.repeat(64) };
+          if (mock.documents) throw new Error('Open the original .mono folder or its .monolith file.');
+          if (args.bundleDir !== mock.openFolder) throw new Error('Unexpected open.');
           return { bundle_dir: args.bundleDir, project_json: JSON.stringify(mock.templates[0].manifest), manifest_revision: 'e'.repeat(64) };
+        case 'workspace_record_opened_bundle':
+          if (!args.expectedRevision) throw new Error('Missing document receipt');
+          mock.activeRevision = args.expectedRevision;
+          mock.lastOpened = args.bundleDir;
+          return;
         case 'workspace_create_project': {
           if (!args.templateBundleDir) {
             mock.scratchDeferred = args.deferActivation;
             return { bundle_dir: source, project_json: '{}', manifest_revision: 'a'.repeat(64) };
           }
-          if (!args.deferActivation) throw new Error('Template must wait for activation.');
+          if (!args.deferActivation || args.expectedTemplateRevision !== 'd'.repeat(64)) {
+            throw new Error('Template must match the preflight receipt and wait for activation.');
+          }
+          mock.templateWrites = (mock.templateWrites ?? 0) + 1;
           const item = mock.templates.find(t => t.summary.bundle_dir === args.templateBundleDir);
           if (!item) throw new Error('Missing template');
           if (mock.holdCreate) await new Promise(resolve => { mock.finishCreate = resolve; });

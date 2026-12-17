@@ -14,7 +14,7 @@ const oldRevision = 'a'.repeat(64) + ':' + 'b'.repeat(64);
 const receipt = 'c'.repeat(64) + ':' + 'd'.repeat(64);
 
 function desktop(t: test.TestContext, options: {
-  cancel?: boolean; hold?: string; fail?: string; picked?: string | null; wrongDestination?: boolean; replaced?: boolean;
+  wrongFolder?: boolean; cancel?: boolean; hold?: string; fail?: string; picked?: string | null; wrongDestination?: boolean; replaced?: boolean;
 } = {}) {
   const workspace: WorkspaceStatus = {
     needs_setup: false, projects_root: 'Studio', suggested_default: 'Studio',
@@ -46,7 +46,7 @@ function desktop(t: test.TestContext, options: {
           case 'confirm_project_action': return !options.cancel;
           case 'load_project_bundle':
             assert.equal(args.deferActivation, true);
-            return { bundle_dir: latest, project_json: JSON.stringify(doc),
+            return { bundle_dir: options.wrongFolder ? source : latest, project_json: JSON.stringify(doc),
               manifest_revision: options.replaced && calls.includes('confirm_project_action') ? oldRevision : receipt };
           case 'workspace_import_manifest_copy':
             assert.equal(args.expectedRevision, options.picked ? null : oldRevision);
@@ -173,6 +173,44 @@ test('folder changed during the discard prompt does not replace the session or u
   const { untouched } = desktop(t, { replaced: true });
   await assert.rejects(state().openProjectFile(), /selected project changed/i);
   untouched();
+});
+
+for (const path of [latest, latest + '/incoming.monolith', latest + '/project.json']) {
+  test('direct open validates before asking, accepts only its containing folder, and can retry: ' + path, async t => {
+    const options = { cancel: true, wrongFolder: false };
+    const { doc, calls, untouched, registered } = desktop(t, options);
+    const original = doc.session.keyRoot;
+    Object.assign(doc.session, { keyRoot: {} });
+    await assert.rejects(state().openProjectPath(path), /invalid/i);
+    doc.session.keyRoot = original;
+    options.wrongFolder = true;
+    await assert.rejects(state().openProjectPath(path), /does not belong/i);
+    assert.ok(!calls.includes('confirm_project_action') && !calls.includes('dialog_pick_mono_bundle'));
+    untouched();
+    options.wrongFolder = false;
+    await state().openProjectPath(path);
+    untouched();
+    options.cancel = false;
+    await state().openProjectPath(path);
+    assert.deepEqual(registered, [latest]);
+    assert.equal(state().currentBundleDir, latest);
+    assert.equal(state().currentDocumentRevision, receipt);
+    assert.equal(state().notebook.lyrics, 'Other lyric');
+    assert.ok(!state().hasUnsavedChanges && state().projectNamedByUser);
+  });
+}
+
+test('delayed project row or linked launch cannot discard edits made while reading the document', async t => {
+  const { calls, finish, registered } = desktop(t, { hold: 'load_project_bundle' });
+  const opening = state().openProjectPath(latest + '/incoming.monolith');
+  await tick();
+  state().setLyrics('Later note');
+  finish();
+  await assert.rejects(opening, /session changed/i);
+  assert.equal(state().notebook.lyrics, 'Later note');
+  assert.equal(state().currentBundleDir, source);
+  assert.ok(!calls.includes('confirm_project_action'));
+  assert.deepEqual(registered, []);
 });
 
 test('standalone JSON cannot inherit a folder through Ctrl+S, a scratch lease or a plug-in ID', async t => {

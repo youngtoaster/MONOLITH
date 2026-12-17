@@ -1304,6 +1304,7 @@ class NativeEngineBridge {
     templateBundleDir: string | null,
     projectName: string,
     deferActivation = false,
+    expectedTemplateRevision: string | null = null,
   ): Promise<DiskProject> {
     if (!isTauriRuntime()) {
       throw new Error('Creating disk .mono bundles requires the Monolith Desktop app.');
@@ -1312,6 +1313,7 @@ class NativeEngineBridge {
       templateBundleDir,
       projectName,
       deferActivation,
+      expectedTemplateRevision,
     });
   }
 

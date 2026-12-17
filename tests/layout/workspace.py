@@ -893,6 +893,17 @@ with sync_playwright() as playwright:
     library.locator(".session-row").get_by_text("Vocal pair", exact=True).click()
     assert library.locator(".create-session select").input_value() == "Studio/Templates/Vocal pair.mono"
     library.locator(".create-session input").fill("Pair")
+    template_doc = page.evaluate("mockRecorder.templates[0].manifest")
+    invalid = json.loads(json.dumps(template_doc))
+    invalid["session"]["keyRoot"] = {}
+    page.evaluate("doc => { mockRecorder.templates[0].manifest = doc; }", invalid)
+    before_template = page.evaluate("({prompts: mockRecorder.switchPrompts ?? 0, writes: mockRecorder.templateWrites ?? 0})")
+    library.get_by_role("button", name="Create project", exact=True).click()
+    library.get_by_role("alert").get_by_text("Cannot use this template", exact=False).wait_for()
+    assert library.locator(".create-session input").input_value() == "Pair"
+    assert page.evaluate("({prompts: mockRecorder.switchPrompts ?? 0, writes: mockRecorder.templateWrites ?? 0})") == before_template
+    assert page.evaluate("!mockRecorder.accepted && !mockRecorder.cleared")
+    page.evaluate("doc => { mockRecorder.templates[0].manifest = doc; }", template_doc)
     page.evaluate("() => { mockRecorder.allowProjectSwitch = true; mockRecorder.holdCreate = true; }")
     library.get_by_role("button", name="Create project", exact=True).click()
     page.wait_for_function("typeof mockRecorder.finishCreate === 'function'")
@@ -1088,6 +1099,110 @@ with sync_playwright() as playwright:
     lyrics.press("Control+s")
     setup.wait_for()
     assert page.evaluate("!!mockRecorder.restartBackup && !mockRecorder.cleared && !mockRecorder.saves.length")
+    page.close()
+    # A linked file can be launched before the splash disappears. Leave
+    # a persistent error in Projects and keep the previous Resume choice.
+    managed = "Studio/Projects/Managed.mono"
+    external = "External/Concert.mono"
+    clicked = external + "/concert.monolith"
+    session = json.loads(json.dumps(backup))
+    session["session"].update(title="Managed", keyRoot="C")
+    session["session"]["notebook"]["lyrics"] = "Home song"
+    good = {"bundle_dir": managed, "project_json": json.dumps(session), "manifest_revision": "a" * 64}
+    session["session"].update(title="Concert", keyRoot={})
+    session["session"]["notebook"]["lyrics"] = "Live song"
+    broken = {"bundle_dir": external, "project_json": json.dumps(session), "manifest_revision": "b" * 64}
+    session["session"]["keyRoot"] = "G"
+    fixed = {**broken, "project_json": json.dumps(session), "manifest_revision": "c" * 64}
+    rows = [{"name": title + ".mono", "title": title, "bundle_dir": folder, "is_template": False,
+             "bpm": 120, "sample_rate": 48000, "key_root": "C", "key_scale": "Major", "track_count": 2,
+             "region_count": 0, "saved_at": session["savedAt"]} for folder, title in [(managed, "Managed"), (external, "Concert")]]
+    initial = {"projects": rows, "lastOpened": managed, "launchFile": clicked, "openFile": clicked,
+               "documents": {managed: good, external: broken, clicked: broken}}
+    page = browser.new_page(viewport={"width": 1280, "height": 720}, reduced_motion="reduce")
+    page.add_init_script(script=Path("tests/layout/recording-ipc.js").read_text(encoding="utf-8") +
+                         "\nObject.assign(mockRecorder, " + json.dumps(initial) + ")")
+    page.goto(f"http://127.0.0.1:{server.server_port}/")
+    page.locator(".launch-stage").wait_for(state="detached")
+    library = page.get_by_role("dialog", name="MONOLITH Projects & Templates")
+    library.get_by_role("alert").get_by_text("Could not open the selected project", exact=False).wait_for()
+    assert page.evaluate("mockRecorder.lastOpened") == managed
+    library.get_by_role("button", name="Resume project").click()
+    library.wait_for(state="hidden")
+    page.get_by_role("tab", name="Lyrics", exact=True).click()
+    lyrics = page.get_by_role("textbox", name="Project lyrics")
+    assert lyrics.input_value() == "Home song"
+    lyrics.fill("Unsaved line")
+    lyrics.press("Control+o")
+    row = library.locator(".session-row").get_by_text("Concert", exact=True)
+    row.click()
+    library.get_by_role("alert").get_by_text("Invalid MONOLITH manifest", exact=False).wait_for()
+    assert not page.evaluate("mockRecorder.switchPrompts") and lyrics.input_value() == "Unsaved line"
+    assert page.evaluate("mockRecorder.lastOpened") == managed
+    page.evaluate("doc => { mockRecorder.documents[doc.bundle_dir] = doc; }", fixed)
+    row.click()
+    page.wait_for_function("mockRecorder.switchPrompts === 1")
+    assert lyrics.input_value() == "Unsaved line" and library.is_visible()
+    page.evaluate("mockRecorder.allowProjectSwitch = true")
+    row.click()
+    library.wait_for(state="hidden")
+    assert lyrics.input_value() == "Live song" and page.evaluate("mockRecorder.lastOpened") == external
+    lyrics.press("Control+o")
+    library.locator(".session-row").get_by_text("Managed", exact=True).click()
+    library.wait_for(state="hidden")
+    assert lyrics.input_value() == "Home song"
+    page.evaluate("doc => { mockRecorder.documents[mockRecorder.openFile] = doc; }", fixed)
+    lyrics.press("Control+o")
+    library.get_by_role("button", name="Open file…").click()
+    library.wait_for(state="hidden")
+    assert lyrics.input_value() == "Live song" and page.evaluate("mockRecorder.lastOpened") == external
+    # Open folder must validate a non-project without offering to discard
+    # the live draft. A complete renamed native project beats nearby imports.
+    lyrics.fill("Unsaved before picker")
+    lyrics.press("Control+o")
+    page.evaluate("""() => Object.assign(mockRecorder, {
+        openFolder: "External/Unknown", switchPrompts: 0, folderLoads: 0,
+    })""")
+    open_folder = library.get_by_role("button", name="Open folder…", exact=True)
+    open_folder.click()
+    library.get_by_role("alert").get_by_text("Open the original .mono", exact=False).wait_for()
+    assert page.evaluate("!mockRecorder.switchPrompts && mockRecorder.folderLoads === 1")
+    assert lyrics.input_value() == "Unsaved before picker" and page.evaluate("mockRecorder.lastOpened") == external
+    renamed = "External/Renamed legacy"
+    page.evaluate("""doc => {
+        mockRecorder.documents[doc.bundle_dir] = doc;
+        Object.assign(mockRecorder, {
+            openFolder: doc.bundle_dir, markedProject: doc.bundle_dir,
+            logicCandidates: ["Nearby.logicx"], flCandidates: ["Nearby.flp"], flLookups: 0, logicLookups: 0,
+        });
+    }""", {**good, "bundle_dir": renamed})
+    open_folder.click()
+    library.wait_for(state="hidden")
+    assert lyrics.input_value() == "Home song" and page.evaluate("mockRecorder.lastOpened") == renamed
+    assert page.evaluate("!mockRecorder.logicLookups && !mockRecorder.flLookups")
+    for count, text in enumerate(("Legacy saved", "Legacy saved twice"), 1):
+        lyrics.fill(text)
+        lyrics.press("Control+s")
+        page.wait_for_function("count => mockRecorder.saves.length === count", arg=count)
+        assert page.evaluate("mockRecorder.saves.at(-1).manifest.session.notebook.lyrics") == text
+    # Reach the real frontend importer, stopping at the native decoder
+    # boundary so no foreign project is created in this routing test.
+    lyrics.press("Control+o")
+    for picked, target, is_folder in [
+        ("External/Logic", "External/Logic/Test.logicx", True),
+        ("External/Live.logicx", "External/Live.logicx", True),
+        ("External/FL", "External/FL/Beat.flp", True),
+        ("External/Beat.flp", "External/Beat.flp", False),
+    ]:
+        fl = target.endswith(".flp")
+        page.evaluate("args => Object.assign(mockRecorder, args)", {
+            "openFolder" if is_folder else "openFile": picked, "flReader": None, "logicReader": None,
+            "logicCandidates": [] if fl else [target], "flCandidates": [target] if fl else [],
+        })
+        (open_folder if is_folder else library.get_by_role("button", name="Open file…")).click()
+        page.wait_for_function("reader => !!mockRecorder[reader]", arg="flReader" if fl else "logicReader")
+        assert page.evaluate("mockRecorder.flReader ?? mockRecorder.logicReader") == target
+        assert lyrics.input_value() == "Legacy saved twice" and page.evaluate("mockRecorder.lastOpened") == renamed
     page.close()
     browser.close()
 server.shutdown()

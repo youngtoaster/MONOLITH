@@ -41,6 +41,7 @@ export const WorkspaceSetupModal: React.FC = () => {
   const mode = useDawStore((s) => s.workspaceModalMode);
   const setOpen = useDawStore((s) => s.setWorkspaceModalOpen);
   const workspace = useDawStore((s) => s.workspace);
+  const launchError = useDawStore((s) => s.launchOpenError);
   const projectTitle = useDawStore((s) => s.projectTitle);
   const recoveryError = useDawStore(s => s.editRecoveryError);
   const currentBundleDir = useDawStore((s) => s.currentBundleDir);
@@ -230,9 +231,10 @@ export const WorkspaceSetupModal: React.FC = () => {
     setBusy(true);
     setErrorMsg(null);
     try {
-      const browseFolder = folder && !/\.(mono|logicx)$/i.test(picked);
-      let format: boolean | 'fl' = browseFolder;
-      if (browseFolder) {
+      const packagedLogic = /\.logicx[\\/]*$/i.test(picked);
+      const browseFolder = folder && !packagedLogic && !/\.mono[\\/]*$/i.test(picked);
+      let format: boolean | 'fl' = false;
+      if (browseFolder && !await invoke<boolean>('workspace_has_project_markers', { path: picked })) {
         const [logic,fl] = await Promise.all([
           invoke<string[]>('list_logic_projects',{path:picked}).catch(()=>[]),
           invoke<string[]>('fl_files',{path:picked,media:false}),
@@ -249,8 +251,12 @@ export const WorkspaceSetupModal: React.FC = () => {
           if (!choice) return;
           format = choice==='fl' ? 'fl' : true;
         } else if (fl.length) format = 'fl';
+        else if (logic.length) format = true;
       }
-      await useDawStore.getState().openProjectPath(picked,format);
+      // No matches is not a Logic import. The native project opener checks
+      // the selected directory before asking about the current document.
+      if (folder && !format && !packagedLogic) await useDawStore.getState().openProjectFile(picked);
+      else await useDawStore.getState().openProjectPath(picked, format);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -387,9 +393,9 @@ export const WorkspaceSetupModal: React.FC = () => {
       {fileOperation && (
         <div role="status" className="mx-6 mt-3 text-[12px] text-studio-muted shrink-0">{fileOperation}</div>
       )}
-      {errorMsg && (
+      {(errorMsg || launchError) && (
         <div role="alert" className="mx-6 mt-4 px-3.5 py-2.5 rounded-[7px] bg-[#D64550]/12 border border-[#D64550]/40 text-[#FCA5A5] text-[11.5px] shrink-0">
-          {errorMsg}
+          {errorMsg || launchError}
         </div>
       )}
 
