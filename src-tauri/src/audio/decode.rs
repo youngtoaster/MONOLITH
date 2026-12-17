@@ -6,13 +6,14 @@ use hound::{SampleFormat, WavSpec, WavWriter};
 use rubato::{FftFixedInOut, Resampler};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::DecoderOptions;
+use symphonia::core::audio::{Channels, SampleBuffer};
+use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_FLAC, CODEC_TYPE_VORBIS};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::FormatOptions;
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
+use symphonia::core::meta::{MetadataOptions, Tag, Value};
 use symphonia::core::probe::Hint;
 
 use crate::audio::bpm::analyze_pcm_bpm;
@@ -59,7 +60,9 @@ pub struct ImportedAudioAsset {
 }
 
 /// Decodes supported audio files (including Logic PCM CAF) into stereo `f32`
-/// PCM and resamples to `target_sr` if non-zero.
+/// PCM and resamples to `target_sr` if non-zero. Supported WAV, FLAC,
+/// 5.1 Vorbis and labelled PCM CAF beds are folded into stereo, not stored
+/// as a surround bus.
 pub fn decode_audio_file(path: &Path, target_sr: u32) -> Result<DecodedAudio, String> {
     let mut decoded = decode_source(path, false)?;
 
@@ -86,10 +89,11 @@ fn decode_source(path: &Path, probe: bool) -> Result<DecodedAudio, String> {
         return decode_wav_fast(path, probe).or_else(|_| decode_with_symphonia(path, probe));
     }
     decode_with_symphonia(path, probe).map_err(|error| {
-        if has_extension("caf") {
+        if has_extension("caf") && error != SURROUND_LAYOUT_ERROR {
             format!(
-                "Could not decode CAF audio {:?}: {error}. If this file plays in Logic, export it as WAV or AIFF and try again.",
+                "Could not decode CAF audio {:?}: {reason}. Export it as stereo WAV and try again.",
                 path.file_name().unwrap_or(path.as_os_str()),
+                reason = error.trim_end().trim_end_matches('.'),
             )
         } else {
             error
@@ -100,6 +104,11 @@ fn decode_source(path: &Path, probe: bool) -> Result<DecodedAudio, String> {
 fn decode_wav_fast(path: &Path, probe: bool) -> Result<DecodedAudio, String> {
     let mut reader = hound::WavReader::open(path).map_err(|e| format!("WAV open error: {e}"))?;
     let spec = reader.spec();
+    if spec.channels > 2 {
+        // Hound drops the speaker mask. Let the layout-aware decoder read
+        // surround files rather than clipping them down to the first pair.
+        return Err("Surround WAV requires its declared speaker layout".into());
+    }
     let channels = spec.channels.max(1) as usize;
     let sr = spec.sample_rate.max(1);
 
@@ -145,9 +154,268 @@ fn decode_wav_fast(path: &Path, probe: bool) -> Result<DecodedAudio, String> {
     })
 }
 
+const SURROUND_LAYOUT_ERROR: &str =
+    "This surround audio has an unknown or unsupported speaker layout. Export it as stereo WAV and try again.";
+
+fn inspect_wave_layout(file: &mut File) -> Option<(u16, Option<Channels>)> {
+    file.rewind().ok()?;
+    let end = hound::read_wave_header(file).ok()?.min(file.metadata().ok()?.len());
+    let mut pos = 12;
+    // Only read the format header, skipping unrelated chunks and their
+    // RIFF padding. Do not use Symphonia's inferred/padded WAV channel mask.
+    while pos + 8 <= end {
+        let mut chunk = [0; 8];
+        file.read_exact(&mut chunk).ok()?;
+        let size = u32::from_le_bytes(chunk[4..].try_into().ok()?) as u64;
+        pos += 8 + size + (size & 1);
+        if pos > end { return None; }
+        match &chunk[..4] {
+            b"fmt " if size >= 4 => {
+                let mut fmt = [0; 40];
+                file.read_exact(&mut fmt[..4]).ok()?;
+                let count = u16::from_le_bytes([fmt[2], fmt[3]]);
+                if count <= 2 || size < 40 { return Some((count, None)); }
+                file.read_exact(&mut fmt[4..]).ok()?;
+                // WAVEFORMATEXTENSIBLE with standard speaker-slot subformats,
+                // not an ambisonic B-format GUID.
+                const SUBTYPE_SUFFIX: [u8; 12] = [0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71];
+                if fmt[..2] != [0xfe, 0xff] || fmt[16..18] != [22, 0] || fmt[28..] != SUBTYPE_SUFFIX {
+                    return Some((count, None));
+                }
+                let bits = u32::from_le_bytes(fmt[20..24].try_into().ok()?);
+                let layout = Channels::from_bits(bits).filter(|channels| channels.count() == usize::from(count));
+                return Some((count, layout));
+            }
+            b"fmt " | b"data" => return None,
+            _ => { file.seek(SeekFrom::Start(pos)).ok()?; }
+        }
+    }
+    None
+}
+
+// Validate the channel count without applying the surround speaker allowlist
+// to mono/stereo. Those inputs keep Symphonia's existing speaker handling;
+// we only need to prove their packet width before supplying an EOF size.
+fn check_caf_mono_stereo_chan(
+    file: &mut File,
+    size: u64,
+    tag: u32,
+    bitmap: u32,
+    descriptions: u32,
+    channels: u32,
+) -> Option<()> {
+    if size != 12 + 20 * u64::from(descriptions) { return None; }
+    match tag {
+        0 if bitmap == 0 && descriptions == channels => {
+            let mut first = None;
+            for _ in 0..descriptions {
+                let mut description = [0; 20];
+                file.read_exact(&mut description).ok()?;
+                let label = u32::from_be_bytes(description[..4].try_into().ok()?);
+                if first == Some(label) { return None; }
+                first = Some(label);
+            }
+        }
+        0x0001_0000 if descriptions == 0 && bitmap.count_ones() == channels => {}
+        tag if tag > 0x0001_0000 && descriptions == 0 && bitmap == 0 && tag & 0xffff == channels => {}
+        _ => return None,
+    }
+    Some(())
+}
+
+// Only CAF PCM with an explicit bitmap or MPEG 5.1 A tag before its data
+// is supported for surround. Seek over finite audio, but continue inspecting
+// chunk headers: the demuxer can apply a later channel layout.
+fn inspect_caf_pcm_layout(
+    file: &mut File,
+    declared_count: &mut Option<u32>,
+) -> Option<(Option<Channels>, Option<(u64, u64)>)> {
+    file.seek(SeekFrom::Start(8)).ok()?;
+    let end = file.metadata().ok()?.len();
+    let mut frame_bytes = None;
+    let mut layout = None;
+    let mut seen_chan = false;
+    let mut seen_data = false;
+    while file.stream_position().ok()? < end {
+        let mut header = [0; 12];
+        file.read_exact(&mut header).ok()?;
+        let pos = file.stream_position().ok()?;
+        let raw_size = i64::from_be_bytes(header[4..].try_into().ok()?);
+        let to_eof = &header[..4] == b"data" && raw_size == -1;
+        let size = if to_eof { end.checked_sub(pos)? } else { u64::try_from(raw_size).ok()? };
+        let next = pos.checked_add(size)?;
+        if next > end { return None; }
+        match &header[..4] {
+            b"desc" if size == 32 && frame_bytes.is_none() && !seen_chan && !seen_data => {
+                let mut desc = [0; 32];
+                file.read_exact(&mut desc).ok()?;
+                let field = |offset| u32::from_be_bytes(desc[offset..offset+4].try_into().unwrap());
+                let channels = field(24);
+                *declared_count = Some(channels);
+                if &desc[8..12] != b"lpcm" { return None; }
+                let bytes = field(16);
+                let bits = field(28);
+                if field(20) != 1 || channels == 0 ||
+                    !matches!(bits, 8 | 16 | 24 | 32 | 64) ||
+                    bits.checked_div(8)?.checked_mul(channels)? != bytes {
+                    return None;
+                }
+                frame_bytes = Some(u64::from(bytes));
+            }
+            b"chan" if size >= 12 && frame_bytes.is_some() && !seen_chan && !seen_data => {
+                let mut chan = [0; 12];
+                file.read_exact(&mut chan).ok()?;
+                let tag = u32::from_be_bytes(chan[..4].try_into().ok()?);
+                let bitmap = u32::from_be_bytes(chan[4..8].try_into().ok()?);
+                let descriptions = u32::from_be_bytes(chan[8..].try_into().ok()?);
+                let channels = (*declared_count)?;
+                seen_chan = true;
+                if channels <= 2 {
+                    check_caf_mono_stereo_chan(file, size, tag, bitmap, descriptions, channels)?;
+                } else {
+                    if size != 12 || descriptions != 0 { return None; }
+                    let bits = match tag {
+                        0x0001_0000 => bitmap,
+                        // kAudioChannelLayoutTag_MPEG_5_1_A: L, R, C, LFE, Ls, Rs.
+                        0x0079_0006 if bitmap == 0 => 0x3f,
+                        _ => return None,
+                    };
+                    let mask = Channels::from_bits(bits)?;
+                    if mask.count() as u32 != channels { return None; }
+                    layout = Some(mask);
+                }
+            }
+            b"data" if !seen_data => {
+                let payload = size.checked_sub(4)?; // CAF edit count
+                if payload == 0 || payload % frame_bytes? != 0 { return None; }
+                seen_data = true;
+                if to_eof {
+                    // There are no further chunks by definition. Symphonia
+                    // needs a finite size to locate and read the final packet.
+                    return Some((layout, Some((pos.checked_sub(8)?, size))));
+                }
+            }
+            b"desc" | b"chan" | b"data" => return None,
+            _ => {}
+        }
+        file.seek(SeekFrom::Start(next)).ok()?;
+    }
+    seen_data.then_some((layout, None))
+}
+
+// Supply only the known length field to the demuxer, without buffering PCM
+// or modifying the source. Reads can split the header at any byte boundary.
+struct SizedCafData {
+    file: File,
+    offset: u64,
+    size: [u8; 8],
+}
+
+impl Read for SizedCafData {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let pos = self.file.stream_position()?;
+        let n = self.file.read(buf)?;
+        let start = pos.max(self.offset);
+        let end = pos.saturating_add(n as u64).min(self.offset + 8);
+        if start < end {
+            buf[(start-pos) as usize..(end-pos) as usize]
+                .copy_from_slice(&self.size[(start-self.offset) as usize..(end-self.offset) as usize]);
+        }
+        Ok(n)
+    }
+}
+
+impl Seek for SizedCafData {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> { self.file.seek(pos) }
+}
+
+impl MediaSource for SizedCafData {
+    fn is_seekable(&self) -> bool { true }
+    fn byte_len(&self) -> Option<u64> { self.file.metadata().ok().map(|m| m.len()) }
+}
+
+fn flac_speaker_mask(tags: &[Tag]) -> Result<Option<Channels>, &'static str> {
+    let mut mask = None;
+    // RFC 9639 §8.6.2: non-default FLAC layouts declare ascending WAVE
+    // speaker bits in a Vorbis comment. Symphonia returns the default mask.
+    for tag in tags.iter().filter(|t| t.key.eq_ignore_ascii_case("WAVEFORMATEXTENSIBLE_CHANNEL_MASK")) {
+        let Value::String(text) = &tag.value else { return Err(SURROUND_LAYOUT_ERROR); };
+        if !text.get(..2).is_some_and(|prefix| prefix.eq_ignore_ascii_case("0x")) {
+            return Err(SURROUND_LAYOUT_ERROR);
+        }
+        let declared = u32::from_str_radix(&text[2..], 16).ok().and_then(Channels::from_bits)
+            .ok_or(SURROUND_LAYOUT_ERROR)?;
+        if mask.is_some_and(|previous| previous != declared) { return Err(SURROUND_LAYOUT_ERROR); }
+        mask = Some(declared);
+    }
+    Ok(mask)
+}
+
+struct StereoFold(Vec<(f32, f32)>);
+
+impl StereoFold {
+    fn new(layout: Channels) -> Result<Self, &'static str> {
+        use Channels as C;
+        let side = std::f32::consts::FRAC_1_SQRT_2;
+        // The ITU-R BS.775 front/center/surround balance, applied to named
+        // bed channels. Effects-only LFE is not included in a stereo fold.
+        let mut weights = layout.iter().map(|speaker| match speaker {
+            C::FRONT_LEFT => Ok((1., 0.)),
+            C::FRONT_RIGHT => Ok((0., 1.)),
+            C::FRONT_CENTRE | C::REAR_CENTRE => Ok((side, side)),
+            C::REAR_LEFT | C::SIDE_LEFT => Ok((side, 0.)),
+            C::REAR_RIGHT | C::SIDE_RIGHT => Ok((0., side)),
+            C::LFE1 => Ok((0., 0.)),
+            _ => Err(SURROUND_LAYOUT_ERROR),
+        }).collect::<Result<Vec<_>, _>>()?;
+        let (left, right) = weights.iter().fold((0_f32, 0_f32), |(l, r), &(a, b)| (l + a, r + b));
+        // Constant, shared headroom prevents clipping for correlated
+        // full-scale channels and preserves the stereo balance. The gain
+        // depends only on the layout, never on the music or its duration.
+        let headroom = left.max(right).max(1.);
+        for (left, right) in &mut weights {
+            *left /= headroom;
+            *right /= headroom;
+        }
+        Ok(Self(weights))
+    }
+
+    fn frame(&self, frame: &[f32]) -> (f32, f32) {
+        let (left, right) = frame.iter().zip(&self.0).fold((0_f64, 0_f64), |(l, r), (&v, &(a, b))| {
+            let v = if v.is_finite() { f64::from(v) } else { 0. };
+            (l + f64::from(a) * v, r + f64::from(b) * v)
+        });
+        (left.clamp(-1., 1.) as f32, right.clamp(-1., 1.) as f32)
+    }
+}
+
 fn decode_with_symphonia(path: &Path, probe: bool) -> Result<DecodedAudio, String> {
-    let file = File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut file = File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+    let mut header = [0; 12];
+    let is_wave = file.read_exact(&mut header).is_ok() && &header[..4] == b"RIFF" && &header[8..] == b"WAVE";
+    let wave_layout = if is_wave {
+        let (count, mask) = inspect_wave_layout(&mut file).ok_or("Could not read WAV format metadata")?;
+        // Validate the original count and mask before Symphonia can infer or
+        // repair them. Keep its existing decode for mono/stereo encodings.
+        if count > 2 { Some(mask.ok_or(SURROUND_LAYOUT_ERROR)?) } else { None }
+    } else { None };
+    let mut caf_layout = None;
+    let mut eof_caf_size = None;
+    if &header[..4] == b"caff" {
+        let mut count = None;
+        let inspected = inspect_caf_pcm_layout(&mut file, &mut count);
+        if count.is_some_and(|n| n > 2) {
+            caf_layout = Some(inspected.and_then(|(mask, _)| mask).ok_or(SURROUND_LAYOUT_ERROR)?);
+        }
+        eof_caf_size = inspected.and_then(|(_, size)| size);
+    }
+    file.rewind().map_err(|e| format!("Could not read audio header: {e}"))?;
+    let media: Box<dyn MediaSource> = if let Some((offset, size)) = eof_caf_size {
+        Box::new(SizedCafData { file, offset, size: size.to_be_bytes() })
+    } else {
+        Box::new(file)
+    };
+    let mss = MediaSourceStream::new(media, Default::default());
 
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
@@ -176,6 +444,8 @@ fn decode_with_symphonia(path: &Path, probe: bool) -> Result<DecodedAudio, Strin
     let mut left = Vec::new();
     let mut right = Vec::new();
     let mut sample_buf: Option<SampleBuffer<f32>> = None;
+    let mut layout = None;
+    let mut stereo_fold = None;
 
     loop {
         let packet = match format.next_packet() {
@@ -197,18 +467,45 @@ fn decode_with_symphonia(path: &Path, probe: bool) -> Result<DecodedAudio, Strin
         match decoder.decode(&packet) {
             Ok(decoded) => {
                 let spec = *decoded.spec();
-                let ch = spec.channels.count().max(1);
+                let ch = spec.channels.count();
+                if ch == 0 || layout.is_some_and(|previous: Channels| {
+                    previous != spec.channels && (previous.count() > 2 || ch > 2)
+                }) {
+                    return Err(SURROUND_LAYOUT_ERROR.into());
+                }
+                if ch > 2 && stereo_fold.is_none() {
+                    let mask = if is_wave {
+                        wave_layout.filter(|mask| *mask == spec.channels).ok_or(SURROUND_LAYOUT_ERROR)?
+                    } else if codec_params.codec == CODEC_TYPE_FLAC {
+                        let metadata = format.metadata();
+                        let tags = metadata.current().map_or(&[][..], |revision| revision.tags());
+                        flac_speaker_mask(tags)?.unwrap_or(spec.channels)
+                    } else if codec_params.codec == CODEC_TYPE_VORBIS && ch == 6 {
+                        // Symphonia's Vorbis decoder explicitly reorders 5.1
+                        // from Vorbis order to ascending speaker bits.
+                        let standard = Channels::from_bits(0x3f).ok_or(SURROUND_LAYOUT_ERROR)?;
+                        if spec.channels != standard { return Err(SURROUND_LAYOUT_ERROR.into()); }
+                        standard
+                    } else if let Some(mask) = caf_layout.filter(|mask| *mask == spec.channels) {
+                        mask
+                    } else {
+                        // Some container readers infer a nominal layout by
+                        // count. Don't reinterpret unidentified channels.
+                        return Err(SURROUND_LAYOUT_ERROR.into());
+                    };
+                    if mask.count() != ch { return Err(SURROUND_LAYOUT_ERROR.into()); }
+                    stereo_fold = Some(StereoFold::new(mask)?);
+                }
+                layout = Some(spec.channels);
                 let frames = if probe { decoded.frames().min(1) } else { decoded.frames() };
                 let buf = sample_buf.get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
-                if buf.capacity() < frames * ch {
+                if buf.capacity() < decoded.frames() * ch {
                     *buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
                 }
                 buf.copy_interleaved_ref(decoded);
-                let data = buf.samples();
-                for f in 0..frames {
-                    let base = f * ch;
-                    let l = data[base];
-                    let r = if ch >= 2 { data[base + 1] } else { l };
+                for frame in buf.samples().chunks_exact(ch).take(frames) {
+                    let (l, r) = if let Some(fold) = &stereo_fold { fold.frame(frame) }
+                        else { (frame[0], frame.get(1).copied().unwrap_or(frame[0])) };
                     left.push(l);
                     right.push(r);
                 }
@@ -641,6 +938,247 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn proven_vorbis_and_caf_pcm_orders_do_not_guess() {
+        let dir = std::env::temp_dir().join(format!("monolith-confirmed-surround-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ogg = dir.join("markers.ogg");
+        std::fs::write(&ogg, include_bytes!("../../tests/fixtures/surround-markers-5.1.ogg")).unwrap();
+        let v = decode_audio_file(&ogg, 0).unwrap();
+        let weights = [(1.0,0.0),(0.0,1.0),(0.70710677,0.70710677),(0.0,0.0),(0.70710677,0.0),(0.0,0.70710677)];
+        for (ch, (left, right)) in weights.into_iter().enumerate() {
+            let range = ch*4096+1000..ch*4096+3000;
+            for (out, weight) in [(&v.left,left),(&v.right,right)] {
+                let peak = out[range.clone()].iter().copied().map(f32::abs).fold(0., f32::max);
+                assert!((peak - 0.5493 * weight / (1. + 2. * std::f32::consts::FRAC_1_SQRT_2)).abs() < 0.035, "channel {ch}: {peak}");
+            }
+        }
+
+        // CAF channel bitmap and MPEG 5.1 A both describe this actual PCM
+        // order. The identical layout-free asset must not be guessed.
+        let caf = dir.join("markers.caf");
+        let build = |label: Option<(u32,u32)>| {
+            let mut bytes = b"caff\x00\x01\x00\x00".to_vec();
+            let mut chunk = |kind: &[u8;4], data: &[u8]| {
+                bytes.extend(kind);
+                bytes.extend((data.len() as u64).to_be_bytes());
+                bytes.extend(data);
+            };
+            let mut desc = 48000_f64.to_be_bytes().to_vec();
+            desc.extend(b"lpcm");
+            for field in [2_u32, 12, 1, 6, 16] { desc.extend(field.to_be_bytes()); }
+            chunk(b"desc", &desc);
+            if let Some((tag, bitmap)) = label {
+                let chan = [tag, bitmap, 0].into_iter().flat_map(u32::to_be_bytes).collect::<Vec<_>>();
+                chunk(b"chan", &chan);
+            }
+            let mut data = vec![0;4];
+            for row in 0..6 {
+                for ch in 0..6 {
+                    data.extend(if row == ch { 16384_i16 } else { 0 }.to_le_bytes());
+                }
+            }
+            chunk(b"data",&data);
+            bytes
+        };
+        for label in [(0x0079_0006,0),(0x0001_0000,0x3f)] {
+            std::fs::write(&caf, build(Some(label))).unwrap();
+            check_audio_start(&caf).unwrap();
+            let d = decode_audio_file(&caf, 0).unwrap();
+            for (i,(l,r)) in weights.into_iter().enumerate() {
+                let gain = 0.5 / (1. + 2. * std::f32::consts::FRAC_1_SQRT_2);
+                close_stereo(&d, i, (l*gain,r*gain));
+            }
+        }
+        let normal = build(Some((0x0001_0000, 0x3f)));
+        let data = normal.windows(4).position(|w| w == b"data").unwrap();
+        let mut finite = normal.clone();
+        finite.extend(b"free");
+        finite.extend(3_u64.to_be_bytes());
+        finite.extend([0; 3]);
+        let mut eof = normal.clone();
+        eof[data+4..data+12].copy_from_slice(&(-1_i64).to_be_bytes());
+        for bytes in [normal.clone(), finite, eof] {
+            std::fs::write(&caf, bytes).unwrap();
+            let decoded = decode_audio_file(&caf, 0).unwrap();
+            assert_eq!(decoded.left.len(), 6);
+            for (i, (l, r)) in weights.into_iter().enumerate() {
+                let gain = 0.5 / (1. + 2. * std::f32::consts::FRAC_1_SQRT_2);
+                close_stereo(&decoded, i, (l*gain, r*gain));
+            }
+        }
+        let mut width = normal.clone();
+        width[36..40].copy_from_slice(&8_u32.to_be_bytes());
+        let mut count = width.clone();
+        count[44..48].copy_from_slice(&4_u32.to_be_bytes());
+        let mut incomplete = normal.clone();
+        incomplete.pop();
+        for tag in [0x007a_0006_u32, 0x0001_0000] {
+            let mut trailing = normal.clone();
+            trailing.extend(b"chan");
+            trailing.extend(12_u64.to_be_bytes());
+            trailing.extend(tag.to_be_bytes());
+            trailing.extend(0x3f_u32.to_be_bytes());
+            trailing.extend(0_u32.to_be_bytes());
+            std::fs::write(&caf, trailing).unwrap();
+            assert_eq!(decode_audio_file(&caf, 0).unwrap_err(), SURROUND_LAYOUT_ERROR);
+        }
+        for bytes in [width, count, incomplete] {
+            std::fs::write(&caf, bytes).unwrap();
+            assert_eq!(check_audio_start(&caf).unwrap_err(), SURROUND_LAYOUT_ERROR);
+        }
+        std::fs::write(&caf, build(Some((0x0001_0000, 0x03)))).unwrap();
+        assert_eq!(check_audio_start(&caf).unwrap_err(), SURROUND_LAYOUT_ERROR);
+        std::fs::write(&caf, build(None)).unwrap();
+        assert_eq!(check_audio_start(&caf).unwrap_err(), SURROUND_LAYOUT_ERROR);
+        assert_eq!(decode_audio_file(&caf, 0).unwrap_err(), SURROUND_LAYOUT_ERROR);
+        std::fs::write(&caf, b"caff").unwrap();
+        let error = check_audio_start(&caf).unwrap_err();
+        assert!(error.starts_with("Could not decode CAF audio") &&
+            error.ends_with("Export it as stereo WAV and try again.") &&
+            !error.contains("..") && !error.contains("AIFF"), "{error}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    const MARKERS: [usize; 6] = [31, 63, 95, 127, 159, 191];
+    const SURROUND_FLAC: &[u8] = include_bytes!("../../tests/fixtures/surround-markers-5.1.flac");
+
+    fn speaker_fixture_wav<const N: usize>(mask: Option<u32>, frames: &[[i16; N]]) -> Vec<u8> {
+        let mut body = b"WAVEfmt ".to_vec();
+        body.extend_from_slice(&(if mask.is_some() { 40_u32 } else { 16 }).to_le_bytes());
+        let block = N as u16 * 2;
+        for bytes in [&(if mask.is_some() { 0xfffe_u16 } else { 1 }).to_le_bytes(), &(N as u16).to_le_bytes()] {
+            body.extend_from_slice(bytes);
+        }
+        body.extend_from_slice(&48_000_u32.to_le_bytes());
+        body.extend_from_slice(&(48_000 * u32::from(block)).to_le_bytes());
+        body.extend_from_slice(&block.to_le_bytes());
+        body.extend_from_slice(&16_u16.to_le_bytes());
+        if let Some(mask) = mask {
+            body.extend_from_slice(&[22, 0, 16, 0]);
+            body.extend_from_slice(&mask.to_le_bytes());
+            body.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71]);
+        }
+        body.extend_from_slice(b"data");
+        body.extend_from_slice(&(frames.len() as u32 * u32::from(block)).to_le_bytes());
+        for input in frames.iter().flatten() { body.extend_from_slice(&input.to_le_bytes()); }
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        wav.extend(body);
+        wav
+    }
+
+    fn marked_frames<const N: usize>() -> Vec<[i16; N]> {
+        let mut frames = vec![[0; N]; 512];
+        for (channel, frame) in MARKERS.into_iter().take(N).enumerate() {
+            frames[frame][channel] = if channel % 2 == 0 { 16_384 } else { -16_384 };
+        }
+        frames[255] = [i16::MAX; N];
+        frames[319] = [i16::MIN; N];
+        frames
+    }
+
+    fn with_flac_channel_tag(raw: &[u8], field: &[u8]) -> Vec<u8> {
+        // The fixture consists of one STREAMINFO block followed by lossless
+        // 16-bit PCM markers. Add an RFC 9639 Vorbis comment before the frames.
+        let mut file = raw[..42].to_vec();
+        file[4] &= 0x7f;
+        let size = 12_u32 + field.len() as u32;
+        file.extend_from_slice(&[0x84, (size >> 16) as u8, (size >> 8) as u8, size as u8]);
+        file.extend_from_slice(&0_u32.to_le_bytes()); // Empty vendor string.
+        file.extend_from_slice(&1_u32.to_le_bytes());
+        file.extend_from_slice(&(field.len() as u32).to_le_bytes());
+        file.extend_from_slice(field);
+        file.extend_from_slice(&raw[42..]);
+        file
+    }
+
+    fn close_stereo(audio: &DecodedAudio, frame: usize, expected: (f32, f32)) {
+        let actual = (audio.left[frame], audio.right[frame]);
+        assert!((actual.0 - expected.0).abs() < 0.000_002 && (actual.1 - expected.1).abs() < 0.000_002,
+            "frame {frame}: expected {expected:?}, got {actual:?}");
+    }
+
+    #[test]
+    fn imported_surround_wav_and_flac_agree_in_saved_and_cached_audio() {
+        let dir = caf_fixture_dir("surround-5_1");
+        let wav = speaker_fixture_wav(Some(0x3f), &marked_frames::<6>());
+        for (file, input) in [("speakers.wav", wav.as_slice()), ("speakers.flac", SURROUND_FLAC)] {
+            let source = dir.join(file);
+            std::fs::write(&source, input).unwrap();
+            check_audio_start(&source).unwrap();
+            let (asset, cache) = import_audio_to_bundle_with_pcm(&source, &dir.join("bundle"), 48_000).unwrap();
+            let saved = decode_audio_file(&dir.join("bundle").join(asset.wav_relative_path), 48_000).unwrap();
+            let side = std::f32::consts::FRAC_1_SQRT_2;
+            let front = 0.5 / (1. + 2. * side);
+            let fold = front * side;
+            for output in [&cache, &saved] {
+                assert_eq!((output.sample_rate, output.left.len()), (48_000, 512));
+                assert_eq!(output.duration_seconds, 512. / 48_000.);
+                for (frame, expected) in MARKERS.into_iter().zip([
+                    (front, 0.), (0., -front), (fold, fold), (0., 0.), (fold, 0.), (0., -fold),
+                ]) { close_stereo(output, frame, expected); }
+                close_stereo(output, 255, (32767. / 32768., 32767. / 32768.));
+                close_stereo(output, 319, (-1., -1.));
+                assert!(output.left.iter().chain(&output.right).all(|v| v.abs() <= 1.));
+            }
+            assert_eq!(std::fs::read(&source).unwrap(), input);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn labelled_surround_does_not_confuse_quad_back_left_and_lcr_center() {
+        let dir = caf_fixture_dir("surround-masks");
+        let quad = dir.join("quad.wav");
+        let lcr = dir.join("lcr.wav");
+        std::fs::write(&quad, speaker_fixture_wav(Some(0x33), &marked_frames::<4>())).unwrap();
+        std::fs::write(&lcr, speaker_fixture_wav(Some(0x07), &marked_frames::<3>())).unwrap();
+        let side = std::f32::consts::FRAC_1_SQRT_2;
+        let level = 0.5 * side / (1. + side);
+        close_stereo(&decode_audio_file(&quad, 0).unwrap(), MARKERS[2], (level, 0.));
+        close_stereo(&decode_audio_file(&lcr, 0).unwrap(), MARKERS[2], (level, level));
+        let flac = dir.join("custom.flac");
+        let data = with_flac_channel_tag(SURROUND_FLAC, b"waveformatextensible_channel_mask=0X70B");
+        std::fs::write(&flac, data).unwrap();
+        let custom = decode_audio_file(&flac, 0).unwrap();
+        close_stereo(&custom, MARKERS[2], (0., 0.)); // This mask puts LFE there, not front center.
+        let fold = 0.5 * side / (1. + 2. * side);
+        close_stereo(&custom, MARKERS[3], (-fold, -fold)); // Declared rear center.
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unlabelled_or_unsupported_surround_leaves_no_managed_audio_and_mono_stereo_are_unchanged() {
+        let dir = caf_fixture_dir("surround-unsupported");
+        let wave = dir.join("source.wav");
+        let target = dir.join("bundle");
+        let quad = marked_frames::<4>();
+        let mut ambisonic = speaker_fixture_wav(Some(0x33), &quad);
+        ambisonic[48..52].copy_from_slice(&[0x21, 0x07, 0xd3, 0x11]); // B-format subformat GUID.
+        for bytes in [speaker_fixture_wav(None, &quad), speaker_fixture_wav(Some(0), &quad),
+            speaker_fixture_wav(Some(0x07), &quad), speaker_fixture_wav(Some(0x813), &quad), ambisonic] {
+            std::fs::write(&wave, &bytes).unwrap();
+            assert!(import_audio_to_bundle(&wave, &target, 48_000).unwrap_err().contains("stereo WAV"));
+            assert!(!target.exists());
+            assert_eq!(std::fs::read(&wave).unwrap(), bytes);
+        }
+        let flac = dir.join("bad-mask.flac");
+        let data = with_flac_channel_tag(SURROUND_FLAC, b"WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x7");
+        std::fs::write(&flac, data).unwrap();
+        assert!(import_audio_to_bundle(&flac, &target, 48_000).unwrap_err().contains("stereo WAV"));
+        assert!(!target.exists());
+        std::fs::write(&wave, speaker_fixture_wav(None, &marked_frames::<1>())).unwrap();
+        let mono = decode_audio_file(&wave, 0).unwrap();
+        assert_eq!(mono.left, mono.right);
+        assert_eq!(mono.left[MARKERS[0]], 0.5);
+        std::fs::write(&wave, speaker_fixture_wav(None, &marked_frames::<2>())).unwrap();
+        let stereo = decode_audio_file(&wave, 0).unwrap();
+        assert_eq!((stereo.left[MARKERS[0]], stereo.right[MARKERS[0]]), (0.5, 0.));
+        assert_eq!((stereo.left[MARKERS[1]], stereo.right[MARKERS[1]]), (0., -0.5));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     // CAF stores its chunk sizes and audio description in big-endian order.
     fn pcm24_caf(encoding: &[u8; 4], frames: &[(i32, i32)]) -> Vec<u8> {
         let mut file = b"caff\0\x01\0\0desc".to_vec();
@@ -665,6 +1203,60 @@ mod tests {
             std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap()));
         std::fs::create_dir(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn eof_sized_stereo_caf_matches_finite_stereo_caf() {
+        let dir = caf_fixture_dir("eof-stereo");
+        let path = dir.join("stereo.caf");
+        let finite = pcm24_caf(b"lpcm", &[(5_242_880, -2_097_152), (0, 1_048_576)]);
+        std::fs::write(&path, &finite).unwrap();
+        let expected = decode_audio_file(&path, 0).unwrap();
+        assert_eq!(expected.left.len(), 2);
+        let data = finite.windows(4).position(|w| w == b"data").unwrap();
+        let layout_chunk = |tag: u32, labels: &[u32]| {
+            let mut chunk = b"chan".to_vec();
+            chunk.extend((12 + 20 * labels.len() as u64).to_be_bytes());
+            chunk.extend(tag.to_be_bytes());
+            chunk.extend(0_u32.to_be_bytes());
+            chunk.extend((labels.len() as u32).to_be_bytes());
+            for label in labels {
+                chunk.extend(label.to_be_bytes());
+                chunk.extend([0; 16]);
+            }
+            chunk
+        };
+        let stereo = layout_chunk(0x0065_0002, &[]);
+        let headphones = layout_chunk(0x0066_0002, &[]);
+        let descriptions = layout_chunk(0, &[1, 2]);
+        let mut odd_free = stereo.clone();
+        odd_free.extend(b"free");
+        odd_free.extend(3_u64.to_be_bytes());
+        odd_free.extend([0; 3]);
+        for metadata in [vec![], stereo.clone(), headphones.clone(), descriptions, odd_free] {
+            for to_eof in [false, true] {
+                let mut bytes = finite.clone();
+                if to_eof {
+                    bytes[data+4..data+12].copy_from_slice(&(-1_i64).to_be_bytes());
+                }
+                bytes.splice(data..data, metadata.clone());
+                std::fs::write(&path, bytes).unwrap();
+                let decoded = decode_audio_file(&path, 0).unwrap();
+                assert_eq!(decoded.left, expected.left);
+                assert_eq!(decoded.right, expected.right);
+            }
+        }
+        let mut duplicate = stereo;
+        duplicate.extend(headphones);
+        for metadata in [duplicate, layout_chunk(0, &[1, 1]), layout_chunk(0x0065_0001, &[])] {
+            let mut bytes = finite.clone();
+            bytes[data+4..data+12].copy_from_slice(&(-1_i64).to_be_bytes());
+            bytes.splice(data..data, metadata);
+            std::fs::write(&path, bytes).unwrap();
+            let error = decode_audio_file(&path, 0).unwrap_err();
+            assert!(error.ends_with("Export it as stereo WAV and try again."), "{error}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -724,7 +1316,7 @@ mod tests {
             std::fs::write(&input, bytes).unwrap();
             let bundle = dir.join("project.mono");
             let failure = import_audio_to_bundle(&input, &bundle, 48_000).unwrap_err();
-            assert!(failure.contains("CAF audio") && failure.contains("WAV or AIFF"), "{failure}");
+            assert!(failure.contains("CAF audio") && failure.ends_with("Export it as stereo WAV and try again.") && !failure.contains(".."), "{failure}");
             assert!(!bundle.exists());
         }
         std::fs::remove_dir_all(dir).unwrap();

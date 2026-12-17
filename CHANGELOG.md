@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.44
+
+- Supported surround audio now imports as stereo with fixed headroom, keeping center and surround channels audible instead of dropping them. Verified inputs include 5.1 WAV with a speaker mask, 5.1 FLAC, standard 5.1 Vorbis, and 5.1 PCM CAF with a supported speaker bitmap or MPEG 5.1 A layout. The stereo mix leaves out LFE and does not create surround tracks.
+- Ambiguous or unsupported surround layouts now prompt you to export a stereo WAV. Ordinary mono and stereo keep their existing channel balance. Supported PCM CAF files also import when the data length is marked “to end of file.”
+
 ## 3.3.43
 
 - GlueComp, LevelComp, Noise Gate, and VoxLevel can use an Aux return as a sidechain key. They read the completed Aux input before its own trim, inserts, and fader, in both playback and export. The selectors prevent feedback routes; existing looping detector assignments stay silent without interrupting the mix.

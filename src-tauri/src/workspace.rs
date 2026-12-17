@@ -858,8 +858,13 @@ fn stage_project_import_in(
         // private folder's paths. Drop the decode buffer as each file finishes.
         let asset = import_audio_to_bundle(file, stage.path(), rate).map_err(|error| {
             if format == ProjectImportFormat::FlStudio {
-                format!("Could not import FL Studio audio {:?}: {error}. Replace the sample with playable audio and try again.",
-                    file.file_name().unwrap_or(file.as_os_str()))
+                let name = file.file_name().unwrap_or(file.as_os_str());
+                if error.ends_with("Export it as stereo WAV and try again.") {
+                    format!("Could not import FL Studio audio {name:?}: {error}")
+                } else {
+                    let reason = error.trim_end().trim_end_matches('.');
+                    format!("Could not import FL Studio audio {name:?}: {reason}. Replace the sample with playable audio and try again.")
+                }
             } else { error }
         })?;
         assets.insert(source.clone(), asset);
@@ -2121,15 +2126,19 @@ mod tests {
         write_stereo_wav_24(&first, &source_pcm, &source_pcm, 44_100).unwrap();
         std::fs::write(&second, b"caff\0\x01\0\0desc").unwrap();
         let original = std::fs::read(&first).unwrap();
-        let mut seen = Vec::new();
-        let failure = stage_project_import_in(&projects, ProjectImportFormat::Logic, "Logic Song", &sources, 48_000,
-            |done, total, _| {
-                seen.push((done, total));
-                Ok(())
-            }).err().unwrap();
-        assert!(failure.contains("WAV or AIFF"), "{failure}");
-        assert_eq!(seen, [(0, 2), (1, 2)]);
-        assert_eq!(std::fs::read_dir(&projects).unwrap().count(), 1);
+        for format in [ProjectImportFormat::Logic, ProjectImportFormat::FlStudio] {
+            let mut seen = Vec::new();
+            let failure = stage_project_import_in(&projects, format, "Logic Song", &sources, 48_000,
+                |done, total, _| {
+                    seen.push((done, total));
+                    Ok(())
+                }).err().unwrap();
+            assert!(failure.ends_with("Export it as stereo WAV and try again."), "{failure}");
+            assert_eq!(failure.matches("try again").count(), 1, "{failure}");
+            assert!(!failure.contains("again..") && !failure.contains("AIFF"), "{failure}");
+            assert_eq!(seen, [(0, 2), (1, 2)]);
+            assert_eq!(std::fs::read_dir(&projects).unwrap().count(), 1);
+        }
         assert_eq!(std::fs::read(prior.join("project.json")).unwrap(), prior_json);
         assert_eq!(std::fs::read(prior.join("audio/take.wav")).unwrap(), prior_take);
         assert_eq!(std::fs::read(&first).unwrap(), original);
