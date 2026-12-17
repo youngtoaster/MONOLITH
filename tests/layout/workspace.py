@@ -1309,6 +1309,56 @@ with sync_playwright() as playwright:
         page.wait_for_function("reader => !!mockRecorder[reader]", arg="flReader" if fl else "logicReader")
         assert page.evaluate("mockRecorder.flReader ?? mockRecorder.logicReader") == target
         assert lyrics.input_value() == "Legacy saved twice" and page.evaluate("mockRecorder.lastOpened") == renamed
+    # A non-grid playhead on a fractional imported clip must split at
+    # one shared boundary. Inspect the actual renderer-to-native payload.
+    fractional = json.loads(good["project_json"])
+    fractional["session"]["playheadBeat"] = 0
+    track = next((t for t in fractional["tracks"] if t["kind"] == "midi"), fractional["tracks"][0])
+    track["kind"] = "midi"
+    fractional["regions"] = [{
+        "id": "fractional-midi", "trackId": track["id"], "name": "Fractional MIDI",
+        "kind": "midi", "startBeat": 0.733, "durationBeats": 3.583, "offsetBeats": 0.137,
+        "clipGainDb": 0, "fadeInBeats": 0, "fadeOutBeats": 0, "fadeInCurve": 0,
+        "fadeOutCurve": 0, "crossfadeOutBeats": 0, "muted": False, "color": track["color"],
+        "midiNotes": [
+            {"id": "cross", "pitch": 60, "velocity": 88, "startBeat": 0.3125, "durationBeats": 2},
+            {"id": "late", "pitch": 62, "velocity": 96, "startBeat": 2.709, "durationBeats": 0.341},
+        ],
+    }]
+    project_path = "External/Fractional MIDI.mono"
+    original = json.dumps(fractional)
+    page.evaluate("""([path, doc]) => {
+        mockRecorder.openFolder = path;
+        mockRecorder.markedProject = path;
+        mockRecorder.documents[path] = { bundle_dir: path, project_json: doc, manifest_revision: 'f'.repeat(64) };
+    }""", [project_path, original])
+    open_folder.click()
+    library.wait_for(state="hidden")
+    selector = page.get_by_test_id("region-fractional-midi")
+    selector.focus()  # Pointer-up inside a clip seeks to a separate snapped beat.
+    graphs = page.evaluate("mockRecorder.graphs")
+    page.evaluate("() => { mockRecorder.frame(-Infinity, false, 0); mockRecorder.frame(-Infinity, false, 1.8709); }")
+    page.keyboard.press("Control+t")
+    page.wait_for_function("count => mockRecorder.graphs > count && mockRecorder.session.regions.length === 2", arg=graphs)
+    left, right = page.evaluate("mockRecorder.session.regions")
+    assert abs(left["start_beat"] + left["duration_beats"] - right["start_beat"]) < 1e-9, (left, right)
+    assert right["start_beat"] == 1.87, (left, right)  # unchanged once-only split snapping
+    assert abs(right["start_beat"] + right["duration_beats"] - 4.316) < 1e-9
+    assert abs(left["midi_notes"][0]["duration_beats"] + right["midi_notes"][0]["duration_beats"] - 2) < 1e-9
+    assert abs(right["start_beat"] + right["midi_notes"][1]["start_beat"] - 3.442) < 1e-9
+    page.evaluate("mockRecorder.frame(-Infinity, false, 2.6374)")
+    page.keyboard.press("Control+t")
+    page.wait_for_function("mockRecorder.session.regions.length === 3")
+    page.keyboard.press("Control+z")
+    page.wait_for_function("mockRecorder.session.regions.length === 2")
+    page.keyboard.press("Control+z")
+    page.wait_for_function("mockRecorder.session.regions.length === 1")
+    page.keyboard.press("Control+Shift+z")
+    page.wait_for_function("mockRecorder.session.regions.length === 2")
+    page.keyboard.press("Control+Shift+z")
+    page.wait_for_function("mockRecorder.session.regions.length === 3")
+    assert page.evaluate("path => mockRecorder.documents[path].project_json", project_path) == original
+    print("PASS fractional MIDI split: Ctrl+T, native payload continuity, repeated split, Undo/Redo, untouched source")
     page.close()
     browser.close()
 server.shutdown()

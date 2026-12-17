@@ -121,3 +121,59 @@ test('an active MIDI take cannot be cut out from under a held key', t => {
   state().trimRegionEdge(drums, 'left', 1);
   assert.equal(clip(drums).startBeat, 1);
 });
+
+test('fractional MIDI splits keep adjacent bounds, source offset and emitted note timing', t => {
+  begin(t);
+  const base = clip(bass);
+  const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+  for (const startBeat of [0.003, 3.127, 11 / 3]) {
+    const offsetBeats = 0.137;
+    const durationBeats = 3.583;
+    const original = {
+      ...base, startBeat, offsetBeats, durationBeats,
+      midiNotes: [
+        { id: 'cross', pitch: 60, velocity: 88, startBeat: 0.3125, durationBeats: 2 },
+        { id: 'late', pitch: 62, velocity: 96, startBeat: 2.709, durationBeats: 0.341 },
+      ],
+    };
+    useDawStore.setState({ regions: [original] });
+    const before = sent(bass);
+    const requested = startBeat + 1.1379;
+    const split = Math.round(requested * 100) / 100; // existing split snapping
+    state().splitRegionAtBeat(bass, requested);
+    const rightId = state().selectedRegionId!;
+    const left = sent(bass);
+    const right = sent(rightId);
+    near(left.start_beat + left.duration_beats, split);
+    near(right.start_beat, split);
+    near(right.start_beat + right.duration_beats, startBeat + durationBeats);
+    near(clip(rightId).offsetBeats, offsetBeats + split - startBeat);
+    near(left.midi_notes[0].start_beat + left.midi_notes[0].duration_beats, split - startBeat);
+    near(right.midi_notes[0].start_beat, 0);
+    near(right.midi_notes[0].duration_beats + left.midi_notes[0].duration_beats, 2);
+    near(right.start_beat + right.midi_notes[1].start_beat, startBeat + 2.709);
+
+    state().splitRegionAtBeat(rightId, 100); // unchanged midpoint fallback, rounded once
+    const lastId = state().selectedRegionId!;
+    const middle = sent(rightId);
+    const last = sent(lastId);
+    near(last.start_beat, Math.round((split + right.duration_beats / 2) * 100) / 100);
+    near(middle.start_beat + middle.duration_beats, last.start_beat);
+    near(last.start_beat + last.duration_beats, startBeat + durationBeats);
+    for (const item of [left, middle, last]) {
+      assert.ok(item.duration_beats > 0);
+      for (const note of item.midi_notes) {
+        assert.ok(note.start_beat >= 0 && note.duration_beats > 0);
+        assert.ok(note.start_beat + note.duration_beats <= item.duration_beats + 1e-9);
+      }
+    }
+    state().undo();
+    assert.deepEqual(sent(rightId), right);
+    state().undo();
+    assert.deepEqual(sent(bass), before);
+    state().redo();
+    state().redo();
+    assert.deepEqual(sent(lastId), last);
+    assert.equal(original.midiNotes[0].durationBeats, 2);
+  }
+});

@@ -35,10 +35,11 @@
         case 'get_midi_inputs': return [];
         case 'start_telemetry_stream': {
           let index = 0;
-          mock.frame = (peak, playing = true) => {
+          mock.frame = (peak, playing = true, beat = 0) => {
             const bytes = new ArrayBuffer(1248), view = new DataView(bytes);
             view.setUint32(0, 0x544c4e4d, true);
             view.setUint32(4, 2, true);
+            view.setFloat64(8, beat, true);
             view.setUint32(24, playing ? 1 : 0, true);
             view.setFloat32(32, -1.72, true); // sample peak, NOT true peak
             view.setFloat32(64, -Infinity, true);

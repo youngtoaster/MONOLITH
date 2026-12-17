@@ -4266,10 +4266,10 @@ export const useDawStore = create<DawState>((set, get) => {
       get().showToast('Region is too short to split');
       return;
     }
-    const span = effectiveSplit - target.startBeat;
-    const rel = target.kind === 'audio' ? span : Math.round(span * 100) / 100;
-    const remaining = target.durationBeats - rel;
-    const rightDuration = target.kind === 'audio' ? remaining : Math.round(remaining * 100) / 100;
+    // The absolute split was already rounded by resolveSmartSplitBeat.
+    // Use one exact boundary for both clip edges and the MIDI note projection.
+    const rel = effectiveSplit - target.startBeat;
+    const rightDuration = target.durationBeats - rel;
     const midi = splitMidiContent(target, rel, rightDuration);
 
     const left: TimelineRegion = {
@@ -4289,7 +4289,7 @@ export const useDawStore = create<DawState>((set, get) => {
       name: `${target.name} (2)`,
       startBeat: effectiveSplit,
       durationBeats: rightDuration,
-      offsetBeats: target.kind === 'audio' ? target.offsetBeats + rel : Math.round((target.offsetBeats + rel) * 100) / 100,
+      offsetBeats: target.offsetBeats + rel,
       fadeOutBeats: Math.min(target.fadeOutBeats,target.durationBeats-rel),
       fadeInBeats: 0,
       ...audioWindow(target, rel, target.durationBeats),

@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.3.42
+
+- Splitting a MIDI clip at a fractional beat keeps both halves on the same boundary, without gaps or overlaps. Notes that cross the split keep their combined length, and notes after the split keep their original timing.
+
 ## 3.3.41
 
 - Stopping a recording no longer depends on space in the transport command queue. MONOLITH finishes writing the captured audio before adding the take to the timeline.
