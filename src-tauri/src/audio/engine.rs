@@ -30,7 +30,7 @@ use super::synth::{SynthBank, SynthPatch};
 use super::telemetry::{
     TelemetrySnapshot, TrackMeterSample, FFT_BIN_COUNT, GONIOMETER_POINTS, MAX_TELEMETRY_TRACKS,
 };
-use crate::dsp::plugins::{PluginSlotConfig, ProcessingMode, TrackDspRack};
+use crate::dsp::plugins::{PluginSlotConfig, PluginSlotRuntime, ProcessingMode, TrackDspRack};
 use crate::midi::events::{MidiMessage, RoutedMidiEvent};
 use crate::project::bundle::write_peak_cache;
 
@@ -332,6 +332,9 @@ pub struct PreparedGraph {
     pub loop_start_beat: f64,
     pub loop_end_beat: f64,
     pub tracks: Vec<PreparedTrack>,
+    // Reserved on the control thread. Removed rack slots travel with the
+    // departing graph so processor and hosted-worker teardown is off the callback.
+    retired_rack_slots: Vec<Vec<PluginSlotRuntime>>,
     pub aux_order: Vec<usize>,
     pub regions: Vec<PreparedRegion>,
     midi_timeline: MidiTimeline,
@@ -666,6 +669,7 @@ impl RtProcessor {
             .collect();
 
         let default_graph = PreparedGraph {
+            retired_rack_slots: Vec::new(),
             logic_monitor: false,
             bpm: 120.0,
             time_sig_num: 4,
@@ -955,7 +959,17 @@ impl RtProcessor {
                     }
                 }
                 next_graph.midi_timeline.reconcile(&mut self.synth);
-                let old = std::mem::replace(&mut self.graph, next_graph);
+                let mut old = std::mem::replace(&mut self.graph, next_graph);
+                // Racks outlive graph swaps. If the new session has fewer
+                // tracks, no later update would clear the abandoned slots.
+                // Move their allocations intact to the existing graph reaper;
+                // the old graph reserved one entry per former track.
+                for rack in self.racks.iter_mut().take(old.tracks.len()).skip(self.graph.tracks.len()) {
+                    if !rack.slots.is_empty() {
+                        debug_assert!(old.retired_rack_slots.len() < old.retired_rack_slots.capacity());
+                        old.retired_rack_slots.push(std::mem::take(&mut rack.slots));
+                    }
+                }
                 let _ = self.reaper_tx.try_send(old);
             }
         }
@@ -2346,6 +2360,7 @@ impl AudioEngineHandle {
             .unwrap_or((false, 1.0));
 
         let mut graph = PreparedGraph {
+            retired_rack_slots: Vec::with_capacity(tracks.len()),
             logic_monitor: payload.logic_monitor,
             metronome_enabled: payload.metronome_enabled,
             new_project: false,
@@ -2556,6 +2571,94 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_shorter_graph_reaps_only_removed_racks_and_keeps_live_monitoring() {
+        use crate::dsp::plugins::PluginEngine;
+
+        fn graph(tracks: Vec<PreparedTrack>) -> PreparedGraph {
+            PreparedGraph {
+                retired_rack_slots: Vec::with_capacity(tracks.len()),
+                logic_monitor: false,
+                bpm: 120.0,
+                time_sig_num: 4,
+                loop_enabled: false,
+                loop_start_beat: 0.0,
+                loop_end_beat: 4.0,
+                aux_order: vec![],
+                tracks,
+                regions: vec![],
+                midi_timeline: MidiTimeline::default(),
+                ref_audio: None,
+                ref_active_b: false,
+                ref_match_lin: 1.0,
+                ref_ceiling_db: 0.0,
+                metronome_enabled: None,
+                new_project: false,
+            }
+        }
+
+        let (cmd_tx, cmd_rx) = bounded(8);
+        let (_, midi_rx) = bounded(4);
+        let (telemetry_tx, _) = HeapRb::new(8).split();
+        let (reaper_tx, reaper_rx) = bounded(1);
+        let (mut mic, input) = HeapRb::<f32>::new(64).split();
+        let mut rt = RtProcessor::new(
+            48_000, 32, cmd_rx, midi_rx, telemetry_tx,
+            Arc::new(Mutex::new(Some(input))), reaper_tx,
+        );
+        let retained = PreparedTrack {
+            kind: TrackKindRt::Audio, trim_lin: 1.0, fader_lin: 1.0, pan: 0.0,
+            mute: false, solo: false, solo_safe: false, record_arm: true,
+            input_monitor: true, phase: 1.0, output_bus_index: None,
+            group_id: None, vca_target_group: None, synth_patch: SynthPatch::AnalogPad,
+            automation_enabled: false, automation_points: vec![], sends: vec![],
+            inserts: vec![make_slot("retained", StockPluginKind::SampleDelay)],
+        };
+        let removed = PreparedTrack {
+            input_monitor: false, record_arm: false,
+            inserts: vec![make_slot("removed", StockPluginKind::Gain)],
+            ..retained.clone()
+        };
+
+        cmd_tx.try_send(EngineCommand::SwapGraph(graph(vec![retained.clone(), removed]))).ok().unwrap();
+        rt.process_interleaved(&mut [], 2, true);
+        // Put sample history in the live rack. Rebuilding that rack would reset it.
+        rt.racks[0].process_block(&mut [0.25], &mut [-0.5], None, &[]);
+        let delay_head = |rack: &TrackDspRack| match &rack.slots[0].engine {
+            PluginEngine::SampleDelay { head, .. } => *head,
+            _ => panic!("unexpected insert kind"),
+        };
+        assert_eq!(delay_head(&rt.racks[0]), 1);
+        assert_eq!(rt.racks[1].slots[0].id, "removed");
+
+        cmd_tx.try_send(EngineCommand::SwapGraph(graph(vec![retained]))).ok().unwrap();
+        let ack = Arc::new(AtomicU32::new(0));
+        cmd_tx.try_send(EngineCommand::ConfirmSession(ack.clone())).ok().unwrap();
+        // Existing bounded reaper backpressure still holds the swap and its FIFO confirmation.
+        rt.process_interleaved(&mut [], 2, true);
+        assert_eq!(ack.load(Ordering::Acquire), 0);
+        assert_eq!(rt.racks[1].slots[0].id, "removed");
+        assert!(reaper_rx.try_recv().unwrap().retired_rack_slots.is_empty());
+
+        rt.process_interleaved(&mut [], 2, true);
+        assert_eq!(ack.load(Ordering::Acquire), 1);
+        assert!(rt.racks[1].slots.is_empty());
+        assert_eq!(delay_head(&rt.racks[0]), 1);
+        let retired = reaper_rx.try_recv().unwrap();
+        assert_eq!(retired.retired_rack_slots.len(), 1);
+        assert_eq!(retired.retired_rack_slots[0][0].id, "removed");
+
+        // The retained track still records the raw stereo input and monitors it.
+        let (tx, mut captured) = HeapRb::<f32>::new(16).split();
+        rt.apply_command(EngineCommand::StartRecording { tx: Some(tx), count_in_beats: 0.0 }, true);
+        push_stereo(&mut mic, 0.25, -0.5);
+        let mut out = [0.0; 2];
+        rt.process_interleaved(&mut out, 2, true);
+        assert_eq!(captured.try_pop(), Some(0.25));
+        assert_eq!(captured.try_pop(), Some(-0.5));
+        assert!(out[0] > 0.0);
+    }
+
     // Run the actual output callback with a stereo ramp at the microphone's clock.
     // Check the raw stream sent to the recorder and the post-pan monitor together.
     fn check_live_input(input_rate: u32, output_rate: u32, blocks: &[usize]) {
@@ -2699,6 +2802,7 @@ mod tests {
 
         // Build Vocal + Bus + FX + Master routing matching Vocal + Beat Session
         let graph = PreparedGraph {
+            retired_rack_slots: Vec::with_capacity(MAX_MIX_TRACKS),
             logic_monitor: false,
             bpm: 120.0,
             time_sig_num: 4,
@@ -2913,6 +3017,7 @@ mod tests {
 
         // Explicitly pass output_bus_index: Some(2) pointing to the Master track slot (legacy/external callers)
         let mut graph = PreparedGraph {
+            retired_rack_slots: Vec::with_capacity(MAX_MIX_TRACKS),
             midi_timeline: MidiTimeline::default(),
             logic_monitor: false,
             bpm: 120.0,

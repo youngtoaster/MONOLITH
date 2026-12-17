@@ -211,7 +211,10 @@ function makeSnapshotFrame(
   return frame;
 }
 
-export function buildSyncPayload(state: SessionEngineSnapshot): MixSessionSyncPayload {
+export function buildSyncPayload(
+  state: SessionEngineSnapshot,
+  externalSlot: (id: string) => string = id => id,
+): MixSessionSyncPayload {
   const logic = state.tracks.some(t => t.logicProjectData != null);
   const clean = logic && state.cleanLogicPlayback;
   const trackIndexById = new Map<string, number>();
@@ -284,7 +287,7 @@ export function buildSyncPayload(state: SessionEngineSnapshot): MixSessionSyncPa
         })),
       inserts: t.inserts.filter(ins => (!clean || state.monitoredInserts?.has(ins.id)) &&
         !(ins.logicSource && (ins.logicRecall === 'unmatched' || ins.logicRecall === 'skipped'))).map((ins) => ({
-        id: ins.id,
+        id: ins.kind === 'external' ? externalSlot(ins.id) : ins.id,
         kind: ins.kind,
         bypass: ins.bypass,
         mode: ins.mode,
@@ -532,6 +535,27 @@ class NativeEngineBridge {
 
   private lastSync: SessionEngineSnapshot | null = null;
 
+  // The native registry owns live plug-ins, not saved presets. A copied
+  // project or even a reopen of the same song can have identical insert IDs.
+  // Scope only native host keys; never rewrite document or history IDs.
+  private readonly hostRun = globalThis.crypto?.randomUUID?.() ?? String(Date.now());
+  private pluginSession = 0;
+  private hostSlot = (id: string) => `${this.hostRun}-${this.pluginSession}:${id}`;
+  private hostRequests = new Set<Promise<unknown>>();
+  private retiringHosts: Promise<unknown> | null = null;
+
+  beginPluginSession(): void {
+    ++this.pluginSession;
+    // The next accepted graph drops the old native slots. Keep them
+    // available to outstanding snapshots, editor loads and offline bounces.
+    this.retiringHosts = this.hostRequests.size ? Promise.allSettled(this.hostRequests) : null;
+  }
+
+  private keepHostsUntil<T>(request: Promise<T>): Promise<T> {
+    this.hostRequests.add(request);
+    return request.finally(() => this.hostRequests.delete(request));
+  }
+
   // Avoid reloading every file and plug-in on Play for an unchanged session.
   canResumeLogic(): boolean {
     const prev = this.lastSync;
@@ -551,10 +575,15 @@ class NativeEngineBridge {
     if (!isTauriRuntime() || !this.stateProvider) return;
     const start = () => {
       this.queuedSync = null;
-      const task = Promise.resolve().then(() => {
+      const task = Promise.resolve().then(async () => {
+        while (this.retiringHosts) {
+          const pending = this.retiringHosts;
+          await pending;
+          if (this.retiringHosts === pending) this.retiringHosts = null;
+        }
         const snapshot = this.stateProvider!();
         this.lastSync = null;
-        const payload = buildSyncPayload(snapshot);
+        const payload = buildSyncPayload(snapshot, this.hostSlot);
         return invoke<void>('sync_daw_session', { payload }).then(() => { this.lastSync = snapshot; });
       }).finally(() => { this.syncing = null; });
       this.syncing = task;
@@ -850,10 +879,10 @@ class NativeEngineBridge {
         if (insert.kind !== 'external') return insert;
         const spec = this.buildExternalSpec(insert);
         if (!spec) return insert;
-        const snapshot = await invoke<typeof spec>('snapshot_external_plugin', {
-          slotId: insert.id,
+        const snapshot = await this.keepHostsUntil(invoke<typeof spec>('snapshot_external_plugin', {
+          slotId: this.hostSlot(insert.id),
           spec,
-        });
+        }));
         return {
           ...insert,
           stateChunkB64: snapshot.state_chunk_b64,
@@ -879,16 +908,16 @@ class NativeEngineBridge {
     if (!isTauriRuntime()) {
       throw new Error('Native VST3/CLAP GUI hosting requires desktop runtime');
     }
-    await invoke<void>('open_external_plugin_editor', {
-      slotId,
+    await this.keepHostsUntil(invoke<void>('open_external_plugin_editor', {
+      slotId: this.hostSlot(slotId),
       name: title,
       spec: this.buildExternalSpec(ins),
-    });
+    }));
   }
 
   async closeExternalPluginEditor(slotId: string): Promise<void> {
     if (!isTauriRuntime()) return;
-    await this.invokeSafe('close_external_plugin_editor_cmd', { slotId });
+    await this.invokeSafe('close_external_plugin_editor_cmd', { slotId: this.hostSlot(slotId) });
   }
 
   async getExternalPluginParams(
@@ -903,7 +932,7 @@ class NativeEngineBridge {
     }
   ): Promise<ExternalPluginParamInfo[]> {
     if (!isTauriRuntime()) return [];
-    const raw = await invoke<
+    const raw = await this.keepHostsUntil(invoke<
       Array<{
         id: number;
         title: string;
@@ -915,9 +944,9 @@ class NativeEngineBridge {
         read_only: boolean;
       }>
     >('get_external_plugin_params', {
-      slotId,
+      slotId: this.hostSlot(slotId),
       spec: this.buildExternalSpec(ins),
-    });
+    }));
     return raw.map((p) => ({
       id: p.id,
       title: p.title,
@@ -936,7 +965,7 @@ class NativeEngineBridge {
     valueNormalized: number
   ): Promise<void> {
     await this.invokeSafe('set_external_plugin_param', {
-      slotId,
+      slotId: this.hostSlot(slotId),
       paramId,
       valueNormalized,
     });
@@ -944,12 +973,12 @@ class NativeEngineBridge {
 
   async getExternalPluginState(slotId: string): Promise<string> {
     if (!isTauriRuntime()) return '';
-    return invoke<string>('get_external_plugin_state', { slotId });
+    return invoke<string>('get_external_plugin_state', { slotId: this.hostSlot(slotId) });
   }
 
   async setExternalPluginState(slotId: string, stateChunkB64: string): Promise<boolean> {
     if (!isTauriRuntime()) return false;
-    return invoke<boolean>('set_external_plugin_state', { slotId, stateChunkB64 });
+    return invoke<boolean>('set_external_plugin_state', { slotId: this.hostSlot(slotId), stateChunkB64 });
   }
 
   async getYtToolStatus(): Promise<ImporterToolStatus> {
@@ -1235,7 +1264,7 @@ class NativeEngineBridge {
       'noise-shaped': 'NoiseShaped',
     };
     const snap = this.stateProvider?.() ?? null;
-    return invoke<ExportResult>('export_bounce', {
+    const result = invoke<ExportResult>('export_bounce', {
       request: {
         scope: scopeMap[req.scope],
         format: fmtMap[req.format],
@@ -1246,9 +1275,11 @@ class NativeEngineBridge {
         ceiling_dbtp: req.ceilingDbtp,
         output_dir: req.outputDir,
         base_name: req.baseName,
-        session: snap ? buildSyncPayload({ ...snap, cleanLogicPlayback: false }) : null,
+        session: snap ? buildSyncPayload({ ...snap, cleanLogicPlayback: false }, this.hostSlot) : null,
       },
     });
+    return snap?.tracks.some(track => track.inserts.some(i => i.kind === 'external'))
+      ? this.keepHostsUntil(result) : result;
   }
 
   async getWorkspaceStatus(): Promise<WorkspaceStatus> {

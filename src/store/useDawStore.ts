@@ -3535,8 +3535,10 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   captureExternalPluginState: async (trackId, pluginId) => {
+    const generation = projectGeneration;
     try {
       const b64 = await engineBridge.getExternalPluginState(pluginId);
+      if (generation !== projectGeneration) return;
       if (!b64) {
         get().showToast('No preset chunk returned by plugin');
         return;
@@ -3556,7 +3558,7 @@ export const useDawStore = create<DawState>((set, get) => {
       }));
       get().showToast('Saved 3rd-party plugin preset state to project');
     } catch (err) {
-      get().showToast(`Could not snapshot state: ${String(err)}`);
+      if (generation === projectGeneration) get().showToast(`Could not snapshot state: ${String(err)}`);
     }
   },
 
@@ -3735,7 +3737,9 @@ export const useDawStore = create<DawState>((set, get) => {
         if (session !== openingSession) return;
         const current = get().tracks.find(t => t.id === trackId)?.inserts.find(p => p.id === pluginId);
         if (current) return engineBridge.openExternalPluginEditor(pluginId, current, title);
-      }).catch(error => get().showToast(`Could not open ${title}: ${String(error)}`));
+      }).catch(error => {
+        if (session === openingSession) get().showToast(`Could not open ${title}: ${String(error)}`);
+      });
       return;
     }
     if (activated) void scheduleEngineSync(true);
@@ -4878,6 +4882,7 @@ export const useDawStore = create<DawState>((set, get) => {
       return inserts.some((p, i) => p !== track.inserts[i]) ? { ...track, inserts } : track;
     });
     const firstMidi = b.tracks.find((t) => t.kind === 'midi');
+    engineBridge.beginPluginSession();
     set((s) => ({
       sessionAudio: null,
       launchOpenError: null,

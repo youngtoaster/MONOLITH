@@ -280,6 +280,23 @@ pub fn save(
     })
 }
 
+// The host and native editor look up third-party instances by insert ID.
+// A restored project must load the saved preset, even when the original
+// is still open with newer knob positions. Automation, sidechains and mix
+// snapshots reference tracks, not these host keys.
+fn isolate_restored_plugins(doc: &mut Value) {
+    for track in doc["tracks"].as_array_mut().into_iter().flatten() {
+        let Some(inserts) = track.get_mut("inserts").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for slot in inserts {
+            if slot["kind"] == "external" {
+                slot["id"] = format!("recovered-{}", id()).into();
+            }
+        }
+    }
+}
+
 pub fn restore(root: &Path, key: &str, projects: &Path) -> Outcome<(String, String, String)> {
     locked(root, || {
         let entry = read_entry(root, key)?;
@@ -321,6 +338,7 @@ pub fn restore(root: &Path, key: &str, projects: &Path) -> Outcome<(String, Stri
             {
                 return Err("The recovery audio is damaged. Try another version.".into());
             }
+            isolate_restored_plugins(&mut doc);
             doc["session"]["title"] = format!("Recovered - {}", entry.summary.title).into();
             doc["bundleName"] = folder.into();
             doc["savedAt"] = Utc::now().to_rfc3339().into();
@@ -382,6 +400,49 @@ mod tests {
             }
         })
         .to_string()
+    }
+
+    #[test]
+    fn restores_get_independent_hosts_without_changing_presets_or_mix_bindings() {
+        let tmp = Temp::new();
+        let recovery = tmp.0.join("edits");
+        let original = tmp.0.join("Live.mono");
+        let mut doc: Value = serde_json::from_str(&song("Preset", false)).unwrap();
+        doc["tracks"] = json!([{
+            "id": "vocal", "outputBusId": "aux", "sends": [{"id":"s","targetBusId":"aux"}],
+            "automationLanes": [{"param":"send1","points":[{"id":"p","beat":2,"value":0.5}]}],
+            "inserts": [
+                {"id":"stock","kind":"gain","params":{"gainDb":-3}},
+                {"id":"live","kind":"external","externalUid":"gain","externalFormat":"CLAP",
+                 "stateChunkB64":"YWJj","externalParams":{"7":0.1875},"sidechainSourceId":"aux"},
+                {"id":"missing","kind":"external","bypass":true,"logicRecall":"unmatched",
+                 "externalPath":"Missing.vst3","externalUid":"lost","stateChunkB64":"ZGVm"}
+            ]
+        }, {"id":"aux","inserts":[]}]);
+        doc["session"]["notebook"]["mixes"] = json!([{"channels":[{"id":"vocal","pan":0.2}]}]);
+        doc["regions"] = json!([{"id":"clip","trackId":"vocal"}]);
+        let raw = doc.to_string();
+        save_mono_bundle(&original, &raw).unwrap();
+        let checkpoint = save(&recovery, &id(), Some(&original), &raw).unwrap();
+        let snapshot = recovery.join(&checkpoint.id).join("project.json");
+        let mut keys = std::collections::HashSet::new();
+        for _ in 0..2 {
+            let (folder, restored, _) = restore(&recovery, &checkpoint.id, &tmp.0).unwrap();
+            assert_eq!(load_mono_bundle(Path::new(&folder)).unwrap(), restored);
+            let mut copy: Value = serde_json::from_str(&restored).unwrap();
+            for index in [1, 2] {
+                let slot = &mut copy["tracks"][0]["inserts"][index];
+                let key = slot["id"].as_str().unwrap();
+                assert!(!["live", "missing", "stock"].contains(&key));
+                assert!(keys.insert(key.to_owned()));
+                slot["id"] = doc["tracks"][0]["inserts"][index]["id"].clone();
+            }
+            assert_eq!(copy["tracks"], doc["tracks"]);
+            assert_eq!(copy["regions"], doc["regions"]);
+            assert_eq!(copy["session"]["notebook"], doc["session"]["notebook"]);
+        }
+        assert_eq!(load_mono_bundle(&original).unwrap(), raw);
+        assert_eq!(fs::read_to_string(snapshot).unwrap(), raw);
     }
 
     #[test]

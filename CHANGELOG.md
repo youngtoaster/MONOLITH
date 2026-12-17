@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.23
+
+- Opening a saved project or a copy now starts fresh third-party plug-in instances and loads that project's own settings. Saving a copy no longer picks up newer settings from the original.
+- Projects restored through Recovery load their own saved plug-in settings. Editing the restored copy does not change the original session or the recovery snapshot.
+- Switching to a project with fewer tracks now releases the old plug-in workers on removed tracks without waiting for them on the audio thread.
+
 ## 3.3.22
 
 - Logic projects can now import PCM CAF audio and supported Apple Lossless CAF files. For an unsupported CAF variant, re-export that audio as WAV or AIFF and retry.

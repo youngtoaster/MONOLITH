@@ -100,14 +100,21 @@ unsafe extern "C" fn extension(_: *const ClapPlugin, id: *const c_char) -> *cons
 }
 
 unsafe extern "C" fn count(_: *const ClapPlugin) -> u32 {
-    2
+    3
 }
 unsafe extern "C" fn info(p: *const ClapPlugin, index: u32, out: *mut ClapParamInfo) -> bool {
-    if index > 1 {
+    if index > 2 {
         return false;
     }
     let mut result: ClapParamInfo = std::mem::zeroed();
     result.id = 7 + index;
+    if index == 2 {
+        // The lifetime smoke test observes the real worker, not just its slot.
+        result.flags = CLAP_PARAM_IS_READONLY;
+        result.max_value = u32::MAX as f64;
+        *out = result;
+        return true;
+    }
     let fixture = &*(*p).plugin_data.cast::<Fixture>();
     result.flags = if index == 1 {
         1 << 3 // read-only meter
@@ -124,6 +131,10 @@ unsafe extern "C" fn info(p: *const ClapPlugin, index: u32, out: *mut ClapParamI
     true
 }
 unsafe extern "C" fn value(p: *const ClapPlugin, id: u32, out: *mut f64) -> bool {
+    if id == 9 {
+        *out = std::process::id() as f64;
+        return true;
+    }
     if id != 7 && id != 8 {
         return false;
     }

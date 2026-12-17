@@ -40,7 +40,7 @@ function studio(t: test.TestContext, delay = '', reject = '') {
         if (reject === cmd) { reject = ''; throw new Error('Failed at ' + cmd); }
         switch (cmd) {
           case 'snapshot_external_plugin':
-            assert.equal(args.slotId, slot.id);
+            assert.match(args.slotId, /^[a-f0-9-]+:vocal$/);
             return { state_chunk_b64: 'bmV3', param_overrides: { 4: 0.85 } };
           case 'workspace_save_as_template':
             assert.equal(args.sourceBundleDir, original);
