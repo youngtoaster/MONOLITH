@@ -520,6 +520,13 @@ export interface ReferenceAudioResult {
   true_peak_dbtp?: number;
 }
 
+export type ExportProgress = { jobId: string } & (
+  | { stage: 'preparing' }
+  | { stage: 'rendering'; percent: number }
+  | { stage: 'encoding'; file: number; total: number }
+  | { stage: 'publishing' }
+);
+
 export interface ExportResult {
   output_dir?: string;
   files: string[];

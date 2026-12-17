@@ -33,6 +33,10 @@ export function ProjectCloseGuard() {
         state.showToast('Stop recording and let the take finish saving before closing.');
         return true;
       }
+      if (engineBridge.bounceBusy) {
+        state.showToast('Cancel the export or let it finish before closing.');
+        return true;
+      }
       if (state.logicPlaybackBusy) {
         state.showToast('Let the playback switch finish before closing.');
         return true;
@@ -81,7 +85,7 @@ export function ProjectCloseGuard() {
     const probe = useDawStore.getState().refreshPluginEdits();
     const warning = probe && await probe;
     const state = useDawStore.getState();
-    if (state.isRecording || recordingBusy() || state.recordingFailure || state.stemImports.length || state.savingProject) return;
+    if (engineBridge.bounceBusy || state.isRecording || recordingBusy() || state.recordingFailure || state.stemImports.length || state.savingProject) return;
     setUnverified(!!warning);
     if (warning || state.hasUnsavedChanges) {
       const message = warning ?? (retry ? '' : 'The project changed while saving. Save again before closing.');

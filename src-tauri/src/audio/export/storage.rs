@@ -199,7 +199,7 @@ impl Pcm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::export::{write_exported_file, DitherMode, ExportFormat};
+    use crate::audio::export::{write_exported_file, DitherMode, ExportFormat, ExportJob};
     use std::fs;
 
     fn sandbox(label: &str) -> std::path::PathBuf {
@@ -225,6 +225,7 @@ mod tests {
         };
         let memory =
             |limit| RenderTargets::new(&plan, &ExportScope::MasterMix, &[], limit, &temp).unwrap();
+        let job = ExportJob::default();
         let mut ram = memory(plan.bytes);
         assert!(matches!(ram.master, Pcm::Memory(_)) && !temp.exists());
         let mut spill = memory(plan.bytes - 1);
@@ -251,11 +252,26 @@ mod tests {
             for norm in [None, Some((-14.0, -1.0))] {
                 let raw = root.join("ram");
                 let disk = root.join("disk");
-                let a = write_exported_file(&raw, &mut ram.master, 48_000, &format, &dither, norm)
-                    .unwrap();
-                let b =
-                    write_exported_file(&disk, &mut spill.master, 48_000, &format, &dither, norm)
-                        .unwrap();
+                let a = write_exported_file(
+                    &raw,
+                    &mut ram.master,
+                    48_000,
+                    &format,
+                    &dither,
+                    norm,
+                    &job,
+                )
+                .unwrap();
+                let b = write_exported_file(
+                    &disk,
+                    &mut spill.master,
+                    48_000,
+                    &format,
+                    &dither,
+                    norm,
+                    &job,
+                )
+                .unwrap();
                 assert_eq!(a, b);
                 assert!(
                     fs::read(&raw).unwrap() == fs::read(&disk).unwrap(),
@@ -298,6 +314,7 @@ mod tests {
                 &mut Pcm::Memory(samples),
                 48_000,
                 Default::default(),
+                &ExportJob::default(),
             )
             .unwrap();
             assert!(

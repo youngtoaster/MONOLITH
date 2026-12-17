@@ -358,12 +358,26 @@ with sync_playwright() as playwright:
             export.wait_for()
             # Keep the real dialog and bridge; replace just the native desktop boundary.
             page.evaluate("""() => {
-                window.__TAURI_INTERNALS__ = {invoke: async (cmd, args) => {
+                let id = 0;
+                const callbacks = new Map();
+                window.__TAURI_INTERNALS__ = {
+                  transformCallback(cb) { callbacks.set(++id, cb); return id; },
+                  unregisterCallback(key) { callbacks.delete(key); },
+                  invoke: async (cmd, args) => {
                     if (cmd === 'dialog_pick_folder') return 'D:/Bounces';
                     if (cmd === 'workspace_open_explorer') window.openedFolder = args.path;
+                    if (cmd === 'cancel_export_bounce') {
+                        window.cancelRequest = args.jobId;
+                        return 'requested';
+                    }
                     if (cmd === 'export_bounce') {
+                        const jobId = String(args.onProgress.id);
+                        let index = 0;
+                        window.bounceProgress = step => callbacks.get(args.onProgress.id)({index: index++, message: {jobId, ...step}});
+                        window.bounceProgress({stage:'rendering',percent:37});
                         window.bounceRequest = args.request;
                         return new Promise(resolve => {
+                            window.confirmCancelled = () => resolve(null);
                             window.finishBounce = () => resolve({
                                 output_dir: 'D:/Bounces/Dry_Takes_Track_Stems_2',
                                 files: ['D:/Bounces/Dry_Takes_Track_Stems_2/lead.wav', 'D:/Bounces/Dry_Takes_Track_Stems_2/pad.wav'],
@@ -388,6 +402,23 @@ with sync_playwright() as playwright:
             assert request["output_dir"] == "D:/Bounces" and request["base_name"] == "Dry Takes"
             assert request["sample_rate"] == 96000 and request["session"]["tracks"]
             assert prefix.is_disabled() and export.get_by_role("button", name="Close", exact=True).is_disabled()
+            meter = export.get_by_role("progressbar", name="Rendering audio")
+            assert meter.get_attribute("aria-valuenow") == "37"
+            cancel = export.get_by_role("button", name="Cancel bounce")
+            page.keyboard.press("Escape")
+            assert export.is_visible()
+            cancel.click()
+            assert page.evaluate("window.cancelRequest") == "1"
+            assert cancel.is_disabled() and prefix.is_disabled()
+            page.evaluate("window.confirmCancelled()")
+            export.get_by_text("Export cancelled. No files published.").wait_for()
+            assert prefix.is_enabled() and not export.get_by_text("Bounce Complete", exact=False).count()
+            export.get_by_role("button", name="Start Bounce").click()
+            page.evaluate("window.bounceProgress({stage:'encoding',file:2,total:2})")
+            export.get_by_text("Encoding file 2 of 2").wait_for()
+            page.evaluate("window.bounceProgress({stage:'publishing'})")
+            export.get_by_text("Finishing export…").wait_for()
+            assert cancel.is_disabled()
             page.evaluate("window.finishBounce()")
             export.get_by_text("Bounce Complete (2 files)").wait_for()
             assert "-32.1 LUFS" not in export.inner_text()

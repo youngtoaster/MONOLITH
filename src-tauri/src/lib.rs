@@ -19,7 +19,8 @@ use audio::engine::{
     AudioDeviceConfig, AudioDeviceInventory, AudioEngineHandle, EngineCommand, MixSessionSyncPayload,
     RecordedTakeResult,
 };
-use audio::export::{render_and_export, ExportRequest, ExportResult};
+use audio::export::job::{CancelReply, ExportJobs, ExportProgress};
+use audio::export::{run_export, ExportRequest, ExportResult};
 use audio::reference::{import_reference_audio, ReferenceAudioResult};
 use audio::telemetry::{TelemetrySnapshot, FRAME_BYTE_SIZE};
 use crossbeam_channel::{bounded, Receiver};
@@ -58,6 +59,7 @@ use youtube::importer::{
 struct AppState {
     // Device changes also rebuild the graph. Serialize these two worker jobs.
     graph_update: tokio::sync::Mutex<()>,
+    exports: ExportJobs,
     logic_imports: Mutex<std::collections::HashMap<String, workspace::StagedLogicImport>>,
     engine: std::sync::Arc<AudioEngineHandle>,
     midi: Mutex<MidiEngineManager>,
@@ -1109,10 +1111,31 @@ fn dialog_pick_mono_bundle(initial_dir: Option<String>) -> Option<String> {
 
 #[tauri::command]
 async fn export_bounce(
+    webview: tauri::Webview,
     state: State<'_, AppState>,
     request: ExportRequest,
-) -> Result<ExportResult, String> {
-    render_and_export(&state.engine, request)
+    on_progress: Option<tauri::ipc::JavaScriptChannelId>,
+) -> Result<Option<ExportResult>, String> {
+    let on_progress: Option<Channel<ExportProgress>> =
+        on_progress.map(|id| id.channel_on(webview.clone()));
+    let job = state.exports.start(webview.window().label(), move |event| {
+        if let Some(channel) = &on_progress {
+            let _ = channel.send(event);
+        }
+    })?;
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || run_export(&engine, request, job))
+        .await
+        .map_err(|err| format!("Export worker failed: {err}"))?
+}
+
+#[tauri::command]
+fn cancel_export_bounce(
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+    job_id: String,
+) -> Result<CancelReply, String> {
+    state.exports.cancel(webview.window().label(), &job_id)
 }
 
 #[tauri::command]
@@ -1223,6 +1246,7 @@ pub fn run() {
         })
         .manage(AppState {
             graph_update: tokio::sync::Mutex::new(()),
+            exports: ExportJobs::default(),
             logic_imports: Mutex::new(std::collections::HashMap::new()),
             engine: std::sync::Arc::new(engine),
             midi: Mutex::new(midi_manager),
@@ -1309,6 +1333,7 @@ pub fn run() {
             dialog_pick_audio_files,
             dialog_pick_mono_bundle,
             export_bounce,
+            cancel_export_bounce,
             get_update_settings,
             set_update_settings,
             dismiss_update_version,

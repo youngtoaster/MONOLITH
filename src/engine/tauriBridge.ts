@@ -12,6 +12,7 @@ import {
   DiscoveredExternalPlugin,
   DitherMode,
   ExportFormat,
+  ExportProgress,
   ExportResult,
   ExportScope,
   ExternalPluginParamInfo,
@@ -1489,6 +1490,14 @@ class NativeEngineBridge {
     };
   }
 
+  private activeBounce: { id?: string } | null = null;
+  get bounceBusy(): boolean { return this.activeBounce !== null; }
+
+  async cancelBounce(jobId: string): Promise<'requested' | 'publishing' | 'inactive'> {
+    if (!jobId || this.activeBounce?.id !== jobId) return 'inactive';
+    return invoke('cancel_export_bounce', { jobId });
+  }
+
   async bounceOffline(req: {
     scope: ExportScope;
     format: ExportFormat;
@@ -1499,7 +1508,7 @@ class NativeEngineBridge {
     ceilingDbtp: number;
     outputDir: string;
     baseName: string;
-  }): Promise<ExportResult> {
+  }, report?: (progress: ExportProgress) => void): Promise<ExportResult | null> {
     if (!isTauriRuntime()) {
       throw new Error('Offline audio bounce rendering requires the Monolith Desktop app.');
     }
@@ -1521,24 +1530,41 @@ class NativeEngineBridge {
       'noise-shaped': 'NoiseShaped',
     };
     const snap = this.stateProvider?.() ?? null;
-    const result = invoke<ExportResult>('export_bounce', {
-      request: {
-        scope: scopeMap[req.scope],
-        format: fmtMap[req.format],
-        dither: ditherMap[req.dither],
-        sample_rate: req.sampleRate,
-        normalize_loudness: req.normalizeLoudness,
-        target_lufs: req.targetLufs,
-        ceiling_dbtp: req.ceilingDbtp,
-        output_dir: req.outputDir,
-        base_name: req.baseName,
-        session: snap ? buildSyncPayload({
-          ...snap, cleanLogicPlayback: false, tracks: this.recallLogicMix(snap.tracks),
-        }, this.hostSlot) : null,
-      },
-    });
-    return snap?.tracks.some(track => track.inserts.some(i => i.kind === 'external'))
-      ? this.keepHostsUntil(result) : result;
+    if (this.activeBounce) throw new Error('An export is already running in this window.');
+    const job: { id?: string } = {};
+    const onProgress = report ? new Channel<ExportProgress>() : undefined;
+    if (onProgress && report) {
+      onProgress.onmessage = (progress) => {
+        // Ignore progress delivered after the result or from a prior command.
+        if (this.activeBounce !== job || !progress.jobId || (job.id && job.id !== progress.jobId)) return;
+        job.id = progress.jobId;
+        report(progress);
+      };
+    }
+    this.activeBounce = job;
+    try {
+      const result = invoke<ExportResult | null>('export_bounce', {
+        onProgress,
+        request: {
+          scope: scopeMap[req.scope],
+          format: fmtMap[req.format],
+          dither: ditherMap[req.dither],
+          sample_rate: req.sampleRate,
+          normalize_loudness: req.normalizeLoudness,
+          target_lufs: req.targetLufs,
+          ceiling_dbtp: req.ceilingDbtp,
+          output_dir: req.outputDir,
+          base_name: req.baseName,
+          session: snap ? buildSyncPayload({
+            ...snap, cleanLogicPlayback: false, tracks: this.recallLogicMix(snap.tracks),
+          }, this.hostSlot) : null,
+        },
+      });
+      return await (snap?.tracks.some(track => track.inserts.some(i => i.kind === 'external'))
+        ? this.keepHostsUntil(result) : result);
+    } finally {
+      this.activeBounce = null;
+    }
   }
 
   async getWorkspaceStatus(): Promise<WorkspaceStatus> {

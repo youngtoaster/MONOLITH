@@ -870,3 +870,4 @@ fn delayed_reference_controls_are_bound_to_the_accepted_project_and_wav() {
 
 mod solo;
 mod bounded_export;
+mod export_cancel;

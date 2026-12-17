@@ -11,10 +11,12 @@ use std::process::Command;
 
 mod destination;
 mod flac;
+pub(crate) mod job;
 mod plan;
 mod storage;
 use destination::ExportBatch;
 use flac::write_flac_24;
+use job::{ExportJob, Stage};
 use plan::{channel_kind, RenderPlan};
 use storage::{Pcm, RenderTargets, BLOCK, MEMORY_LIMIT};
 
@@ -154,6 +156,26 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
 }
 
 pub(super) fn render_with_budget(engine: &AudioEngineHandle, req: ExportRequest, budget: u64, temp: &Path) -> Result<ExportResult, String> {
+    render_job(engine, req, budget, temp, &ExportJob::default())
+}
+
+pub(crate) fn run_export(
+    engine: &AudioEngineHandle,
+    req: ExportRequest,
+    job: ExportJob,
+) -> Result<Option<ExportResult>, String> {
+    let result = render_job(engine, req, MEMORY_LIMIT, &std::env::temp_dir(), &job);
+    job.finish(result)
+}
+
+pub(super) fn render_job(
+    engine: &AudioEngineHandle,
+    req: ExportRequest,
+    budget: u64,
+    temp: &Path,
+    job: &ExportJob,
+) -> Result<ExportResult, String> {
+    job.progress(Stage::Preparing)?;
     let mut session = req
         .session
         .clone()
@@ -164,7 +186,10 @@ pub(super) fn render_with_budget(engine: &AudioEngineHandle, req: ExportRequest,
     let plan = RenderPlan::new(&session, &req.scope, &req.format, sr)?;
     let aux_order = session.aux_render_order()?;
     for track in &mut session.tracks {
-        prepare_export_inserts(&mut track.inserts, checked_live_snapshot)?;
+        for insert in &mut track.inserts {
+            job.check()?;
+            prepare_export_inserts(std::slice::from_mut(insert), checked_live_snapshot)?;
+        }
     }
 
     let bundle_dir = session.bundle_dir.as_deref().map(PathBuf::from);
@@ -199,14 +224,15 @@ pub(super) fn render_with_budget(engine: &AudioEngineHandle, req: ExportRequest,
         .regions
         .iter()
         .map(|r| {
+            job.check()?;
             let audio = r
                 .wav_path
                 .as_deref()
                 .and_then(|p| engine.get_or_decode_audio(p, bundle_dir.as_deref(), sr));
-            let take_segments = r
-                .take_segments
-                .iter()
-                .map(|seg| PreparedTakeSegment {
+            let mut take_segments = Vec::with_capacity(r.take_segments.len());
+            for seg in &r.take_segments {
+                job.check()?;
+                take_segments.push(PreparedTakeSegment {
                     source_lead_beats: seg.source_lead_beats.max(0.0),
                     start_beat: seg.start_beat,
                     end_beat: seg.end_beat,
@@ -214,9 +240,9 @@ pub(super) fn render_with_budget(engine: &AudioEngineHandle, req: ExportRequest,
                         .wav_path
                         .as_deref()
                         .and_then(|p| engine.get_or_decode_audio(p, bundle_dir.as_deref(), sr)),
-                })
-                .collect();
-            PreparedRegion {
+                });
+            }
+            Ok(PreparedRegion {
                 id: r.id.clone(),
                 track_index: r.track_index,
                 is_midi: r.kind == "midi",
@@ -232,9 +258,9 @@ pub(super) fn render_with_budget(engine: &AudioEngineHandle, req: ExportRequest,
                 active_gates: r.active_gates.clone(),
                 take_segments,
                 midi_notes: r.midi_notes.clone(),
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_, String>>()?;
 
     for (region, source) in regions.iter().zip(&session.regions) {
         if region.muted || region.is_midi { continue; }
@@ -254,11 +280,12 @@ pub(super) fn render_with_budget(engine: &AudioEngineHandle, req: ExportRequest,
     let mut track_racks: Vec<TrackDspRack> = tracks
         .iter()
         .map(|t| {
+            job.check()?;
             let mut r = TrackDspRack::new_offline(sr as f32);
             r.sync_from_configs(&t.inserts, bpm);
-            r
+            Ok(r)
         })
-        .collect();
+        .collect::<Result<_, String>>()?;
 
     verify_export_racks(&track_racks, &tracks, sr, "load")?;
 
@@ -278,7 +305,10 @@ pub(super) fn render_with_budget(engine: &AudioEngineHandle, req: ExportRequest,
     let midi = MidiTimeline::prepare(&mut regions);
 
     let mut frame_pos = 0usize;
+    let mut percent = 0;
+    job.progress(Stage::Rendering { percent })?;
     while frame_pos < total_frames {
+        job.check()?;
         let n = (total_frames - frame_pos).min(block);
         let beat_start = frame_pos as f64 / spb;
         let beat_end = (frame_pos + n) as f64 / spb;
@@ -460,8 +490,15 @@ pub(super) fn render_with_budget(engine: &AudioEngineHandle, req: ExportRequest,
         // Verify every rack before publishing even the first stem.
         verify_export_racks(&track_racks, &tracks, sr, "render")?;
         frame_pos += n;
+        // At most 101 frame updates, exclusively from this offline worker.
+        let done = (frame_pos as u64 * 100 / total_frames as u64) as u8;
+        if done > percent {
+            percent = done;
+            job.progress(Stage::Rendering { percent })?;
+        }
     }
 
+    job.check()?;
     outputs.finish(total_frames)?;
     let ext = match req.format {
         ExportFormat::Mp3320 => "mp3",
@@ -477,9 +514,17 @@ pub(super) fn render_with_budget(engine: &AudioEngineHandle, req: ExportRequest,
     let mut batch = ExportBatch::new(out_dir, &req.scope, &req.base_name, ext)?;
     let mut final_lufs = -14.0;
     let mut final_peak = -1.0;
+    let total = match req.scope {
+        ExportScope::BusStems => tracks.iter()
+            .filter(|t| matches!(t.kind, TrackKindRt::Master | TrackKindRt::Aux)).count(),
+        _ => plan.buffers,
+    };
+    let mut file = 0;
     let mut encode = |id: &str, pcm: &mut Pcm| -> Result<(), String> {
+        file += 1;
+        job.progress(Stage::Encoding { file, total })?;
         (final_lufs, final_peak) = write_exported_file(
-            &batch.next_file(id), pcm, sr, &req.format, &req.dither, norm,
+            &batch.next_file(id), pcm, sr, &req.format, &req.dither, norm, job,
         )?;
         Ok(())
     };
@@ -508,6 +553,7 @@ pub(super) fn render_with_budget(engine: &AudioEngineHandle, req: ExportRequest,
     }
 
     drop(outputs);
+    job.begin_publish()?;
     let (output_dir, files) = batch.publish()?;
     Ok(ExportResult {
         output_dir,
@@ -537,10 +583,14 @@ fn write_exported_file(
     format: &ExportFormat,
     dither: &DitherMode,
     normalize_lufs: Option<(f64, f64)>,
+    job: &ExportJob,
 ) -> Result<(f64, f64), String> {
     let mut meter = EbuR128::new(2, sample_rate, Mode::I | Mode::TRUE_PEAK)
         .map_err(|e| format!("EBU R128 init error: {e:?}"))?;
-    stereo_pcm.read_chunks(4096, |pcm| meter.add_frames_f32(pcm).map_err(|e| format!("{e:?}")))?;
+    stereo_pcm.read_chunks(4096, |pcm| {
+        job.check()?;
+        meter.add_frames_f32(pcm).map_err(|e| format!("{e:?}"))
+    })?;
     let mut integrated = meter.loudness_global().unwrap_or(-24.0);
     if !integrated.is_finite() || integrated < -70.0 {
         integrated = -70.0;
@@ -567,11 +617,11 @@ fn write_exported_file(
 
     match format {
         ExportFormat::Flac => {
-            write_flac_24(path, stereo_pcm, sample_rate, gain)?;
+            write_flac_24(path, stereo_pcm, sample_rate, gain, job)?;
         }
         ExportFormat::Mp3320 => {
             let temp_wav = path.with_extension("tmp.wav");
-            write_wav_pcm(&temp_wav, stereo_pcm, sample_rate, &ExportFormat::Wav24, dither, gain)?;
+            write_wav_pcm(&temp_wav, stereo_pcm, sample_rate, &ExportFormat::Wav24, dither, gain, job)?;
             let ffmpeg_bin = crate::youtube::importer::resolve_tool_executable("ffmpeg");
             let mut cmd = Command::new(&ffmpeg_bin);
             cmd.args(["-nostdin", "-n", "-i"]).arg(&temp_wav)
@@ -581,21 +631,19 @@ fn write_exported_file(
                 use std::os::windows::process::CommandExt;
                 cmd.creation_flags(0x0800_0000);
             }
-            let status = cmd.status();
+            job.check()?;
+            let mut child = cmd.spawn().map_err(|e| format!(
+                "MP3 encoding requires ffmpeg.exe (install via YT Beat Tools or export WAV/FLAC offline). {e}"
+            ))?;
+            let status = job.wait_for_encoder(&mut child)?;
             std::fs::remove_file(&temp_wav)
                 .map_err(|e| format!("Cannot clear the temporary MP3 input: {e}"))?;
-            match status {
-                Ok(st) if st.success() => {}
-                _ => {
-                    return Err(
-                        "MP3 encoding requires ffmpeg.exe (install via YT Beat Tools or export WAV/FLAC offline)."
-                            .to_string(),
-                    );
-                }
+            if !status.success() {
+                return Err(format!("MP3 encoding failed (ffmpeg {status}). No files published."));
             }
         }
         _ => {
-            write_wav_pcm(path, stereo_pcm, sample_rate, format, dither, gain)?;
+            write_wav_pcm(path, stereo_pcm, sample_rate, format, dither, gain, job)?;
         }
     }
 
@@ -614,6 +662,7 @@ fn write_wav_pcm(
     format: &ExportFormat,
     dither: &DitherMode,
     gain: Gain,
+    job: &ExportJob,
 ) -> Result<(), String> {
     let (bits, sample_format) = match format {
         ExportFormat::Wav16 => (16, SampleFormat::Int),
@@ -639,6 +688,7 @@ fn write_wav_pcm(
 
     // Preserve dither, noise-shaping state and phase across disk chunks.
     stereo_pcm.read_chunks(4096, |stereo_pcm| {
+        job.check()?;
         match bits {
             32 => {
                 for &s in stereo_pcm {
@@ -740,6 +790,7 @@ mod tests {
             &ExportFormat::Wav24,
             &DitherMode::None,
             Some((-14.0, -1.0)),
+            &ExportJob::default(),
         )
         .expect("wav24 export");
         assert!(wav_path.exists());
@@ -756,6 +807,7 @@ mod tests {
             &ExportFormat::Flac,
             &DitherMode::Tpdf,
             None,
+            &ExportJob::default(),
         )
         .expect("flac export");
         assert!(flac_path.exists());

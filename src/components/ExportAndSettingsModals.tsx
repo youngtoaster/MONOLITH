@@ -1,6 +1,6 @@
 import { MULTIPLAYER_ENABLED } from '../utils/features';
 import { MIDI_INPUT_TIMINGS, type MidiInputTiming } from '../engine/midiInputTiming';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -30,7 +30,7 @@ import { UpdatesPage } from './UpdatesPage';
 import { auxFeedbackTrack } from '../engine/auxRouting';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
-import type { DitherMode, ExportFormat, ExportResult, ExportScope } from '../types/daw';
+import type { DitherMode, ExportFormat, ExportProgress, ExportResult, ExportScope } from '../types/daw';
 import { computeLatencyMs, STREAMING_LUFS_PRESETS } from '../utils/dawMath';
 import { STUDIO_THEMES } from '../utils/themes';
 import { StudioModalShell } from './StudioModalShell';
@@ -73,6 +73,10 @@ export const ExportBounceModal: React.FC = () => {
   const [baseName, setBaseName] = useState(projectTitle || 'Monolith_Mix');
   const [outputDir, setOutputDir] = useState('');
   const [bouncing, setBouncing] = useState(false);
+  const [progress, setProgress] = useState<ExportProgress | null>(null);
+  const [stopping, setStopping] = useState<'requested' | 'settling' | null>(null);
+  const [cancelled, setCancelled] = useState(false);
+  const attempt = useRef(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [doneResult, setDoneResult] = useState<(ExportResult & { outputDir: string }) | null>(null);
 
@@ -80,6 +84,7 @@ export const ExportBounceModal: React.FC = () => {
     if (!open) return;
     setBaseName(projectTitle || 'Monolith_Mix');
     setExportSr(sampleRate);
+    setCancelled(false);
     setErrorMsg(null);
   }, [open, projectTitle, sampleRate]);
 
@@ -103,12 +108,42 @@ export const ExportBounceModal: React.FC = () => {
     }
   };
 
+  const publishing = progress?.stage === 'publishing' || stopping === 'settling';
+  const renderPercent = progress?.stage === 'rendering' ? progress.percent : null;
+  const status = publishing ? 'Finishing export…'
+    : stopping ? 'Stopping export…'
+    : progress?.stage === 'encoding' ? `Encoding file ${progress.file} of ${progress.total}`
+    : renderPercent !== null ? `Rendering audio · ${renderPercent}%`
+    : 'Preparing audio…';
+
+  const cancel = async () => {
+    if (!progress || publishing || stopping) return;
+    const current = attempt.current;
+    setStopping('requested');
+    setErrorMsg(null);
+    try {
+      const reply = await engineBridge.cancelBounce(progress.jobId);
+      // A late reply is neither a cancellation result nor permission to
+      // interrupt the next export. Only the original bounce settles the UI.
+      if (current === attempt.current && reply !== 'requested') setStopping('settling');
+    } catch (err) {
+      if (current !== attempt.current) return;
+      setStopping(null);
+      setErrorMsg(`Couldn't request cancellation. Retry or let the export finish. ${String(err)}`);
+    }
+  };
+
   const handleBounce = async () => {
+    if (bouncing || engineBridge.bounceBusy) return;
     const dest = outputDir.trim() || workspace?.bounces_dir || '';
     if (!dest) {
       setErrorMsg('Choose an output folder first (or initialize your Projects Folder).');
       return;
     }
+    ++attempt.current;
+    setProgress(null);
+    setStopping(null);
+    setCancelled(false);
     setBouncing(true);
     setErrorMsg(null);
     setDoneResult(null);
@@ -123,7 +158,12 @@ export const ExportBounceModal: React.FC = () => {
         ceilingDbtp,
         outputDir: dest,
         baseName: baseName.trim() || 'Monolith_Mix',
-      });
+      }, setProgress);
+      setErrorMsg(null);
+      if (res === null) {
+        setCancelled(true);
+        return;
+      }
       setDoneResult({ ...res, outputDir: res.output_dir || dest });
       // The native summary meters describe only the last file written.
       showToast(res.files.length === 1
@@ -132,6 +172,7 @@ export const ExportBounceModal: React.FC = () => {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
+      ++attempt.current;
       setBouncing(false);
     }
   };
@@ -147,6 +188,37 @@ export const ExportBounceModal: React.FC = () => {
       accent="amber"
       icon={<Download size={15} className="text-[#E59A3C]" />}
       title="Export audio"
+      footer={
+        <div className="flex w-full items-center justify-end gap-2">
+          {bouncing && (
+            <div className="min-w-0 flex-1 pr-2 text-[12px] text-studio-ink">
+              <div role="status" className="font-medium tabular-nums">{status}</div>
+              {renderPercent !== null && !stopping && !publishing && (
+                <div role="progressbar" aria-label="Rendering audio" aria-valuenow={renderPercent} aria-valuemin={0} aria-valuemax={100}
+                  className="mt-1.5 h-1 overflow-hidden rounded-full bg-studio-line">
+                  <div style={{ width: renderPercent + '%' }} className="h-full rounded-full bg-[#E59A3C]" />
+                </div>
+              )}
+            </div>
+          )}
+          {cancelled && <div role="status" className="mr-auto text-[12px] text-studio-muted">Export cancelled. No files published.</div>}
+          <button type="button" disabled={bouncing} onClick={() => setOpen(false)}
+            className="h-9 px-4 rounded-[7px] hw-keycap border border-white/[0.08] text-[#D5DAE4] hover:text-white disabled:opacity-40">
+            Close
+          </button>
+          {bouncing ? (
+            <button type="button" disabled={!progress || !!stopping || publishing} onClick={() => void cancel()}
+              className="h-9 shrink-0 rounded-[7px] border border-[#E59A3C]/60 px-4 font-semibold text-[#F2B15B] hover:bg-[#E59A3C]/10 disabled:opacity-50">
+              Cancel bounce
+            </button>
+          ) : (
+            <button type="button" disabled={!isTauriRuntime()} onClick={() => void handleBounce()}
+              className="h-9 shrink-0 px-5 font-bold bg-[#E59A3C] hover:bg-[#EEAA54] disabled:opacity-50 text-[#08090E] rounded-[7px] shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors">
+              Start Bounce
+            </button>
+          )}
+        </div>
+      }
       subtitle={cleanLogic ? 'Clean playback is on. Export uses the full mix with effects and routing, without the live volume limit.' : 'Export your mix or individual tracks as WAV, FLAC, or MP3.'}
     >
       {errorMsg && (
@@ -375,24 +447,7 @@ export const ExportBounceModal: React.FC = () => {
             </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              disabled={bouncing}
-              className="h-9 px-4 rounded-[7px] hw-keycap border border-white/[0.08] text-[#D5DAE4] hover:text-white disabled:opacity-40"
-            >
-              Close
-            </button>
-            <button
-              type="button"
-              disabled={bouncing || !isTauriRuntime()}
-              onClick={() => void handleBounce()}
-              className="h-9 px-5 font-bold bg-[#E59A3C] hover:bg-[#EEAA54] disabled:opacity-50 text-[#08090E] rounded-[7px] shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
-            >
-              {bouncing ? 'Rendering Offline...' : 'Start Bounce'}
-            </button>
-          </div>
+
     </StudioModalShell>
   );
 };

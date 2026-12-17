@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.35
+
+- The Export audio dialog now shows render and encoding progress and lets you cancel before publishing. Cancel removes the current bounce's temporary files, not previous exports.
+- If publishing has started, MONOLITH shows the actual result instead of reporting the bounce as canceled. The app asks you to cancel the bounce or let it finish before closing.
+
 ## 3.3.34
 
 - Large bounces can export without holding every stem in RAM. Above 256 MiB of captured stereo audio, MONOLITH uses private temporary disk space. Source audio, plug-ins, and the rest of the app still use memory separately.

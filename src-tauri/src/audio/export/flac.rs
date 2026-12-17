@@ -1,6 +1,6 @@
 //! Use the same fixed frames and STREAMINFO as flacenc's whole-stream path,
 //! retaining only the current frame. Patch the header after the final MD5.
-use super::{Gain, Pcm};
+use super::{ExportJob, Gain, Pcm};
 use flacenc::bitsink::ByteSink;
 use flacenc::component::{BitRepr, Stream};
 use flacenc::error::Verify;
@@ -17,6 +17,7 @@ pub(super) fn write_flac_24(
     pcm: &mut Pcm,
     sample_rate: u32,
     gain: Gain,
+    job: &ExportJob,
 ) -> Result<(), String> {
     let config = flacenc::config::Encoder::default()
         .into_verified()
@@ -38,6 +39,7 @@ pub(super) fn write_flac_24(
     let mut frame_number = 0;
     let scale = ((1_i32 << 23) - 1) as f32;
     pcm.read_chunks(block, |data| {
+        job.check()?;
         samples.clear();
         samples.extend(
             data.iter()
