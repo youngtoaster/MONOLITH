@@ -14,7 +14,7 @@ const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 enum Control {
-    Open(String, usize), Close, Parameters, SetParameter(u32, f64), State, Restore(String),
+    Open(String, usize), Close, Parameters, FinishEditing, SetParameter(u32, f64), State, Restore(String),
 }
 
 fn write_json(w: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
@@ -110,7 +110,9 @@ impl Worker {
     }
     pub(super) fn open(&mut self, title: &str, owner: usize) -> Result<(), String> { self.control(Control::Open(title.into(), owner)) }
     pub(super) fn close(&mut self) { let _ = self.control::<()>(Control::Close); }
-    pub(super) fn parameters(&mut self) -> Vec<ExternalParamInfo> { self.control(Control::Parameters).unwrap_or_default() }
+    pub(super) fn checked_parameters(&mut self, finish_editing: bool) -> Result<Vec<ExternalParamInfo>, String> {
+        self.control(if finish_editing { Control::FinishEditing } else { Control::Parameters })
+    }
     pub(super) fn set(&mut self, id: u32, value: f64) { let _ = self.control::<()>(Control::SetParameter(id, value)); }
     pub(super) fn state(&mut self) -> String { self.control(Control::State).unwrap_or_default() }
     pub(super) fn restore(&mut self, s: &str) -> bool { self.control(Control::Restore(s.into())).unwrap_or(false) }
@@ -171,7 +173,12 @@ pub fn run() -> io::Result<()> {
             CONTROL => match read_json(&mut input)? {
                 Control::Open(title, owner) => write_json(&mut output, &super::instance::open_local_editor("worker", &title, plugin.clone(), owner))?,
                 Control::Close => { super::instance::close_local_editor("worker"); write_json(&mut output, &Result::<(),String>::Ok(()))?; }
-                Control::Parameters => write_json(&mut output, &Result::<_,String>::Ok(plugin.list_parameters()))?,
+                Control::Parameters => write_json(&mut output, &plugin.checked_parameters(false))?,
+                Control::FinishEditing => {
+                    let controls = super::instance::finish_local_editor("worker")
+                        .and_then(|()| plugin.checked_parameters(false));
+                    write_json(&mut output, &controls)?;
+                }
                 Control::SetParameter(id, v) => { plugin.set_parameter(id, v); write_json(&mut output, &Result::<(),String>::Ok(()))?; }
                 Control::State => write_json(&mut output, &Result::<_,String>::Ok(plugin.get_state_chunk_b64()))?,
                 Control::Restore(s) => write_json(&mut output, &Result::<_,String>::Ok(plugin.set_state_chunk_b64(&s)))?,

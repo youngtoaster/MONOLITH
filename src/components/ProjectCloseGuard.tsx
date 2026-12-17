@@ -13,6 +13,7 @@ export function ProjectCloseGuard() {
   const awaitingName = useRef(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [unverified, setUnverified] = useState(false);
   const title = useDawStore(s => s.projectTitle);
 
   useEffect(() => {
@@ -25,30 +26,43 @@ export function ProjectCloseGuard() {
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let active = true;
-    const listener = getCurrentWindow().onCloseRequested(event => {
+    const blocked = () => {
       const state = useDawStore.getState();
-      if (!active) { event.preventDefault(); return; }
-      if (state.recordingFailure) { event.preventDefault(); return; }
+      if (!active || busy.current || dialog.current?.open || state.recordingFailure || state.saveModalOpen) return true;
       if (state.isRecording || recordingBusy()) {
-        event.preventDefault();
         state.showToast('Stop recording and let the take finish saving before closing.');
-        return;
+        return true;
       }
       if (state.savingProject) {
-        event.preventDefault();
         state.showToast('Let the project finish saving before closing.');
-        return;
+        return true;
       }
       if (state.stemImports.length) {
-        event.preventDefault();
         state.showToast('Let the audio import finish before closing.');
-        return;
+        return true;
       }
-      if (busy.current || state.saveModalOpen || state.hasUnsavedChanges) {
+      return false;
+    };
+    const listener = getCurrentWindow().onCloseRequested(async event => {
+      if (blocked()) { event.preventDefault(); return; }
+      const probe = useDawStore.getState().refreshPluginEdits();
+      let warning: string | undefined;
+      if (probe) {
+        busy.current = true;
+        try { warning = await probe; }
+        catch (err) {
+          event.preventDefault();
+          if (active) useDawStore.getState().showToast(String(err));
+          return;
+        } finally { busy.current = false; }
+        if (blocked()) { event.preventDefault(); return; }
+      }
+      const state = useDawStore.getState();
+      if (warning || state.hasUnsavedChanges) {
         event.preventDefault();
-        if (!busy.current && !state.saveModalOpen && !dialog.current?.open) {
-          setError(state.projectSaveError ?? ''); dialog.current?.showModal();
-        }
+        setUnverified(!!warning);
+        setError(warning ?? state.projectSaveError ?? '');
+        dialog.current?.showModal();
       }
     });
     return () => { active = false; void listener.then(unlisten => unlisten()); };
@@ -59,11 +73,14 @@ export function ProjectCloseGuard() {
     useDawStore.getState().dismissRecordingFailure();
   };
   const report = (err: unknown) => { setError(String(err)); useDawStore.getState().showToast(String(err)); };
-  const finishSave = async () => {
+  const finishSave = async (retry = false) => {
+    const probe = useDawStore.getState().refreshPluginEdits();
+    const warning = probe && await probe;
     const state = useDawStore.getState();
     if (state.isRecording || recordingBusy() || state.recordingFailure || state.stemImports.length || state.savingProject) return;
-    if (state.hasUnsavedChanges) {
-      const message = 'The project changed while saving. Save again before closing.';
+    setUnverified(!!warning);
+    if (warning || state.hasUnsavedChanges) {
+      const message = warning ?? (retry ? '' : 'The project changed while saving. Save again before closing.');
       if (dialog.current?.open) setError(message);
       else state.showToast(message);
       return;
@@ -75,7 +92,8 @@ export function ProjectCloseGuard() {
     busy.current = true;
     setSaving(true);
     try {
-      if (await useDawStore.getState().requestSaveProject()) await finishSave();
+      if (unverified) await finishSave(true);
+      else if (await useDawStore.getState().requestSaveProject()) await finishSave();
       else {
         const state = useDawStore.getState();
         if (state.projectSaveError && !state.saveModalOpen) {
@@ -113,7 +131,9 @@ export function ProjectCloseGuard() {
       <footer>
         <button autoFocus disabled={saving} onClick={() => dialog.current?.close()}>Cancel</button>
         <button disabled={saving} onClick={() => void getCurrentWindow().destroy().catch(report)}>Discard and close</button>
-        <button disabled={saving} onClick={() => void save()}>{saving ? 'Saving…' : 'Save and close'}</button>
+        <button disabled={saving} onClick={() => void save()}>
+          {unverified ? (saving ? 'Checking…' : 'Retry check') : (saving ? 'Saving…' : 'Save and close')}
+        </button>
       </footer>
     </dialog>
   </>;

@@ -336,6 +336,7 @@ interface DawState {
   openProjectPath: (path: string, logicFolder?: boolean | 'fl') => Promise<void>;
   openProjectBundle: (bundleDir: string, saved?: MonoProjectBundle, revision?: string) => Promise<void>;
   ensureWorkingBundleDir: () => Promise<string | null>;
+  refreshPluginEdits: () => Promise<string | undefined> | undefined;
   saveCurrentProject: (silent?: boolean) => Promise<boolean>;
   requestSaveProject: () => Promise<boolean>;
   openSaveModal: (mode: SaveDialogMode) => void;
@@ -637,6 +638,8 @@ export const useDawStore = create<DawState>((set, get) => {
   let workspaceRequest = 0;
   let bundleLoads = 0;
   let logicImportRunning = false;
+  let flImportsRunning = 0;
+  const foreignImportRunning = () => logicImportRunning || flImportsRunning > 0;
   let midiScanRevision = 0;
   let openingSession = 0;
   // Unlike audio preparation, this changes only when a session is replaced.
@@ -1351,6 +1354,22 @@ export const useDawStore = create<DawState>((set, get) => {
     get().showToast(`Projects folder active: ${ws.projects_root ?? rootDir}`);
   },
 
+  refreshPluginEdits: () => {
+    const { currentBundleDir, currentDocumentRevision, tracks } = get();
+    const probe = engineBridge.checkNativePluginEdits(tracks);
+    if (!probe) return;
+    const generation = projectGeneration;
+    const changed = trackDocumentEdits();
+    return probe.then(status => {
+      if (generation !== projectGeneration || currentBundleDir !== get().currentBundleDir ||
+          currentDocumentRevision !== get().currentDocumentRevision || changed()) {
+        throw new Error('The session changed while checking plug-ins. Review your latest edits and try again.');
+      }
+      if (status === 'unverified') return 'A plug-in did not return its settings. Retry the check before saving.';
+      if (status === 'edited' && !get().hasUnsavedChanges) set({ hasUnsavedChanges: true });
+    });
+  },
+
   createProjectFromTemplate: async (templateBundleDir, projectName) => {
     requireIdleProjectFiles();
     const name = projectName.trim();
@@ -1390,7 +1409,10 @@ export const useDawStore = create<DawState>((set, get) => {
         }
         if (stopBeforeCopy()) return;
       }
-      if (get().hasUnsavedChanges && !await engineBridge.confirmProjectSwitch()) return;
+      const probe = get().refreshPluginEdits();
+      const warning = probe && await probe;
+      if (probe && stopBeforeCopy()) return;
+      if ((warning || get().hasUnsavedChanges) && !await engineBridge.confirmProjectSwitch(warning)) return;
       if (stopBeforeCopy()) return;
       // The worker stages and publishes a standalone copy. Only an accepted
       // result can replace the session, update Resume or clear recovery.
@@ -1478,8 +1500,11 @@ export const useDawStore = create<DawState>((set, get) => {
         if (!media) return;
         checkCurrent();
       }
-      if (get().hasUnsavedChanges) {
-        if (!await engineBridge.confirmProjectSwitch()) return;
+      const probe = get().refreshPluginEdits();
+      const warning = probe && await probe;
+      if (probe) checkCurrent();
+      if (warning || get().hasUnsavedChanges) {
+        if (!await engineBridge.confirmProjectSwitch(warning)) return;
         checkCurrent();
         // A second window may have saved or replaced the destination
         // while the discard prompt was waiting. Do not open a stale read.
@@ -1560,7 +1585,10 @@ export const useDawStore = create<DawState>((set, get) => {
         if (stale()) throw new Error('The session changed. Your latest edits stayed open. Try the Logic import again.');
       };
       try {
-        if (get().hasUnsavedChanges && !await engineBridge.confirmProjectSwitch()) return;
+        const probe = get().refreshPluginEdits();
+        const warning = probe && await probe;
+        if (probe) checkCurrent();
+        if ((warning || get().hasUnsavedChanges) && !await engineBridge.confirmProjectSwitch(warning)) return;
         checkCurrent();
         if (!get().workspace?.projects_root) {
           set({ pendingImport: {path, format: true}, workspaceModalOpen: true, workspaceModalMode: 'setup' });
@@ -1592,13 +1620,21 @@ export const useDawStore = create<DawState>((set, get) => {
       return;
     }
     if (fl) {
-      if (get().hasUnsavedChanges && !await engineBridge.confirmProjectSwitch()) return;
-      if (!get().workspace?.projects_root) {
-        set({ pendingImport: {path, format: 'fl'}, workspaceModalOpen: true, workspaceModalMode: 'setup' });
-        return;
+      ++flImportsRunning;
+      try {
+        const probe = get().refreshPluginEdits();
+        const warning = probe && await probe;
+        if (probe) requireIdleProjectFiles();
+        if ((warning || get().hasUnsavedChanges) && !await engineBridge.confirmProjectSwitch(warning)) return;
+        if (!get().workspace?.projects_root) {
+          set({ pendingImport: {path, format: 'fl'}, workspaceModalOpen: true, workspaceModalMode: 'setup' });
+          return;
+        }
+        const dir = await (await import('../engine/flProject')).importFlProject(path, get().externalPlugins);
+        if (dir) await get().openProjectBundle(dir);
+      } finally {
+        --flImportsRunning;
       }
-      const dir = await (await import('../engine/flProject')).importFlProject(path, get().externalPlugins);
-      if (dir) await get().openProjectBundle(dir);
       return;
     }
     // Library, Resume, Open File and shell launch all use the same guarded
@@ -1799,7 +1835,10 @@ export const useDawStore = create<DawState>((set, get) => {
       changed() || get().updatingNow || !!recordingBlocker() || !!importBlocker() || !!saveBlocker();
     set({ editRecoveryBusy: true });
     try {
-      if (get().hasUnsavedChanges && !await engineBridge.confirmProjectSwitch()) return;
+      const probe = get().refreshPluginEdits();
+      const warning = probe && await probe;
+      if (stale()) return;
+      if ((warning || get().hasUnsavedChanges) && !await engineBridge.confirmProjectSwitch(warning)) return;
       if (stale()) return;
       const recovered = await engineBridge.restoreEditRecovery(id);
       // The worker returns the manifest without changing Recents. An
@@ -1872,6 +1911,7 @@ export const useDawStore = create<DawState>((set, get) => {
         if (!current()) return false;
         const newer = changed();
         if (get().projectSaveError) get().dismissProjectSaveError();
+        engineBridge.acceptSavedPluginEdits(bundle);
         set({ hasUnsavedChanges: newer, currentDocumentRevision: saved.manifest_revision });
         refreshAfterSave();
         if (!silent) get().showToast(newer
@@ -1952,6 +1992,7 @@ export const useDawStore = create<DawState>((set, get) => {
       });
       requireCurrent();
       if (!isCopy) {
+        engineBridge.acceptSavedPluginEdits(bundle);
         const newer = changed();
         if (saved.bundle_dir !== currentDir) {
           recoverySession = null;
@@ -3729,12 +3770,22 @@ export const useDawStore = create<DawState>((set, get) => {
       get().showToast('Choose a replacement in File → Review imported plug-in assignments.');
       return;
     }
-    const activated = monitorInsert(trackId, pluginId);
     if (plugin.kind === 'external') {
+      // The initial switch check quiesced the old project. File-menu
+      // imports can wait for native I/O without a visible HTML dialog.
+      if (foreignImportRunning()) {
+        get().showToast('Wait for the project import to finish, then reopen this editor.');
+        return;
+      }
       const title = `${track.name} · Insert ${track.inserts.indexOf(plugin) + 1} · ${plugin.name}`;
       const session = openingSession;
+      const epoch = engineBridge.editorOpenEpoch;
+      const blocked = () => epoch === null || epoch !== engineBridge.editorOpenEpoch ||
+        foreignImportRunning() || get().updatingNow || get().editRecoveryBusy || get().savingProject || !!bundleLoads;
+      if (blocked()) return;
+      monitorInsert(trackId, pluginId);
       void scheduleEngineSync(true, true).then(() => {
-        if (session !== openingSession) return;
+        if (session !== openingSession || blocked()) return;
         const current = get().tracks.find(t => t.id === trackId)?.inserts.find(p => p.id === pluginId);
         if (current) return engineBridge.openExternalPluginEditor(pluginId, current, title);
       }).catch(error => {
@@ -3742,7 +3793,7 @@ export const useDawStore = create<DawState>((set, get) => {
       });
       return;
     }
-    if (activated) void scheduleEngineSync(true);
+    if (monitorInsert(trackId, pluginId)) void scheduleEngineSync(true);
     set(s => ({
       openPluginWindows: [
         ...s.openPluginWindows.filter(w => w.pluginId !== pluginId).slice(-2),
@@ -5033,9 +5084,22 @@ export const useDawStore = create<DawState>((set, get) => {
         }
       };
       assertSafeToRestart();
-      if (initial.hasUnsavedChanges) {
+      const probe = get().refreshPluginEdits();
+      if (probe) {
+        const warning = await probe;
+        if (warning) throw new Error(warning);
+        assertSafeToRestart();
+      }
+      if (get().hasUnsavedChanges) {
         if (initial.currentBundleDir) {
-          if (!await get().saveCurrentProject(true) || get().hasUnsavedChanges) {
+          const saved = await get().saveCurrentProject(true);
+          assertSafeToRestart();
+          const recheck = saved && get().refreshPluginEdits();
+          if (recheck) {
+            const warning = await recheck;
+            if (warning) throw new Error(warning);
+          }
+          if (!saved || get().hasUnsavedChanges) {
             throw new Error('Save the latest project changes before updating.');
           }
         } else {

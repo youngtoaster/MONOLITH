@@ -1371,18 +1371,24 @@ impl HostedExternalPlugin {
     }
 
     pub fn list_parameters(&self) -> Vec<ExternalParamInfo> {
-        let Ok(mut guard) = self.backend.lock() else {
-            return Vec::new();
-        };
+        self.checked_parameters(false).unwrap_or_default()
+    }
+
+    // A failed worker request is not a successful empty parameter list.
+    pub fn checked_parameters(&self, finish_editing: bool) -> Result<Vec<ExternalParamInfo>, String> {
+        let mut guard = self.backend.lock().map_err(|_| "Plug-in host is unavailable")?;
         match &mut *guard {
             #[cfg(target_os = "windows")]
-            RuntimeBackend::Worker(w) => w.parameters(),
+            RuntimeBackend::Worker(w) => w.checked_parameters(finish_editing),
             #[cfg(target_os = "windows")]
-            RuntimeBackend::Vst3(v) => v.list_parameters(),
+            RuntimeBackend::Vst3(v) => Ok(v.list_parameters()),
             #[cfg(target_os = "windows")]
-            RuntimeBackend::Clap(c) => c.list_parameters(),
+            RuntimeBackend::Clap(c) => Ok(c.list_parameters()),
             #[cfg(not(target_os = "windows"))]
-            RuntimeBackend::Unsupported => Vec::new(),
+            RuntimeBackend::Unsupported => {
+                let _ = finish_editing;
+                Err("Native plug-in host is unavailable".into())
+            }
         }
     }
 
@@ -1495,10 +1501,14 @@ enum GuiCmd {
         slot_id: String,
         title: String,
         plugin: Arc<HostedExternalPlugin>,
-        reply: std::sync::mpsc::Sender<Result<(), String>>,
+        reply: std::sync::mpsc::SyncSender<Result<(), String>>,
     },
     Close {
         slot_id: String,
+    },
+    Finish {
+        slot_id: String,
+        closed: std::sync::mpsc::Sender<()>,
     },
 }
 
@@ -1686,7 +1696,9 @@ pub fn open_external_plugin_editor(
 #[cfg(target_os = "windows")]
 pub(super) fn open_local_editor(slot_id: &str, title: &str, plugin: Arc<HostedExternalPlugin>, owner: usize) -> Result<(), String> {
         let tx = ensure_gui_thread();
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        // A successful send must mean the opener actually received it.
+        // A buffered send can win after recv_timeout has already expired.
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(0);
         tx.send(GuiCmd::Open {
             slot_id: slot_id.to_string(),
             title: title.to_string(),
@@ -1709,6 +1721,41 @@ pub fn close_external_plugin_editor(slot_id: &str) {
     }
     #[cfg(not(target_os = "windows"))]
     let _ = slot_id;
+}
+
+// Called on the GUI thread. A late successful creation belongs to nobody
+// once its opener has timed out. Never tear down a pre-existing editor
+// when an attempt to bring that same window forward loses its receiver.
+fn report_editor_open<T>(
+    windows: &mut HashMap<String, T>,
+    slot_id: &str,
+    created: bool,
+    reply: std::sync::mpsc::SyncSender<Result<(), String>>,
+    outcome: Result<(), String>,
+) {
+    if let Err(std::sync::mpsc::SendError(Ok(()))) = reply.send(outcome) {
+        if created { drop(windows.remove(slot_id)); }
+    }
+}
+
+// A close request alone is not a barrier. The GUI thread confirms removal
+// after the vendor's view teardown has had a chance to commit its final edits.
+fn finish_editor_on(
+    tx: &std::sync::mpsc::Sender<GuiCmd>,
+    slot_id: &str,
+) -> Result<(), String> {
+    let (closed, rx) = std::sync::mpsc::channel();
+    tx.send(GuiCmd::Finish { slot_id: slot_id.to_string(), closed })
+        .map_err(|_| "Plug-in GUI thread stopped")?;
+    rx.recv_timeout(std::time::Duration::from_secs(6))
+        .map_err(|_| "Could not verify that the plug-in editor closed".to_string())
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn finish_local_editor(slot_id: &str) -> Result<(), String> {
+    let tx = registry().gui_tx.lock().map_err(|_| "Plug-in GUI thread is unavailable")?.clone();
+    if let Some(tx) = tx { finish_editor_on(&tx, slot_id)?; }
+    Ok(())
 }
 
 pub(super) fn close_local_editor(slot_id: &str) {
@@ -1878,7 +1925,7 @@ fn run_win32_gui_loop(rx: std::sync::mpsc::Receiver<GuiCmd>) {
                                 ShowWindow(existing.hwnd, windows_sys::Win32::UI::WindowsAndMessaging::SW_RESTORE);
                             }
                             let _ = SetForegroundWindow(existing.hwnd);
-                            let _ = reply.send(Ok(()));
+                            report_editor_open(&mut open_windows, &slot_id, false, reply, Ok(()));
                             continue;
                         }
                         let res = open_single_editor_window(
@@ -1890,10 +1937,14 @@ fn run_win32_gui_loop(rx: std::sync::mpsc::Receiver<GuiCmd>) {
                             &cls_name,
                             &mut open_windows,
                         );
-                        let _ = reply.send(res);
+                        report_editor_open(&mut open_windows, &slot_id, true, reply, res);
                     }
                     GuiCmd::Close { slot_id } => {
                         open_windows.remove(&slot_id);
+                    }
+                    GuiCmd::Finish { slot_id, closed } => {
+                        drop(open_windows.remove(&slot_id));
+                        let _ = closed.send(());
                     }
                 }
             }
@@ -2203,5 +2254,49 @@ mod tests {
 
         let b64 = inst.get_state_chunk_b64();
         let _ = inst.set_state_chunk_b64(&b64);
+    }
+}
+
+#[cfg(test)]
+mod editor_completion {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn timed_out_open_removes_only_a_new_window_and_fast_success_survives() {
+        let mut windows = HashMap::from([("existing".to_string(), 1), ("new".to_string(), 2)]);
+        for (slot, created) in [("existing", false), ("new", true)] {
+            let (tx, rx) = mpsc::sync_channel(0);
+            drop(rx);
+            report_editor_open(&mut windows, slot, created, tx, Ok(()));
+        }
+        assert_eq!(windows.get("existing"), Some(&1));
+        assert!(!windows.contains_key("new"));
+
+        windows.insert("fast".into(), 3);
+        let (tx, rx) = mpsc::sync_channel(0);
+        let opened = std::thread::spawn(move || rx.recv().unwrap());
+        report_editor_open(&mut windows, "fast", true, tx, Ok(()));
+        assert_eq!(opened.join().unwrap(), Ok(()));
+        assert_eq!(windows.get("fast"), Some(&3));
+    }
+
+    #[test]
+    fn queued_close_is_not_completion_and_disconnected_editor_fails_closed() {
+        let (tx, rx) = mpsc::channel();
+        let (done, result) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            done.send(finish_editor_on(&tx, "target")).unwrap();
+            done.send(finish_editor_on(&tx, "again")).unwrap();
+        });
+        let GuiCmd::Finish { slot_id, closed } = rx.recv().unwrap() else { panic!() };
+        assert_eq!(slot_id, "target");
+        assert_eq!(result.try_recv(), Err(mpsc::TryRecvError::Empty));
+        closed.send(()).unwrap();
+        assert_eq!(result.recv().unwrap(), Ok(()));
+        let GuiCmd::Finish { closed, .. } = rx.recv().unwrap() else { panic!() };
+        drop(closed);
+        assert!(result.recv().unwrap().is_err());
+        worker.join().unwrap();
     }
 }

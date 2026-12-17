@@ -543,9 +543,18 @@ class NativeEngineBridge {
   private hostSlot = (id: string) => `${this.hostRun}-${this.pluginSession}:${id}`;
   private hostRequests = new Set<Promise<unknown>>();
   private retiringHosts: Promise<unknown> | null = null;
+  private openingEditors = new Set<Promise<void>>();
+  private editorChecks = 0;
+  private editorEpoch = 0;
+  get editorOpenEpoch(): number | null { return this.editorChecks ? null : this.editorEpoch; }
+  private watchedEditors = new Map<string, {
+    uid?: string; path?: string; values: Record<number, number> | null;
+  }>();
 
   beginPluginSession(): void {
     ++this.pluginSession;
+    this.watchedEditors.clear();
+    this.openingEditors.clear();
     // The next accepted graph drops the old native slots. Keep them
     // available to outstanding snapshots, editor loads and offline bounces.
     this.retiringHosts = this.hostRequests.size ? Promise.allSettled(this.hostRequests) : null;
@@ -893,6 +902,77 @@ class NativeEngineBridge {
     return { ...bundle, tracks };
   }
 
+  // Native editors change the live worker without touching the document.
+  // Probe only writable values of an already-loaded slot, never its meters,
+  // display strings or opaque state (which can change during playback).
+  private async editorValues(slotId: string, finishEditing: boolean) {
+    try {
+      const result = await this.keepHostsUntil(invoke<{
+        editor_closed: boolean;
+        parameters: { id: number; read_only: boolean; value_normalized: number }[];
+      }>('get_external_plugin_params', {
+        slotId: this.hostSlot(slotId), spec: null, finishEditing,
+      }));
+      // Only a verified reply can distinguish a genuine read-only/no-control
+      // instrument from a dead worker that used to return a bare empty list.
+      if (result?.editor_closed !== finishEditing || !Array.isArray(result.parameters)) return null;
+      const values: Record<number, number> = {};
+      for (const p of result.parameters) {
+        if (p.read_only === true) continue;
+        if (p.read_only !== false || !Number.isInteger(p.id) || !Number.isFinite(p.value_normalized)) return null;
+        values[p.id] = p.value_normalized;
+      }
+      return values;
+    } catch {
+      return null;
+    }
+  }
+
+  // On-demand only. Polling a plug-in while playing would contend with audio.
+  checkNativePluginEdits(tracks: Track[]): Promise<'edited' | 'unchanged' | 'unverified'> | undefined {
+    ++this.editorEpoch;
+    if (!this.watchedEditors.size && !this.openingEditors.size) return;
+    ++this.editorChecks;
+    const session = this.pluginSession;
+    return Promise.allSettled(this.openingEditors).then(async () => {
+      let edited = false;
+      for (const track of tracks) for (const insert of track.inserts) {
+        if (session !== this.pluginSession) return 'unverified';
+        const watch = this.watchedEditors.get(insert.id);
+        if (!watch || insert.kind !== 'external' ||
+            watch.path !== insert.externalPath || watch.uid !== insert.externalUid) continue;
+        // The worker removes this editor on its GUI thread before sampling,
+        // so a knob cannot move between the sample and the IPC reply.
+        const now = await this.editorValues(insert.id, true);
+        // If a previously readable editor stops responding, err on the
+        // side of asking rather than silently discarding an unknown edit.
+        if (!now) return 'unverified';
+        if (!watch.values) { edited = true; continue; }
+        if (Object.keys(now).some(key => !(Number(key) in watch.values!))) edited = true;
+        for (const [key, value] of Object.entries(watch.values)) {
+          const current = now[Number(key)];
+          if (!Number.isFinite(current)) return 'unverified';
+          if (Math.abs(current - value) > 1e-6) edited = true;
+        }
+      }
+      return edited ? 'edited' : 'unchanged';
+    }).finally(() => { --this.editorChecks; });
+  }
+
+  acceptSavedPluginEdits(bundle: MonoProjectBundle): void {
+    if (!this.watchedEditors.size) return;
+    // Use the captured values actually committed, not the live state now:
+    // the artist could turn another knob before the write finishes.
+    for (const track of bundle.tracks) for (const insert of track.inserts) {
+      const watch = this.watchedEditors.get(insert.id);
+      if (watch && insert.kind === 'external' &&
+          watch.path === insert.externalPath && watch.uid === insert.externalUid &&
+          insert.externalParams) {
+        watch.values = { ...insert.externalParams };
+      }
+    }
+  }
+
   async openExternalPluginEditor(
     slotId: string,
     ins: {
@@ -908,11 +988,28 @@ class NativeEngineBridge {
     if (!isTauriRuntime()) {
       throw new Error('Native VST3/CLAP GUI hosting requires desktop runtime');
     }
-    await this.keepHostsUntil(invoke<void>('open_external_plugin_editor', {
-      slotId: this.hostSlot(slotId),
-      name: title,
-      spec: this.buildExternalSpec(ins),
-    }));
+    if (this.editorChecks) throw new Error('Wait for the project check to finish, then reopen this editor.');
+    const session = this.pluginSession;
+    const existing = this.watchedEditors.get(slotId);
+    const watched = existing && existing.path === ins.externalPath && existing.uid === ins.externalUid;
+    const open = (async () => {
+      // The only trustworthy baseline is one read before exposing the
+      // editor. If it fails, the next transition must ask, even after recovery.
+      const before = watched ? null : await this.editorValues(slotId, false);
+      if (session !== this.pluginSession) return;
+      // An editor may already be visible when the desktop IPC times out.
+      // Guard before dispatch and keep the baseline on ambiguous failure.
+      if (!watched && (!before || Object.keys(before).length) &&
+          this.watchedEditors.get(slotId) === existing) {
+        this.watchedEditors.set(slotId, { path: ins.externalPath, uid: ins.externalUid, values: before });
+      }
+      await invoke<void>('open_external_plugin_editor', {
+        slotId: this.hostSlot(slotId), name: title, spec: this.buildExternalSpec(ins),
+      });
+    })();
+    this.openingEditors.add(open);
+    try { await this.keepHostsUntil(open); }
+    finally { this.openingEditors.delete(open); }
   }
 
   async closeExternalPluginEditor(slotId: string): Promise<void> {
@@ -1469,8 +1566,9 @@ class NativeEngineBridge {
     return invoke('dialog_project_file', { logicOnly, flOnly });
   }
 
-  async confirmProjectSwitch(): Promise<boolean> {
-    const message = 'Leave the current project and discard its unsaved changes?';
+  async confirmProjectSwitch(warning?: string): Promise<boolean> {
+    const message = (warning ? warning + '\n\n' : '') +
+      'Leave the current project and discard its unsaved changes?';
     if (!isTauriRuntime()) return window.confirm(message);
     return invoke('confirm_project_action', { title: 'Open project', message });
   }

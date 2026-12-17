@@ -26,6 +26,12 @@ function studio(t: test.TestContext, delay = '') {
   const requests: [string, string][] = [];
   const writes: MonoProjectBundle[] = [];
   const hosts = new Map<string, string>();
+  const panel = {
+    value: 0.75, meter: 0, readOnly: false, hold: false, unavailable: false, empty: false, warning: '',
+    failOpen: false, failSave: false, prompts: 0, discard: false,
+    showing: false, closed: false, holdResponse: false, noControls: false,
+    changeOnOpen: false, changeOnClose: false, loseAck: false,
+  };
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const tracks = createInitialTracks();
@@ -38,7 +44,7 @@ function studio(t: test.TestContext, delay = '') {
   engineBridge.bindStateProvider(() => ({ ...state(), bundleDir: state().currentBundleDir, playheadBeats: 0 }));
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { __TAURI_INTERNALS__: {
     async invoke(cmd: string, args: {
-      slotId: string; payload: FixturePayload; projectJson: string; bundleDir: string;
+      slotId: string; message: string; finishEditing?: boolean; payload: FixturePayload; projectJson: string; bundleDir: string;
       request: { session: FixturePayload };
     }) {
       if (args?.slotId) requests.push([cmd, args.slotId]);
@@ -54,17 +60,44 @@ function studio(t: test.TestContext, delay = '') {
           graphs.push(slot.id);
           return;
         }
-        case 'snapshot_external_plugin': return { state_chunk_b64: hosts.get(args.slotId), param_overrides: {} };
-        case 'get_external_plugin_params': return [];
+        case 'snapshot_external_plugin': return {
+          state_chunk_b64: hosts.get(args.slotId), param_overrides: { 7: panel.value },
+        };
+        case 'open_external_plugin_editor':
+          if (panel.failOpen) throw new Error('Unavailable editor');
+          panel.showing = true;
+          if (panel.changeOnOpen) panel.value = 0.1875;
+          if (panel.loseAck) throw new Error('Timed out opening native plugin editor window');
+          return;
+        case 'get_external_plugin_params': {
+          if (panel.hold) await gate;
+          if (panel.unavailable) throw new Error('Unavailable worker');
+          if (panel.empty) return [];
+          if (args.finishEditing) {
+            panel.showing = false;
+            panel.closed = true;
+            if (panel.changeOnClose) panel.value = 0.1875;
+          }
+          const parameters = panel.noControls ? [] : [
+            { id: 7, read_only: panel.readOnly, display: String(panel.meter), value_normalized: panel.value },
+            { id: 8, read_only: true, value_normalized: panel.meter },
+          ];
+          if (panel.holdResponse) await gate;
+          if (args.finishEditing === undefined) return parameters;
+          return { parameters, editor_closed: args.finishEditing };
+        }
         case 'get_external_plugin_state': return 'b2xk';
         case 'export_bounce': requests.push([cmd, args.request.session.tracks[0].inserts[0].id]); return {};
         case 'workspace_save_project_as':
         case 'save_project_bundle':
+          if (panel.failSave) throw new Error('Disk full');
           writes.push(JSON.parse(args.projectJson));
           return { bundle_dir: copy, project_json: args.projectJson, manifest_revision: 'saved' };
         case 'load_project_bundle':
           return { bundle_dir: args.bundleDir, project_json: JSON.stringify(doc), manifest_revision: 'opened' };
-        case 'confirm_project_action': return false;
+        case 'confirm_project_action': panel.prompts++; panel.warning = args.message; return panel.discard;
+        case 'fl_files': return ['Fixture.flp'];
+        case 'read_fl_project': throw new Error('Fixture FL read failed');
       }
     },
   } } });
@@ -72,9 +105,10 @@ function studio(t: test.TestContext, delay = '') {
     release();
     await tick();
     state().clearToast();
+    engineBridge.beginPluginSession();
     Reflect.deleteProperty(globalThis, 'window');
   });
-  return { graphs, requests, writes, hosts, release, doc };
+  return { graphs, requests, writes, hosts, release, doc, panel };
 }
 
 test('Save Copy, reopening the original and resaving lyrics use the intended preset, not a live sibling', async t => {
@@ -128,9 +162,9 @@ test('editor, parameter and state commands, Save As, Undo and bounce use one liv
   assert.notEqual(key, gain.id);
   assert.ok(graphs.every(id => id === key));
   assert.deepEqual(requests.map(([cmd]) => cmd), [
-    'open_external_plugin_editor', 'get_external_plugin_params', 'set_external_plugin_param',
+    'get_external_plugin_params', 'open_external_plugin_editor', 'get_external_plugin_params', 'set_external_plugin_param',
     'get_external_plugin_state', 'set_external_plugin_state', 'close_external_plugin_editor_cmd',
-    'snapshot_external_plugin', 'export_bounce',
+    'get_external_plugin_params', 'snapshot_external_plugin', 'export_bounce',
   ]);
   assert.ok(requests.every(([, id]) => id === key));
   assert.equal(writes[0].tracks[0].inserts[0].id, gain.id);
@@ -144,13 +178,17 @@ for (const cmd of ['snapshot_external_plugin', 'open_external_plugin_editor', 'e
     const first = graphs[0];
     const pending = cmd === 'snapshot_external_plugin' ? engineBridge.snapshotProjectPlugins(doc)
       : cmd === 'open_external_plugin_editor' ? engineBridge.openExternalPluginEditor(gain.id, gain) : bounce();
+    await tick(); // An editor first reads the live slot's writable controls.
+    if (cmd === 'open_external_plugin_editor') assert.equal(requests.at(-1)?.[0], cmd);
     assert.ok(state().importMonoBundleJson(doc).ok);
     const next = engineBridge.syncSession(true);
     await tick();
     assert.deepEqual(graphs, [first]);
     release();
     await Promise.all([pending, next]);
-    assert.deepEqual(requests, [[cmd, first]]);
+    assert.deepEqual(requests, cmd === 'open_external_plugin_editor'
+      ? [['get_external_plugin_params', first], [cmd, first]] : [[cmd, first]]);
+    assert.equal(state().refreshPluginEdits(), undefined);
     assert.notEqual(graphs.at(-1), first);
   });
 }
@@ -162,4 +200,239 @@ test('a late editor snapshot cannot change the identically named incoming insert
   release();
   await pending;
   assert.equal(state().tracks[0].inserts[0].stateChunkB64, gain.stateChunkB64);
+});
+
+test('opening a native editor, transport, meters and opaque state are not edits', async t => {
+  const { requests, graphs, hosts, panel } = studio(t);
+  await engineBridge.syncSession(true);
+  assert.equal(state().refreshPluginEdits(), undefined);
+  await engineBridge.openExternalPluginEditor(gain.id, gain);
+  panel.meter = 0.9;
+  hosts.set(graphs[0], 'Y2hhbmdlZA==');
+  panel.value = 0.75000001;
+  useDawStore.setState({ isPlaying: true });
+  state().stop();
+  await tick();
+  assert.deepEqual(requests.map(([cmd]) => cmd), ['get_external_plugin_params', 'open_external_plugin_editor']);
+  await state().refreshPluginEdits();
+  assert.equal(state().hasUnsavedChanges, false);
+  await state().openProjectFile(copy);
+  assert.equal(panel.prompts, 0);
+  assert.equal(state().currentBundleDir, copy);
+  assert.equal(state().refreshPluginEdits(), undefined);
+});
+
+test('native knob-only edits survive editor reopen and Cancel; Discard clears the previous watch', async t => {
+  const { panel, writes } = studio(t);
+  await engineBridge.openExternalPluginEditor(gain.id, gain);
+  panel.value = 0.1875;
+  await engineBridge.openExternalPluginEditor(gain.id, gain);
+  await state().openProjectFile(copy);
+  assert.equal(panel.prompts, 1);
+  assert.equal(state().currentBundleDir, original);
+  assert.equal(state().hasUnsavedChanges, true);
+  assert.equal(writes.length, 0);
+  panel.discard = true;
+  await state().openProjectFile(copy);
+  assert.equal(panel.prompts, 2);
+  assert.equal(state().currentBundleDir, copy);
+  assert.equal(state().hasUnsavedChanges, false);
+  assert.equal(state().refreshPluginEdits(), undefined);
+});
+
+test('only a successful active Save advances the watched checkpoint; late edits survive', async t => {
+  const { panel, writes, release } = studio(t, 'save_project_bundle');
+  await engineBridge.openExternalPluginEditor(gain.id, gain);
+  panel.value = 0.5;
+  await state().confirmSaveProject({ mode: 'save-copy', projectName: 'Copy', targetParentDir: 'Studio/Projects' });
+  await state().refreshPluginEdits();
+  assert.equal(state().hasUnsavedChanges, true);
+  const saving = state().requestSaveProject();
+  await tick();
+  panel.value = 0.3;
+  release();
+  assert.equal(await saving, true);
+  assert.equal(writes.at(-1)!.tracks[0].inserts[0].externalParams?.[7], 0.5);
+  await state().refreshPluginEdits();
+  assert.equal(state().hasUnsavedChanges, true);
+  panel.failSave = true;
+  assert.equal(await state().requestSaveProject(), false);
+  assert.equal(state().hasUnsavedChanges, true);
+  panel.failSave = false;
+  assert.equal(await state().requestSaveProject(), true);
+  await state().refreshPluginEdits();
+  assert.equal(state().hasUnsavedChanges, false);
+  panel.value = 0.25;
+  await state().confirmSaveProject({ mode: 'save-as', projectName: 'Copy', targetParentDir: 'Studio/Projects' });
+  await state().refreshPluginEdits();
+  assert.equal(state().hasUnsavedChanges, false);
+  assert.equal(writes.at(-1)!.tracks[0].inserts[0].externalParams?.[7], 0.25);
+});
+
+test('unavailable or read-only editors do not dirty a project; losing a previously readable worker asks', async t => {
+  const { panel } = studio(t);
+  panel.readOnly = true;
+  await engineBridge.openExternalPluginEditor(gain.id, gain);
+  assert.equal(state().refreshPluginEdits(), undefined);
+  panel.readOnly = false;
+  await engineBridge.openExternalPluginEditor(gain.id, gain);
+  panel.unavailable = true;
+  await state().openProjectFile(copy);
+  assert.equal(panel.prompts, 1);
+  assert.match(panel.warning, /plug-in did not return its settings/i);
+  assert.equal(state().currentBundleDir, original);
+  assert.equal(state().hasUnsavedChanges, false);
+  panel.unavailable = false;
+  panel.empty = true; // a bare fallback [] is not a verified no-control instrument
+  assert.match(await state().refreshPluginEdits() ?? '', /plug-in/i);
+  panel.empty = false;
+  assert.equal(await state().refreshPluginEdits(), undefined);
+  assert.equal(state().hasUnsavedChanges, false);
+});
+
+test('a stale parameter reply cannot dirty, close or replace the next project', async t => {
+  const { panel, release, doc } = studio(t);
+  await engineBridge.openExternalPluginEditor(gain.id, gain);
+  panel.hold = true;
+  panel.value = 0.25;
+  const opening = state().openProjectFile(copy);
+  await tick();
+  assert.ok(state().importMonoBundleJson(doc).ok);
+  useDawStore.setState({ hasUnsavedChanges: false });
+  release();
+  await assert.rejects(opening, /session changed/i);
+  assert.equal(state().currentBundleDir, original);
+  assert.equal(state().hasUnsavedChanges, false);
+  assert.equal(panel.prompts, 0);
+});
+
+test('Update waits for a successful knob-only Save before handing off to the installer', async t => {
+  const { panel, writes } = studio(t);
+  const install = t.mock.method(engineBridge, 'downloadAndInstallUpdate', async () => {});
+  useDawStore.setState({
+    updateInfo: {
+      current_version: '1', latest_version: '2', update_available: true,
+      release_name: 'MONOLITH', release_notes: '', release_url: '', published_at: '',
+      installer_url: 'https://example.invalid/update', installer_name: 'setup.exe', installer_size_bytes: 123,
+    },
+  });
+  await engineBridge.openExternalPluginEditor(gain.id, gain);
+  panel.value = 0.125;
+  panel.unavailable = true;
+  await state().installAvailableUpdate();
+  assert.match(state().updateError ?? '', /plug-in did not return its settings/i);
+  assert.equal(install.mock.callCount(), 0);
+  assert.equal(writes.length, 0);
+  panel.unavailable = false;
+  panel.failSave = true;
+  await state().installAvailableUpdate();
+  assert.equal(install.mock.callCount(), 0);
+  assert.equal(state().hasUnsavedChanges, true);
+  panel.failSave = false;
+  await state().installAvailableUpdate();
+  assert.equal(writes.at(-1)!.tracks[0].inserts[0].externalParams?.[7], 0.125);
+  assert.equal(install.mock.callCount(), 1);
+});
+
+for (const failure of ['unavailable', 'empty'] as const) {
+  test('an initial ' + failure + ' read cannot turn a post-open edit into a clean baseline', async t => {
+    const { panel, requests, writes } = studio(t);
+    panel[failure] = true;
+    panel.changeOnOpen = true;
+    await engineBridge.openExternalPluginEditor(gain.id, gain);
+    panel[failure] = false;
+    assert.deepEqual(requests.map(([cmd]) => cmd), ['get_external_plugin_params', 'open_external_plugin_editor']);
+    await state().openProjectFile(copy);
+    assert.equal(panel.prompts, 1);
+    assert.equal(state().currentBundleDir, original);
+    assert.equal(state().hasUnsavedChanges, true);
+    assert.equal(await state().requestSaveProject(), true);
+    assert.equal(writes.at(-1)!.tracks[0].inserts[0].externalParams?.[7], 0.1875);
+    await state().refreshPluginEdits();
+    assert.equal(state().hasUnsavedChanges, false);
+  });
+}
+
+test('verified no-control editors are distinct from a worker that failed to answer', async t => {
+  const { panel } = studio(t);
+  panel.noControls = true;
+  await engineBridge.openExternalPluginEditor(gain.id, gain);
+  assert.equal(state().refreshPluginEdits(), undefined);
+  assert.equal(state().hasUnsavedChanges, false);
+});
+
+test('the editor is quiescent before its final read; a pending transition cannot reopen it', async t => {
+  const { panel, release } = studio(t);
+  await engineBridge.openExternalPluginEditor(gain.id, gain);
+  assert.equal(panel.showing, true);
+  panel.holdResponse = true;
+  panel.changeOnClose = true;
+  const transition = state().openProjectFile(copy);
+  await tick();
+  assert.equal(panel.closed, true);
+  assert.equal(panel.showing, false);
+  await assert.rejects(engineBridge.openExternalPluginEditor(gain.id, gain), /project check/);
+  assert.equal(panel.prompts, 0);
+  release();
+  await transition;
+  assert.equal(panel.prompts, 1);
+  assert.equal(state().currentBundleDir, original);
+  await engineBridge.openExternalPluginEditor(gain.id, gain);
+  assert.equal(panel.showing, true);
+  assert.equal(panel.value, 0.1875);
+});
+
+test('a failed open with readable unchanged controls does not prompt or dirty a project', async t => {
+  const { panel } = studio(t);
+  panel.failOpen = true;
+  await assert.rejects(engineBridge.openExternalPluginEditor(gain.id, gain));
+  await state().openProjectFile(copy);
+  assert.equal(panel.prompts, 0);
+  assert.equal(state().currentBundleDir, copy);
+  assert.equal(state().hasUnsavedChanges, false);
+});
+
+for (const unknown of [false, true]) {
+  test('lost editor acknowledgment keeps the ' + (unknown ? 'unknown' : 'pre-open') + ' baseline', async t => {
+    const { panel, writes } = studio(t);
+    panel.unavailable = unknown;
+    panel.loseAck = true;
+    panel.changeOnOpen = true;
+    await assert.rejects(engineBridge.openExternalPluginEditor(gain.id, gain), /Timed out/);
+    assert.equal(panel.showing, true);
+    panel.unavailable = false;
+    await state().openProjectFile(copy);
+    assert.equal(panel.closed, true);
+    assert.equal(panel.prompts, 1);
+    assert.equal(state().currentBundleDir, original);
+    assert.equal(await state().requestSaveProject(), true);
+    assert.equal(writes.at(-1)!.tracks[0].inserts[0].externalParams?.[7], 0.1875);
+  });
+}
+
+test('foreign import keeps a checked native editor closed until a failing read returns', async t => {
+  const { panel, requests, release } = studio(t, 'read_fl_project');
+  useDawStore.setState({ workspace: {
+    needs_setup: false, projects_root: 'Studio', suggested_default: 'Studio',
+    last_opened_bundle: original, bounces_dir: null, library_dir: null, projects: [], templates: [], custom_plugin_paths: [],
+  } });
+  await engineBridge.syncSession(true);
+  await engineBridge.openExternalPluginEditor(gain.id, gain);
+  const trackId = state().tracks[0].id;
+  assert.equal(panel.showing, true);
+  const importing = state().openProjectPath('Fixture.flp', 'fl');
+  await tick();
+  assert.equal(panel.closed, true);
+  state().openPluginWindow(trackId, gain.id);
+  await tick();
+  assert.equal(panel.showing, false);
+  assert.match(state().toastMessage ?? '', /project import to finish/);
+  assert.equal(requests.filter(([cmd]) => cmd === 'open_external_plugin_editor').length, 1);
+  release();
+  await assert.rejects(importing, /Fixture FL read failed/);
+  assert.equal(state().currentBundleDir, original);
+  state().openPluginWindow(trackId, gain.id);
+  await tick();
+  assert.equal(panel.showing, true);
+  assert.equal(requests.filter(([cmd]) => cmd === 'open_external_plugin_editor').length, 2);
 });

@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.24
+
+- MONOLITH checks for edits in third-party plug-in windows before closing, switching projects, or updating. Changes to writable controls now trigger the save prompt even if the project timeline was unchanged.
+- If the plug-in cannot confirm its settings, MONOLITH asks you what to do instead of assuming there were no edits. A timed-out open no longer leaves an untracked new editor behind.
+- While a Logic or FL Studio import is switching projects, the outgoing project's plug-in editors cannot reopen. Editing is available again after the import completes, fails, or is canceled.
+
 ## 3.3.23
 
 - Opening a saved project or a copy now starts fresh third-party plug-in instances and loads that project's own settings. Saving a copy no longer picks up newer settings from the original.
