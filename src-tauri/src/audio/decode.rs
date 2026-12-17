@@ -3,7 +3,7 @@
 
 use ebur128::{EbuR128, Mode};
 use hound::{SampleFormat, WavSpec, WavWriter};
-use rubato::{FftFixedIn, Resampler};
+use rubato::{FftFixedInOut, Resampler};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::path::Path;
@@ -221,44 +221,46 @@ pub fn resample_stereo(
     src_sr: u32,
     dst_sr: u32,
 ) -> Result<(Vec<f32>, Vec<f32>), String> {
+    if left.len() != right.len() || src_sr == 0 || dst_sr == 0 {
+        return Err("Stereo conversion requires equal channel lengths and nonzero sample rates.".into());
+    }
     if src_sr == dst_sr || left.is_empty() {
         return Ok((left.to_vec(), right.to_vec()));
     }
-
-    let chunk_size = 1024usize;
-    if left.len() < chunk_size * 2 {
+    if left.len() < 2048 {
         return Ok(linear_resample_stereo(left, right, src_sr, dst_sr));
     }
 
-    let mut resampler = FftFixedIn::<f32>::new(src_sr as usize, dst_sr as usize, chunk_size, 2, 2)
+    // Keep the same 512-frame FFT target, but process whole FFT units. This
+    // makes the final zero-padding and the filter's output delay explicit.
+    let mut resampler = FftFixedInOut::<f32>::new(src_sr as usize, dst_sr as usize, 512, 2)
         .map_err(|e| format!("Resampler init error: {e}"))?;
+    let expected_len = (left.len() as u64 * u64::from(dst_sr)).div_ceil(u64::from(src_sr)) as usize;
+    let input_frames = resampler.input_frames_next();
+    let output_frames = resampler.output_frames_next();
+    let delay = resampler.output_delay();
+    let mut scratch = resampler.output_buffer_allocate(true);
+    let mut out_l = Vec::with_capacity(expected_len);
+    let mut out_r = Vec::with_capacity(expected_len);
 
-    let expected_len = ((left.len() as f64) * (dst_sr as f64 / src_sr as f64)).ceil() as usize;
-    let mut out_l = Vec::with_capacity(expected_len + chunk_size);
-    let mut out_r = Vec::with_capacity(expected_len + chunk_size);
-
-    let mut pos = 0usize;
-    while pos < left.len() {
-        let end = (pos + chunk_size).min(left.len());
-        let mut in_l = Vec::with_capacity(chunk_size);
-        let mut in_r = Vec::with_capacity(chunk_size);
-        in_l.extend_from_slice(&left[pos..end]);
-        in_r.extend_from_slice(&right[pos..end]);
-        if in_l.len() < chunk_size {
-            in_l.resize(chunk_size, 0.0);
-            in_r.resize(chunk_size, 0.0);
+    // Include the delayed tail even when the file ends on a full input block.
+    for block in 0..(expected_len + delay).div_ceil(output_frames) {
+        let start = (block * input_frames).min(left.len());
+        let end = (start + input_frames).min(left.len());
+        let channels = [&left[start..end], &right[start..end]];
+        if end - start == input_frames {
+            resampler.process_into_buffer(&channels, &mut scratch, None)
+        } else {
+            let partial = (start < end).then_some(&channels[..]);
+            resampler.process_partial_into_buffer(partial, &mut scratch, None)
         }
-        let waves_in = vec![in_l, in_r];
-        let waves_out = resampler
-            .process(&waves_in, None)
-            .map_err(|e| format!("Resampler process error: {e}"))?;
-        out_l.extend_from_slice(&waves_out[0]);
-        out_r.extend_from_slice(&waves_out[1]);
-        pos += chunk_size;
-    }
+        .map_err(|e| format!("Resampler process error: {e}"))?;
 
-    out_l.truncate(expected_len);
-    out_r.truncate(expected_len);
+        let skip = if block == 0 { delay } else { 0 };
+        let limit = output_frames.min(skip + expected_len - out_l.len());
+        out_l.extend_from_slice(&scratch[0][skip..limit]);
+        out_r.extend_from_slice(&scratch[1][skip..limit]);
+    }
     Ok((out_l, out_r))
 }
 
@@ -561,6 +563,55 @@ pub fn import_audio_to_bundle_with_pcm(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_rate_wav_preserves_transient_positions_and_the_end_of_the_clip() {
+        let file = std::env::temp_dir().join(format!("monolith-src-{}.wav", std::process::id()));
+        for (src, dst, frames, expected) in [
+            (44_100, 48_000, 44_100, 48_000), // exact duration
+            (44_100, 48_000, 4_096, 4_459),   // partial FFT block
+            (48_000, 44_100, 4_096, 3_764),
+            (96_000, 48_000, 4_096, 2_048),   // full FFT blocks
+        ] {
+            let mut left = vec![0.0; frames];
+            let mut right = vec![0.0; frames];
+            left[96] = 0.75;
+            right[frames - 48] = -0.75;
+            write_stereo_wav_24(&file, &left, &right, src).unwrap();
+            let audio = decode_audio_file(&file, dst).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            for (channel, at) in [(&audio.left, 96), (&audio.right, frames - 48)] {
+                let (peak_at, peak) = channel.iter().enumerate()
+                    .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs())).unwrap();
+                let position = (at as f64 * dst as f64 / src as f64).round() as usize;
+                assert!(peak.abs() > 0.2, "{src} to {dst}: transient lost at {at}");
+                assert!(peak_at.abs_diff(position) <= 1,
+                    "{src} to {dst}: expected peak at {position}, got {peak_at}");
+                assert_eq!(channel.len(), expected, "{src} to {dst}: duration changed");
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_rate_import_and_bundle_reopen_keep_one_second_and_the_tail() {
+        let dir = std::env::temp_dir().join(format!("monolith-rate-bundle-{}", std::process::id()));
+        let src = dir.join("source.wav");
+        let bundle = dir.join("session");
+        let mut left = vec![0.0; 44_100];
+        let mut right = left.clone();
+        left[96] = 0.75;
+        right[44_052] = -0.75;
+        write_stereo_wav_24(&src, &left, &right, 44_100).unwrap();
+        let (asset, cached) = import_audio_to_bundle_with_pcm(&src, &bundle, 48_000).unwrap();
+        let reopened = decode_audio_file(&bundle.join(&asset.wav_relative_path), 48_000).unwrap();
+        assert_eq!(asset.duration_seconds, 1.0);
+        assert_eq!(cached.left.len(), 48_000);
+        assert_eq!(reopened.right.len(), 48_000);
+        assert!(bundle.join(&asset.peak_relative_path).is_file());
+        assert!(reopened.left[103..=105].iter().any(|&v| v > 0.2));
+        assert!(reopened.right[47_947..=47_949].iter().any(|&v| v < -0.2));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn decodes_logic_aiff_pcm() {

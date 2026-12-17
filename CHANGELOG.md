@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.7
+
+- Audio imported at a different sample rate keeps its original timing and duration. Conversion now preserves the end of the file instead of dropping the last samples.
+- If an older version already shifted or trimmed a clip during import, reimport it from the original audio file to recover the affected samples.
+
 ## 3.3.6
 
 - Fixed a crash and scrambled stereo monitoring or audio recording when the input and output run at different sample rates. Incoming audio now keeps its place across short loop blocks.
