@@ -233,6 +233,7 @@ interface DawState {
   midiPortBusy: string | null;
   midiPortError: string | null;
   midiRouting: MidiRoutingState;
+  pianoAuditionStopRevision: number;
   externalPlugins: DiscoveredExternalPlugin[];
   scanningPlugins: boolean;
   skippedPluginModules: string[];
@@ -1240,6 +1241,7 @@ export const useDawStore = create<DawState>((set, get) => {
   audioConfigError: null,
   midiPortBusy: null,
   midiPortError: null,
+  pianoAuditionStopRevision: 0,
   midiRouting: {
     activeTrackId: 'trk_drums',
     channelFilter: 0,
@@ -2497,12 +2499,16 @@ export const useDawStore = create<DawState>((set, get) => {
         get().showToast(`Playback unavailable: ${String(error)}`);
       });
     } else {
+      set(s => ({ pianoAuditionStopRevision: s.pianoAuditionStopRevision + 1 }));
       engineBridge.sendTransport('stop');
     }
   },
 
   stop: () => {
     if (finalizingTake) return;
+    // Release the piano's own gates before sending transport Stop. Even a
+    // dropped transport command cannot leave an old preview alive.
+    set(s => ({ pianoAuditionStopRevision: s.pianoAuditionStopRevision + 1 }));
     const state = get();
     const wasPlaying = state.isPlaying;
     const wasRecording = state.isRecording;

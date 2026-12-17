@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.3.46
+
+- Short piano-roll previews no longer cut held notes. You can audition the same pitch again immediately after Stop or Pause.
+
 ## 3.3.45
 
 - Recorded WAVs are placed at the timeline position where writing the take began, rather than where Record was pressed. Punch-ins land at the captured start, and stopping after a loop wrap or retrying Stop does not move the take.

@@ -140,35 +140,69 @@ export const KeyMatrixEditor: React.FC = () => {
   const selectedNoteSet = useMemo(() => new Set(selectedNoteIds), [selectedNoteIds]);
   const selectedNote = notes.find((n) => selectedNoteSet.has(n.id)) ?? null;
 
-  // Hardware highlights and native monitor echoes are not pointer ownership.
-  // Track local presses synchronously, including two fingers on the same key.
-  const keyOwners = useRef(new Map<string, number>());
+  // The native route has one audible gate per pitch. A mouse/keyboard hold
+  // owns that gate ahead of a grid preview; neither can release the other's.
+  const audition = useRef({
+    held: new Map<string, number>(),
+    previews: new Map<number, ReturnType<typeof setTimeout>>(),
+  });
+  const clearAudition = (sendOff: boolean) => {
+    const { held, previews } = audition.current;
+    const pitches = new Set([...held.values(), ...previews.keys()]);
+    held.clear();
+    for (const timer of previews.values()) clearTimeout(timer);
+    previews.clear();
+    if (sendOff) for (const pitch of pitches) triggerVirtualMidiNote(pitch, 0, false);
+  };
   const pressKey = (owner: string, pitch: number) => {
-    const held = keyOwners.current;
+    const { held, previews } = audition.current;
     if (held.has(owner)) return;
     const alreadyDown = [...held.values()].includes(pitch);
     held.set(owner, pitch);
-    if (!alreadyDown) triggerVirtualMidiNote(pitch, selectedNote?.velocity ?? 102, true);
+    const preview = previews.get(pitch);
+    if (preview !== undefined) {
+      // Promote the already sounding preview without retriggering it.
+      clearTimeout(preview);
+      previews.delete(pitch);
+    } else if (!alreadyDown) {
+      triggerVirtualMidiNote(pitch, selectedNote?.velocity ?? 102, true);
+    }
   };
   const releaseKey = (owner: string) => {
-    const held = keyOwners.current;
+    const { held } = audition.current;
     const pitch = held.get(owner);
     if (pitch === undefined) return;
     held.delete(owner);
     if (![...held.values()].includes(pitch)) triggerVirtualMidiNote(pitch, 0, false);
   };
-  useEffect(() => {
-    // Native routing already sends All Notes Off to the former input route.
-    keyOwners.current.clear();
-  }, [midiRouting.activeTrackId, midiRouting.channelFilter, midiRouting.transposeSemitones, midiRouting.midiThru]);
+  const previewKey = (pitch: number, velocity: number) => {
+    const { held, previews } = audition.current;
+    if ([...held.values()].includes(pitch)) return;
+    const previous = previews.get(pitch);
+    if (previous !== undefined) clearTimeout(previous);
+    else triggerVirtualMidiNote(pitch, velocity, true);
+    const timer = setTimeout(() => {
+      if (previews.get(pitch) !== timer) return;
+      previews.delete(pitch);
+      triggerVirtualMidiNote(pitch, 0, false);
+    }, 140);
+    previews.set(pitch, timer);
+  };
+  useLayoutEffect(() => useDawStore.subscribe((current, previous) => {
+    const next = current.midiRouting;
+    const old = previous.midiRouting;
+    if (next.activeTrackId !== old.activeTrackId || next.channelFilter !== old.channelFilter ||
+        next.transposeSemitones !== old.transposeSemitones || next.midiThru !== old.midiThru) {
+      // The desktop router sends All Notes Off on the former route. Cancel
+      // old timers synchronously so none can emit an Off on the new route.
+      clearAudition(false);
+    } else if (current.pianoAuditionStopRevision !== previous.pianoAuditionStopRevision) {
+      clearAudition(true);
+    }
+  }), []);
   useEffect(() => {
     if (!hasKeyboard) return;
-    const held = keyOwners.current;
-    const releaseAll = () => {
-      const pitches = new Set(held.values());
-      held.clear();
-      for (const pitch of pitches) triggerVirtualMidiNote(pitch, 0, false);
-    };
+    const releaseAll = () => clearAudition(true);
     const onVisibility = () => { if (document.hidden) releaseAll(); };
     window.addEventListener('blur', releaseAll);
     document.addEventListener('visibilitychange', onVisibility);
@@ -415,8 +449,7 @@ export const KeyMatrixEditor: React.FC = () => {
       durationBeats: Math.min(gridBeats, totalBeats - snapped),
       velocity: selectedNote?.velocity ?? 96,
     });
-    triggerVirtualMidiNote(pitch, selectedNote?.velocity ?? 96, true);
-    setTimeout(() => triggerVirtualMidiNote(pitch, 0, false), 140);
+    previewKey(pitch, selectedNote?.velocity ?? 96);
   };
 
   const pointerToBeatVel = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -729,7 +762,7 @@ export const KeyMatrixEditor: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => { keyOwners.current.clear(); sendMidiPanic(); }}
+            onClick={() => { clearAudition(false); sendMidiPanic(); }}
             title="Send All Notes Off (CC 123) to active instrument track"
             className="hw-keycap h-6 px-2 text-[9.5px] font-mono border border-white/[0.07] hover:border-[#D64550]/50 rounded-[4px] text-[#A4A8B3] hover:text-[#F47F88] transition-colors whitespace-nowrap"
           >
