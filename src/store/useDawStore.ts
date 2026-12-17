@@ -1,3 +1,4 @@
+import { referenceGainDb, withReferenceGain } from '../engine/referenceLevels';
 import { readEditRecoveryPreference, writeEditRecoveryPreference, type EditRecoverySummary } from '../engine/editRecovery';
 import { placeStemBatch } from '../engine/stemImport';
 import { paintCompRange, switchCompTake } from '../engine/vocalComp';
@@ -124,6 +125,7 @@ interface RegionClipboard {
 
 interface StemImportProgress {
   id: string;
+  reference?: boolean;
   filename: string;
   done: number;
   total: number;
@@ -213,6 +215,8 @@ interface DawState {
   regions: TimelineRegion[];
   sourceBeats: SourceBeatMetadata[];
   referenceTrack: ReferenceTrackState;
+  referenceImportError: string | null;
+  dismissReferenceError: () => void;
   audioSettings: AudioDeviceSettings;
   midiPortBusy: string | null;
   midiPortError: string | null;
@@ -625,6 +629,7 @@ export const useDawStore = create<DawState>((set, get) => {
   let recoverySession: string | null = null;
   let recoveryEpoch = 0;
   let recoveryChanged: (() => boolean) | null = null;
+  let referenceRequest: { generation: number } | null = null;
   let scratchCreation: { generation: number; pending: Promise<string | null> } | null = null;
   // Space stops playback immediately, but the WAV and its timeline region are
   // not safe to snapshot until the native recorder has drained and decoded it.
@@ -669,6 +674,19 @@ export const useDawStore = create<DawState>((set, get) => {
     queuedStemSave = { generation, pending };
     set({ stemSaveQueued: true });
     return pending;
+  };
+
+  // A fader drag's history entry must not absorb an asynchronous import.
+  const waitForDrag = async (current: () => boolean) => {
+    while (current() && get().commandHistory.activeTransaction) {
+      await new Promise<void>(resolve => {
+        const unsubscribe = useDawStore.subscribe(s => {
+          if (s.commandHistory.activeTransaction && current()) return;
+          unsubscribe();
+          resolve();
+        });
+      });
+    }
   };
 
   const monitorInsert = (trackId: string, pluginId: string) => {
@@ -841,7 +859,7 @@ export const useDawStore = create<DawState>((set, get) => {
       tracks: snapshot.tracks,
       regions: snapshot.regions,
       sourceBeats: snapshot.sourceBeats,
-      referenceTrack: snapshot.referenceTrack,
+      referenceTrack: withReferenceGain(snapshot.referenceTrack),
       ...reconciled,
       ...extraPatch,
     });
@@ -850,7 +868,8 @@ export const useDawStore = create<DawState>((set, get) => {
     engineBridge.sendLoop(snapshot.loopEnabled, snapshot.loopStartBeat, snapshot.loopEndBeat);
     engineBridge.sendReferenceAB(
       snapshot.referenceTrack.activeB,
-      snapshot.referenceTrack.autoLoudnessMatch ? snapshot.referenceTrack.gainOffsetDb : 0,
+      referenceGainDb(snapshot.referenceTrack),
+      snapshot.referenceTrack.autoLoudnessMatch,
     );
     for (const trk of snapshot.tracks) {
       engineBridge.sendTrackChannel(trk);
@@ -1051,6 +1070,8 @@ export const useDawStore = create<DawState>((set, get) => {
   regions: createInitialRegions(),
   sourceBeats: DEFAULT_SOURCE_BEATS,
   referenceTrack: DEFAULT_REFERENCE_TRACK,
+  referenceImportError: null,
+  dismissReferenceError: () => set({ referenceImportError: null }),
   audioSettings: DEFAULT_AUDIO_SETTINGS,
   midiPortBusy: null,
   midiPortError: null,
@@ -1787,17 +1808,8 @@ export const useDawStore = create<DawState>((set, get) => {
 
       let summary = 'No audio imported';
       if (assets.length) {
-        // A drag's history snapshot must not absorb the asynchronous import.
-        while (get().commandHistory.activeTransaction) {
-          await new Promise<void>(resolve => {
-            const unsubscribe = useDawStore.subscribe(s => {
-              if (s.commandHistory.activeTransaction && current()) return;
-              unsubscribe();
-              resolve();
-            });
-          });
-          if (!current()) return;
-        }
+        if (get().commandHistory.activeTransaction) await waitForDrag(current);
+        if (!current()) return;
         const state = get();
         const patch = placeStemBatch(state, assets, Math.max(0, startBeat), selected, trackId);
         const clip = patch.regions[patch.regions.length - 1];
@@ -1840,33 +1852,65 @@ export const useDawStore = create<DawState>((set, get) => {
       get().showToast('Reference track file analysis requires Monolith Desktop.');
       return;
     }
-    const filePath = await engineBridge.pickAudioFile('Select Reference Mix for A/B Comparison');
-    if (!filePath) return;
+    const generation = projectGeneration;
+    const originalDir = get().currentBundleDir;
+    if (referenceRequest?.generation === generation || get().updatingNow || get().saveModalOpen) return;
+    const blocked = recordingBlocker() ?? saveBlocker();
+    if (blocked) return get().showToast(blocked);
 
-    const bundleDir = await get().ensureWorkingBundleDir();
-    if (!bundleDir) {
-      get().showToast('Choose a Projects Folder first.');
-      return;
+    const request = { generation };
+    referenceRequest = request;
+    const id = crypto.randomUUID();
+    let directory = originalDir;
+    const current = () => generation === projectGeneration && directory === get().currentBundleDir;
+    try {
+      const filePath = await engineBridge.pickAudioFile('Select Reference Mix for A/B Comparison');
+      if (!filePath || !current() || get().updatingNow || get().saveModalOpen || recordingBlocker() || saveBlocker()) return;
+
+      // Share normal audio-import guards: Ctrl+S includes the complete
+      // reference, and the project folder cannot move under its decoder.
+      const filename = filePath.split(/[\\/]/).pop() || 'Reference mix';
+      set(s => ({ referenceImportError: null, stemImports: [...s.stemImports, {
+        id, reference: true, filename, done: 0, total: 1, finishing: false, phase: 'reading',
+      }] }));
+      directory = await get().ensureWorkingBundleDir();
+      if (!current()) return;
+      if (!directory) {
+        get().showToast('Choose a Projects Folder first.');
+        return;
+      }
+
+      const ref = await engineBridge.analyzeReferenceAudio(filePath, directory);
+      if (!current()) return;
+      if (!ref?.name || !/^audio\/[^/\\:]+\.wav$/i.test(ref.wav_relative_path) || !Number.isFinite(ref.integrated_lufs)) {
+        throw new Error('No usable reference audio was returned.');
+      }
+      if (get().commandHistory.activeTransaction) await waitForDrag(current);
+      if (!current()) return;
+      withHistory('Load Reference "' + ref.name + '"', () => {
+        set((s) => ({
+          referenceTrack: withReferenceGain({
+            ...s.referenceTrack, loaded: true, name: ref.name, filePath: ref.wav_relative_path,
+            integratedLufs: ref.integrated_lufs, truePeakDbtp: ref.true_peak_dbtp,
+          }),
+          hasUnsavedChanges: true,
+        }));
+      });
+      void scheduleEngineSync(true);
+      const level = ref.integrated_lufs > -70 ? ref.integrated_lufs.toFixed(1) + ' LUFS' : 'no measurable loudness';
+      get().showToast('Loaded Reference "' + ref.name + '" (' + level + ')');
+    } catch (err) {
+      if (current()) {
+        const message = 'Reference import failed: ' + (err instanceof Error ? err.message : String(err));
+        set({ referenceImportError: message });
+        if (!get().drawerOpen || get().activeEditorTab !== 'master') get().showToast(message);
+      }
+    } finally {
+      if (referenceRequest === request) referenceRequest = null;
+      if (get().stemImports.some(job => job.id === id)) {
+        set(s => ({ stemImports: s.stemImports.filter(job => job.id !== id) }));
+      }
     }
-
-    const ref = await engineBridge.analyzeReferenceAudio(filePath, bundleDir);
-    withHistory(`Load Reference "${ref.name}"`, () => {
-      set((s) => ({
-        referenceTrack: {
-          ...s.referenceTrack,
-          loaded: true,
-          name: ref.name,
-          filePath: ref.wav_relative_path,
-          integratedLufs: ref.integrated_lufs,
-          gainOffsetDb: s.referenceTrack.autoLoudnessMatch
-            ? Number((s.referenceTrack.mixIntegratedLufs - ref.integrated_lufs).toFixed(1))
-            : 0,
-        },
-        hasUnsavedChanges: true,
-      }));
-    });
-    scheduleEngineSync(true);
-    get().showToast(`Loaded Reference "${ref.name}" (${ref.integrated_lufs.toFixed(1)} LUFS)`);
   },
 
   setTrackSynthPatch: (trackId, synthPatch) => {
@@ -2312,33 +2356,41 @@ export const useDawStore = create<DawState>((set, get) => {
     const ref = get().referenceTrack;
     if (!ref.loaded) return;
     const nextB = !ref.activeB;
+    if (get().sessionAudio?.phase === 'error') {
+      if (nextB) return get().showToast('Retry session audio before using the reference.');
+      // A missing reference must never prevent opening the user's own mix.
+      set({ referenceTrack: { ...ref, activeB: false } });
+      void get().prepareSessionAudio();
+      return;
+    }
     set({ referenceTrack: { ...ref, activeB: nextB } });
-    engineBridge.sendReferenceAB(nextB, ref.autoLoudnessMatch ? ref.gainOffsetDb : 0);
+    engineBridge.sendReferenceAB(nextB, referenceGainDb(ref), ref.autoLoudnessMatch, message => {
+      set({ referenceTrack: ref });
+      get().showToast(message);
+    });
   },
 
   toggleReferenceAutoMatch: () => {
     const ref = get().referenceTrack;
-    const next = !ref.autoLoudnessMatch;
-    const gainOffsetDb = Math.round((ref.mixIntegratedLufs - ref.integratedLufs) * 10) / 10;
+    const next = withReferenceGain({ ...ref, autoLoudnessMatch: !ref.autoLoudnessMatch });
     withHistory('Toggle Reference Loudness Match', () => {
-      set({ referenceTrack: { ...ref, autoLoudnessMatch: next, gainOffsetDb } });
-      engineBridge.sendReferenceAB(ref.activeB, next ? gainOffsetDb : 0);
+      set({ referenceTrack: next });
+      engineBridge.sendReferenceAB(next.activeB, next.gainOffsetDb, next.autoLoudnessMatch);
     });
   },
 
   loadReferenceTrack: (name, lufs) => {
     const cur = get().referenceTrack;
-    const gainOffsetDb = Math.round((cur.mixIntegratedLufs - lufs) * 10) / 10;
     withHistory(`Load Reference "${name}"`, () => {
       set({
-        referenceTrack: {
+        referenceTrack: withReferenceGain({
           ...cur,
           loaded: true,
           name,
           filePath: `audio/${name.toLowerCase().replace(/[^a-z0-9.]+/g, '_')}`,
           integratedLufs: lufs,
-          gainOffsetDb,
-        },
+          truePeakDbtp: undefined,
+        }),
       });
     });
     get().showToast(`Loaded reference track: ${name} (${lufs.toFixed(1)} LUFS)`);
@@ -4500,7 +4552,8 @@ export const useDawStore = create<DawState>((set, get) => {
       regionClipboard: null,
       totalBars: b.regions.reduce((bars, r) => Math.max(bars, Math.ceil((r.startBeat + r.durationBeats) / b.session.timeSigNum) + 1), 16),
       sourceBeats: b.sourceBeats ?? [],
-      referenceTrack: b.referenceTrack ?? DEFAULT_REFERENCE_TRACK,
+      referenceTrack: withReferenceGain(b.referenceTrack ?? DEFAULT_REFERENCE_TRACK),
+      referenceImportError: null,
       selectedTrackId: b.tracks[0]?.id ?? 'master',
       selectedTrackIds: [b.tracks[0]?.id ?? 'master'],
       selectedRegionId: b.regions[0]?.id ?? null,

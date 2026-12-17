@@ -263,6 +263,7 @@ export interface ReferenceTrackState {
   filePath: string;
   integratedLufs: number;
   mixIntegratedLufs: number;
+  truePeakDbtp?: number;
   autoLoudnessMatch: boolean;
   activeB: boolean; // false = Active Mix (A), true = Reference (B)
   gainOffsetDb: number;
@@ -511,6 +512,7 @@ export interface ReferenceAudioResult {
   name: string;
   wav_relative_path: string;
   integrated_lufs: number;
+  true_peak_dbtp?: number;
 }
 
 export interface ExportResult {

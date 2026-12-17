@@ -3,7 +3,7 @@
 //!
 //! Layout (exact byte offsets, decoded via `DataView` on the frontend):
 //! - [0..4]    u32  magic ("MNLT" = 0x544C4E4D)
-//! - [4..8]    u32  version (1)
+//! - [4..8]    u32  version (2)
 //! - [8..16]   f64  playhead_beats
 //! - [16..24]  f64  playhead_seconds
 //! - [24..28]  u32  flags (bit0=playing, bit1=recording, bit2=loop, bit3=mono, bit4=ref_b, bit5=low_latency, bit6=counting_in)
@@ -18,7 +18,7 @@
 //! - [60..64]  f32  lufs_short_term
 //! - [64..68]  f32  lufs_integrated
 //! - [68..72]  f32  lra_lu
-//! - [72..76]  f32  true_peak_dbtp
+//! - [72..76]  f32  true_peak_dbtp (interval maximum, NaN when unavailable)
 //! - [76..80]  u32  track_count (MAX_TELEMETRY_TRACKS = 32)
 //! - [80..80 + track_count * 20]: per-track (peak_l, peak_r, rms_l, rms_r, gr_db) as 5 x f32
 //! - [720..976]: 64 x f32 FFT spectrum bins (dBFS, -96..0)
@@ -57,6 +57,8 @@ impl Default for TrackMeterSample {
 
 #[derive(Clone, Copy, Debug)]
 pub struct TelemetrySnapshot {
+    // Internal queue boundary only; not written to the telemetry protocol.
+    pub meter_epoch: u32,
     pub playhead_beats: f64,
     pub playhead_seconds: f64,
     pub flags: u32,
@@ -85,6 +87,7 @@ pub struct TelemetrySnapshot {
 impl Default for TelemetrySnapshot {
     fn default() -> Self {
         Self {
+            meter_epoch: 0,
             playhead_beats: 0.0,
             playhead_seconds: 0.0,
             flags: 0,
@@ -113,6 +116,16 @@ impl Default for TelemetrySnapshot {
 }
 
 impl TelemetrySnapshot {
+    /// Multiple callbacks may be ready at one UI tick. Keep the newest
+    /// position and meters, but do not discard a brief true-peak overload.
+    pub fn include_earlier_peak(&mut self, earlier: &Self) {
+        const PLAYBACK_SOURCE: u32 = 1 | (1 << 4) | (1 << 6);
+        if self.meter_epoch == earlier.meter_epoch &&
+            self.flags & PLAYBACK_SOURCE == earlier.flags & PLAYBACK_SOURCE {
+            self.true_peak_dbtp = self.true_peak_dbtp.max(earlier.true_peak_dbtp);
+        }
+    }
+
     /// Serializes into a pre-allocated byte slice with zero allocations.
     pub fn write_into(&self, out: &mut [u8]) {
         debug_assert!(out.len() >= FRAME_BYTE_SIZE);

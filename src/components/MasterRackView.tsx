@@ -1,13 +1,22 @@
 import React, { useEffect, useRef } from 'react';
-import { FolderOpen, Power, SlidersHorizontal } from 'lucide-react';
+import { FolderOpen, Power, SlidersHorizontal, X } from 'lucide-react';
 import { engineBridge } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
-import { STREAMING_LUFS_PRESETS, clamp } from '../utils/dawMath';
+import { STREAMING_LUFS_PRESETS, clamp, formatDb } from '../utils/dawMath';
 import { LedMeterCanvas } from './HardwareControls';
+
+function meterLevel(value: number, floor = -70) {
+  if (value <= floor) return '-∞';
+  if (!Number.isFinite(value)) return '—';
+  return (Math.abs(value) < 0.05 ? 0 : value).toFixed(1);
+}
 
 export const MasterRackView: React.FC = () => {
   const tracks = useDawStore((s) => s.tracks);
   const live = useDawStore(s => s.cleanLogicPlayback ? s.monitoredInserts : null);
+  const referenceError = useDawStore(s => s.referenceImportError);
+  const dismissReferenceError = useDawStore(s => s.dismissReferenceError);
+  const loadingReference = useDawStore(s => s.stemImports.some(job => job.reference));
   const referenceTrack = useDawStore((s) => s.referenceTrack);
   const toggleReferenceAB = useDawStore((s) => s.toggleReferenceAB);
   const toggleReferenceAutoMatch = useDawStore((s) => s.toggleReferenceAutoMatch);
@@ -64,15 +73,22 @@ export const MasterRackView: React.FC = () => {
     observer.observe(gonioCanvas);
 
     const unsub = engineBridge.subscribe((frame) => {
-      if (mRef.current) mRef.current.textContent = frame.lufsMomentary <= -69 ? '-∞' : frame.lufsMomentary.toFixed(1);
-      if (sRef.current) sRef.current.textContent = frame.lufsShortTerm <= -69 ? '-∞' : frame.lufsShortTerm.toFixed(1);
-      if (iRef.current) iRef.current.textContent = frame.lufsIntegrated.toFixed(1);
-      if (lraRef.current) lraRef.current.textContent = `${frame.lraLu.toFixed(1)} LU`;
-      if (frame.isPlaying && Number.isFinite(frame.truePeakDbtp) && frame.truePeakDbtp > highestPeak.current) {
-        highestPeak.current = frame.truePeakDbtp;
-        if (peakDisplay.current) peakDisplay.current.textContent = highestPeak.current.toFixed(1) + ' dBTP';
+      if (mRef.current) mRef.current.textContent = meterLevel(frame.lufsMomentary);
+      if (sRef.current) sRef.current.textContent = meterLevel(frame.lufsShortTerm);
+      if (iRef.current) iRef.current.textContent = meterLevel(frame.lufsIntegrated);
+      if (lraRef.current) lraRef.current.textContent = Number.isFinite(frame.lraLu) ? frame.lraLu.toFixed(1) + ' LU' : '—';
+      const peak = frame.truePeakDbtp;
+      if (frame.isPlaying && Number.isFinite(peak) && peak > -96 && peak > highestPeak.current) {
+        highestPeak.current = peak;
+        if (peakDisplay.current) {
+          peakDisplay.current.textContent = meterLevel(peak, -96) + ' dBTP';
+          peakDisplay.current.style.color = peak > 0 ? '#ff8f88' : '';
+        }
       }
-      if (tpRef.current) tpRef.current.textContent = `${frame.truePeakDbtp.toFixed(1)}`;
+      if (tpRef.current) {
+        tpRef.current.textContent = meterLevel(peak, -96);
+        tpRef.current.style.color = Number.isFinite(peak) && peak > 0 ? '#ff8f88' : '';
+      }
       if (grRef.current) grRef.current.textContent = `${frame.masterGrDb.toFixed(1)} dB`;
       if (corrRef.current) corrRef.current.textContent = `${frame.phaseCorrelation >= 0 ? '+' : ''}${frame.phaseCorrelation.toFixed(2)}`;
       if (corrPinRef.current) {
@@ -253,19 +269,27 @@ export const MasterRackView: React.FC = () => {
 
         {/* Reference Track A/B Comparator */}
         <div className="bg-studio-surface border border-white/[0.07] rounded-[6px] p-2.5 flex flex-col gap-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[10.5px] font-semibold text-studio-ink">Reference A/B</span>
+          <div className="flex items-center justify-between gap-2">
+            {referenceError ? <div role="alert" className="flex flex-1 min-w-0 items-center gap-1 text-[10.5px] text-[#f2b873]">
+              <span className="[overflow-wrap:anywhere]">{referenceError}</span>
+              <button type="button" className="shrink-0 p-1" onClick={dismissReferenceError} aria-label="Dismiss reference error">
+                <X size={13}/>
+              </button>
+            </div> : <span className="text-[10.5px] font-semibold text-studio-ink">Reference A/B</span>}
             <button
               type="button"
               aria-pressed={referenceTrack.autoLoudnessMatch}
+              title={'Match to ' + (Number.isFinite(referenceTrack.mixIntegratedLufs) ? referenceTrack.mixIntegratedLufs : -14) +
+                ' LUFS. Boost up to 6 dB with 1 dB of true peak headroom. Older references without a peak reading can only be turned down.'}
               onClick={toggleReferenceAutoMatch}
-              className={`px-2 py-0.5 text-[9px] font-mono rounded-[4px] transition-colors ${
+              className={`shrink-0 px-2 py-0.5 text-[9px] font-mono rounded-[4px] transition-colors ${
                 referenceTrack.autoLoudnessMatch
                   ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)]'
                   : 'hw-well text-studio-muted hover:text-white'
               }`}
             >
-              Auto LUFS {referenceTrack.autoLoudnessMatch ? `${referenceTrack.gainOffsetDb.toFixed(1)}dB` : 'Off'}
+              Auto LUFS {!referenceTrack.autoLoudnessMatch ? 'Off' : !referenceTrack.loaded ? 'On'
+                : formatDb(referenceTrack.gainOffsetDb) + ' dB'}
             </button>
           </div>
           <div className="hw-well grid grid-cols-2 p-[2px] gap-[2px] rounded-[5px]">
@@ -285,6 +309,8 @@ export const MasterRackView: React.FC = () => {
             </button>
             <button
               type="button"
+              disabled={!referenceTrack.loaded}
+              title={referenceTrack.loaded ? 'Listen to ' + referenceTrack.name : 'Load a reference mix first'}
               aria-pressed={referenceTrack.activeB}
               onClick={() => {
                 if (!referenceTrack.activeB) toggleReferenceAB();
@@ -305,18 +331,20 @@ export const MasterRackView: React.FC = () => {
               </span>
               {referenceTrack.loaded && (
                 <span className="font-mono text-[9px] text-[#E59A3C] ml-1.5 shrink-0">
-                  {referenceTrack.integratedLufs.toFixed(1)} LUFS
+                  {meterLevel(referenceTrack.integratedLufs)} LUFS
                 </span>
               )}
             </div>
             <button
               type="button"
+              disabled={loadingReference}
+              aria-busy={loadingReference}
               onClick={() => void pickAndLoadReferenceTrack()}
               title="Load Local WAV/MP3/FLAC Reference Mix (EBU R128 Measured)"
               className="hw-keycap h-6 px-2 border border-white/[0.07] rounded-[4px] flex items-center gap-1 text-[9.5px] text-[#C8CCD6] hover:text-white transition-colors shrink-0"
             >
               <FolderOpen className="w-3 h-3 text-[#E59A3C]" />
-              <span>Load Ref...</span>
+              <span>{loadingReference ? 'Analyzing…' : referenceError ? 'Try again' : 'Load Ref...'}</span>
             </button>
           </div>
         </div>
@@ -406,7 +434,10 @@ export const MasterRackView: React.FC = () => {
           <span className="text-[10.5px] font-semibold text-studio-ink">EBU R128 Loudness</span>
           <button className="hw-keycap px-1 text-[9px]" title="Reset highest playback true peak" onClick={()=>{
             highestPeak.current = -Infinity;
-            if (peakDisplay.current) peakDisplay.current.textContent = '—';
+            if (peakDisplay.current) {
+              peakDisplay.current.textContent = '—';
+              peakDisplay.current.style.color = '';
+            }
           }}>Peak hold <span ref={peakDisplay}>—</span></button>
         </div>
 
@@ -415,8 +446,8 @@ export const MasterRackView: React.FC = () => {
             <div className="hardware-lcd border border-white/[0.07] rounded-[4px] p-2 flex flex-col justify-between">
               <span className="text-[8.5px] text-studio-muted">Integrated (I)</span>
               <div>
-                <span ref={iRef} className="font-mono tabular-nums text-[19px] font-semibold text-[#F0AD54] leading-none">
-                  -13.6
+                <span ref={iRef} aria-label="Integrated loudness (LUFS)" className="font-mono tabular-nums text-[19px] font-semibold text-[#F0AD54] leading-none">
+                  -∞
                 </span>
                 <span className="font-mono text-[8px] text-[#6A6F7C] ml-1">LUFS</span>
               </div>
@@ -424,8 +455,8 @@ export const MasterRackView: React.FC = () => {
             <div className="hardware-lcd border border-white/[0.07] rounded-[4px] p-2 flex flex-col justify-between">
               <span className="text-[8.5px] text-studio-muted">True Peak</span>
               <div>
-                <span ref={tpRef} className="font-mono tabular-nums text-[19px] font-semibold text-[#66CCDC] leading-none">
-                  -1.0
+                <span ref={tpRef} aria-label="Current true peak (dBTP)" className="font-mono tabular-nums text-[19px] font-semibold text-[#66CCDC] leading-none">
+                  -∞
                 </span>
                 <span className="font-mono text-[8px] text-[#6A6F7C] ml-1">dBTP</span>
               </div>
@@ -444,7 +475,7 @@ export const MasterRackView: React.FC = () => {
             </div>
             <div className="hw-well rounded-[4px] px-2 py-1 flex items-center justify-between text-[9.5px]">
               <span className="text-studio-muted">LRA</span>
-              <span ref={lraRef} className="font-mono tabular-nums text-[#C8CCD6]">5.4 LU</span>
+              <span ref={lraRef} className="font-mono tabular-nums text-[#C8CCD6]">0.0 LU</span>
             </div>
             <div className="hw-well rounded-[4px] px-2 py-1 flex items-center justify-between text-[9.5px]">
               <span className="text-studio-muted">Lim GR</span>

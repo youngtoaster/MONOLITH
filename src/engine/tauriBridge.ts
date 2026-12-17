@@ -1,3 +1,4 @@
+import { referenceGainDb } from './referenceLevels';
 import type { EditRecoverySummary } from './editRecovery';
 import { placeWaveform } from './importedAudioWindow';
 import { invoke, Channel } from '@tauri-apps/api/core';
@@ -341,7 +342,7 @@ export function buildSyncPayload(state: SessionEngineSnapshot): MixSessionSyncPa
         ? {
             wav_path: state.referenceTrack.filePath,
             active_b: state.referenceTrack.activeB,
-            gain_offset_db: state.referenceTrack.gainOffsetDb,
+            gain_offset_db: referenceGainDb(state.referenceTrack),
             auto_match: state.referenceTrack.autoLoudnessMatch,
           }
         : null,
@@ -498,6 +499,7 @@ class NativeEngineBridge {
   // one follow-up job, which snapshots the latest state when it starts.
   private syncing: Promise<void> | null = null;
   private queuedSync: Promise<void> | null = null;
+  private referenceCommand: Promise<void> | null = null;
 
   private lastSync: SessionEngineSnapshot | null = null;
 
@@ -551,8 +553,48 @@ class NativeEngineBridge {
     void this.invokeSafe('set_loop_region', { enabled, startBeat, endBeat });
   }
 
-  sendReferenceAB(activeB: boolean, matchGainDb: number): void {
-    void this.invokeSafe('set_reference_ab', { activeB, matchGainDb });
+  sendReferenceAB(
+    activeB: boolean, matchGainDb: number, autoMatch: boolean, onFailure?: (message: string) => void,
+  ): void {
+    if (!isTauriRuntime()) return;
+    const graph = this.queuedSync ?? this.syncing;
+    const previous = this.referenceCommand;
+    const expected = this.stateProvider?.();
+    const current = () => {
+      const now = this.stateProvider?.();
+      return expected && now && expected.bundleDir === now.bundleDir &&
+        expected.referenceTrack === now.referenceTrack;
+    };
+    const failed = (error: unknown) => {
+      if (current()) onFailure?.('Reference switch failed: ' + String(error));
+    };
+    const send = async () => {
+      const accepted = this.lastSync;
+      if (!expected || !current()) return;
+      // A failed graph leaves the previous project audible. An undo can
+      // also restore a different reference just before its graph starts.
+      // Never send a direct control to that old source.
+      const { bundleDir, referenceTrack } = expected;
+      if (!referenceTrack.loaded || !referenceTrack.filePath) return;
+      if (!accepted?.referenceTrack.loaded || accepted.bundleDir !== bundleDir ||
+          accepted.referenceTrack.filePath !== referenceTrack.filePath) {
+        failed('The selected reference is not ready. Retry session audio.');
+        return;
+      }
+      await invoke<void>('set_reference_ab', {
+        bundleDir, wavPath: referenceTrack.filePath, activeB, matchGainDb, autoMatch,
+      }).catch(failed);
+    };
+    // A graph getting built still contains its old A/B selection. Send
+    // only the latest immutable choice after that exact graph is queued,
+    // never against a previous project's media if loading failed.
+    const command = graph || previous
+      ? Promise.all([graph, previous]).then(send, failed)
+      : send();
+    this.referenceCommand = command;
+    void command.finally(() => {
+      if (this.referenceCommand === command) this.referenceCommand = null;
+    });
   }
 
   sendTrackChannel(track: Track): void {

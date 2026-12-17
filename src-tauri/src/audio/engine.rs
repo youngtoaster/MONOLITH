@@ -5,6 +5,8 @@
 
 mod cache;
 mod midi_timeline;
+mod reference_monitor;
+use reference_monitor::ReferenceMonitor;
 pub(super) use midi_timeline::{MidiBlock, MidiTimeline};
 use cache::DecodedAudioCache;
 
@@ -23,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use super::decode::{compute_peaks_and_transients, decode_audio_file, DecodedAudio};
 use super::recorder::DiskRecorder;
+use super::reference::match_gain_linear;
 use super::synth::{SynthBank, SynthPatch};
 use super::telemetry::{
     TelemetrySnapshot, TrackMeterSample, FFT_BIN_COUNT, GONIOMETER_POINTS, MAX_TELEMETRY_TRACKS,
@@ -321,6 +324,8 @@ pub enum TrackKindRt {
 
 pub struct PreparedGraph {
     pub logic_monitor: bool,
+    metronome_enabled: Option<bool>,
+    new_project: bool,
     pub bpm: f64,
     pub time_sig_num: u32,
     pub loop_enabled: bool,
@@ -333,6 +338,7 @@ pub struct PreparedGraph {
     pub ref_audio: Option<Arc<DecodedAudio>>,
     pub ref_active_b: bool,
     pub ref_match_lin: f32,
+    pub ref_ceiling_db: f32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -366,6 +372,7 @@ pub enum EngineCommand {
     SetReferenceMode {
         active_b: bool,
         match_gain_db: f32,
+        auto_match: bool,
     },
     SetTrackGain {
         index: usize,
@@ -594,6 +601,7 @@ pub struct RtProcessor {
     mono_check: bool,
     ref_b: bool,
     ref_match_lin: f32,
+    reference_monitor: ReferenceMonitor,
     direct_monitoring: bool,
     playhead_samples: u64,
     chase_midi: bool,
@@ -618,6 +626,10 @@ pub struct RtProcessor {
     input_scratch: Vec<f32>,
 
     ebur: Option<EbuR128>,
+    peak_meter: Option<EbuR128>,
+    unpublished_true_peak: Option<f32>,
+    meter_reset_pending: bool,
+    meter_epoch: u32,
     fft_plan: Arc<dyn Fft<f32>>,
     fft_hann: Vec<f32>,
     fft_ring: [f32; FFT_WINDOW_SIZE],
@@ -641,7 +653,7 @@ impl RtProcessor {
         reaper_tx: Sender<PreparedGraph>,
     ) -> Self {
         let sr = sample_rate.max(8000);
-        let ebur = EbuR128::new(2, sr, Mode::M | Mode::S | Mode::I | Mode::LRA | Mode::TRUE_PEAK).ok();
+        let ebur = EbuR128::new(2, sr, Mode::M | Mode::S | Mode::I | Mode::LRA).ok();
         let mut planner = FftPlanner::<f32>::new();
         let fft_plan = planner.plan_fft_forward(FFT_WINDOW_SIZE);
         let scratch_len = fft_plan.get_inplace_scratch_len();
@@ -667,6 +679,9 @@ impl RtProcessor {
             ref_audio: None,
             ref_active_b: false,
             ref_match_lin: 1.0,
+            ref_ceiling_db: 0.0,
+            metronome_enabled: None,
+            new_project: false,
         };
 
         Self {
@@ -696,6 +711,7 @@ impl RtProcessor {
             mono_check: false,
             ref_b: false,
             ref_match_lin: 1.0,
+            reference_monitor: ReferenceMonitor::default(),
             direct_monitoring: true,
             playhead_samples: 0,
             chase_midi: false,
@@ -717,6 +733,10 @@ impl RtProcessor {
             master_r: vec![0.0; max_block],
             input_scratch: vec![0.0; max_block * 2],
             ebur,
+            peak_meter: EbuR128::new(2, sr, Mode::TRUE_PEAK).ok(),
+            unpublished_true_peak: None,
+            meter_reset_pending: false,
+            meter_epoch: 0,
             fft_plan,
             fft_hann,
             fft_ring: [0.0; FFT_WINDOW_SIZE],
@@ -741,7 +761,9 @@ impl RtProcessor {
         }
         self.playhead_samples = (self.playhead_samples as f64 * sr as f64 / self.sample_rate).round() as u64;
         self.sample_rate = sr as f64;
-        self.ebur = EbuR128::new(2, sr, Mode::M | Mode::S | Mode::I | Mode::LRA | Mode::TRUE_PEAK).ok();
+        self.reset_monitor_measurement();
+        self.peak_meter = EbuR128::new(2, sr, Mode::TRUE_PEAK).ok();
+        self.ebur = EbuR128::new(2, sr, Mode::M | Mode::S | Mode::I | Mode::LRA).ok();
         for (idx, rack) in self.racks.iter_mut().enumerate() {
             rack.sample_rate = sr as f32;
             if let Some(trk) = self.graph.tracks.get(idx) {
@@ -765,13 +787,21 @@ impl RtProcessor {
         }
     }
 
+    fn reset_monitor_measurement(&mut self) {
+        self.unpublished_true_peak = None;
+        self.meter_reset_pending = true;
+    }
+
     fn apply_command(&mut self, cmd: EngineCommand, emit_sound: bool) {
         match cmd {
             EngineCommand::Play => {
+                if !self.playing { self.reset_monitor_measurement(); }
                 self.chase_midi |= !self.playing;
                 self.playing = true;
             }
             EngineCommand::Stop => {
+                self.reset_monitor_measurement();
+                self.reference_monitor = ReferenceMonitor::default();
                 self.playing = false;
                 self.recording = false;
                 self.count_in_samples_left = 0;
@@ -781,11 +811,13 @@ impl RtProcessor {
                 self.synth.all_notes_off();
             }
             EngineCommand::Rewind => {
+                self.reset_monitor_measurement();
                 self.playhead_samples = 0;
                 self.synth.clear_timeline();
                 self.chase_midi = false;
             }
             EngineCommand::StartRecording { tx, count_in_beats } => {
+                if !self.playing || count_in_beats > 0.1 { self.reset_monitor_measurement(); }
                 self.chase_midi |= !self.playing || count_in_beats > 0.1;
                 if count_in_beats > 0.1 { self.synth.clear_timeline(); }
                 if let Ok(mut guard) = self.input_rx.try_lock() {
@@ -818,6 +850,7 @@ impl RtProcessor {
                 self.record_tx = None;
             }
             EngineCommand::SeekBeats(beats) => {
+                self.reset_monitor_measurement();
                 let secs = beats.max(0.0) * 60.0 / self.bpm;
                 self.playhead_samples = (secs * self.sample_rate) as u64;
                 self.synth.clear_timeline();
@@ -851,9 +884,15 @@ impl RtProcessor {
             EngineCommand::SetReferenceMode {
                 active_b,
                 match_gain_db,
+                auto_match,
             } => {
+                if self.ref_b != active_b { self.reset_monitor_measurement(); }
                 self.ref_b = active_b;
-                self.ref_match_lin = db_to_lin(match_gain_db);
+                self.ref_match_lin = if auto_match {
+                    match_gain_linear(match_gain_db, self.graph.ref_ceiling_db)
+                } else {
+                    1.0
+                };
             }
             EngineCommand::SetDirectMonitoring(dm) => self.direct_monitoring = dm,
             EngineCommand::SetTrackGain {
@@ -897,6 +936,15 @@ impl RtProcessor {
                 self.loop_enabled = next_graph.loop_enabled;
                 self.loop_start = next_graph.loop_start_beat.max(0.0);
                 self.loop_end = next_graph.loop_end_beat.max(self.loop_start + 0.0625);
+                if let Some(enabled) = next_graph.metronome_enabled {
+                    self.metronome = enabled;
+                }
+                if next_graph.new_project || self.ref_b != next_graph.ref_active_b
+                    || (self.ref_b && !matches!((&self.graph.ref_audio, &next_graph.ref_audio),
+                        (Some(prev), Some(next)) if Arc::ptr_eq(prev, next)))
+                {
+                    self.reset_monitor_measurement();
+                }
                 self.ref_b = next_graph.ref_active_b;
                 self.ref_match_lin = next_graph.ref_match_lin;
 
@@ -1268,7 +1316,9 @@ impl RtProcessor {
         }
 
         // 8. Metronome click synthesis (count-in OR active playback with metronome enabled)
-        if (counting_in || (active_roll && self.metronome)) && !self.ref_b {
+        // Keep A's metronome in the fade instead of cutting it off abruptly.
+        if (counting_in || (active_roll && self.metronome))
+            && (!self.ref_b || (active_roll && self.reference_monitor.mixing_a())) {
             let spb_f = samples_per_beat.max(1.0);
             let click_len_f = (self.sample_rate * 0.028).max(32.0);
             let tsig = (self.time_sig_num as u64).max(1);
@@ -1318,22 +1368,39 @@ impl RtProcessor {
             0.0
         };
 
-        // 10. Reference Track A/B switching (real PCM buffer with loudness match)
-        if self.ref_b {
-            if let Some(ref ref_buf) = self.graph.ref_audio {
-                if active_roll && !ref_buf.left.is_empty() {
-                    let secs0 = self.playhead_samples as f64 / self.sample_rate;
-                    let scale = ref_buf.sample_rate as f64 / self.sample_rate;
-                    for i in 0..n {
-                        let ref_idx = (secs0 * ref_buf.sample_rate as f64 + i as f64 * scale)
-                            % ref_buf.left.len() as f64;
-                        let (rl, rr) = sample_audio_at(ref_buf, ref_idx);
-                        self.master_l[i] = rl * self.ref_match_lin;
-                        self.master_r[i] = rr * self.ref_match_lin;
+        // 10. Slew live A/B changes and level-match bypass in the monitor
+        // path, never in the recorded PCM or the offline master bounce.
+        let reference = self.graph.ref_audio.as_deref().filter(|r| !r.left.is_empty());
+        if !active_roll {
+            self.reference_monitor = ReferenceMonitor::default();
+            if self.ref_b && reference.is_some() {
+                self.master_l[..n].fill(0.0);
+                self.master_r[..n].fill(0.0);
+            }
+        } else {
+            // No B media means exact A passthrough. Never leave a partly
+            // completed fade suspended until an unrelated file reappears.
+            if reference.is_none() && !self.reference_monitor.only_a() {
+                self.reference_monitor = ReferenceMonitor::default();
+            }
+            self.reference_monitor.select(
+                self.ref_b && reference.is_some(), self.ref_match_lin, self.sample_rate,
+            );
+            if let Some(buf) = reference.filter(|_| !self.reference_monitor.only_a()) {
+                let secs0 = self.playhead_samples as f64 / self.sample_rate;
+                let scale = buf.sample_rate as f64 / self.sample_rate;
+                for i in 0..n {
+                    let idx = (secs0 * buf.sample_rate as f64 + i as f64 * scale)
+                        % buf.left.len() as f64;
+                    let (rl, rr) = sample_audio_at(buf, idx);
+                    let [a, b] = self.reference_monitor.next_frame();
+                    if a == 0.0 {
+                        self.master_l[i] = rl * b;
+                        self.master_r[i] = rr * b;
+                    } else {
+                        self.master_l[i] = self.master_l[i] * a + rl * b;
+                        self.master_r[i] = self.master_r[i] * a + rr * b;
                     }
-                } else {
-                    self.master_l[..n].fill(0.0);
-                    self.master_r[..n].fill(0.0);
                 }
             }
         }
@@ -1401,10 +1468,31 @@ impl RtProcessor {
             self.track_rms_r[m_idx] = lin_to_db((sum_sq_r / n.max(1) as f32).sqrt());
         }
 
-        if let Some(ref mut meter) = self.ebur {
-            // Feed planar frames as &[&[f32]] so channels match cleanly
-            let slices: [&[f32]; 2] = [&self.master_l[..n], &self.master_r[..n]];
+        // Keep integrated loudness/LRA available after the user stops.
+        // Only the separate, short peak interpolator needs resetting.
+        let slices: [&[f32]; 2] = [&self.master_l[..n], &self.master_r[..n]];
+        if let Some(meter) = &mut self.ebur {
             let _ = meter.add_frames_planar_f32(&slices);
+        }
+        // Coalesce Stop / switch / Play in a single callback. In addition
+        // to the peak accumulator, reset the interpolator's old sample tail
+        // in place or it can still contaminate the next source's peak.
+        if self.meter_reset_pending {
+            self.meter_reset_pending = false;
+            self.meter_epoch = self.meter_epoch.wrapping_add(1);
+            if let Some(meter) = &mut self.peak_meter { meter.reset(); }
+        }
+        if let Some(meter) = &mut self.peak_meter {
+            if meter.add_frames_planar_f32(&slices).is_ok() {
+                // Use the oversampled peak of every callback, not the raw
+                // sample peak of whichever block happens to trigger the UI.
+                if let (Ok(l), Ok(r)) = (meter.prev_true_peak(0), meter.prev_true_peak(1)) {
+                    let peak = l.max(r) as f32;
+                    if peak.is_finite() {
+                        self.unpublished_true_peak = Some(self.unpublished_true_peak.unwrap_or(0.0).max(peak));
+                    }
+                }
+            }
         }
 
         // 12. Advance count-in or playhead & honor loop bounds
@@ -1483,6 +1571,7 @@ impl RtProcessor {
             };
 
             let mut snap = TelemetrySnapshot {
+                meter_epoch: self.meter_epoch,
                 playhead_beats: beats,
                 playhead_seconds: secs,
                 flags: (self.playing as u32)
@@ -1503,7 +1592,10 @@ impl RtProcessor {
                 lufs_short_term: self.ebur.as_ref().and_then(|m| m.loudness_shortterm().ok()).unwrap_or(-70.0) as f32,
                 lufs_integrated: self.ebur.as_ref().and_then(|m| m.loudness_global().ok()).unwrap_or(-70.0) as f32,
                 lra_lu: self.ebur.as_ref().and_then(|m| m.loudness_range().ok()).unwrap_or(0.0) as f32,
-                true_peak_dbtp: lin_to_db(peak_l.max(peak_r)),
+                // A missing meter is unavailable, not a sample-peak estimate.
+                true_peak_dbtp: self.unpublished_true_peak.map_or(f32::NAN, |peak| {
+                    if peak > 0.0 { (20.0 * peak.log10()).max(-96.0) } else { -96.0 }
+                }),
                 track_count: track_count.min(MAX_TELEMETRY_TRACKS) as u32,
                 tracks: [TrackMeterSample::default(); MAX_TELEMETRY_TRACKS],
                 fft_bins: self.fft_smoothed,
@@ -1534,7 +1626,9 @@ impl RtProcessor {
                 snap.goniometer[g] = (self.master_l[idx], self.master_r[idx]);
             }
 
-            let _ = self.telemetry_tx.try_push(snap);
+            if self.telemetry_tx.try_push(snap).is_ok() {
+                self.unpublished_true_peak = None;
+            }
         }
     }
 }
@@ -1581,7 +1675,6 @@ pub struct AudioEngineHandle {
     active_sr: Arc<std::sync::atomic::AtomicU32>,
     audio_cache: DecodedAudioCache,
     active_recorder: Mutex<Option<(DiskRecorder, PathBuf, String)>>,
-    last_bundle_dir: Mutex<Option<PathBuf>>,
     last_session: Mutex<Option<MixSessionSyncPayload>>,
 }
 
@@ -1704,7 +1797,6 @@ impl AudioEngineHandle {
             active_sr,
             audio_cache: DecodedAudioCache::default(),
             active_recorder: Mutex::new(None),
-            last_bundle_dir: Mutex::new(None),
             last_session: Mutex::new(None),
         }
     }
@@ -2122,7 +2214,7 @@ impl AudioEngineHandle {
         self.active_sr.load(Ordering::Relaxed).max(44_100)
     }
 
-    pub fn sync_session(&self, payload: MixSessionSyncPayload) -> Result<(), String> {
+    pub fn sync_session(&self, mut payload: MixSessionSyncPayload) -> Result<(), String> {
         if payload.tracks.len() > MAX_MIX_TRACKS {
             return Err(format!("Session exceeds the {MAX_MIX_TRACKS} channel playback limit, including buses and master."));
         }
@@ -2130,12 +2222,6 @@ impl AudioEngineHandle {
         let _preloads = self.audio_cache.begin_session();
         let target_sr = self.current_sample_rate();
         let bundle_dir = payload.bundle_dir.as_deref().map(PathBuf::from);
-        if let Ok(mut guard) = self.last_bundle_dir.lock() {
-            *guard = bundle_dir.clone();
-        }
-        if let Ok(mut guard) = self.last_session.lock() {
-            *guard = Some(payload.clone());
-        }
 
         let tracks: Vec<PreparedTrack> = payload
             .tracks
@@ -2236,18 +2322,33 @@ impl AudioEngineHandle {
             .reference
             .as_ref()
             .and_then(|rf| self.resolve_and_decode(&rf.wav_path, bundle_dir.as_deref(), target_sr));
+        if ref_audio.is_none() {
+            if payload.reference.as_ref().is_some_and(|r| r.active_b) {
+                return Err("The reference file is unavailable. Switch to A or load a new reference.".into());
+            }
+            // Missing, optional B media must not block the A mix, but the
+            // accepted snapshot must not advertise B as ready to audition.
+            payload.reference = None;
+        }
+        let ref_ceiling_db = ref_audio.as_ref()
+            .map_or(0.0, |pcm| self.audio_cache.reference_limit_db(pcm));
         let (ref_active_b, ref_match_lin) = payload
             .reference
             .as_ref()
-            .map(|rf| (rf.active_b, if rf.auto_match { db_to_lin(rf.gain_offset_db) } else { 1.0 }))
+            .map(|rf| {
+                let gain = if rf.auto_match {
+                    match_gain_linear(rf.gain_offset_db, ref_ceiling_db)
+                } else {
+                    1.0
+                };
+                (rf.active_b, gain)
+            })
             .unwrap_or((false, 1.0));
 
-        if let Some(m) = payload.metronome_enabled {
-            self.send(EngineCommand::SetMetronome(m));
-        }
-
-        self.cmd_tx.try_send(EngineCommand::SwapGraph(PreparedGraph {
+        let mut graph = PreparedGraph {
             logic_monitor: payload.logic_monitor,
+            metronome_enabled: payload.metronome_enabled,
+            new_project: false,
             bpm: payload.bpm,
             time_sig_num: payload.time_sig_num,
             loop_enabled: payload.loop_enabled,
@@ -2260,8 +2361,41 @@ impl AudioEngineHandle {
             ref_audio,
             ref_active_b,
             ref_match_lin,
-        })).map_err(|_| "Audio engine did not accept the session".to_string())?;
+            ref_ceiling_db,
+        };
+        // Publish the rebuild snapshot and its directory only after the FIFO
+        // accepted the complete graph. Hold the same short control-side lock
+        // as live A/B changes, never while decoding or loading plug-ins.
+        let mut session = self.last_session.lock().map_err(|e| e.to_string())?;
+        graph.new_project = session.as_ref().and_then(|s| s.bundle_dir.as_ref())
+            != payload.bundle_dir.as_ref();
+        self.cmd_tx.try_send(EngineCommand::SwapGraph(graph))
+            .map_err(|_| "Audio engine did not accept the session".to_string())?;
+        let previous = session.replace(payload);
+        drop(session);
+        drop(previous);
         crate::plugins::instance::retain_live_slots(&active_external_ids);
+        Ok(())
+    }
+
+    pub fn set_reference_mode(
+        &self, bundle_dir: Option<&str>, wav_path: &str, active_b: bool,
+        match_gain_db: f32, auto_match: bool,
+    ) -> Result<(), String> {
+        // The next device rebuild must not resurrect the reference mode
+        // from before a live switch. Never cache a rejected command.
+        let mut session = self.last_session.lock().map_err(|e| e.to_string())?;
+        let reference = session.as_mut()
+            .filter(|s| s.bundle_dir.as_deref() == bundle_dir)
+            .and_then(|s| s.reference.as_mut())
+            .filter(|r| r.wav_path == wav_path)
+            .ok_or("The requested reference is not loaded in this project.")?;
+        self.cmd_tx.try_send(EngineCommand::SetReferenceMode {
+            active_b, match_gain_db, auto_match,
+        }).map_err(|_| "Audio engine did not accept the A/B switch".to_string())?;
+        reference.active_b = active_b;
+        reference.gain_offset_db = match_gain_db;
+        reference.auto_match = auto_match;
         Ok(())
     }
 
@@ -2270,7 +2404,9 @@ impl AudioEngineHandle {
     }
 
     pub fn get_last_bundle_dir(&self) -> Option<PathBuf> {
-        self.last_bundle_dir.lock().ok().and_then(|g| g.clone())
+        self.last_session.lock().ok().and_then(|session| {
+            session.as_ref()?.bundle_dir.as_deref().map(PathBuf::from)
+        })
     }
 
     pub fn get_or_decode_audio(&self, wav_path: &str, bundle_dir: Option<&Path>, target_sr: u32) -> Option<Arc<DecodedAudio>> {
@@ -2705,6 +2841,9 @@ mod tests {
             ref_audio: None,
             ref_active_b: false,
             ref_match_lin: 1.0,
+            ref_ceiling_db: 0.0,
+            metronome_enabled: None,
+            new_project: false,
         };
 
         rt.apply_command(EngineCommand::SwapGraph(graph), true);
@@ -2888,6 +3027,9 @@ mod tests {
             ref_audio: None,
             ref_active_b: false,
             ref_match_lin: 1.0,
+            ref_ceiling_db: 0.0,
+            metronome_enabled: None,
+            new_project: false,
         };
 
         graph.midi_timeline = MidiTimeline::prepare(&mut graph.regions);
@@ -2988,3 +3130,6 @@ mod clip_fade_tests {
 
 #[cfg(test)]
 mod routing_tests;
+
+#[cfg(test)]
+mod true_peak_tests;

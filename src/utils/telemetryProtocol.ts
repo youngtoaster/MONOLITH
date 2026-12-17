@@ -38,9 +38,9 @@ export function createEmptyTelemetryFrame(): DecodedTelemetryFrame {
     phaseCorrelation: 1,
     lufsMomentary: -70,
     lufsShortTerm: -70,
-    lufsIntegrated: -13.6,
-    lraLu: 5.4,
-    truePeakDbtp: -1.1,
+    lufsIntegrated: -70,
+    lraLu: 0,
+    truePeakDbtp: -96,
     trackCount: 0,
     tracks: Array.from({ length: MAX_TELEMETRY_TRACKS }, () => ({
       peakL: -96,

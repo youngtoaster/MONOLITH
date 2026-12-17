@@ -22,6 +22,7 @@ struct Cache {
     files: HashMap<Key, Slot>,
     preloads: VecDeque<Arc<DecodedAudio>>,
     preload_bytes: usize,
+    reference_limit: Option<(Weak<DecodedAudio>, f32)>,
 }
 
 fn bytes(pcm: &DecodedAudio) -> usize {
@@ -48,6 +49,24 @@ impl DecodedAudioCache {
         let pcm = Arc::new(decode()?);
         *cached = Arc::downgrade(&pcm);
         Some(pcm)
+    }
+
+    // Cache one measured ceiling by immutable PCM identity, not by path.
+    // Keep no audio alive here and never hold the cache lock while metering.
+    pub(super) fn reference_limit_db(&self, audio: &Arc<DecodedAudio>) -> f32 {
+        let key = Arc::downgrade(audio);
+        if let Ok(cache) = self.0.lock() {
+            if let Some((old, limit)) = &cache.reference_limit {
+                if old.ptr_eq(&key) {
+                    return *limit;
+                }
+            }
+        }
+        let limit = crate::audio::reference::match_ceiling_db(audio);
+        if let Ok(mut cache) = self.0.lock() {
+            cache.reference_limit = Some((key, limit));
+        }
+        limit
     }
 
     pub(super) fn warm(&self, path: PathBuf, audio: DecodedAudio) {
@@ -98,6 +117,25 @@ impl DecodedAudioCache {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn reference_limits_follow_pcm_identity_without_retaining_it() {
+        let cache = DecodedAudioCache::default();
+        let silent = Arc::new(DecodedAudio {
+            sample_rate: 48_000,
+            left: vec![0.0; 48_000],
+            right: vec![0.0; 48_000],
+            duration_seconds: 1.0,
+        });
+        let weak = Arc::downgrade(&silent);
+        assert_eq!(cache.reference_limit_db(&silent), 0.0);
+        assert_eq!(cache.reference_limit_db(&silent), 0.0);
+        drop(silent);
+        assert!(weak.upgrade().is_none());
+        let mut loud = clip();
+        loud.left.fill(1.0);
+        assert!(cache.reference_limit_db(&Arc::new(loud)) < 0.0);
+    }
 
     fn clip() -> DecodedAudio {
         DecodedAudio {

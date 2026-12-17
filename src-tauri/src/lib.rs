@@ -13,13 +13,14 @@ mod window_placement;
 use audio::bpm::{analyze_pcm_bpm, BpmAnalysisResult};
 use audio::decode::{
     decode_audio_file, extract_waveform_detail, import_audio_to_bundle_with_pcm,
-    measure_audio_lufs, write_stereo_wav_24, ImportedAudioAsset, WaveformDetail,
+    ImportedAudioAsset, WaveformDetail,
 };
 use audio::engine::{
     AudioDeviceConfig, AudioDeviceInventory, AudioEngineHandle, EngineCommand, MixSessionSyncPayload,
     RecordedTakeResult,
 };
 use audio::export::{render_and_export, ExportRequest, ExportResult};
+use audio::reference::{import_reference_audio, ReferenceAudioResult};
 use audio::telemetry::{TelemetrySnapshot, FRAME_BYTE_SIZE};
 use crossbeam_channel::{bounded, Receiver};
 use dsp::plugins::ProcessingMode;
@@ -68,12 +69,6 @@ struct CreatedProjectResult {
     project_json: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct ReferenceAudioResult {
-    name: String,
-    wav_relative_path: String,
-    integrated_lufs: f64,
-}
 
 #[tauri::command]
 async fn start_telemetry_stream(
@@ -90,8 +85,12 @@ async fn start_telemetry_stream(
         while running.load(Ordering::Relaxed) {
             ticker.tick().await;
             if let Ok(mut rx) = engine.telemetry_rx.lock() {
-                while let Some(snap) = rx.try_pop() {
-                    last = snap;
+                if let Some(first) = rx.try_pop() {
+                    last = first;
+                    while let Some(mut next) = rx.try_pop() {
+                        next.include_earlier_peak(&last);
+                        last = next;
+                    }
                 }
             }
             last.write_into(&mut scratch);
@@ -128,11 +127,19 @@ fn set_loop_region(state: State<'_, AppState>, enabled: bool, start_beat: f64, e
 }
 
 #[tauri::command]
-fn set_reference_ab(state: State<'_, AppState>, active_b: bool, match_gain_db: f32) {
-    state.engine.send(EngineCommand::SetReferenceMode {
-        active_b,
-        match_gain_db,
-    });
+async fn set_reference_ab(
+    state: State<'_, AppState>,
+    bundle_dir: Option<String>,
+    wav_path: String,
+    active_b: bool,
+    match_gain_db: f32,
+    auto_match: Option<bool>,
+) -> Result<(), String> {
+    // An output-device change also rebuilds the session from its last snapshot.
+    let _guard = state.graph_update.lock().await;
+    state.engine.set_reference_mode(
+        bundle_dir.as_deref(), &wav_path, active_b, match_gain_db, auto_match.unwrap_or(match_gain_db != 0.0),
+    )
 }
 
 #[tauri::command]
@@ -472,25 +479,7 @@ async fn analyze_reference_audio(
 ) -> Result<ReferenceAudioResult, String> {
     let sr = state.engine.current_sample_rate();
     tokio::task::spawn_blocking(move || {
-        let src = PathBuf::from(&source_path);
-        let decoded = decode_audio_file(&src, sr)?;
-        let lufs = measure_audio_lufs(&decoded.left, &decoded.right, decoded.sample_rate);
-        let name = src
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Reference.wav")
-            .to_string();
-        let rel = format!(
-            "audio/ref_{}.wav",
-            chrono::Utc::now().format("%Y%m%d_%H%M%S")
-        );
-        let dest = PathBuf::from(&bundle_dir).join(&rel);
-        write_stereo_wav_24(&dest, &decoded.left, &decoded.right, decoded.sample_rate)?;
-        Ok(ReferenceAudioResult {
-            name,
-            wav_relative_path: rel,
-            integrated_lufs: lufs,
-        })
+        import_reference_audio(std::path::Path::new(&source_path), std::path::Path::new(&bundle_dir), sr)
     })
     .await
     .map_err(|e| e.to_string())?

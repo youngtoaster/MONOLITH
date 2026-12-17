@@ -8,7 +8,8 @@ export function StemImportBar() {
   const job = jobs[0];
   if (!job) return null;
   const { done, total, phase, filename } = job;
-  const label = phase === 'preparing' ? 'Preparing import'
+  const label = job.reference ? 'Analyzing reference'
+    : phase === 'preparing' ? 'Preparing import'
     : phase === 'placing' ? 'Placing audio'
     : phase === 'review' ? 'Review skipped files'
     : 'Importing ' + (done + 1) + ' of ' + total;

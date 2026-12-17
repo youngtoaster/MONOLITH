@@ -22,7 +22,6 @@ fn test_engine() -> (AudioEngineHandle, RtProcessor) {
         active_sr: Arc::new(AtomicU32::new(SR)),
         audio_cache: DecodedAudioCache::default(),
         active_recorder: Mutex::new(None),
-        last_bundle_dir: Mutex::new(None),
         last_session: Mutex::new(None),
     };
     let rt = RtProcessor::new(
@@ -551,4 +550,320 @@ fn comping_a_new_pass_over_a_split_clip_keeps_each_source_in_time() {
         assert_eq!(monitor[i * 2], printed.left[i]);
         assert_eq!(monitor[i * 2 + 1], printed.right[i]);
     }
+}
+
+#[test]
+fn reference_match_is_bounded_in_both_graph_and_direct_monitor_commands() {
+    let (engine, mut rt) = test_engine();
+    let dir = temp_path("reference-guard");
+    let wave: Vec<f32> = (0..SR)
+        .map(|i| if i % 4 < 2 { 0.82 } else { -0.82 })
+        .collect();
+    engine.cache_decoded_audio(&dir, "reference.wav", DecodedAudio {
+        sample_rate: SR,
+        left: wave.clone(),
+        right: vec![0.0; SR as usize],
+        duration_seconds: 1.0,
+    });
+    let mut project = session(&dir, false, false);
+    project.regions.clear();
+    project.reference = Some(EngineReferenceSpec {
+        wav_path: "reference.wav".into(),
+        active_b: true,
+        gain_offset_db: 55.0, // Untrusted legacy project gain.
+        auto_match: true,
+    });
+    engine.sync_session(project).unwrap();
+    engine.send(EngineCommand::Play);
+    let mut rendered = [0.0f32; 1024];
+    // Check settled output so this also covers a click-free gain ramp.
+    for (offset, auto_match) in [(None, true), (Some(55.0), false), (Some(0.0), true),
+                                  (Some(0.0), false), (Some(55.0), true)] {
+        if let Some(match_gain_db) = offset {
+            engine.send(EngineCommand::SetReferenceMode {
+                active_b: true, match_gain_db, auto_match,
+            });
+        }
+        rt.process_interleaved(&mut rendered, 2, true);
+        rt.process_interleaved(&mut rendered, 2, true);
+        if auto_match {
+            let mut eb = ebur128::EbuR128::new(2, SR, ebur128::Mode::TRUE_PEAK).unwrap();
+            eb.add_frames_f32(&rendered).unwrap();
+            let peak = 20.0 * eb.true_peak(0).unwrap().log10();
+            assert!((-1.11..=-0.9999).contains(&peak), "{offset:?}: {peak} dBTP");
+        } else {
+            for (stereo, &source) in rendered.chunks_exact(2).zip(&wave) {
+                assert_eq!(stereo, &[source, 0.0], "bypass must preserve the exact PCM");
+            }
+        }
+    }
+}
+
+#[test]
+fn live_reference_switches_are_continuous_across_uneven_device_blocks() {
+    let (engine, mut rt) = test_engine();
+    let dir = temp_path("reference-switches");
+    let mut project = session(&dir, false, false);
+    project.tracks = vec![channel(0, "audio", "voice", None), channel(1, "master", "master", None)];
+    let mut spec = EngineReferenceSpec {
+        wav_path: "reference.wav".into(), active_b: false, gain_offset_db: 0.0, auto_match: false,
+    };
+    project.reference = Some(spec.clone());
+    for (path, gain) in [("voice.wav", std::f32::consts::FRAC_1_SQRT_2), ("reference.wav", -0.5)] {
+        engine.cache_decoded_audio(&dir, path, DecodedAudio {
+            sample_rate: SR, left: vec![gain; 8192], right: vec![-gain; 8192],
+            duration_seconds: 8192.0 / SR as f64,
+        });
+    }
+    engine.sync_session(project.clone()).unwrap();
+    engine.send(EngineCommand::Play);
+    let mut last = 0.5f32;
+    let render = |rt: &mut RtProcessor, last: &mut f32, frames: usize| {
+        let mut data = vec![0.0; 2 * frames];
+        rt.process_interleaved(&mut data, 2, true);
+        for frame in data.chunks_exact(2) {
+            let delta = (frame[0] - *last).abs();
+            assert!(delta <= 1.0 / 240.0 + 1e-6, "abrupt A/B step: {delta}");
+            assert!(frame[0].abs() <= 0.500_001);
+            assert!((frame[0] + frame[1]).abs() < 1e-6);
+            *last = frame[0];
+        }
+    };
+    let select = |active_b, auto_match| engine.send(EngineCommand::SetReferenceMode {
+        active_b, auto_match, match_gain_db: -6.0,
+    });
+    render(&mut rt, &mut last, 256);
+    assert!((last - 0.5).abs() < 1e-6);
+    select(true, false);
+    render(&mut rt, &mut last, 32);
+    select(false, false); // Change our mind in the middle of a ramp.
+    render(&mut rt, &mut last, 11);
+    select(true, false);
+    for n in [1, 64, 127, 48] { render(&mut rt, &mut last, n); }
+    assert_eq!(last, -0.5);
+    select(true, true); // Auto gain while already on B.
+    render(&mut rt, &mut last, 240);
+    assert!((last + 0.5 * db_to_lin(-6.0)).abs() < 1e-6);
+    select(true, false);
+    render(&mut rt, &mut last, 256);
+    assert_eq!(last, -0.5);
+    spec.active_b = false;
+    project.reference = Some(spec);
+    engine.sync_session(project).unwrap(); // Graph replacement also goes through the ramp.
+    render(&mut rt, &mut last, 512);
+    assert!((last - 0.5).abs() < 1e-6);
+    // A stopped switch must not briefly play A at the next B start.
+    engine.send(EngineCommand::Stop);
+    select(true, false);
+    engine.send(EngineCommand::Rewind);
+    engine.send(EngineCommand::Play);
+    let mut frame = [0.0; 2];
+    rt.process_interleaved(&mut frame, 2, true);
+    assert_eq!(frame, [-0.5, 0.5]);
+    let reference = rt.graph.ref_audio.take();
+    rt.process_interleaved(&mut frame, 2, true);
+    assert!((frame[0] - 0.5).abs() < 1e-6);
+    last = frame[0];
+    rt.graph.ref_audio = reference;
+    render(&mut rt, &mut last, 240);
+    assert_eq!(last, -0.5);
+}
+
+#[test]
+fn reference_controls_survive_device_rebuilds_but_rejected_changes_do_not() {
+    let (engine, mut rt) = test_engine();
+    let dir = temp_path("reference-rebuild");
+    let mut project = session(&dir, false, false);
+    project.regions.clear();
+    project.reference = Some(EngineReferenceSpec {
+        wav_path: "reference.wav".into(), active_b: false, gain_offset_db: 0.0, auto_match: false,
+    });
+    engine.cache_decoded_audio(&dir, "reference.wav", DecodedAudio {
+        sample_rate: SR, left: vec![-0.5; 2048], right: vec![0.5; 2048],
+        duration_seconds: 2048.0 / SR as f64,
+    });
+    engine.sync_session(project).unwrap();
+    engine.set_reference_mode(dir.to_str(), "reference.wav", true, -6.0, true).unwrap();
+    rt.process_interleaved(&mut [0.0; 2], 2, true);
+    // Device changes re-submit the last session to account for a new rate.
+    engine.sync_session(engine.get_last_session().unwrap()).unwrap();
+    engine.send(EngineCommand::Play);
+    let mut frame = [0.0; 2];
+    rt.process_interleaved(&mut frame, 2, true);
+    assert!((frame[0] + 0.5 * db_to_lin(-6.0)).abs() < 1e-6);
+    while engine.cmd_tx.try_send(EngineCommand::Play).is_ok() {}
+    assert!(engine.set_reference_mode(dir.to_str(), "reference.wav", false, 0.0, false).is_err());
+    let saved = engine.get_last_session().unwrap().reference.unwrap();
+    assert!(saved.active_b && saved.auto_match);
+    assert_eq!(saved.gain_offset_db, -6.0);
+}
+
+fn reference_session(
+    engine: &AudioEngineHandle,
+    dir: &Path,
+    rate: u32,
+    a: f32,
+    b: f32,
+) -> MixSessionSyncPayload {
+    let mut project = session(dir, false, false);
+    project.tracks = vec![
+        channel(0, "audio", "voice", None),
+        channel(1, "master", "master", None),
+    ];
+    project.reference = Some(EngineReferenceSpec {
+        wav_path: "reality.wav".into(),
+        active_b: false,
+        gain_offset_db: 0.0,
+        auto_match: false,
+    });
+    for (path, sample) in [
+        ("voice.wav", a / std::f32::consts::FRAC_1_SQRT_2),
+        ("reality.wav", b),
+    ] {
+        let n = rate as usize;
+        engine.cache_decoded_audio(
+            dir,
+            path,
+            DecodedAudio {
+                sample_rate: rate,
+                left: vec![sample; n],
+                right: vec![-sample; n],
+                duration_seconds: 1.0,
+            },
+        );
+    }
+    project
+}
+
+#[test]
+fn failed_graph_never_replaces_last_accepted_reference() {
+    let (engine, mut rt) = test_engine();
+    let accepted_dir = temp_path("accepted-reference");
+    let mut accepted = reference_session(&engine, &accepted_dir, SR, 0.15, 0.23);
+    accepted.reference.as_mut().unwrap().active_b = true;
+    engine.sync_session(accepted).unwrap();
+    engine.send(EngineCommand::Play);
+    let mut block = [0.0; 256];
+    rt.process_interleaved(&mut block, 2, true);
+    assert!((block[0] - 0.23).abs() < 1e-6);
+
+    let missing_dir = temp_path("unaccepted-reference");
+    let mut rejected = session(&missing_dir, false, false);
+    rejected.logic_monitor = true;
+    rejected.reference = Some(EngineReferenceSpec {
+        wav_path: "not-present.wav".into(),
+        active_b: false,
+        gain_offset_db: 0.0,
+        auto_match: false,
+    });
+    assert!(engine
+        .sync_session(rejected)
+        .unwrap_err()
+        .contains("Logic audio files"));
+    rt.process_interleaved(&mut block, 2, true);
+    assert!(
+        (block[0] - 0.23).abs() < 1e-6,
+        "last actually accepted B audio must keep playing"
+    );
+    assert_eq!(engine.get_last_bundle_dir().as_ref(), Some(&accepted_dir));
+    let reboot = engine.get_last_session().unwrap();
+    assert!(
+        std::path::PathBuf::from(reboot.bundle_dir.unwrap()) == accepted_dir
+            && reboot.reference.unwrap().active_b,
+        "device rebuild snapshots rejected A instead of the last accepted project's B"
+    );
+}
+
+#[test]
+fn pending_true_peak_does_not_relabel_old_source_after_stop_and_play() {
+    let (engine, mut rt) = test_engine();
+    let dir = temp_path("meter-source");
+    let project = reference_session(&engine, &dir, SR, 0.49, 0.009);
+    engine.sync_session(project).unwrap();
+    engine.send(EngineCommand::Play);
+    rt.process_interleaved(&mut [0.0; 256], 2, true);
+    assert!(
+        engine.telemetry_rx.lock().unwrap().try_pop().is_none(),
+        "A peak must still be in the accumulator"
+    );
+    assert!(rt.unpublished_true_peak.unwrap_or(0.0) > 0.45);
+    engine.send(EngineCommand::Stop);
+    engine.set_reference_mode(dir.to_str(), "reality.wav", true, 0.0, false).unwrap();
+    engine.send(EngineCommand::Play);
+    let mut played = [0.0; 2048];
+    rt.process_interleaved(&mut played, 2, true);
+    assert!(
+        played.iter().all(|&v| v.abs() < 0.01),
+        "no A samples appear in this block"
+    );
+    let displayed = engine.telemetry_rx.lock().unwrap().try_pop().unwrap();
+    let mut reference = ebur128::EbuR128::new(2, SR, ebur128::Mode::TRUE_PEAK).unwrap();
+    reference.add_frames_f32(&played).unwrap();
+    let measured = 20.0 * reference.true_peak(0).unwrap().log10();
+    assert_ne!(displayed.flags & (1 << 4), 0);
+    assert_eq!(displayed.master_peak_l, lin_to_db(0.009));
+    assert!(
+        (f64::from(displayed.true_peak_dbtp) - measured).abs() < 0.1,
+        "B-only sound is {measured:.2} dBTP but B telemetry reported {:.2} dBTP from previous A",
+        displayed.true_peak_dbtp
+    );
+}
+
+#[test]
+fn full_command_queue_keeps_the_previous_project_and_playback_mode() {
+    let (engine, mut rt) = test_engine();
+    let dir = temp_path("accepted-b");
+    let mut project = reference_session(&engine, &dir, SR, 0.2, -0.25);
+    project.reference.as_mut().unwrap().active_b = true;
+    engine.sync_session(project).unwrap();
+    engine.send(EngineCommand::Play);
+    let mut block = [0.0; 512];
+    rt.process_interleaved(&mut block, 2, true);
+    assert_eq!(block[0], -0.25);
+    while engine.cmd_tx.try_send(EngineCommand::Play).is_ok() {}
+    let mut rejected = session(&temp_path("busy"), false, false);
+    rejected.metronome_enabled = Some(true);
+    assert!(engine
+        .sync_session(rejected)
+        .unwrap_err()
+        .contains("did not accept"));
+    assert_eq!(engine.get_last_bundle_dir(), Some(dir.clone()));
+    let previous = engine.get_last_session().unwrap();
+    assert!(previous.reference.as_ref().unwrap().active_b);
+    rt.process_interleaved(&mut block, 2, true);
+    assert_eq!(block[0], -0.25);
+    engine.sync_session(previous).unwrap();
+    rt.process_interleaved(&mut block, 2, true);
+    assert_eq!(block[0], -0.25);
+    assert!(!rt.metronome);
+}
+
+#[test]
+fn delayed_reference_controls_are_bound_to_the_accepted_project_and_wav() {
+    let (engine, mut rt) = test_engine();
+    let dir = temp_path("matching-source");
+    let old = temp_path("old-project");
+    let mut project = reference_session(&engine, &dir, SR, 0.2, -0.25);
+    engine.sync_session(project.clone()).unwrap();
+    engine.send(EngineCommand::Play);
+    let mut rendered = [0.0; 512];
+    rt.process_interleaved(&mut rendered, 2, true);
+    for (folder, wav) in [(&old, "reality.wav"), (&dir, "previous.wav")] {
+        assert!(engine.set_reference_mode(folder.to_str(), wav, true, 0.0, false).is_err());
+    }
+    assert_eq!(engine.cmd_tx.len(), 0);
+    assert!(!engine.get_last_session().unwrap().reference.unwrap().active_b);
+    let spec = project.reference.as_mut().unwrap();
+    spec.wav_path = "missing.wav".into();
+    spec.active_b = true;
+    assert!(engine.sync_session(project.clone()).unwrap_err().contains("reference file"));
+    rt.process_interleaved(&mut rendered, 2, true);
+    assert!((rendered[0] - 0.2).abs() < 1e-6);
+    assert_eq!(engine.get_last_session().unwrap().reference.unwrap().wav_path, "reality.wav");
+    // Missing optional B must not prevent playback of the A mix.
+    project.reference.as_mut().unwrap().active_b = false;
+    engine.sync_session(project).unwrap();
+    assert!(engine.set_reference_mode(dir.to_str(), "missing.wav", true, 0.0, false).is_err());
+    rt.process_interleaved(&mut rendered, 2, true);
+    assert!((rendered[0] - 0.2).abs() < 1e-6);
 }

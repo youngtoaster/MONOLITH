@@ -779,6 +779,49 @@ with sync_playwright() as playwright:
     panel.get_by_role("button", name="Remove copy", exact=True).click()
     panel.get_by_text("No recovery copies on this computer yet.").wait_for()
     assert page.evaluate("mockRecorder.recoveries.length === 0")
+    # Reference A/B uses the same save barrier as imported stems.
+    library.get_by_role("button", name="Close modal").click()
+    page.get_by_role("tab", name="Master Rack", exact=True).click()
+    compare = page.get_by_role("button", name="B · Reference", exact=True)
+    assert compare.is_disabled()
+    page.evaluate("mockRecorder.referenceFile = 'Compare.flac'")
+    load = page.get_by_role("button", name="Load Ref...", exact=True)
+    load.click()
+    bar.get_by_text("Analyzing reference", exact=True).wait_for()
+    page.keyboard.press("Control+s")
+    bar.get_by_text("Save queued").wait_for()
+    page.wait_for_function("typeof mockRecorder.finishReference === 'function'")
+    page.evaluate("mockRecorder.finishReference()")
+    page.wait_for_function("mockRecorder.saves.at(-1).manifest.referenceTrack.loaded")
+    assert "audio/ref.wav" in page.evaluate("mockRecorder.saves.at(-1).manifest.directories.audio")
+    page.evaluate("mockRecorder.rejectReferenceSwitch = true")
+    compare.click()
+    page.get_by_text("Reference switch failed: Reference file unavailable.", exact=True).wait_for()
+    assert compare.get_attribute("aria-pressed") == "false"
+    page.evaluate("mockRecorder.rejectReferenceSwitch = false")
+    compare.click()
+    assert page.evaluate("mockRecorder.referenceAB") == {
+        "activeB": True, "matchGainDb": -2, "autoMatch": True,
+        "bundleDir": "Studio/Projects/Chorus.mono", "wavPath": "audio/ref.wav",
+    }
+    page.evaluate("mockRecorder.failReference = true")
+    load.click()
+    page.get_by_role("alert").get_by_text("Reference import failed: Reference unavailable.", exact=True).wait_for()
+    assert compare.get_attribute("aria-pressed") == "true"
+    page.get_by_role("button", name="Dismiss reference error").click()
+    assert load.is_enabled()
+    # dBTP must follow the oversampled field rather than the lower dBFS sample peak.
+    peak = page.get_by_label("Current true peak (dBTP)")
+    held = page.get_by_role("button", name="Peak hold", exact=False)
+    assert peak.inner_text().strip() == "-∞" and "—" in held.inner_text()
+    page.evaluate("mockRecorder.frame(1.39)")
+    assert peak.inner_text() == "1.4" and "1.4 dBTP" in held.inner_text()
+    assert page.get_by_label("Integrated loudness (LUFS)").inner_text() == "-∞"
+    page.evaluate("mockRecorder.frame(-96)")
+    assert peak.inner_text() == "-∞" and "1.4 dBTP" in held.inner_text()
+    held.click()
+    page.evaluate("mockRecorder.frame(NaN)")
+    assert peak.inner_text() == "—" and "—" in held.inner_text()
     page.close()
     browser.close()
 server.shutdown()

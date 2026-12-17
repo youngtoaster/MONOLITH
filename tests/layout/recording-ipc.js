@@ -33,6 +33,20 @@
           active_input: 'Mic', sample_rate: 48000, buffer_size: 256, stream_active: true,
         };
         case 'get_midi_inputs': return [];
+        case 'start_telemetry_stream': {
+          let index = 0;
+          mock.frame = (peak, playing = true) => {
+            const bytes = new ArrayBuffer(1248), view = new DataView(bytes);
+            view.setUint32(0, 0x544c4e4d, true);
+            view.setUint32(4, 2, true);
+            view.setUint32(24, playing ? 1 : 0, true);
+            view.setFloat32(32, -1.72, true); // sample peak, NOT true peak
+            view.setFloat32(64, -Infinity, true);
+            view.setFloat32(72, peak, true);
+            callbacks.get(args.onFrame.id)({ index: index++, message: bytes });
+          };
+          return;
+        }
         case 'start_midi_monitor_stream': {
           let index = 0;
           mock.midi = message => callbacks.get(args.onEvent.id)({ index: index++, message });
@@ -44,6 +58,16 @@
         case 'scan_plugins': return [[], []];
         case 'get_yt_tool_status': return { yt_dlp_found: false, ffmpeg_found: false, bin_dir: '' };
         case 'workspace_create_project': return { bundle_dir: source, project_json: '{}' };
+        case 'dialog_pick_audio_file': return mock.referenceFile ?? null;
+        case 'analyze_reference_audio': {
+          if (mock.failReference) throw new Error('Reference unavailable.');
+          await new Promise(resolve => { mock.finishReference = resolve; });
+          return { name: mock.referenceFile, wav_relative_path: 'audio/ref.wav', integrated_lufs: -12 };
+        }
+        case 'set_reference_ab':
+          if (mock.rejectReferenceSwitch) throw 'Reference file unavailable.';
+          mock.referenceAB = args;
+          return;
         case 'dialog_pick_audio_files': return mock.files ?? [];
         case 'import_local_audio': {
           const title = args.sourcePath;

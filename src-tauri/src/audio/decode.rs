@@ -441,8 +441,19 @@ pub fn write_stereo_wav_24(path: &Path, left: &[f32], right: &[f32], sample_rate
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create WAV dir: {e}"))?;
     }
-    let mut writer = WavWriter::create(
-        path,
+    let file = File::create(path)
+        .map_err(|e| format!("Failed to create WAV {}: {e}", path.display()))?;
+    write_stereo_wav_24_to(file, left, right, sample_rate)
+}
+
+pub(super) fn write_stereo_wav_24_to(
+    file: File,
+    left: &[f32],
+    right: &[f32],
+    sample_rate: u32,
+) -> Result<(), String> {
+    let mut writer = WavWriter::new(
+        std::io::BufWriter::new(file),
         WavSpec {
             channels: 2,
             sample_rate,
@@ -450,7 +461,7 @@ pub fn write_stereo_wav_24(path: &Path, left: &[f32], right: &[f32], sample_rate
             sample_format: SampleFormat::Int,
         },
     )
-    .map_err(|e| format!("Failed to create WAV {}: {e}", path.display()))?;
+    .map_err(|e| format!("Failed to write WAV header: {e}"))?;
 
     let scale = ((1_i32 << 23) - 1) as f32;
     for (&l, &r) in left.iter().zip(right.iter()) {

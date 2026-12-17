@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.3.13
+
+- Reference imports keep Save and Undo consistent. Failed or late imports leave the previous reference intact and cannot appear in another project.
+- The live true-peak meter measures inter-sample peaks rather than reusing sample-peak readings. Stopping or switching sources clears stale peaks without erasing integrated loudness.
+- A/B level matching uses the saved target, limits positive gain to +6 dB, and keeps the level-matched reference at or below −1 dBTP. Turning matching off leaves the reference unchanged after the transition.
+- A/B and level-match switches use a quick fade to avoid clicks. Reference monitoring does not change the exported master.
+- The accepted A/B selection survives device rebuilds. A rejected project or missing reference leaves the current mix playing, and commands from that rejected project cannot switch it.
+
 ## 3.3.12
 
 - Overlapping saves now write in the order you request them, so an older save cannot overwrite newer edits. A failed save leaves your changes open for the next retry.
