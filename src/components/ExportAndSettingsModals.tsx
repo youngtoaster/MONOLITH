@@ -406,6 +406,8 @@ export const AudioSettingsModal: React.FC = () => {
   const settings = useDawStore((s) => s.audioSettings);
   const update = useDawStore((s) => s.updateAudioSettings);
   const toggleMidi = useDawStore((s) => s.toggleMidiInputPort);
+  const midiPortBusy = useDawStore(s => s.midiPortBusy);
+  const midiPortError = useDawStore(s => s.midiPortError);
   const refreshHardware = useDawStore((s) => s.refreshHardwareInventory);
   const themeMode = useDawStore((s) => s.themeMode);
   const studioTheme = useDawStore((s) => s.studioTheme);
@@ -522,7 +524,8 @@ export const AudioSettingsModal: React.FC = () => {
         <button
           type="button"
           onClick={() => void refreshHardware()}
-          className="h-8 px-3 rounded-[6px] hw-keycap border border-white/[0.09] text-[11px] font-medium text-[#E0E5EE] flex items-center gap-1.5"
+          disabled={midiPortBusy !== null}
+          className="h-8 px-3 disabled:opacity-50 rounded-[6px] hw-keycap border border-white/[0.09] text-[11px] font-medium text-[#E0E5EE] flex items-center gap-1.5"
         >
           <RefreshCw size={12} className="text-[#38B2C4]" />
           <span>Refresh Hardware</span>
@@ -649,6 +652,7 @@ export const AudioSettingsModal: React.FC = () => {
             <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
               Detected MIDI Controllers ({settings.midiInputs.length})
             </div>
+            {midiPortError && <p role="alert" className="text-[12px] text-[#F9A3A3] break-words">{midiPortError}</p>}
             {settings.midiInputs.length === 0 ? (
               <div className="px-3 py-3 rounded bg-studio-base border border-dashed border-studio-line text-[11.5px] text-[#7D8494]">
                 No USB/DIN MIDI hardware controllers detected. Connect a keyboard and click{' '}
@@ -661,12 +665,17 @@ export const AudioSettingsModal: React.FC = () => {
                     key={port.id}
                     className="flex items-center justify-between px-3 py-2 rounded bg-studio-base border border-studio-line cursor-pointer hover:border-studio-line"
                   >
-                    <span className="font-mono text-[11.5px] text-studio-ink">{port.name}</span>
+                    <span className="font-mono text-[11.5px] text-studio-ink break-words min-w-0">{port.name}</span>
+                    {midiPortBusy === port.id && <span role="status" className="mx-2 text-[11px] text-studio-muted">
+                      {port.enabled ? 'Disconnecting…' : 'Connecting…'}
+                    </span>}
                     <input
                       type="checkbox"
+                      aria-label={port.name}
                       checked={port.enabled}
-                      onChange={() => toggleMidi(port.id)}
-                      className="accent-[#38B2C4]"
+                      disabled={midiPortBusy !== null}
+                      onChange={() => void toggleMidi(port.id)}
+                      className="accent-[#38B2C4] disabled:opacity-50"
                     />
                   </label>
                 ))}

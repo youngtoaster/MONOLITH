@@ -114,6 +114,8 @@ export interface MidiNote {
   startBeat: number; // relative to region start
   durationBeats: number;
   velocity: number; // 1..127
+  trimmedHeadBeats?: number; // source duration before a trimmed left edge
+  trimmedTailBeats?: number; // source duration after a trimmed right edge
 }
 
 export interface VocalTake {
@@ -174,6 +176,7 @@ export interface TimelineRegion {
   transients?: number[]; // relative beats inside region
   takeFolder?: TakeFolder;
   midiNotes?: MidiNote[];
+  trimmedMidiNotes?: Array<{ index: number; note: MidiNote }>; // fully hidden by a trim
   stripSilenceThresholdDb?: number;
   activeGates?: Array<[number, number]>;
 }
@@ -266,6 +269,7 @@ export interface AudioDeviceSettings {
 
 export interface MidiMonitorEvent {
   timestampMs: number;
+  portIndex?: number;
   portName: string;
   targetTrackId: string;
   kind: 'note_on' | 'note_off' | 'control_change' | 'pitch_bend';

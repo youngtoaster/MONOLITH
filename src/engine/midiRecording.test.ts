@@ -27,7 +27,11 @@ function begin(beat: number, regions = createInitialRegions()) {
 function play(beat: number, pitch: number) {
   state().seekToBeat(beat);
   state().triggerVirtualMidiNote(pitch, 92, true);
-  state().triggerVirtualMidiNote(pitch, 0, false);
+  // Model a half-beat keypress without sleeping or relying on the machine clock.
+  const attack = state().midiRouting.lastEvent!;
+  state().handleIncomingMidiEvent({
+    ...attack, kind: 'note_off', velocity: 0, timestampMs: attack.timestampMs + 30_000 / state().bpm,
+  });
 }
 
 test('record into Groove B, keep Groove A intact and restore the note on reopen', () => {
@@ -93,6 +97,7 @@ test('desktop Tauri channel records the Rust router packets into the selected cl
   const packets = JSON.parse(readFileSync('tests/fixtures/midi-monitor.json', 'utf8'));
   const callbacks = new Map<number, (data: unknown) => void>();
   let deliver!: (data: unknown) => void;
+  let route: unknown;
   let index = 0;
   const send = (message: unknown) => deliver({ index: index++, message });
   Object.defineProperty(globalThis, 'window', {
@@ -103,7 +108,8 @@ test('desktop Tauri channel records the Rust router packets into the selected cl
         callbacks.set(id, fn);
         return id;
       },
-      async invoke(cmd: string, args: { onEvent: { id: number } }) {
+      async invoke(cmd: string, args: { onEvent: { id: number }; config: unknown }) {
+        if (cmd === 'set_midi_routing') route = args.config;
         if (cmd === 'start_midi_monitor_stream') deliver = callbacks.get(args.onEvent.id)!;
       },
     } },
@@ -117,13 +123,18 @@ test('desktop Tauri channel records the Rust router packets into the selected cl
   await engineBridge.start();
   const regions = createInitialRegions();
   begin(10, regions);
+  assert.deepEqual(route, {
+    active_track_index: 0, channel_filter: 0, transpose_semitones: 0, velocity_bias: 0, midi_thru: true,
+  });
   send(packets[0]);
   assert.equal(state().midiRouting.lastEvent?.timestampMs, 1234);
+  assert.equal(state().midiRouting.lastEvent?.portIndex, 1);
   assert.deepEqual(state().midiRouting.activeNotes, [60]);
   assert.equal(state().regions[0], regions[0]);
   assert.equal(state().regions[1].midiNotes!.length, regions[1].midiNotes!.length + 1);
   assert.equal(state().regions[1].midiNotes!.at(-1)?.velocity, 102);
   send(packets[1]);
+  assert.equal(state().regions[1].midiNotes!.at(-1)?.durationBeats, 1 / 16);
   assert.deepEqual(state().midiRouting.activeNotes, []);
   send(packets[2]);
   assert.equal(state().midiRouting.sustainDown, true);
@@ -136,4 +147,55 @@ test('desktop Tauri channel records the Rust router packets into the selected cl
   send({ ...packets[0], target_track_index: 999 });
   send({ ...packets[0], message: { kind: 'clock' } });
   assert.equal(state().midiRouting.lastEvent, lastEvent);
+});
+
+test('record follows the manually routed instrument when several MIDI tracks are armed', () => {
+  const regions = createInitialRegions();
+  const tracks = createInitialTracks().map(t => t.id === 'trk_808' ? { ...t, recordArm: true } : t);
+  useDawStore.setState({ ...useDawStore.getInitialState(), regions, tracks }, true);
+  const routing = {
+    activeTrackId: 'trk_808', channelFilter: 7, transposeSemitones: 3, velocityBias: -12, midiThru: false,
+  };
+  state().updateMidiRouting(routing);
+  state().seekToBeat(0);
+  state().toggleRecord();
+  assert.equal(state().activeRecordTrackId, 'trk_808');
+  play(0, 60);
+  state().stop();
+  assert.equal(state().regions[0], regions[0]);
+  const bass = state().regions.find(r => r.trackId === 'trk_808')!;
+  const note = bass.midiNotes!.at(-1)!;
+  assert.equal(note.pitch, 63);
+  assert.equal(note.velocity, 80);
+  for (const [key, value] of Object.entries(routing)) {
+    assert.equal(state().midiRouting[key as keyof typeof routing], value);
+  }
+  assert.equal(state().midiRouting.lastEvent?.channel, 7);
+  state().clearToast();
+});
+
+test('without an armed track, Record arms the selected instrument only', () => {
+  const regions = createInitialRegions();
+  const tracks = createInitialTracks().map(t => ({ ...t, recordArm: false }));
+  useDawStore.setState({ ...useDawStore.getInitialState(), regions, tracks }, true);
+  const bass = regions.find(r => r.trackId === 'trk_808')!;
+  state().selectRegion(bass.id);
+  state().seekToBeat(0);
+  state().toggleRecord();
+  assert.deepEqual(state().tracks.filter(t => t.recordArm).map(t => t.id), ['trk_808']);
+  play(0, 60);
+  state().stop();
+  assert.equal(state().regions.find(r => r.id === bass.id)?.midiNotes?.length, bass.midiNotes!.length + 1);
+  state().clearToast();
+});
+
+test('a conflict between explicit MIDI input and armed track is not a silent empty take', () => {
+  useDawStore.setState(useDawStore.getInitialState(), true);
+  state().updateMidiRouting({ activeTrackId: 'trk_808', channelFilter: 7 });
+  state().toggleRecord();
+  assert.equal(state().isRecording, false);
+  assert.equal(state().midiRouting.activeTrackId, 'trk_808');
+  assert.equal(state().midiRouting.channelFilter, 7);
+  assert.match(state().toastMessage!, /Arm Sub 808 Bass or route MIDI to Studio Drum Kit/);
+  state().clearToast();
 });

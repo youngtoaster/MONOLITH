@@ -25,7 +25,7 @@ pub struct MidiRoutingConfig {
 impl Default for MidiRoutingConfig {
     fn default() -> Self {
         Self {
-            active_track_index: 4, // Default MIDI instrument track ("Analog Pad — Fm")
+            active_track_index: 0, // Initial armed Studio Drum Kit, until the session sends its route.
             channel_filter: 0,     // Omni
             transpose_semitones: 0,
             velocity_bias: 0,
@@ -189,7 +189,6 @@ mod tests {
         let (rt, _) = bounded(8);
         let (ui, monitor) = bounded(8);
         let router = MidiRouter::new(rt, ui);
-        router.set_active_track(0);
         let packets = [[0x90, 60, 102], [0x80, 60, 0], [0xb0, 64, 127], [0xe0, 0, 64], [0x90, 60, 0]];
         for (i, raw) in packets.iter().enumerate() {
             router.route_raw_bytes(1_234_000 + i as u64 * 1000, 1, "MIDI Controller", raw);

@@ -1,3 +1,6 @@
+import { copyMidiContent, splitMidiContent, trimMidiContent } from '../engine/midiClipEdits';
+import { RecordedMidiKeys } from '../engine/midiGates';
+import { MidiTakeHistory } from '../engine/midiTakeHistory';
 import { auxFeedbackTrack, blockedAuxDestinations } from '../engine/auxRouting';
 import { applyTrackPreset, type TrackPreset } from '../engine/trackPresets';
 import { isSessionNotebook } from '../utils/sessionNotebook';
@@ -14,7 +17,7 @@ import {
   createInitialTracks,
   createStockPlugin,
 } from '../data/defaultSession';
-import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
+import { engineBridge, isTauriRuntime, type MidiPortInfoRaw } from '../engine/tauriBridge';
 import type {
   ActivePluginWindow,
   AppUpdateInfo,
@@ -194,6 +197,8 @@ interface DawState {
   sourceBeats: SourceBeatMetadata[];
   referenceTrack: ReferenceTrackState;
   audioSettings: AudioDeviceSettings;
+  midiPortBusy: string | null;
+  midiPortError: string | null;
   midiRouting: MidiRoutingState;
   externalPlugins: DiscoveredExternalPlugin[];
   scanningPlugins: boolean;
@@ -403,16 +408,18 @@ interface DawState {
   swipeCompRange: (regionId: string, takeId: string, startBeat: number, endBeat: number) => void;
   toggleTakeFolderExpanded: (regionId: string) => void;
   addMidiNote: (regionId: string, note: Omit<MidiNote, 'id'>) => void;
-  deleteMidiNote: (regionId: string, noteId: string) => void;
-  updateMidiNote: (regionId: string, noteId: string, patch: Partial<MidiNote>) => void;
-  updateMidiNotesBatch: (regionId: string, notes: MidiNote[]) => void;
+  deleteMidiNote: (regionId: string, noteIds: string | ReadonlySet<string>) => boolean;
+  updateMidiNote: (regionId: string, noteId: string, patch: Partial<MidiNote>, gesture?: string) => void;
+  updateMidiNotesBatch: (
+    regionId: string, notes: MidiNote[], action: 'move' | 'transpose' | 'velocity', gesture?: string,
+  ) => void;
   applyMidiVelocityCurvePreset: (
     regionId: string,
     preset: 'crescendo' | 'decrescendo' | 'accent' | 'compress',
     selectedIds?: Set<string>,
   ) => void;
-  quantizeRegionMidi: (regionId: string, gridBeats: number) => void;
-  humanizeRegionMidi: (regionId: string) => void;
+  quantizeRegionMidi: (regionId: string, gridBeats: number, selectedIds?: ReadonlySet<string>) => void;
+  humanizeRegionMidi: (regionId: string, selectedIds?: ReadonlySet<string>) => void;
   updateMidiRouting: (
     patch: Partial<Pick<MidiRoutingState, 'activeTrackId' | 'channelFilter' | 'transposeSemitones' | 'velocityBias' | 'midiThru'>>,
   ) => void;
@@ -434,7 +441,7 @@ interface DawState {
   setExportModalOpen: (open: boolean) => void;
   setAudioSettingsModalOpen: (open: boolean) => void;
   updateAudioSettings: (patch: Partial<AudioDeviceSettings>) => void;
-  toggleMidiInputPort: (portId: string) => void;
+  toggleMidiInputPort: (portId: string) => Promise<void>;
   setPluginManagerModalOpen: (open: boolean, targetId?: string) => void;
   setBundleModalOpen: (open: boolean) => void;
   setProjectTitle: (title: string) => void;
@@ -481,7 +488,8 @@ function scheduleEngineSync(immediate = false, reportFailure = false): Promise<v
 // Resolve each live event against the current playhead. A pass can cross
 // several clips, wrap a cycle, or run beyond the initial eight-beat region.
 function recordMidiAtBeat(
-  state: DawState, track: Track, beat: number, note?: Pick<MidiNote, 'pitch' | 'velocity'>,
+  state: DawState, track: Track, beat: number, take: MidiTakeHistory,
+  input?: { event: MidiMonitorEvent; keys: RecordedMidiKeys },
 ): Partial<DawState> {
   if (!Number.isFinite(beat) || beat < 0) return {};
   let previousEnd = Math.floor(beat);
@@ -503,7 +511,7 @@ function recordMidiAtBeat(
     }
   }
 
-  if (existing && !note) return {};
+  if (existing && !input) return {};
   const region: TimelineRegion = existing ?? {
     id: `reg_midi_rec_${crypto.randomUUID()}`,
     trackId: track.id,
@@ -517,15 +525,19 @@ function recordMidiAtBeat(
   };
 
   let result = region;
-  if (note) {
-    // Retain sixteenth-note quantization, but shorten notes at a clip's end
-    // instead of moving the last sixteenth back onto the preceding one.
-    const lastGridStep = Math.ceil(region.durationBeats * 4) - 1;
+  if (input && input.event.note !== undefined) {
+    const loopEnd = state.loopEnabled && beat >= state.loopStartBeat && beat < state.loopEndBeat
+      ? state.loopEndBeat : Infinity;
+    const end = Math.min(region.durationBeats, loopEnd - region.startBeat);
+    const lastGridStep = Math.ceil(end * 4) - 1;
     const startBeat = Math.min(lastGridStep, Math.round((beat - region.startBeat) * 4)) / 4;
     const captured = {
-      ...note, id: `mn_live_${crypto.randomUUID()}`, startBeat,
-      durationBeats: Math.min(0.5, region.durationBeats - startBeat),
+      id: `mn_live_${crypto.randomUUID()}`, startBeat, pitch: input.event.note,
+      velocity: clamp(input.event.velocity ?? 100, 1, 127),
+      durationBeats: Math.min(0.5, end - startBeat),
     };
+    take.addNote(region.id, captured.id);
+    input.keys.press(input.event, region.id, captured.id, beat, state.bpm, loopEnd);
     result = { ...region, midiNotes: [...(region.midiNotes ?? []), captured] };
   }
 
@@ -535,20 +547,39 @@ function recordMidiAtBeat(
       hasUnsavedChanges: true,
     };
   }
+  const totalBars = Math.max(state.totalBars, Math.ceil((result.startBeat + result.durationBeats) / state.timeSigNum) + 1);
+  take.addClip(result.id, state.totalBars, totalBars);
   return {
     regions: [...state.regions, result],
     selectedRegionId: result.id,
     selectedRegionIds: [result.id],
-    totalBars: Math.max(state.totalBars, Math.ceil((result.startBeat + result.durationBeats) / state.timeSigNum) + 1),
+    totalBars,
     hasUnsavedChanges: true,
   };
 }
 
+const midiInputsFrom = (ports: MidiPortInfoRaw[]) => ports.map(p => ({
+  id: String(p.index), name: p.name, enabled: p.connected,
+}));
+
 const INITIAL_THEME_PREFS = loadSavedThemePrefs();
 
 export const useDawStore = create<DawState>((set, get) => {
+  const midiKeys = new RecordedMidiKeys();
+  let midiTake = new MidiTakeHistory();
+  const recordingIntoClip = (id: string) => {
+    if (!midiTake.containsClip(id)) return false;
+    const message = 'Stop recording before moving, trimming, splitting or deleting the active MIDI clip.';
+    if (get().toastMessage !== message) get().showToast(message);
+    return true;
+  };
+  const allMidiNotesOff = (s: DawState) => ({
+    regions: midiKeys.release(s.regions, engineBridge.getLatestFrame().playheadBeats),
+    midiRouting: { ...s.midiRouting, activeNotes: [], sustainDown: false },
+  });
   let historyDepth = 0;
   let workspaceRequest = 0;
+  let midiScanRevision = 0;
   let openingSession = 0;
   // Space stops playback immediately, but the WAV and its timeline region are
   // not safe to snapshot until the native recorder has drained and decoded it.
@@ -593,6 +624,8 @@ export const useDawStore = create<DawState>((set, get) => {
     };
   };
 
+  const historySnapshot = () => midiTake.withoutTake(captureSnapshot());
+
   const syncHistoryFlags = (history: CommandHistoryState) => ({
     commandHistory: history,
     canUndo: canUndoHistory(history),
@@ -608,7 +641,7 @@ export const useDawStore = create<DawState>((set, get) => {
   ) => {
     const curr = get();
     if (curr.commandHistory.activeTransaction) return;
-    const after = captureSnapshot();
+    const after = historySnapshot();
     const nextHistory = recordCommand(curr.commandHistory, label, before, after, opts);
     if (nextHistory !== curr.commandHistory) {
       set(syncHistoryFlags(nextHistory));
@@ -626,7 +659,7 @@ export const useDawStore = create<DawState>((set, get) => {
     if (historyDepth > 0 || get().commandHistory.activeTransaction) {
       return mutator();
     }
-    const before = captureSnapshot();
+    const before = historySnapshot();
     historyDepth++;
     try {
       return mutator();
@@ -636,6 +669,23 @@ export const useDawStore = create<DawState>((set, get) => {
         recordSnapshotTransition(label, before, opts);
       }
     }
+  };
+
+  const editMidiTiming = (
+    regionId: string,
+    label: string,
+    edit: (notes: MidiNote[], clipBeats: number) => MidiNote[],
+  ) => {
+    const region = get().regions.find(r => r.id === regionId && r.kind === 'midi');
+    if (!region?.midiNotes?.length) return 0;
+    const before = region.midiNotes;
+    const after = edit(before, region.durationBeats);
+    // Avoid an empty undo step or a spurious save prompt on already aligned notes.
+    if (before === after) return 0;
+    withHistory(label, () => set(s => ({
+      regions: s.regions.map(r => r.id === regionId ? { ...r, midiNotes: after } : r),
+    })));
+    return after.reduce((count, n, i) => count + Number(n !== before[i]), 0);
   };
 
   const applySnapshotStateAndSyncEngine = (
@@ -880,6 +930,8 @@ export const useDawStore = create<DawState>((set, get) => {
   sourceBeats: DEFAULT_SOURCE_BEATS,
   referenceTrack: DEFAULT_REFERENCE_TRACK,
   audioSettings: DEFAULT_AUDIO_SETTINGS,
+  midiPortBusy: null,
+  midiPortError: null,
   midiRouting: {
     activeTrackId: 'trk_drums',
     channelFilter: 0,
@@ -968,7 +1020,7 @@ export const useDawStore = create<DawState>((set, get) => {
           lowLatencyMode: s.lowLatencyMode,
           monoCheck: s.monoCheck,
           tracks: s.tracks,
-          regions: s.regions,
+          regions: midiKeys.playback(s.regions),
           referenceTrack: s.referenceTrack,
         };
       },
@@ -1020,6 +1072,8 @@ export const useDawStore = create<DawState>((set, get) => {
       engineBridge.subscribeMidi((evt) => {
         get().handleIncomingMidiEvent(evt);
       });
+      // The initial instrument is already selected before the first click.
+      if (isTauriRuntime()) get().updateMidiRouting({});
 
       set({ bootStageLabel: 'Scanning Audio Hardware & Workspace...', bootProgressPct: 58 });
       await Promise.all([
@@ -1373,11 +1427,18 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   refreshHardwareInventory: async () => {
-    const [inv, midiPorts] = await Promise.all([
+    const revision = ++midiScanRevision;
+    const [inv, midi] = await Promise.all([
       engineBridge.getAudioInventory(),
-      engineBridge.getMidiInputs(),
+      engineBridge.getMidiInputs().then(
+        ports => ({ ports, error: null }),
+        err => ({ ports: null, error: `Could not refresh MIDI inputs: ${err instanceof Error ? err.message : String(err)}` }),
+      ),
     ]);
+    // A slow scan must not roll back a newer connection result.
+    const applyMidi = revision === midiScanRevision && get().midiPortBusy === null;
     set((s) => ({
+      midiPortError: applyMidi ? midi.error : s.midiPortError,
       audioSettings: {
         ...s.audioSettings,
         outputDevice: inv.selected_output,
@@ -1395,11 +1456,7 @@ export const useDawStore = create<DawState>((set, get) => {
           inv.buffer_size === 1024
             ? inv.buffer_size
             : 256,
-        midiInputs: midiPorts.map((p) => ({
-          id: String(p.index),
-          name: p.name,
-          enabled: p.connected,
-        })),
+        midiInputs: applyMidi && midi.ports ? midiInputsFrom(midi.ports) : s.audioSettings.midiInputs,
       },
     }));
   },
@@ -1434,7 +1491,7 @@ export const useDawStore = create<DawState>((set, get) => {
       }
 
       const preferredStart = Math.max(0, startBeat);
-      const beforeImport = captureSnapshot();
+      const beforeImport = historySnapshot();
       let importedCount = 0;
       let lastTitle = '';
       let lastBpm = get().bpm;
@@ -1659,6 +1716,13 @@ export const useDawStore = create<DawState>((set, get) => {
     const bundleDir = state.currentBundleDir;
     const recTrackId = state.activeRecordTrackId;
     const recStartBeat = state.activeRecordBeatStart ?? 0;
+    const midi = allMidiNotesOff(state);
+    const beforeMidi = wasRecording && midiTake.changed ? historySnapshot() : null;
+    if (beforeMidi) {
+      // Finish any in-progress mixer gesture separately from this take.
+      if (state.commandHistory.activeTransaction) get().commitHistoryTransaction();
+      midiTake = new MidiTakeHistory();
+    }
 
     engineBridge.sendTransport('stop');
     if (!wasPlaying && !wasRecording) {
@@ -1796,12 +1860,14 @@ export const useDawStore = create<DawState>((set, get) => {
       });
     }
     set({
+      ...midi,
       isPlaying: false,
       isRecording: false,
       activeRecordTrackId: null,
       activeRecordBeatStart: null,
       activeRecordWavRel: null,
     });
+    if (beforeMidi) recordSnapshotTransition('Record MIDI', beforeMidi);
     if (wasRecording && finalizingTake) get().showToast('Finishing recording…');
   },
 
@@ -1876,13 +1942,22 @@ export const useDawStore = create<DawState>((set, get) => {
     }
 
     if (armedMidi) {
+      const target = state.tracks.find(t => t.kind === 'midi' && t.id === state.midiRouting.activeTrackId) ?? armedMidi;
+      if (armedMidi.recordArm && !target.recordArm) {
+        get().showToast(`Arm ${target.name} or route MIDI to ${armedMidi.name} before recording.`);
+        return;
+      }
+      // Re-send the chosen instrument's current index after track reordering.
+      // Keep the user's channel filter, transpose, velocity bias and thru setting.
+      get().updateMidiRouting({ activeTrackId: target.id });
       set({
-        ...recordMidiAtBeat(state, armedMidi, startBeat),
-        isPlaying: true, isRecording: true, activeRecordTrackId: armedMidi.id,
+        ...recordMidiAtBeat(state, target, startBeat, midiTake),
+        tracks: target.recordArm ? state.tracks : state.tracks.map(t => t === target ? { ...t, recordArm: true } : t),
+        isPlaying: true, isRecording: true, activeRecordTrackId: target.id,
       });
       scheduleEngineSync(true);
       engineBridge.sendTransport('play');
-      get().showToast(`Recording live MIDI on ${armedMidi.name}`);
+      get().showToast(`Recording live MIDI on ${target.name}`);
       return;
     }
 
@@ -2179,10 +2254,6 @@ export const useDawStore = create<DawState>((set, get) => {
 
     const primaryTrack = state.tracks.find((t) => t.id === nextPrimary) ?? track;
     const firstRegion = state.regions.find((r) => r.trackId === nextPrimary);
-    const nextRouting =
-      primaryTrack.kind === 'midi'
-        ? { ...state.midiRouting, activeTrackId: primaryTrack.id }
-        : state.midiRouting;
     set((s) => {
       const nextRegId = firstRegion ? firstRegion.id : s.selectedRegionId;
       return {
@@ -2190,18 +2261,9 @@ export const useDawStore = create<DawState>((set, get) => {
         selectedTrackIds: nextSelectedIds,
         selectedRegionId: nextRegId,
         selectedRegionIds: nextRegId ? [nextRegId] : [],
-        midiRouting: nextRouting,
       };
     });
-    if (primaryTrack.kind === 'midi') {
-      void engineBridge.setMidiRouting({
-        activeTrackIndex: primaryTrack.index,
-        channelFilter: nextRouting.channelFilter,
-        transposeSemitones: nextRouting.transposeSemitones,
-        velocityBias: nextRouting.velocityBias,
-        midiThru: nextRouting.midiThru,
-      });
-    }
+    if (primaryTrack.kind === 'midi') get().updateMidiRouting({ activeTrackId: primaryTrack.id });
   },
 
   clearTrackSelection: () =>
@@ -2213,7 +2275,8 @@ export const useDawStore = create<DawState>((set, get) => {
     const state = get();
     const toDelete = new Set((ids ?? state.selectedTrackIds).filter((id) => id !== 'master'));
     if (toDelete.size === 0) return;
-    if (recordingBusy() || (state.activeRecordTrackId && toDelete.has(state.activeRecordTrackId))) {
+    if (recordingBusy() || (state.activeRecordTrackId && toDelete.has(state.activeRecordTrackId)) ||
+        state.regions.some(r => toDelete.has(r.trackId) && midiTake.containsClip(r.id))) {
       return state.showToast('Wait for the recording to finish before deleting tracks.');
     }
 
@@ -2281,10 +2344,6 @@ export const useDawStore = create<DawState>((set, get) => {
 
     const primaryRegion = primaryId ? state.regions.find((item) => item.id === primaryId) : r;
     const track = primaryRegion ? state.tracks.find((t) => t.id === primaryRegion.trackId) : null;
-    const nextRouting =
-      track && track.kind === 'midi'
-        ? { ...state.midiRouting, activeTrackId: track.id }
-        : state.midiRouting;
     const nextTrackId = primaryRegion ? primaryRegion.trackId : state.selectedTrackId;
     set({
       selectedRegionId: primaryId,
@@ -2302,17 +2361,8 @@ export const useDawStore = create<DawState>((set, get) => {
           : state.selectedTrackIds.includes(nextTrackId)
             ? state.selectedTrackIds
             : [nextTrackId],
-      midiRouting: nextRouting,
     });
-    if (track && track.kind === 'midi') {
-      void engineBridge.setMidiRouting({
-        activeTrackIndex: track.index,
-        channelFilter: nextRouting.channelFilter,
-        transposeSemitones: nextRouting.transposeSemitones,
-        velocityBias: nextRouting.velocityBias,
-        midiThru: nextRouting.midiThru,
-      });
-    }
+    if (track?.kind === 'midi') get().updateMidiRouting({ activeTrackId: track.id });
   },
 
   setSelectedRegions: (regionIds) => {
@@ -2331,11 +2381,10 @@ export const useDawStore = create<DawState>((set, get) => {
       selectedRegionIds: unique,
       selectedTrackId: primary.trackId,
       selectedTrackIds: owningTracks.length > 0 ? owningTracks : [primary.trackId],
-      midiRouting:
-        track && track.kind === 'midi'
-          ? { ...state.midiRouting, activeTrackId: track.id }
-          : state.midiRouting,
     });
+    if (track?.kind === 'midi' && track.id !== state.midiRouting.activeTrackId) {
+      get().updateMidiRouting({ activeTrackId: track.id });
+    }
   },
 
   setActiveEditorTab: (tab) => set({ activeEditorTab: tab, drawerOpen: true }),
@@ -2440,24 +2489,14 @@ export const useDawStore = create<DawState>((set, get) => {
     const nextTracks = [...nonMaster, newTrack, { ...master, index: nonMaster.length + 1 }];
     const openDesk = kind === 'aux' || kind === 'vca';
     withHistory(`Add Track "${newTrack.name}"`, () => {
-      set((s) => ({
+      set({
         tracks: nextTracks,
         selectedTrackId: id,
         selectedTrackIds: [id],
         ...(openDesk ? { activeEditorTab: 'desk' as const, drawerOpen: true } : {}),
-        ...(kind === 'midi' ? { midiRouting: { ...s.midiRouting, activeTrackId: id } } : {}),
-      }));
-    });
-    if (kind === 'midi') {
-      const r = get().midiRouting;
-      void engineBridge.setMidiRouting({
-        activeTrackIndex: newTrack.index,
-        channelFilter: r.channelFilter,
-        transposeSemitones: r.transposeSemitones,
-        velocityBias: r.velocityBias,
-        midiThru: r.midiThru,
       });
-    }
+    });
+    if (kind === 'midi') get().updateMidiRouting({ activeTrackId: id });
     state.showToast(
       openDesk
         ? `Added ${newTrack.name} — opened in The Desk`
@@ -2468,7 +2507,8 @@ export const useDawStore = create<DawState>((set, get) => {
   deleteTrack: (trackId) => {
     if (trackId === 'master') return;
     const state = get();
-    if (recordingBusy() || state.activeRecordTrackId === trackId) {
+    if (recordingBusy() || state.activeRecordTrackId === trackId ||
+        state.regions.some(r => r.trackId === trackId && midiTake.containsClip(r.id))) {
       return state.showToast('Wait for the recording to finish before deleting tracks.');
     }
     const target = state.tracks.find((t) => t.id === trackId);
@@ -3207,6 +3247,8 @@ export const useDawStore = create<DawState>((set, get) => {
 
   updateRegion: (regionId, patch) => {
     const keys = Object.keys(patch);
+    if (keys.some(k => ['startBeat', 'durationBeats', 'trackId', 'midiNotes', 'id', 'kind'].includes(k)) &&
+        recordingIntoClip(regionId)) return;
     const isContinuous =
       patch.clipGainDb !== undefined ||
       patch.fadeInBeats !== undefined ||
@@ -3238,7 +3280,7 @@ export const useDawStore = create<DawState>((set, get) => {
   moveRegion: (regionId, newStartBeat) => {
     const state = get();
     const target = state.regions.find((r) => r.id === regionId);
-    if (!target) return;
+    if (!target || recordingIntoClip(regionId)) return;
     const siblings = state.regions.filter((r) => r.trackId === target.trackId);
     const resolvedStart = resolveNonOverlappingMove(target, newStartBeat, siblings);
     const neededBars = Math.max(
@@ -3258,7 +3300,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   moveSelectedRegions: (moves) => {
-    if (moves.length === 0) return;
+    if (!moves.length || moves.some(m => recordingIntoClip(m.regionId))) return;
     const state = get();
     const moveMap = new Map(moves.map((m) => [m.regionId, Math.max(0, m.startBeat)]));
     let neededBars = state.totalBars;
@@ -3288,7 +3330,7 @@ export const useDawStore = create<DawState>((set, get) => {
   trimRegionEdge: (regionId, edge, desiredBeat) => {
     const state = get();
     const target = state.regions.find((r) => r.id === regionId);
-    if (!target) return;
+    if (!target || recordingIntoClip(regionId)) return;
     const siblings = state.regions.filter((r) => r.trackId === target.trackId);
     const resolved = resolveNonOverlappingTrim(target, edge, desiredBeat, siblings, 0.5);
     const shift = resolved.startBeat - target.startBeat;
@@ -3306,6 +3348,7 @@ export const useDawStore = create<DawState>((set, get) => {
                   ...r,
                   startBeat: resolved.startBeat,
                   durationBeats: resolved.durationBeats,
+                  ...trimMidiContent(r, shift, resolved.durationBeats),
                   offsetBeats: edge === 'left' ? Math.max(0, Math.round((r.offsetBeats + shift) * 100) / 100) : r.offsetBeats,
                 }
               : r,
@@ -3320,13 +3363,15 @@ export const useDawStore = create<DawState>((set, get) => {
   splitRegionAtBeat: (regionId, splitBeat) => {
     const state = get();
     const target = state.regions.find((r) => r.id === regionId);
-    if (!target) return;
+    if (!target || recordingIntoClip(regionId)) return;
     const effectiveSplit = resolveSmartSplitBeat(target, splitBeat, 0.25);
     if (effectiveSplit === null) {
       get().showToast('Region is too short to split');
       return;
     }
     const rel = Math.round((effectiveSplit - target.startBeat) * 100) / 100;
+    const rightDuration = Math.round((target.durationBeats - rel) * 100) / 100;
+    const midi = splitMidiContent(target, rel, rightDuration);
     const splitFrac = rel / target.durationBeats;
     const leftPeaks = target.peaks ? target.peaks.slice(0, Math.max(4, Math.floor(target.peaks.length * splitFrac))) : undefined;
     const rightPeaks = target.peaks ? target.peaks.slice(Math.floor(target.peaks.length * splitFrac)) : undefined;
@@ -3339,9 +3384,7 @@ export const useDawStore = create<DawState>((set, get) => {
       crossfadeOutBeats: 0,
       peaks: leftPeaks,
       takeFolder: undefined,
-      midiNotes: target.midiNotes
-        ?.filter((n) => n.startBeat < rel)
-        .map((n) => ({ ...n, durationBeats: Math.min(n.durationBeats, rel - n.startBeat) })),
+      ...midi.left,
     };
 
     const rightId = `${target.id}_r_${Date.now()}`;
@@ -3350,15 +3393,13 @@ export const useDawStore = create<DawState>((set, get) => {
       id: rightId,
       name: `${target.name} (2)`,
       startBeat: effectiveSplit,
-      durationBeats: Math.round((target.durationBeats - rel) * 100) / 100,
+      durationBeats: rightDuration,
       offsetBeats: Math.round((target.offsetBeats + rel) * 100) / 100,
       fadeOutBeats: Math.min(target.fadeOutBeats,target.durationBeats-rel),
       fadeInBeats: 0,
       peaks: rightPeaks,
       takeFolder: undefined,
-      midiNotes: target.midiNotes
-        ?.filter((n) => n.startBeat >= rel)
-        .map((n) => ({ ...n, id: `${n.id}_s`, startBeat: n.startBeat - rel })),
+      ...midi.right,
     };
 
     withHistory(`Split "${target.name}"`, () => {
@@ -3368,7 +3409,7 @@ export const useDawStore = create<DawState>((set, get) => {
         selectedRegionIds: [rightId],
       }));
     });
-    get().showToast(`Split "${target.name}" with equal-power crossfade`);
+    get().showToast(`Split "${target.name}" at beat ${effectiveSplit}`);
   },
 
   regionClipboard: null,
@@ -3393,7 +3434,7 @@ export const useDawStore = create<DawState>((set, get) => {
     }
     const firstBeat = Math.min(...clipboard.regions.map(r => r.startBeat));
     const copies = structuredClone(clipboard.regions).map(r => ({
-      ...r, id: crypto.randomUUID(), trackId: trackFor(r),
+      ...r, ...copyMidiContent(r), id: crypto.randomUUID(), trackId: trackFor(r),
       startBeat: Math.max(0, beat) + r.startBeat - firstBeat,
     }));
     withHistory('Paste clips', () => {
@@ -3423,7 +3464,7 @@ export const useDawStore = create<DawState>((set, get) => {
       id: copyId,
       startBeat: cleanStart,
       name: `${target.name} Copy`,
-      midiNotes: target.midiNotes?.map((n) => ({ ...n, id: `${n.id}_c_${Math.random().toString(36).slice(2, 6)}` })),
+      ...copyMidiContent(target),
     };
     withHistory(`Duplicate "${target.name}"`, () => {
       set((s) => ({
@@ -3460,10 +3501,7 @@ export const useDawStore = create<DawState>((set, get) => {
         id: `${t.id}_dup_${Date.now()}_${idx}`,
         startBeat: start,
         name: `${t.name} Copy`,
-        midiNotes: t.midiNotes?.map((n) => ({
-          ...n,
-          id: `${n.id}_c_${Math.random().toString(36).slice(2, 6)}`,
-        })),
+        ...copyMidiContent(t),
       });
     });
     const newIds = copies.map((c) => c.id);
@@ -3481,7 +3519,7 @@ export const useDawStore = create<DawState>((set, get) => {
   deleteRegion: (regionId) => {
     const state = get();
     const target = state.regions.find((r) => r.id === regionId);
-    if (!target) return;
+    if (!target || recordingIntoClip(regionId)) return;
     withHistory(`Delete "${target.name}"`, () => {
       set((s) => {
         const remaining = s.regions.filter((r) => r.id !== regionId);
@@ -3505,6 +3543,7 @@ export const useDawStore = create<DawState>((set, get) => {
 
   deleteSelectedRegions: () => {
     const state = get();
+    if (state.selectedRegionIds.some(recordingIntoClip)) return;
     const selSet = new Set(state.selectedRegionIds);
     if (selSet.size === 0) return;
     if (selSet.size === 1) {
@@ -3607,13 +3646,13 @@ export const useDawStore = create<DawState>((set, get) => {
 
   beginHistoryTransaction: (label) => {
     const state = get();
-    const next = beginTransaction(state.commandHistory, label, captureSnapshot());
+    const next = beginTransaction(state.commandHistory, label, historySnapshot());
     set(syncHistoryFlags(next));
   },
 
   commitHistoryTransaction: () => {
     const state = get();
-    const next = commitTransaction(state.commandHistory, captureSnapshot());
+    const next = commitTransaction(state.commandHistory, historySnapshot());
     set(syncHistoryFlags(next));
   },
 
@@ -3744,19 +3783,28 @@ export const useDawStore = create<DawState>((set, get) => {
     });
   },
 
-  deleteMidiNote: (regionId, noteId) => {
-    withHistory('Delete MIDI Note', () => {
+  deleteMidiNote: (regionId, noteIds) => {
+    const ids = typeof noteIds === 'string' ? new Set([noteIds]) : noteIds;
+    if (!ids.size) return false;
+    for (const id of ids) {
+      if (midiTake.containsNote(regionId, id)) {
+        get().showToast('Stop recording before deleting notes from this take.');
+        return false;
+      }
+    }
+    withHistory(ids.size === 1 ? 'Delete MIDI Note' : 'Delete MIDI Notes', () => {
       set((s) => ({
         regions: s.regions.map((r) =>
           r.id === regionId && r.kind === 'midi'
-            ? { ...r, midiNotes: (r.midiNotes ?? []).filter((n) => n.id !== noteId) }
+            ? { ...r, midiNotes: (r.midiNotes ?? []).filter(n => !ids.has(n.id)) }
             : r,
         ),
       }));
     });
+    return true;
   },
 
-  updateMidiNote: (regionId, noteId, patch) => {
+  updateMidiNote: (regionId, noteId, patch, gesture) => {
     withHistory(
       patch.velocity !== undefined ? 'Adjust MIDI Velocity' : 'Edit MIDI Note',
       () => {
@@ -3771,21 +3819,43 @@ export const useDawStore = create<DawState>((set, get) => {
           ),
         }));
       },
-      { coalesceKey: `midi-note:${regionId}:${noteId}` },
+      gesture ? { coalesceKey: gesture, coalesceWindowMs: Infinity }
+        : { coalesceKey: `midi-note:${regionId}:${noteId}` },
     );
   },
 
-  updateMidiNotesBatch: (regionId, notes) => {
+  updateMidiNotesBatch: (regionId, notes, action, gesture) => {
+    // The pointer-down snapshot may be stale by the very next move: live MIDI
+    // notes arrive and acquire their performed lengths independently. Patch
+    // only the fields this tool owns, never replace the complete live list.
+    const region = get().regions.find(r => r.id === regionId && r.kind === 'midi');
+    if (!region?.midiNotes) return;
+    const byId = new Map(notes.map(n => [n.id, n]));
+    let changed = false;
+    const midiNotes = region.midiNotes.map(current => {
+      const edit = byId.get(current.id);
+      if (!edit) return current;
+      const velocity = action === 'velocity' ? edit.velocity : current.velocity;
+      const pitch = action === 'velocity' ? current.pitch : edit.pitch;
+      const startBeat = action === 'move' ? edit.startBeat : current.startBeat;
+      if (velocity === current.velocity && pitch === current.pitch && startBeat === current.startBeat) return current;
+      changed = true;
+      return { ...current, velocity, pitch, startBeat };
+    });
+    if (!changed) return;
+    const labels = {
+      move: 'Move MIDI Notes',
+      transpose: 'Transpose MIDI Notes',
+      velocity: 'Edit MIDI Velocity Curve',
+    };
     withHistory(
-      'Edit MIDI Velocity Curve',
-      () => {
-        set((s) => ({
-          regions: s.regions.map((r) =>
-            r.id === regionId && r.kind === 'midi' ? { ...r, midiNotes: notes } : r,
-          ),
-        }));
-      },
-      { coalesceKey: `midi-batch:${regionId}` },
+      labels[action],
+      () => set(s => ({
+        regions: s.regions.map(r => r === region ? { ...r, midiNotes } : r),
+      })),
+      // Coalesce one continuous drag, never independent edits performed
+      // in quick succession (for example, transpose followed by delete).
+      gesture ? { coalesceKey: gesture, coalesceWindowMs: Infinity } : undefined,
     );
   },
 
@@ -3808,40 +3878,32 @@ export const useDawStore = create<DawState>((set, get) => {
     get().showToast(labels[preset]);
   },
 
-  quantizeRegionMidi: (regionId, gridBeats) => {
+  quantizeRegionMidi: (regionId, gridBeats, selectedIds) => {
     const gridLabel = gridBeats === 0.25 ? '1/16' : gridBeats === 0.5 ? '1/8' : '1/4';
-    withHistory(`Quantize MIDI (${gridLabel})`, () => {
-      set((s) => ({
-        regions: s.regions.map((r) =>
-          r.id === regionId && r.midiNotes
-            ? { ...r, midiNotes: applyMidiQuantize(r.midiNotes, gridBeats, 1) }
-            : r,
-        ),
-      }));
-    });
-    get().showToast(`Quantized MIDI notes to ${gridLabel} grid`);
+    const count = editMidiTiming(regionId, `Quantize MIDI (${gridLabel})`, (notes, clipBeats) =>
+      applyMidiQuantize(notes, gridBeats, 1, { clipBeats, selectedIds }));
+    get().showToast(count
+      ? `Quantized ${count} ${count === 1 ? 'note' : 'notes'} to the ${gridLabel} grid`
+      : `No changes on the ${gridLabel} grid. Repeats and clip edges are protected.`);
   },
 
-  humanizeRegionMidi: (regionId) => {
-    withHistory('Humanize MIDI', () => {
-      set((s) => ({
-        regions: s.regions.map((r) =>
-          r.id === regionId && r.midiNotes
-            ? { ...r, midiNotes: applyMidiHumanize(r.midiNotes, 0.045, 11, Date.now() & 0xffff) }
-            : r,
-        ),
-      }));
-    });
-    get().showToast('Applied subtle timing & velocity humanize');
+  humanizeRegionMidi: (regionId, selectedIds) => {
+    const count = editMidiTiming(regionId, 'Humanize MIDI', (notes, clipBeats) =>
+      applyMidiHumanize(notes, 0.045, 11, Date.now() & 0xffff, { clipBeats, selectedIds }));
+    get().showToast(count ? `Humanized ${count} ${count === 1 ? 'note' : 'notes'}` : 'No timing or velocity changes');
   },
 
   updateMidiRouting: (patch) => {
     const state = get();
-    const next = { ...state.midiRouting, ...patch };
+    // Native routing sends All Notes Off when switching instruments. Close
+    // the matching recorded gates even if their note-offs will never arrive.
+    const off = patch.activeTrackId && patch.activeTrackId !== state.midiRouting.activeTrackId
+      ? allMidiNotesOff(state) : null;
+    const next = { ...(off?.midiRouting ?? state.midiRouting), ...patch };
     const targetTrack =
       state.tracks.find((t) => t.id === next.activeTrackId) ??
       state.tracks.find((t) => t.kind === 'midi');
-    set({ midiRouting: next });
+    set({ ...off, midiRouting: next });
     if (targetTrack) {
       void engineBridge.setMidiRouting({
         activeTrackIndex: targetTrack.index,
@@ -3867,45 +3929,31 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   sendMidiPanic: () => {
-    set((s) => ({
-      midiRouting: {
-        ...s.midiRouting,
-        activeNotes: [],
-        sustainDown: false,
-      },
-    }));
+    set(allMidiNotesOff);
     void engineBridge.sendMidiPanic();
     get().showToast('MIDI Panic — All Notes Off sent to active instrument track');
   },
 
   handleIncomingMidiEvent: (evt) => {
     set((s) => {
-      const activeSet = new Set(s.midiRouting.activeNotes);
-      let sustainDown = s.midiRouting.sustainDown;
-      if (evt.kind === 'note_on' && evt.note !== undefined) {
-        activeSet.add(evt.note);
-      } else if (evt.kind === 'note_off' && evt.note !== undefined) {
-        activeSet.delete(evt.note);
-      } else if (evt.kind === 'control_change' && evt.controller === 64) {
-        sustainDown = (evt.value ?? 0) >= 64;
-      }
-
+      const beat = engineBridge.getLatestFrame().playheadBeats;
+      const regions = midiKeys.release(s.regions, beat, evt);
       let recording: Partial<DawState> = {};
       if (evt.kind === 'note_on' && evt.note !== undefined && s.isRecording) {
         const track = s.tracks.find(t => t.id === evt.targetTrackId && t.kind === 'midi');
         if (track?.recordArm) {
-          recording = recordMidiAtBeat(s, track, engineBridge.getLatestFrame().playheadBeats, {
-            pitch: evt.note, velocity: clamp(evt.velocity ?? 100, 1, 127),
-          });
+          recording = recordMidiAtBeat(regions === s.regions ? s : { ...s, regions }, track, beat, midiTake,
+            { event: evt, keys: midiKeys });
         }
       }
 
       return {
+        regions,
         ...recording,
         midiRouting: {
           ...s.midiRouting,
-          sustainDown,
-          activeNotes: Array.from(activeSet),
+          sustainDown: midiKeys.sustainDown,
+          activeNotes: midiKeys.activeNotes,
           lastEvent: evt,
         },
       };
@@ -4151,27 +4199,44 @@ export const useDawStore = create<DawState>((set, get) => {
     });
   },
 
-  toggleMidiInputPort: (portId) => {
-    const state = get();
-    const portIndex = state.audioSettings.midiInputs.findIndex((p) => p.id === portId);
-    if (portIndex < 0) return;
-    const current = state.audioSettings.midiInputs[portIndex];
-    const nextEnabled = !current.enabled;
-    const rustPortIdx = Number.isFinite(Number(portId)) ? Number(portId) : portIndex;
-    set((s) => ({
-      audioSettings: {
-        ...s.audioSettings,
-        midiInputs: s.audioSettings.midiInputs.map((p) =>
-          p.id === portId ? { ...p, enabled: nextEnabled } : p,
-        ),
-      },
-    }));
-    if (nextEnabled) {
-      void engineBridge.connectMidiInput(rustPortIdx);
-      get().showToast(`Connected MIDI input: ${current.name}`);
-    } else {
-      void engineBridge.disconnectMidiInput(rustPortIdx);
-      get().showToast(`Disconnected MIDI input: ${current.name}`);
+  toggleMidiInputPort: async (portId) => {
+    const { midiPortBusy, audioSettings } = get();
+    const current = audioSettings.midiInputs.find(port => port.id === portId);
+    if (midiPortBusy !== null || !current) return;
+    const portIndex = Number(portId);
+    if (!isTauriRuntime() || !Number.isInteger(portIndex) || portIndex < 0) return;
+
+    // Keep the last confirmed checkbox value until the native port manager replies.
+    set({ midiPortBusy: portId, midiPortError: null });
+    try {
+      if (current.enabled) {
+        await engineBridge.disconnectMidiInput(portIndex);
+      } else {
+        const actual = await engineBridge.connectMidiInput(portIndex);
+        if (!actual?.connected || actual.index !== portIndex || actual.name !== current.name) {
+          throw new Error('The selected controller did not confirm its connection. Refresh Hardware and retry.');
+        }
+      }
+      set(s => ({
+        // The native manager panics the routed instrument on disconnect.
+        ...(current.enabled ? allMidiNotesOff(s) : {}),
+        audioSettings: {
+          ...s.audioSettings,
+          midiInputs: s.audioSettings.midiInputs.map(p => p.id === portId ? { ...p, enabled: !current.enabled } : p),
+        },
+      }));
+      get().showToast(`${current.enabled ? 'Disconnected' : 'Connected'} MIDI input: ${current.name}`);
+    } catch (err) {
+      const message = `${current.name}: ${err instanceof Error ? err.message : String(err)}`;
+      set({ midiPortError: message });
+      get().showToast(message);
+      // The device may have moved or the acknowledgement may have been lost.
+      // A failed rescan should never fabricate a new checked state.
+      const ports = await engineBridge.getMidiInputs().catch(() => null);
+      if (ports) set(s => ({ audioSettings: { ...s.audioSettings, midiInputs: midiInputsFrom(ports) } }));
+    } finally {
+      ++midiScanRevision;
+      set({ midiPortBusy: null });
     }
   },
 

@@ -40,7 +40,7 @@ export interface RawMidiMonitorPacket {
   port_index: number;
   port_name: string;
   target_track_index: number;
-  message: Omit<MidiMonitorEvent, 'timestampMs' | 'portName' | 'targetTrackId'> |
+  message: Omit<MidiMonitorEvent, 'timestampMs' | 'portIndex' | 'portName' | 'targetTrackId'> |
     { kind: 'poly_aftertouch' | 'program_change' | 'channel_pressure' | 'clock' |
       'start' | 'continue' | 'stop' | 'active_sensing' };
 }
@@ -440,6 +440,7 @@ class NativeEngineBridge {
           const mapped: MidiMonitorEvent = {
             ...msg,
             timestampMs: pkt.timestamp_us / 1000,
+            portIndex: pkt.port_index,
             portName: pkt.port_name,
             targetTrackId: track.id,
           };
@@ -635,12 +636,12 @@ class NativeEngineBridge {
     return invoke<MidiPortInfoRaw[]>('get_midi_inputs');
   }
 
-  async connectMidiInput(portIndex: number): Promise<void> {
-    await this.invokeSafe('connect_midi_input', { portIndex });
+  async connectMidiInput(portIndex: number): Promise<MidiPortInfoRaw> {
+    return invoke<MidiPortInfoRaw>('connect_midi_input', { portIndex });
   }
 
   async disconnectMidiInput(portIndex: number): Promise<void> {
-    await this.invokeSafe('disconnect_midi_input', { portIndex });
+    await invoke('disconnect_midi_input', { portIndex });
   }
 
   async setMidiRouting(config: {

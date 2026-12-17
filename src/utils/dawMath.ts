@@ -330,13 +330,62 @@ export function midiPitchToName(pitch: number): string {
   return `${name}${octave}`;
 }
 
-export function applyMidiQuantize(notes: MidiNote[], gridBeats: number, strength = 1): MidiNote[] {
+interface MidiTimingScope {
+  clipBeats?: number;
+  selectedIds?: ReadonlySet<string>;
+}
+
+// A region is half-open in both playback and export: a hit snapped to its
+// right edge never sounds. Keep an unsafe pickup at its performed time,
+// rather than moving it outside the clip or piling it onto an earlier hit.
+// Guard the same pitch only: different pitches should still form chords.
+function retimeMidiNotes(
+  notes: MidiNote[],
+  { clipBeats = Infinity, selectedIds }: MidiTimingScope,
+  change: (note: MidiNote) => MidiNote,
+): MidiNote[] {
+  const byPitch = new Map<number, number[]>();
+  const proposed = notes.map((note, index) => {
+    const lane = byPitch.get(note.pitch) ?? [];
+    lane.push(index);
+    byPitch.set(note.pitch, lane);
+    return selectedIds?.size && !selectedIds.has(note.id) ? note : change(note);
+  });
+  let changed = false;
+  for (const lane of byPitch.values()) {
+    lane.sort((a, b) => notes[a].startBeat - notes[b].startBeat);
+    let previousEnd = 0;
+    for (let j = 0; j < lane.length; j++) {
+      const index = lane[j];
+      const original = notes[index];
+      const candidate = proposed[index];
+      if (candidate !== original) {
+        const nextStart = notes[lane[j + 1]]?.startBeat ?? Infinity;
+        const latest = Math.min(clipBeats, nextStart) - original.durationBeats;
+        if (candidate.startBeat < previousEnd - 1e-9 || candidate.startBeat > latest + 1e-9) {
+          candidate.startBeat = original.startBeat;
+        }
+        if (candidate.startBeat === original.startBeat && candidate.velocity === original.velocity) {
+          proposed[index] = original;
+        } else {
+          changed = true;
+        }
+      }
+      previousEnd = Math.max(previousEnd, proposed[index].startBeat + original.durationBeats);
+    }
+  }
+  return changed ? proposed : notes;
+}
+
+export function applyMidiQuantize(
+  notes: MidiNote[], gridBeats: number, strength = 1, scope: MidiTimingScope = {},
+): MidiNote[] {
   const step = Math.max(0.0625, gridBeats);
   const amt = clamp(strength, 0, 1);
-  return notes.map((n) => {
+  if (!amt) return notes;
+  return retimeMidiNotes(notes, scope, n => {
     const target = Math.round(n.startBeat / step) * step;
-    const nextStart = Math.max(0, Math.round((n.startBeat + (target - n.startBeat) * amt) * 1000) / 1000);
-    return { ...n, startBeat: nextStart };
+    return { ...n, startBeat: Math.max(0, n.startBeat + (target - n.startBeat) * amt) };
   });
 }
 
@@ -346,16 +395,19 @@ export function applyMidiHumanize(
   timingRangeBeats = 0.04,
   velocityRange = 12,
   seed = 1337,
+  scope: MidiTimingScope = {},
 ): MidiNote[] {
   let state = seed >>> 0;
   const nextSigned = () => {
     state = (state * 1664525 + 1013904223) >>> 0;
     return (state / 0xffffffff) * 2 - 1;
   };
-  return notes.map((n) => ({
+  return retimeMidiNotes(notes, scope, n => ({
     ...n,
-    startBeat: Math.max(0, Math.round((n.startBeat + nextSigned() * timingRangeBeats) * 1000) / 1000),
-    velocity: Math.round(clamp(n.velocity + nextSigned() * velocityRange, 18, 127)),
+    startBeat: timingRangeBeats
+      ? Math.max(0, Math.round((n.startBeat + nextSigned() * timingRangeBeats) * 1000) / 1000)
+      : n.startBeat,
+    velocity: Math.round(clamp(n.velocity + nextSigned() * velocityRange, 1, 127)),
   }));
 }
 

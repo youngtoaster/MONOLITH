@@ -1,4 +1,5 @@
 """Check workspace bounds and inspector interaction using the bundled frontend."""
+import json
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -403,6 +404,165 @@ with sync_playwright() as playwright:
             page.keyboard.press("Control+z")
             assert headers.evaluate_all("nodes => nodes.map(n => n.dataset.testid)") == original_ids
         page.close()
+    # The same serialized packet shape as the native router test, with two
+    # different key lengths. One Space-stopped pass is one undo/redo step.
+    page = browser.new_page(viewport={"width": 1440, "height": 900}, reduced_motion="reduce")
+    page.add_init_script(path="tests/layout/recording-ipc.js")
+    page.goto(f"http://127.0.0.1:{server.server_port}/")
+    page.locator(".launch-stage").wait_for(state="detached")
+    library = page.get_by_role("dialog", name="MONOLITH Projects & Templates")
+    library.get_by_role("button", name="Close modal").click()
+    page.get_by_role("tab", name="Piano roll", exact=True).click()
+    # Low factory notes must be editable, not merely shown in the timeline.
+    # Wait for ResizeObserver + auto-framing; count visible notes, not just DOM nodes.
+    roll = page.get_by_label("Select MIDI region")
+    def assert_notes_framed(count):
+        page.wait_for_function("""count => {
+            const grid = document.querySelector('[data-testid=keymatrix-grid]');
+            const view = grid.parentElement.parentElement.getBoundingClientRect();
+            const notes = [...grid.querySelectorAll('[aria-label^="MIDI note "]')];
+            return view.height > 0 && notes.length === count && notes.every(note => {
+                const r = note.getBoundingClientRect();
+                return r.top >= view.top && r.bottom <= view.bottom && r.left >= view.left && r.left < view.right;
+            });
+        }""", arg=count)
+    assert page.locator('[aria-label^="Audition piano key "]').count() == 128
+    for region_id, count in (("reg_808_1", 6), ("reg_pad_1", 12), ("reg_drums_1", 24)):
+        roll.select_option(region_id)
+        assert_notes_framed(count)
+    # Quantize one kick, then the whole clip. The last pickup must not
+    # disappear at beat 8, and a coarse grid must not merge repeated hats.
+    division = page.get_by_label("MIDI grid division")
+    division.select_option("1")
+    kick = page.get_by_role("button", name="MIDI note C2 beat 3.5 velocity 96", exact=True)
+    kick.click()
+    quantize = page.get_by_role("button", name="Quantize", exact=True)
+    quantize.click()
+    page.get_by_role("button", name="MIDI note C2 beat 4 velocity 96", exact=True).wait_for()
+    hat = page.get_by_role("button", name="MIDI note A#2 beat 5.5 velocity 80", exact=True)
+    assert hat.count() == 1
+    # The pointer click on Quantize must not route Backspace to the timeline.
+    notes = page.locator('[aria-label^="MIDI note "]')
+    page.keyboard.press("Backspace")
+    assert notes.count() == 23 and page.get_by_test_id("region-reg_drums_1").count() == 1
+    page.keyboard.press("Control+z")
+    page.get_by_role("button", name="MIDI note C2 beat 4 velocity 96", exact=True).wait_for()
+    page.keyboard.press("Control+z")
+    kick.click()
+    # Quickly transposing, then deleting, must remain two distinct undo steps.
+    page.keyboard.press("Alt+ArrowUp")
+    page.keyboard.press("Delete")
+    assert notes.count() == 23
+    page.keyboard.press("Control+z")
+    page.get_by_role("button", name="MIDI note C#2 beat 3.5 velocity 96", exact=True).wait_for()
+    page.keyboard.press("Control+z")
+    kick.click()
+    page.keyboard.press("Control+a")
+    page.get_by_role("button", name="Clear MIDI note selection").click()
+    quantize.click()
+    page.wait_for_function("""() => {
+        const clip = mockRecorder.session?.regions.find(r => r.id === 'reg_drums_1');
+        const notes = clip?.midi_notes;
+        return notes?.some(n => n.pitch === 46 && n.start_beat === 6)
+            && notes.every(n => n.start_beat + n.duration_beats <= clip.duration_beats)
+            && new Set(notes.map(n => n.pitch + ':' + n.start_beat)).size === 24;
+    }""")
+    page.keyboard.press("Control+z")
+    hat.wait_for()
+    division.select_option("0.5")
+    page.get_by_title("Zoom in MIDI grid").click()
+    page.get_by_role("button", name="Fit piano roll to notes").click()
+    assert_notes_framed(24)
+    page.set_viewport_size({"width": 640, "height": 480})
+    page.locator('[aria-label="Velocity editor"][aria-pressed=false]').wait_for()
+    assert_notes_framed(24)
+    velocity = page.get_by_role("button", name="Velocity editor")
+    velocity.click()
+    page.get_by_test_id("velocity-lane").wait_for()
+    velocity.click()
+    assert_notes_framed(24)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    for name, pitch in (("C-1", 0), ("G9", 127)):
+        edge = page.get_by_role("button", name=f"Audition piano key {name}", exact=True)
+        edge.press("Enter")
+        assert page.evaluate("mockRecorder.virtual.splice(0)") == [[144, pitch, 102], [128, pitch, 0]]
+    edge.press("Shift+ArrowDown")
+    assert page.evaluate("document.activeElement.dataset.pitch") == "115"
+    clip = page.get_by_test_id("region-reg_drums_2")
+    clip.click(position={"x": clip.bounding_box()["width"] * .25, "y": 28})
+    options = page.get_by_label("Select MIDI region").locator("option")
+    with open("tests/fixtures/midi-monitor.json", encoding="utf-8") as f:
+        packets = json.load(f)
+    # A delayed desktop monitor must not leave a key stuck, nor should
+    # simply hovering an active hardware note issue a virtual note-off.
+    key = page.get_by_role("button", name="Audition piano key C4", exact=True)
+    key.scroll_into_view_if_needed()
+    box = key.bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    def virtual_events():
+        return page.evaluate("mockRecorder.virtual.splice(0)")
+    pair = [[144, 60, 102], [128, 60, 0]]
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 105, y)
+    page.mouse.up()
+    assert virtual_events() == pair
+    page.evaluate("p => mockRecorder.midi(p)", packets[0])
+    page.get_by_test_id("midi-activity-monitor").get_by_text("C4 · v102").wait_for()
+    page.mouse.move(x, y)
+    page.mouse.move(x + 105, y)
+    assert virtual_events() == []
+    page.evaluate("p => mockRecorder.midi(p)", packets[1])
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.evaluate("window.dispatchEvent(new Event('blur'))")
+    assert virtual_events() == pair
+    page.mouse.up()
+    assert virtual_events() == []
+    key.focus()
+    page.keyboard.down("Space")
+    page.keyboard.down("Space")
+    page.keyboard.up("Space")
+    assert virtual_events() == pair
+    key.press("Enter")
+    assert virtual_events() == pair
+    assert page.locator(".monolith-shell").get_attribute("data-transport-state") == "stopped"
+    page.locator(".studio-arrange").focus()
+    before = options.all_text_contents()
+    page.keyboard.press("r")
+    page.locator('[data-transport-state="recording"]').wait_for()
+    # Drag a velocity stroke across both incoming notes. A stale pointer-down
+    # snapshot must not replace newly recorded events or note-off durations.
+    velocity.click()
+    lane = page.get_by_test_id("velocity-curve-canvas")
+    lane.wait_for()
+    box = lane.bounding_box()
+    page.mouse.move(box["x"] + 30, box["y"] + 20)
+    page.mouse.down()
+    page.evaluate("""([on, off]) => {
+        for (const [note, start, duration] of [[60, 0, 750000], [62, 800000, 150000]]) {
+            mockRecorder.midi({...on, timestamp_us:start, message:{...on.message, note}});
+            mockRecorder.midi({...off, timestamp_us:start + duration, message:{...off.message, note}});
+        }
+    }""", packets[:2])
+    page.mouse.move(box["x"] + 330, box["y"] + 36, steps=4)
+    page.mouse.up()
+    page.locator(".studio-arrange").focus()
+    page.keyboard.press("Backspace")
+    assert clip.count() == 1
+    page.keyboard.press("Space")
+    page.wait_for_function("""() => {
+        const clip = mockRecorder.session?.regions.find(r => r.id === 'reg_drums_2');
+        return clip && clip.midi_notes.at(-2)?.duration_beats === 1.75
+            && clip.midi_notes.at(-1)?.duration_beats === .35;
+    }""")
+    recorded = options.all_text_contents()
+    assert before[0] == recorded[0] and before[1] != recorded[1]
+    page.keyboard.press("Control+z")
+    assert options.all_text_contents() == before
+    page.keyboard.press("Control+y")
+    assert options.all_text_contents() == recorded
+    page.close()
     # Simulate desktop close events while a WAV is still being finalized.
     for success in (True, False):
         page = browser.new_page(viewport={"width": 1440, "height": 900}, reduced_motion="reduce")

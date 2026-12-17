@@ -1,5 +1,5 @@
 // Desktop event and recording boundary for the bundled-renderer smoke test.
-// The test controls when the native WAV finishes; no real device or files.
+// Tests supply MIDI packets and control when the WAV finishes; no real device or files.
 (() => {
   const callbacks = new Map();
   const listeners = new Map();
@@ -7,7 +7,7 @@
   const source = 'Studio/Projects/Untitled Session.mono';
   const audio = 'audio/rec01.wav';
   const mock = window.mockRecorder = {
-    saves: [], destroyed: 0,
+    saves: [], destroyed: 0, virtual: [],
     async close() {
       const event = 'tauri://close-requested';
       const id = listeners.get(event);
@@ -32,6 +32,13 @@
           active_input: 'Mic', sample_rate: 48000, buffer_size: 256, stream_active: true,
         };
         case 'get_midi_inputs': return [];
+        case 'start_midi_monitor_stream': {
+          let index = 0;
+          mock.midi = message => callbacks.get(args.onEvent.id)({ index: index++, message });
+          return;
+        }
+        case 'send_virtual_midi': mock.virtual.push(args.bytes); return;
+        case 'sync_daw_session': mock.session = args.payload; return;
         case 'get_update_settings': return { auto_check_updates: false, never_ask_updates: true, ignored_update_versions: [] };
         case 'scan_plugins': return [[], []];
         case 'get_yt_tool_status': return { yt_dlp_found: false, ffmpeg_found: false, bin_dir: '' };

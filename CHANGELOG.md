@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.3.10
+
+- Starting MIDI recording uses the armed instrument and preserves manual routing, channel, and MIDI thru settings.
+- MIDI Settings confirms real connection and disconnection before changing the checkbox, and shows the device error if a connection is rejected.
+- MIDI recording captures how long keys are held, including sustain pedal and Stop behavior.
+- Undo or redo a completed MIDI take in one step without changing other edits you made during the take.
+- Piano-roll keys release cleanly when you drag away or leave the window. Hovering does not interrupt a note played by your controller.
+- Trimming MIDI preserves the timing of remaining notes, and splitting preserves the tail of a note that crosses the split.
+- The piano roll spans all 128 MIDI notes and keeps drum, bass, and chord notes visible, including on compact screens.
+- Quantize and Humanize keep selected notes in playable clip bounds, without collapsing repeated hits onto the same beat.
+- Piano-roll shortcuts stay with the editor. After Quantize, Backspace deletes selected notes, not the whole clip.
+- Editing velocity no longer drops notes arriving during an overdub. The recording clip is protected from deletion until the take finishes.
+
 ## 3.3.9
 
 - Fixed the desktop MIDI connection to the piano roll. MIDI note events from the desktop audio engine reach the key display and the armed clip again.

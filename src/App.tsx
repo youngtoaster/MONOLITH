@@ -94,8 +94,11 @@ export function App() {
       if (event.detail === 0 || !(event.target instanceof Element)) return;
       const control = event.target.closest<HTMLElement>('button, input[type=range], [role=slider], [role=tab]');
       if (!control || control.hasAttribute('aria-haspopup') || control !== document.activeElement || control.closest('dialog, [aria-modal=true], [role=menu]')) return;
-      const timeline = document.querySelector<HTMLElement>('.studio-arrange');
-      if (timeline?.getClientRects().length) timeline.focus({ preventScroll: true });
+      // Return pointer clicks to their own editor. A selected piano note
+      // must not turn into a whole-clip deletion after clicking Quantize.
+      const scope = control.closest<HTMLElement>('[data-shortcut-scope]') ??
+        document.querySelector<HTMLElement>('.studio-arrange');
+      if (scope?.getClientRects().length) scope.focus({ preventScroll: true });
       else control.blur();
     };
     const onKeyDown = (e: KeyboardEvent) => {
