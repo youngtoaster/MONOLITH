@@ -1646,6 +1646,22 @@ pub fn get_live_slot_instance(slot_id: &str) -> Option<Arc<HostedExternalPlugin>
         .and_then(|g| g.get(slot_id).map(|e| e.instance.clone()))
 }
 
+/// Only an absent file *and* an absent registry entry prove we should not
+/// dispatch an editor Open. A registered but stalled worker must stay guarded.
+pub fn checked_editor_slot(
+    slot_id: &str,
+    probe_path: Option<&str>,
+) -> Result<Option<Arc<HostedExternalPlugin>>, String> {
+    let live = registry().slots.lock()
+        .map_err(|_| "Plug-in registry is unavailable")?
+        .get(slot_id).map(|entry| entry.instance.clone());
+    if let Some(live) = live { return Ok(Some(live)); }
+    if probe_path.is_some_and(|path| !path.is_empty() && matches!(Path::new(path).try_exists(), Ok(false))) {
+        return Ok(None);
+    }
+    Err("The plug-in is no longer loaded".into())
+}
+
 pub fn list_slot_parameters(
     slot_id: &str,
     fallback_spec: Option<ExternalPluginSpec>,
@@ -2300,6 +2316,20 @@ unsafe fn open_single_editor_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_probe_reports_only_definite_absence_before_open() {
+        let slot = "monolith-test:unavailable-probe";
+        let here = std::env::current_exe().unwrap();
+        let missing = here.with_file_name(format!("absent-{}.clap", std::process::id()));
+        assert!(checked_editor_slot(slot, missing.to_str()).unwrap().is_none());
+        assert!(checked_editor_slot(slot, here.to_str()).is_err());
+        assert!(checked_editor_slot(slot, here.parent().unwrap().to_str()).is_err());
+        assert!(checked_editor_slot(slot, None).is_err());
+        assert!(checked_editor_slot(slot, Some("")).is_err());
+        assert!(checked_editor_slot(slot, Some("bad\0path")).is_err());
+        assert!(get_live_slot_instance(slot).is_none());
+    }
 
     #[test]
     fn checked_project_snapshots_distinguish_absent_incomplete_and_live_presets() {

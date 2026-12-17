@@ -509,7 +509,10 @@ export const ArrangeTimeline: React.FC = () => {
   } | null>(null);
   const [fadeTool, setFadeTool] = useState(false);
   const curveDrag = useRef<{ y: number; curve: number } | null>(null);
-  const [deleteIds, setDeleteIds] = useState<string[]>([]);
+  const [deleteRequest, setDeleteRequest] = useState<{
+    ids: string[]; tracks: Track[]; bundleDir: string | null;
+  } | null>(null);
+  const deleteIds = deleteRequest?.ids ?? [];
   const deleteDialog = useRef<HTMLDialogElement>(null);
   const [fadeIds,setFadeIds] = useState<string[]>([]);
   const menuRef=useRef<HTMLDivElement>(null);
@@ -1050,7 +1053,8 @@ export const ArrangeTimeline: React.FC = () => {
   };
 
   const confirmTrackRemoval = (ids: string[]) => {
-    setDeleteIds([...ids]);
+    const { tracks, currentBundleDir: bundleDir } = state();
+    setDeleteRequest({ ids: [...ids], tracks, bundleDir });
     deleteDialog.current?.showModal();
   };
 
@@ -2454,16 +2458,25 @@ export const ArrangeTimeline: React.FC = () => {
       </div>
 
       <dialog ref={deleteDialog} className="fade-editor" aria-labelledby="delete-track-title"
-        onClose={() => setDeleteIds([])} onKeyDown={e => e.stopPropagation()}>
+        onClose={() => {
+          if (!deleteDialog.current?.open) setDeleteRequest(null);
+        }} onKeyDown={e => e.stopPropagation()}>
         <h2 id="delete-track-title">Delete {deleteIds.length === 1 ? 'track' : 'tracks'}?</h2>
-        <p>{tracks.filter(t => deleteIds.includes(t.id)).map(t => t.name).join(', ')} and all clips on
+        <p>{deleteRequest?.tracks.filter(t => deleteIds.includes(t.id)).map(t => t.name).join(', ')} and all clips on
           {deleteIds.length === 1 ? ' this track' : ' these tracks'} will be removed.</p>
         <footer>
           <button autoFocus onClick={() => deleteDialog.current?.close()}>Cancel</button>
           <button onClick={() => {
-            if (deleteIds.length === 1) deleteTrack(deleteIds[0]);
-            else deleteSelectedTracks(deleteIds);
             deleteDialog.current?.close();
+            if (!deleteRequest) return;
+            const current = state();
+            // A delayed dialog must not delete identically named tracks in a new session.
+            if (current.tracks !== deleteRequest.tracks || current.currentBundleDir !== deleteRequest.bundleDir) {
+              current.showToast('Tracks kept. The session changed. Review the tracks and retry.');
+              return;
+            }
+            if (deleteIds.length === 1) void deleteTrack(deleteIds[0]);
+            else void deleteSelectedTracks(deleteIds);
           }}>Delete</button>
         </footer>
       </dialog>

@@ -939,9 +939,10 @@ class NativeEngineBridge {
 
   // Stage all already-live inserts first. A failure or superseding project
   // leaves both the previous cache and the currently audible graph untouched.
-  async captureLogicMix(tracks: Track[]) {
+  async captureRetiringPlugins(tracks: Track[]) {
     const session = this.pluginSession;
     const pending = new Map<string, LogicPreset>();
+    const captured = new Map<string, PluginInstance>();
     let edited = false;
     ++this.editorEpoch;
     ++this.editorChecks;
@@ -951,7 +952,8 @@ class NativeEngineBridge {
         if (session !== this.pluginSession) return;
         if (insert.kind !== 'external' || !insert.externalPath ||
             insert.logicRecall === 'skipped' || insert.logicRecall === 'unmatched') continue;
-        const spec = this.buildExternalSpec(this.recallLogicInsert(insert));
+        const recalled = this.recallLogicInsert(insert);
+        const spec = this.buildExternalSpec(recalled);
         if (!spec) continue;
         try {
           const saved = await this.keepHostsUntil(invoke<typeof spec | null>('capture_logic_plugin', {
@@ -960,14 +962,22 @@ class NativeEngineBridge {
           if (session !== this.pluginSession) return;
           const watch = this.watchedEditors.get(insert.id);
           const watched = watch && watch.path === insert.externalPath && watch.uid === insert.externalUid;
-          if (saved === null && !watched) {
-            // Missing plug-in: retain its existing preset, never load it here.
+          const known = this.capturedHosts.get(insert.id);
+          const wasLive = known?.uid === spec.uid && known.path === spec.path && known.format === spec.format;
+          if (saved === null && !watched && !wasLive) {
+            // Missing or dormant: do not load it just to create a history entry.
+            captured.set(insert.id, recalled);
             const previous = this.logicPresets.get(insert.id);
             if (previous) pending.set(insert.id, previous);
             continue;
           }
           if (!saved || saved.uid !== spec.uid || saved.path !== spec.path || saved.format !== spec.format ||
-              typeof saved.state_chunk_b64 !== 'string' || !saved.param_overrides) {
+              typeof saved.state_chunk_b64 !== 'string' || !saved.param_overrides ||
+              typeof saved.param_overrides !== 'object' || Array.isArray(saved.param_overrides) ||
+              Object.values(saved.param_overrides).some(value => !Number.isFinite(value)) ||
+              (!saved.state_chunk_b64 && (spec.state_chunk_b64 || (wasLive && known.hadState))) ||
+              (!saved.state_chunk_b64 && !Object.keys(saved.param_overrides).length &&
+                (Object.keys(spec.param_overrides).length || (wasLive && known.hadControls)))) {
             throw new Error('Could not verify its live preset.');
           }
           const values = saved.param_overrides;
@@ -976,6 +986,7 @@ class NativeEngineBridge {
             if (status === 'unverified') throw new Error('Could not read its controls.');
             if (status === 'edited') edited = true;
           }
+          captured.set(insert.id, { ...insert, stateChunkB64: saved.state_chunk_b64, externalParams: values });
           pending.set(insert.id, { source: insert, stateChunkB64: saved.state_chunk_b64, externalParams: values });
         } catch (error) {
           throw new Error(insert.name + ': ' + String(error));
@@ -983,6 +994,16 @@ class NativeEngineBridge {
       }
       return {
         edited,
+        acceptRemoval: () => {
+          if (session !== this.pluginSession) return;
+          // No host or editor reference is part of the undo snapshot.
+          for (const id of captured.keys()) {
+            this.logicPresets.delete(id);
+            this.capturedHosts.delete(id);
+            this.watchedEditors.delete(id);
+          }
+          return captured;
+        },
         accept: () => {
           if (session !== this.pluginSession) return;
           this.logicPresets = pending;
@@ -1048,27 +1069,28 @@ class NativeEngineBridge {
   // Native editors change the live worker without touching the document.
   // Probe only writable values of an already-loaded slot, never its meters,
   // display strings or opaque state (which can change during playback).
-  private async editorValues(slotId: string, finishEditing: boolean) {
-    try {
-      const result = await this.keepHostsUntil(invoke<{
-        editor_closed: boolean;
-        parameters: { id: number; read_only: boolean; value_normalized: number }[];
-      }>('get_external_plugin_params', {
-        slotId: this.hostSlot(slotId), spec: null, finishEditing,
-      }));
-      // Only a verified reply can distinguish a genuine read-only/no-control
-      // instrument from a dead worker that used to return a bare empty list.
-      if (result?.editor_closed !== finishEditing || !Array.isArray(result.parameters)) return null;
-      const values: Record<number, number> = {};
-      for (const p of result.parameters) {
-        if (p.read_only === true) continue;
-        if (p.read_only !== false || !Number.isInteger(p.id) || !Number.isFinite(p.value_normalized)) return null;
-        values[p.id] = p.value_normalized;
-      }
-      return values;
-    } catch {
-      return null;
+  private async editorValues(slotId: string, finishEditing: boolean, probePath?: string) {
+    const result = await this.keepHostsUntil(invoke<{
+      missing_plugin?: boolean;
+      editor_closed: boolean;
+      parameters: { id: number; read_only: boolean; value_normalized: number }[];
+    }>('get_external_plugin_params', {
+      slotId: this.hostSlot(slotId), spec: null, finishEditing, probePath,
+    })).catch(() => null);
+    // Only this explicit pre-open result proves there is no host and no
+    // plug-in file. Do not dispatch Open or arm an uncertain editor watch.
+    if (probePath && result?.missing_plugin === true) {
+      throw new Error('Plug-in file not found. Restore it at its saved location or remove this insert.');
     }
+    // A failed probe or an old worker's bare [] is never proof of absence.
+    if (result?.editor_closed !== finishEditing || !Array.isArray(result.parameters)) return null;
+    const values: Record<number, number> = {};
+    for (const p of result.parameters) {
+      if (p?.read_only === true) continue;
+      if (p?.read_only !== false || !Number.isInteger(p.id) || !Number.isFinite(p.value_normalized)) return null;
+      values[p.id] = p.value_normalized;
+    }
+    return values;
   }
 
   // On-demand only. Polling a plug-in while playing would contend with audio.
@@ -1133,7 +1155,7 @@ class NativeEngineBridge {
     const open = (async () => {
       // The only trustworthy baseline is one read before exposing the
       // editor. If it fails, the next transition must ask, even after recovery.
-      const before = watched ? null : await this.editorValues(slotId, false);
+      const before = watched ? null : await this.editorValues(slotId, false, ins.externalPath);
       if (session !== this.pluginSession) return;
       // An editor may already be visible when the desktop IPC times out.
       // Guard before dispatch and keep the baseline on ambiguous failure.

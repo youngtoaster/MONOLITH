@@ -791,6 +791,7 @@ fn close_external_plugin_editor_cmd(slot_id: String) {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum PluginParameterRead {
+    Missing { missing_plugin: bool },
     Display(Vec<plugins::instance::ExternalParamInfo>),
     Verified {
         parameters: Vec<plugins::instance::ExternalParamInfo>,
@@ -804,14 +805,17 @@ async fn get_external_plugin_params(
     slot_id: String,
     spec: Option<plugins::instance::ExternalPluginSpec>,
     finish_editing: Option<bool>,
+    probe_path: Option<String>,
 ) -> Result<PluginParameterRead, String> {
     // A stalled third-party editor may take the entire worker timeout.
     // Leave the window responsive while a one-shot parameter check waits.
     let rate = state.engine.current_sample_rate() as f64;
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(finish) = finish_editing {
-            let live = plugins::instance::get_live_slot_instance(&slot_id)
-                .ok_or("The plug-in is no longer loaded")?;
+            let path = if finish { None } else { probe_path.as_deref() };
+            let Some(live) = plugins::instance::checked_editor_slot(&slot_id, path)? else {
+                return Ok(PluginParameterRead::Missing { missing_plugin: true });
+            };
             return Ok(PluginParameterRead::Verified {
                 parameters: live.checked_parameters(finish)?,
                 editor_closed: finish,

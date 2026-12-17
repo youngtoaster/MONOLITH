@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.28
+
+- Undoing the removal of a third-party effect or deletion of its track restores the effect's most recent settings, including changes that had not been saved. Redo and Undo preserve newer changes too.
+- If MONOLITH cannot confirm the settings before removal, it leaves the effect or track in place. Effects that were genuinely missing can still be removed or restored with their saved settings intact.
+- Deleting multiple tracks and undoing it preserves their effects, routing, and automation without changing unrelated tracks.
+
 ## 3.3.27
 
 - Export JSON Backup now includes the project's current third-party plug-in settings, even when they have not been saved to the project yet.

@@ -11,6 +11,7 @@ import { loadMidiInputTiming, saveMidiInputTiming, MIDI_TICKS, type MidiInputTim
 import { MidiTakeHistory } from '../engine/midiTakeHistory';
 import { auxFeedbackTrack, blockedAuxDestinations } from '../engine/auxRouting';
 import { applyTrackPreset, type TrackPreset } from '../engine/trackPresets';
+import { departingPlugins, rememberHistoryDeparture, rememberPresets } from '../utils/pluginHistory';
 import { isSessionNotebook } from '../utils/sessionNotebook';
 import type { SessionNotebook, SongSection } from '../types/daw';
 import { create } from 'zustand';
@@ -367,7 +368,7 @@ interface DawState {
     opts?: { toggle?: boolean; range?: boolean },
   ) => void;
   clearTrackSelection: () => void;
-  deleteSelectedTracks: (ids?: string[]) => void;
+  deleteSelectedTracks: (ids?: string[]) => void | Promise<void>;
   selectRegion: (regionId: string | null, opts?: { toggle?: boolean }) => void;
   setSelectedRegions: (regionIds: string[]) => void;
   moveSelectedRegions: (moves: Array<{ regionId: string; startBeat: number }>) => void;
@@ -409,7 +410,7 @@ interface DawState {
   prepareRecordingTrack: () => void;
   moveTimelineTrack: (id: string, targetId: string, after: boolean) => void;
   addTrack: (kind: Exclude<TrackKind, 'master'>) => void;
-  deleteTrack: (trackId: string) => void;
+  deleteTrack: (trackId: string) => void | Promise<void>;
   loadTrackPreset: (id: string, preset: TrackPreset) => string[];
   colorTrack: (id: string, color: string) => void;
   crossfadeClips: (from: string, to: string, beats: number, equalPower: boolean | 'sCurve') => void;
@@ -930,7 +931,67 @@ export const useDawStore = create<DawState>((set, get) => {
     scheduleEngineSync(true);
   };
 
-  const applyRestoredSnapshot = (
+  // Capture only hosts leaving the graph, and commit their history only if
+  // the original document is still the one being edited.
+  let retiringGeneration: number | undefined;
+  const retireForHistory = (
+    leaving: Track[],
+    commit: (presets: Map<string, PluginInstance>) => void,
+    kept = 'Insert kept',
+  ) => {
+    const start = get();
+    const generation = projectGeneration;
+    const changed = trackDocumentEdits();
+    const current = () => projectGeneration === generation && start.currentBundleDir === get().currentBundleDir;
+    const busy = () => get().commandHistory.activeTransaction || historyDepth || bundleLoads ||
+      get().logicPlaybackBusy || get().editRecoveryBusy || get().updatingNow || foreignImportRunning() ||
+      get().sessionAudio?.phase === 'preparing' || recordingBlocker() || importBlocker();
+    if (retiringGeneration === generation || busy() || start.savingProject) {
+      return start.showToast('Wait for the current project operation to finish, then retry this edit.');
+    }
+    retiringGeneration = generation;
+    return sequenceCapture(async () => {
+      const check = () => {
+        if (!current()) return false;
+        if (changed() || busy() || get().commandHistory !== start.commandHistory) {
+          throw new Error('The session changed. Review your latest edits and retry.');
+        }
+        return true;
+      };
+      if (!check()) return;
+      const staged = await engineBridge.captureRetiringPlugins(leaving);
+      if (!staged || !check()) return;
+      const captured = staged.acceptRemoval();
+      if (captured) commit(captured);
+    }).catch(error => {
+      if (!current()) return;
+      const details = error instanceof Error ? error.message : String(error);
+      get().showToast(kept + '. Could not prepare Undo: ' +
+        details.replace(' Remove and reinsert this effect to retry.', ''));
+    }).finally(() => {
+      if (retiringGeneration === generation) retiringGeneration = undefined;
+    });
+  };
+
+  const deleteTracksWithHistory = (
+    removed: Track[], label: string, message: string, remove: () => void,
+  ) => {
+    const leaving = isTauriRuntime() ? departingPlugins(removed, []) : [];
+    if (!leaving.length) {
+      withHistory(label, remove);
+      return get().showToast(message);
+    }
+    const kept = removed.length === 1 ? 'Track kept' : 'Tracks kept';
+    return retireForHistory(leaving, presets => {
+      const before = rememberPresets(historySnapshot(), presets);
+      remove();
+      recordSnapshotTransition(label, before);
+      void scheduleEngineSync(true);
+      get().showToast(message);
+    }, kept);
+  };
+
+  const commitRestoredSnapshot = (
     { snapshot, lyrics, history }: HistoryRestore,
     toastText: string,
   ) => {
@@ -946,6 +1007,20 @@ export const useDawStore = create<DawState>((set, get) => {
       collabClient.broadcastLocalState(snapshot ?? captureSnapshot(), toastText);
     }
     get().showToast(toastText);
+  };
+
+  const applyRestoredSnapshot = (result: HistoryRestore, toastText: string) => {
+    if (retiringGeneration === projectGeneration) {
+      return get().showToast('Finishing the plug-in edit. Try again in a moment.');
+    }
+    const state = get();
+    const leaving = result.snapshot && isTauriRuntime()
+      ? departingPlugins(state.tracks, result.snapshot.tracks) : [];
+    if (!leaving.length) return commitRestoredSnapshot(result, toastText);
+    return retireForHistory(leaving, presets => {
+      const history = rememberHistoryDeparture(state.commandHistory, result.history, presets);
+      commitRestoredSnapshot({ ...result, history }, toastText);
+    });
   };
 
   // Bind real-time multiplayer WebSocket callbacks once per store creation
@@ -1705,7 +1780,7 @@ export const useDawStore = create<DawState>((set, get) => {
       let edited = false;
       if (!s.cleanLogicPlayback && isTauriRuntime() &&
           s.tracks.some(t => t.inserts.some(p => p.kind === 'external' && p.externalPath))) {
-        const staged = await sequenceCapture(() => engineBridge.captureLogicMix(s.tracks));
+        const staged = await sequenceCapture(() => engineBridge.captureRetiringPlugins(s.tracks));
         if (!staged || !current()) return;
         if (get().tracks !== s.tracks || get().savingProject || get().updatingNow || get().editRecoveryBusy ||
             foreignImportRunning() || bundleLoads || get().isRecording || recordingBusy()) {
@@ -2958,8 +3033,10 @@ export const useDawStore = create<DawState>((set, get) => {
 
   deleteSelectedTracks: (ids) => {
     const state = get();
-    const toDelete = new Set((ids ?? state.selectedTrackIds).filter((id) => id !== 'master'));
-    if (toDelete.size === 0) return;
+    const requested = new Set(ids ?? state.selectedTrackIds);
+    const removed = state.tracks.filter(t => t.id !== 'master' && requested.has(t.id));
+    if (removed.length === 0) return;
+    const toDelete = new Set(removed.map(t => t.id));
     if (recordingBusy() || (state.activeRecordTrackId && toDelete.has(state.activeRecordTrackId)) ||
         state.regions.some(r => toDelete.has(r.trackId) && midiTake.containsClip(r.id))) {
       return state.showToast('Wait for the recording to finish before deleting tracks.');
@@ -2973,8 +3050,10 @@ export const useDawStore = create<DawState>((set, get) => {
       return;
     }
 
-    withHistory(
+    return deleteTracksWithHistory(
+      removed,
       `Delete ${toDelete.size} Track${toDelete.size > 1 ? 's' : ''}`,
+      `Removed ${toDelete.size} selected track${toDelete.size > 1 ? 's' : ''}`,
       () => {
         set((s) => {
           const remaining = s.tracks
@@ -3004,7 +3083,6 @@ export const useDawStore = create<DawState>((set, get) => {
         });
       },
     );
-    state.showToast(`Removed ${toDelete.size} selected track${toDelete.size > 1 ? 's' : ''}`);
   },
 
   selectRegion: (regionId, opts) => {
@@ -3205,7 +3283,7 @@ export const useDawStore = create<DawState>((set, get) => {
         return;
       }
     }
-    withHistory(`Delete Track "${target.name}"`, () => {
+    return deleteTracksWithHistory([target], `Delete Track "${target.name}"`, `Removed track "${target.name}"`, () => {
       set((s) => {
         const remaining = s.tracks
           .filter((t) => t.id !== trackId)
@@ -3229,7 +3307,6 @@ export const useDawStore = create<DawState>((set, get) => {
         };
       });
     });
-    state.showToast(`Removed track "${target.name}"`);
   },
 
   loadTrackPreset: (id,preset) => {
@@ -3633,17 +3710,23 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   removePlugin: (trackId, pluginId) => {
-    const plgName =
-      get()
-        .tracks.find((t) => t.id === trackId)
-        ?.inserts.find((p) => p.id === pluginId)?.name ?? 'Plugin';
-    withHistory(`Remove ${plgName}`, () => {
-      set((s) => ({
-        tracks: s.tracks.map((t) =>
-          t.id === trackId ? { ...t, inserts: t.inserts.filter((p) => p.id !== pluginId) } : t,
-        ),
-        openPluginWindows: s.openPluginWindows.filter((w) => w.pluginId !== pluginId),
-      }));
+    const track = get().tracks.find(t => t.id === trackId);
+    const insert = track?.inserts.find(p => p.id === pluginId);
+    if (!track || !insert) return;
+    const label = 'Remove ' + insert.name;
+    const remove = () => set(s => ({
+      tracks: s.tracks.map(t => t.id === trackId
+        ? { ...t, inserts: t.inserts.filter(p => p.id !== pluginId) } : t),
+      openPluginWindows: s.openPluginWindows.filter(w => w.pluginId !== pluginId),
+    }));
+    if (!isTauriRuntime() || insert.kind !== 'external' || !insert.externalPath) {
+      return withHistory(label, remove);
+    }
+    return retireForHistory([{ ...track, inserts: [insert] }], presets => {
+      const before = rememberPresets(historySnapshot(), presets);
+      remove();
+      recordSnapshotTransition(label, before);
+      void scheduleEngineSync(true);
     });
   },
 
@@ -4313,14 +4396,14 @@ export const useDawStore = create<DawState>((set, get) => {
     const state = get();
     const result = undoHistory(state.commandHistory);
     if (!result.entry) return;
-    applyRestoredSnapshot(result, `Undo: ${result.entry.label}`);
+    return applyRestoredSnapshot(result, `Undo: ${result.entry.label}`);
   },
 
   redo: () => {
     const state = get();
     const result = redoHistory(state.commandHistory);
     if (!result.entry) return;
-    applyRestoredSnapshot(result, `Redo: ${result.entry.label}`);
+    return applyRestoredSnapshot(result, `Redo: ${result.entry.label}`);
   },
 
   undoTimeline: () => {
@@ -4336,7 +4419,7 @@ export const useDawStore = create<DawState>((set, get) => {
       res.steps === 1 && res.label
         ? `${res.direction === 'undo' ? 'Undo' : 'Redo'}: ${res.label}`
         : `${verb} ${res.steps} step${res.steps > 1 ? 's' : ''}`;
-    applyRestoredSnapshot(res, toastText);
+    return applyRestoredSnapshot(res, toastText);
   },
 
   clearCommandHistory: () => {
