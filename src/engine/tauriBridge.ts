@@ -48,13 +48,17 @@ export interface RestartBackup {
   revision: string;
 }
 
+interface PublishedProjectImport extends DiskProject {
+  media_revision: string;
+}
+
 interface LogicImportProgress {
   completed: number;
   total: number;
   source: string;
 }
 
-interface StagedLogicImport {
+interface StagedProjectImport {
   token: string;
   project_json: string;
   assets: Record<string, ImportedAudioAsset>;
@@ -1675,11 +1679,27 @@ class NativeEngineBridge {
   async stageLogicImport(projectName: string, sources: string[], report: (event: LogicImportProgress) => void) {
     const onProgress = new Channel<LogicImportProgress>();
     onProgress.onmessage = report;
-    return invoke<StagedLogicImport>('stage_logic_import', { projectName, sources, onProgress });
+    return invoke<StagedProjectImport>('stage_logic_import', { projectName, sources, onProgress });
+  }
+
+  async stageFlImport(projectName: string, projectsRoot: string, sources: string[]) {
+    return invoke<StagedProjectImport>('stage_fl_import', { projectName, projectsRoot, sources });
+  }
+
+  async publishProjectImport(token: string, projectJson: string) {
+    return invoke<PublishedProjectImport>('publish_project_import', { token, projectJson });
+  }
+
+  async verifyPublishedProjectImport(bundleDir: string, manifestRevision: string, mediaRevision: string) {
+    await invoke<void>('verify_published_project_import', { bundleDir, manifestRevision, mediaRevision });
+  }
+
+  async discardProjectImport(token: string) {
+    await invoke<void>('discard_project_import', { token });
   }
 
   async publishLogicImport(token: string, projectJson: string) {
-    return invoke<DiskProject>('publish_logic_import', { token, projectJson });
+    return invoke<PublishedProjectImport>('publish_logic_import', { token, projectJson });
   }
 
   async discardLogicImport(token: string) {
@@ -1779,6 +1799,13 @@ class NativeEngineBridge {
   async pickProjectFile(logicOnly = false, flOnly = false): Promise<string | null> {
     if (!isTauriRuntime()) return null;
     return invoke('dialog_project_file', { logicOnly, flOnly });
+  }
+
+  async confirmSeparateProjectImport(format: string, warning?: string): Promise<boolean> {
+    const message = (warning ? warning + '\n\n' : '') +
+      `Import the ${format} project as a separate copy? Your current project will stay open with its edits and history.`;
+    if (!isTauriRuntime()) return window.confirm(message);
+    return invoke('confirm_project_action', { title: 'Import a separate project', message });
   }
 
   async confirmProjectSwitch(warning?: string): Promise<boolean> {

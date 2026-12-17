@@ -275,6 +275,7 @@ interface DawState {
   dismissRecordingFailure: () => void;
   bpmModal: BpmAnalysisModalState;
   toastMessage: string | null;
+  toastAction: { label: string; run: () => void } | null;
   stemImports: StemImportProgress[];
   stemSaveQueued: boolean;
   finishStemBatch: (id: string) => void;
@@ -493,12 +494,13 @@ interface DawState {
   toggleMidiInputPort: (portId: string) => Promise<void>;
   setPluginManagerModalOpen: (open: boolean, targetId?: string) => void;
   setBundleModalOpen: (open: boolean) => void;
-  openProjectFile: (input?: string | Pick<File, 'text'> | RestartBackup) => Promise<void>;
+  openProjectFile: (input?: string | Pick<File, 'text'> | RestartBackup,
+    imported?: { manifestRevision: string; mediaRevision: string }) => Promise<void>;
   setProjectTitle: (title: string) => void;
   exportMonoBundleJson: (titleOverride?: string) => MonoProjectBundle;
   captureManifestBackup: () => Promise<MonoProjectBundle>;
   importMonoBundleJson: (json: string | MonoProjectBundle) => { ok: boolean; error?: string; playheadBeat?: number };
-  showToast: (msg: string) => void;
+  showToast: (msg: string, action?: NonNullable<DawState['toastAction']>) => void;
   clearToast: () => void;
 }
 
@@ -640,9 +642,8 @@ export const useDawStore = create<DawState>((set, get) => {
   let historyDepth = 0;
   let workspaceRequest = 0;
   let bundleLoads = 0;
-  let logicImportRunning = false;
-  let flImportsRunning = 0;
-  const foreignImportRunning = () => logicImportRunning || flImportsRunning > 0;
+  let foreignImport: 'Logic' | 'FL Studio' | null = null;
+  const foreignImportRunning = () => foreignImport !== null;
   let midiScanRevision = 0;
   let openingSession = 0;
   // Unlike audio preparation, this changes only when a session is replaced.
@@ -1274,6 +1275,7 @@ export const useDawStore = create<DawState>((set, get) => {
     altKeyScale: 'Major',
   },
   toastMessage: null,
+  toastAction: null,
   stemImports: [],
   stemSaveQueued: false,
   finishStemBatch: id => set(s => ({
@@ -1535,7 +1537,7 @@ export const useDawStore = create<DawState>((set, get) => {
 
   // File > Project files used to bypass the open confirmation entirely.
   // File reads, native prompts and media copies can all finish after edits.
-  openProjectFile: async input => {
+  openProjectFile: async (input, imported) => {
     requireIdleProjectFiles();
     const selectedPath = typeof input === 'string' ? input : null;
     const file = typeof input === 'string' ? undefined : input;
@@ -1552,6 +1554,11 @@ export const useDawStore = create<DawState>((set, get) => {
           bundleLoads || get().updatingNow || get().editRecoveryBusy || get().saveModalOpen) {
         throw new Error('The session changed. Your latest changes stayed open. Try again.');
       }
+    };
+    const requireSavedImportSource = (warning?: string) => {
+      if (!warning && !get().hasUnsavedChanges && !get().commandHistory.activeTransaction) return;
+      throw new Error((warning ? warning + ' ' : '') +
+        'Save your current project before opening this import. Then try again from Projects.');
     };
     return orderedSave(async () => {
       checkCurrent();
@@ -1572,6 +1579,9 @@ export const useDawStore = create<DawState>((set, get) => {
           throw new Error('The selected file does not belong to this project folder. Choose the original .mono folder.');
         }
       }
+      if (imported && disk?.manifest_revision !== imported.manifestRevision) {
+        throw new Error('The imported project moved or changed. Your current session stayed open.');
+      }
       let doc = readProjectManifest(raw);
       let media: string | null = null;
       if (file && manifestUsesMedia(doc)) {
@@ -1583,19 +1593,25 @@ export const useDawStore = create<DawState>((set, get) => {
         if (!media) return;
         checkCurrent();
       }
-      const probe = get().refreshPluginEdits();
-      const warning = probe && await probe;
-      if (probe) checkCurrent();
-      if (warning || get().hasUnsavedChanges) {
-        if (!await engineBridge.confirmProjectSwitch(warning)) return;
-        checkCurrent();
-        // A second window may have saved or replaced the destination
-        // while the discard prompt was waiting. Do not open a stale read.
-        if (folder && disk) {
-          const latest = await engineBridge.loadProjectBundle(folder, true);
+      if (imported) {
+        // This receipt-bound shortcut must not offer to discard edits. An
+        // external move can still race a successful filesystem check.
+        requireSavedImportSource();
+      } else {
+        const probe = get().refreshPluginEdits();
+        const warning = probe && await probe;
+        if (probe) checkCurrent();
+        if (warning || get().hasUnsavedChanges) {
+          if (!await engineBridge.confirmProjectSwitch(warning)) return;
           checkCurrent();
-          if (latest.manifest_revision !== disk.manifest_revision || latest.bundle_dir !== disk.bundle_dir) {
-            throw new Error('The selected project changed. Your edits stayed open. Choose the folder again.');
+          // A second window may have saved or replaced the destination
+          // while the discard prompt was waiting. Do not open a stale read.
+          if (folder && disk) {
+            const latest = await engineBridge.loadProjectBundle(folder, true);
+            checkCurrent();
+            if (latest.manifest_revision !== disk.manifest_revision || latest.bundle_dir !== disk.bundle_dir) {
+              throw new Error('The selected project changed. Your edits stayed open. Choose the folder again.');
+            }
           }
         }
       }
@@ -1623,6 +1639,17 @@ export const useDawStore = create<DawState>((set, get) => {
         for (const track of doc.tracks) {
           for (const insert of track.inserts) insert.id = crypto.randomUUID();
         }
+      }
+      if (imported && disk) {
+        await engineBridge.verifyPublishedProjectImport(disk.bundle_dir, imported.manifestRevision, imported.mediaRevision);
+        checkCurrent();
+        // A vendor editor may have been opened or changed independently of
+        // the document while the destination was being checked. Finish that
+        // probe as the last await before applying the new session.
+        const probe = get().refreshPluginEdits();
+        const warning = probe && await probe;
+        if (probe) checkCurrent();
+        requireSavedImportSource(warning);
       }
       const parsed = get().importMonoBundleJson(doc);
       if (!parsed.ok) throw new Error(parsed.error);
@@ -1652,10 +1679,11 @@ export const useDawStore = create<DawState>((set, get) => {
     requireIdleProjectFiles();
     const fl = logicFolder === 'fl' || /\.flp$/i.test(path);
     const logic = !fl && (logicFolder || /\.logicx(?:[\\/]|$)|(?:^|[\\/])ProjectData$/i.test(path));
-    if ((logic || fl) && get().logicPlaybackBusy) throw new Error('Let the playback switch finish before importing.');
-    if (logic) {
-      if (logicImportRunning) throw new Error('A Logic project import is already running.');
-      logicImportRunning = true;
+    if (logic || fl) {
+      if (get().logicPlaybackBusy) throw new Error('Let the playback switch finish before importing.');
+      if (foreignImport) throw new Error(`A ${foreignImport} project import is already running.`);
+      const format = fl ? 'FL Studio' : 'Logic';
+      foreignImport = format;
       const generation = projectGeneration;
       const source = get().currentBundleDir;
       const revision = get().currentDocumentRevision;
@@ -1666,58 +1694,69 @@ export const useDawStore = create<DawState>((set, get) => {
         get().updatingNow || get().editRecoveryBusy || get().saveModalOpen || !!bundleLoads ||
         !!recordingBlocker() || !!importBlocker() || !!saveBlocker();
       const checkCurrent = () => {
-        if (stale()) throw new Error('The session changed. Your latest edits stayed open. Try the Logic import again.');
+        if (stale()) throw new Error(`The session changed. Your latest edits stayed open. Try the ${format} import again.`);
+      };
+      // Only a pristine scratch can auto-open. Keeping every existing
+      // editing session intact also preserves its Undo/Redo and live hosts.
+      const keepsCurrentSession = () => {
+        const active = get();
+        return !!(active.currentBundleDir || active.scratchBundleDir || active.projectNamedByUser ||
+          active.restartRevision || active.hasUnsavedChanges || active.canUndo || active.canRedo ||
+          active.commandHistory.activeTransaction || active.isPlaying);
+      };
+      let keepCurrent = keepsCurrentSession();
+      const activate = async (dir: string, bundle: MonoProjectBundle, receipt: string, mediaReceipt: string) => {
+        // Verify a usable copy without setting Recents or replacing the graph.
+        try {
+          await engineBridge.verifyPublishedProjectImport(dir, receipt, mediaReceipt);
+        } catch (error) {
+          refreshAfterSave();
+          throw new Error(`${format} import could not open. Your current session stayed open. ${String(error)}`);
+        }
+        if (keepCurrent || keepsCurrentSession() || stale()) {
+          refreshAfterSave();
+          get().showToast(`${format} import saved as a separate project. Your current session stayed open.`, {
+            label: 'Open imported project',
+            run: () => {
+              void get().openProjectFile(dir, { manifestRevision: receipt, mediaRevision: mediaReceipt })
+                .catch(error => get().showToast(error instanceof Error ? error.message : String(error)));
+            },
+          });
+          return;
+        }
+        await get().openProjectBundle(dir, bundle, receipt);
+        const accepted = () => projectGeneration === generation + 1 && get().currentBundleDir === dir;
+        if (!accepted()) return;
+        try {
+          await engineBridge.recordOpenedBundle(dir, receipt);
+        } catch (error) {
+          if (accepted()) get().showToast(`${format} project opened, but Recents could not be updated: ${String(error)}`);
+        }
+        refreshAfterSave();
       };
       try {
         const probe = get().refreshPluginEdits();
         const warning = probe && await probe;
         if (probe) checkCurrent();
-        if ((warning || get().hasUnsavedChanges) && !await engineBridge.confirmProjectSwitch(warning)) return;
-        checkCurrent();
-        if (!get().workspace?.projects_root) {
-          set({ pendingImport: {path, format: true}, workspaceModalOpen: true, workspaceModalMode: 'setup' });
+        keepCurrent ||= !!warning || keepsCurrentSession();
+        if (!projects) {
+          set({ pendingImport: {path, format: fl ? 'fl' : true}, workspaceModalOpen: true, workspaceModalMode: 'setup' });
           return;
         }
-        const { importLogicProject } = await import('../engine/logicProject');
+        if ((warning || get().hasUnsavedChanges) && !await engineBridge.confirmSeparateProjectImport(format, warning)) return;
         checkCurrent();
-        await importLogicProject(path, get().externalPlugins, checkCurrent, async (dir, bundle, revision) => {
-          // Publishing is atomic and does not activate the destination. A
-          // newer edit during the native commit must never lose its session.
-          if (stale()) {
-            refreshAfterSave();
-            get().showToast('Logic import saved as a separate project. Your current session stayed open.');
-            return;
-          }
-          await get().openProjectBundle(dir, bundle, revision);
-          const accepted = () => projectGeneration === generation + 1 && get().currentBundleDir === dir;
-          if (!accepted()) return;
-          try {
-            await engineBridge.recordOpenedBundle(dir, revision);
-          } catch (error) {
-            if (accepted()) get().showToast('Logic project opened, but Recents could not be updated: ' + String(error));
-          }
-          refreshAfterSave();
-        });
-      } finally {
-        logicImportRunning = false;
-      }
-      return;
-    }
-    if (fl) {
-      ++flImportsRunning;
-      try {
-        const probe = get().refreshPluginEdits();
-        const warning = probe && await probe;
-        if (probe) requireIdleProjectFiles();
-        if ((warning || get().hasUnsavedChanges) && !await engineBridge.confirmProjectSwitch(warning)) return;
-        if (!get().workspace?.projects_root) {
-          set({ pendingImport: {path, format: 'fl'}, workspaceModalOpen: true, workspaceModalMode: 'setup' });
-          return;
+        if (fl) {
+          const { importFlProject } = await import('../engine/flProject');
+          checkCurrent();
+          const saved = await importFlProject(path, get().externalPlugins, projects, checkCurrent);
+          if (saved) await activate(saved.dir, saved.bundle, saved.revision, saved.mediaRevision);
+        } else {
+          const { importLogicProject } = await import('../engine/logicProject');
+          checkCurrent();
+          await importLogicProject(path, get().externalPlugins, checkCurrent, activate);
         }
-        const dir = await (await import('../engine/flProject')).importFlProject(path, get().externalPlugins);
-        if (dir) await get().openProjectBundle(dir);
       } finally {
-        --flImportsRunning;
+        foreignImport = null;
       }
       return;
     }
@@ -2198,6 +2237,7 @@ export const useDawStore = create<DawState>((set, get) => {
     set((s) => ({
       workspaceModalOpen: open,
       launchOpenError: open ? s.launchOpenError : null,
+      pendingImport: open ? s.pendingImport : null,
       workspaceModalMode: mode ?? s.workspaceModalMode,
     }));
   },
@@ -5154,17 +5194,17 @@ export const useDawStore = create<DawState>((set, get) => {
     return { ok: true, playheadBeat: b.session.playheadBeat };
   },
 
-  showToast: (msg) => {
+  showToast: (msg, action) => {
     if (toastTimer) clearTimeout(toastTimer);
-    set({ toastMessage: msg });
+    set({ toastMessage: msg, toastAction: action ?? null });
     toastTimer = setTimeout(() => {
-      set({ toastMessage: null });
-    }, 3400);
+      set({ toastMessage: null, toastAction: null });
+    }, action ? 15000 : 3400);
   },
 
   clearToast: () => {
     if (toastTimer) clearTimeout(toastTimer);
-    set({ toastMessage: null });
+    set({ toastMessage: null, toastAction: null });
   },
 
   setUpdateModalOpen: (open) => set({ updateModalOpen: open }),

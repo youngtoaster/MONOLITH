@@ -107,13 +107,13 @@ export function buildLogicRegions(logic: LogicProject, tracks: Track[], assets: 
 
 export async function importLogicProject(path: string, plugins: DiscoveredExternalPlugin[],
   checkCurrent: () => void,
-  openBundle: (dir: string, saved: MonoProjectBundle, revision: string) => Promise<void>) {
+  openBundle: (dir: string, saved: MonoProjectBundle, revision: string, mediaRevision: string) => Promise<void>) {
   const progress = logicProgress();
   try {
     const saved = await processLogicProject(path, plugins, progress, checkCurrent);
     if (saved) {
       progress.update('Opening session', `${saved.bundle.tracks.length} tracks · ${saved.bundle.regions.length} regions`);
-      await openBundle(saved.dir, saved.bundle, saved.revision);
+      await openBundle(saved.dir, saved.bundle, saved.revision, saved.mediaRevision);
     }
   } finally {
     progress.dispose();
@@ -173,7 +173,9 @@ async function processLogicProject(path: string, plugins: DiscoveredExternalPlug
     progress.update('Saving project', `${sources.length} audio files · ${bundle.regions.length} regions`, sources.length, sources.length);
     const saved = await engineBridge.publishLogicImport(stage.token, raw);
     published = true;
-    return { dir: saved.bundle_dir, bundle: readProjectManifest(saved.project_json), revision: saved.manifest_revision };
+    if (!saved.bundle_dir || !saved.manifest_revision || !saved.media_revision) throw new Error('Could not verify the new Logic project.');
+    return { dir: saved.bundle_dir, bundle: readProjectManifest(saved.project_json),
+      revision: saved.manifest_revision, mediaRevision: saved.media_revision };
   } finally {
     if (!published) await engineBridge.discardLogicImport(stage.token).catch(error => {
       console.warn('Could not clear the private Logic import stage', error);

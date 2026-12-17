@@ -60,7 +60,7 @@ struct AppState {
     // Device changes also rebuild the graph. Serialize these two worker jobs.
     graph_update: tokio::sync::Mutex<()>,
     exports: ExportJobs,
-    logic_imports: Mutex<std::collections::HashMap<String, workspace::StagedLogicImport>>,
+    project_imports: Mutex<std::collections::HashMap<String, workspace::StagedProjectImport>>,
     engine: std::sync::Arc<AudioEngineHandle>,
     midi: Mutex<MidiEngineManager>,
     midi_monitor_rx: std::sync::Arc<Mutex<Receiver<MidiMonitorPacket>>>,
@@ -654,7 +654,7 @@ struct LogicImportProgress {
 }
 
 #[derive(Serialize)]
-struct LogicImportStageResult {
+struct ProjectImportStageResult {
     token: String,
     project_json: String,
     assets: std::collections::HashMap<String, ImportedAudioAsset>,
@@ -666,35 +666,78 @@ async fn stage_logic_import(
     project_name: String,
     sources: Vec<String>,
     on_progress: Channel<LogicImportProgress>,
-) -> Result<LogicImportStageResult, String> {
+) -> Result<ProjectImportStageResult, String> {
     let rate = state.engine.current_sample_rate();
     let (stage, project_json, assets) = tokio::task::spawn_blocking(move || {
-        workspace::stage_logic_import(&project_name, &sources, rate, |completed, total, source| {
+        workspace::stage_project_import(workspace::ProjectImportFormat::Logic, None, &project_name, &sources, rate, |completed, total, source| {
             on_progress.send(LogicImportProgress { completed, total, source: source.to_owned() })
                 .map_err(|_| "The Logic import window is no longer open.".to_string())
         })
     }).await.map_err(|error| error.to_string())??;
+    remember_project_import(&state, stage, project_json, assets)
+}
+
+#[tauri::command]
+async fn stage_fl_import(
+    state: State<'_, AppState>,
+    project_name: String,
+    projects_root: String,
+    sources: Vec<String>,
+) -> Result<ProjectImportStageResult, String> {
+    let rate = state.engine.current_sample_rate();
+    let (stage, project_json, assets) = tokio::task::spawn_blocking(move || {
+        workspace::stage_project_import(workspace::ProjectImportFormat::FlStudio, Some(&projects_root),
+            &project_name, &sources, rate, |_, _, _| Ok(()))
+    }).await.map_err(|error| error.to_string())??;
+    remember_project_import(&state, stage, project_json, assets)
+}
+
+fn remember_project_import(
+    state: &AppState,
+    stage: workspace::StagedProjectImport,
+    project_json: String,
+    assets: std::collections::HashMap<String, ImportedAudioAsset>,
+) -> Result<ProjectImportStageResult, String> {
     let token = stage.token();
-    state.logic_imports.lock().map_err(|_| "Unable to track the Logic import.")?
+    state.project_imports.lock().map_err(|_| "Unable to track the project import.")?
         .insert(token.clone(), stage);
-    Ok(LogicImportStageResult { token, project_json, assets })
+    Ok(ProjectImportStageResult { token, project_json, assets })
 }
 
 #[tauri::command]
 async fn publish_logic_import(
-    state: State<'_, AppState>,
-    token: String,
-    project_json: String,
-) -> Result<CreatedProjectResult, String> {
-    let stage = state.logic_imports.lock().map_err(|_| "Unable to track the Logic import.")?
-        .remove(&token).ok_or("This Logic import is no longer pending.")?;
-    tokio::task::spawn_blocking(move || CreatedProjectResult::committed(stage.publish(&project_json)?))
+    state: State<'_, AppState>, token: String, project_json: String,
+) -> Result<workspace::PublishedProjectImport, String> {
+    publish_project_import(state, token, project_json).await
+}
+
+#[tauri::command]
+async fn publish_project_import(
+    state: State<'_, AppState>, token: String, project_json: String,
+) -> Result<workspace::PublishedProjectImport, String> {
+    let stage = state.project_imports.lock().map_err(|_| "Unable to track the project import.")?
+        .remove(&token).ok_or("This project import is no longer pending.")?;
+    tokio::task::spawn_blocking(move || stage.publish(&project_json))
         .await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
+async fn verify_published_project_import(
+    bundle_dir: String, manifest_revision: String, media_revision: String,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || workspace::verify_published_project_import(
+        std::path::Path::new(&bundle_dir), &manifest_revision, &media_revision,
+    )).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn discard_logic_import(state: State<'_, AppState>, token: String) -> Result<(), String> {
-    let stage = state.logic_imports.lock().map_err(|_| "Unable to track the Logic import.")?.remove(&token);
+    discard_project_import(state, token).await
+}
+
+#[tauri::command]
+async fn discard_project_import(state: State<'_, AppState>, token: String) -> Result<(), String> {
+    let stage = state.project_imports.lock().map_err(|_| "Unable to track the project import.")?.remove(&token);
     tokio::task::spawn_blocking(move || drop(stage)).await.map_err(|error| error.to_string())
 }
 
@@ -1257,7 +1300,7 @@ pub fn run() {
         .manage(AppState {
             graph_update: tokio::sync::Mutex::new(()),
             exports: ExportJobs::default(),
-            logic_imports: Mutex::new(std::collections::HashMap::new()),
+            project_imports: Mutex::new(std::collections::HashMap::new()),
             engine: std::sync::Arc::new(engine),
             midi: Mutex::new(midi_manager),
             midi_monitor_rx: std::sync::Arc::new(Mutex::new(ui_midi_rx)),
@@ -1297,6 +1340,10 @@ pub fn run() {
             stage_logic_import,
             publish_logic_import,
             discard_logic_import,
+            stage_fl_import,
+            publish_project_import,
+            verify_published_project_import,
+            discard_project_import,
             show_project_import_message,
             flstudio::fl_files,
             flstudio::read_fl_project,

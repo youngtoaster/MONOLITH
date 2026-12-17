@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.39
+
+- FL Studio imports now publish a complete project only after its audio and project files are ready. A failed or canceled import leaves no partial project in Projects or Recents.
+- Logic and FL Studio imports leave an existing session open and put the finished copy in Projects. Save any unsaved edits before using Open imported project. A pristine blank session can still open a completed import automatically.
+- Before opening an imported copy, MONOLITH checks that the folder, project documents, and required audio still match. A copy that cannot be verified won't replace an edited session.
+
 ## 3.3.38
 
 - Redesigned all 31 built-in insert editors with effect-specific displays and grouped controls. The new panels fit smaller windows and are keyboard accessible. Existing session settings, audio processing, and third-party plug-in windows are unchanged.

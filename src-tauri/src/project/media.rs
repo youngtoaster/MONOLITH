@@ -120,6 +120,20 @@ pub(super) fn media_plan(
     Ok(files)
 }
 
+// Bind the published media to the files that were staged without reading
+// or hashing every PCM sample again when an import is about to open.
+pub(crate) fn import_media_receipt(doc: &Value, bundle: &Path) -> Outcome<String> {
+    let mut files = media_plan(doc, Some(bundle), None)?;
+    files.sort_unstable_by(|a, b| a.relative.cmp(&b.relative));
+    let files = files.iter().map(|file| {
+        let identity = super::bundle::file_identity(&bundle.join(&file.relative))
+            .map_err(|e| format!("Cannot verify {}: {e}", file.relative))?;
+        Ok((&file.relative, file.bytes, file.modified_ns, identity))
+    }).collect::<Outcome<Vec<_>>>()?;
+    let encoded = serde_json::to_string(&files).map_err(|e| e.to_string())?;
+    Ok(super::bundle::manifest_revision(&encoded))
+}
+
 fn stamp(meta: &fs::Metadata) -> u64 {
     meta.modified()
         .ok()

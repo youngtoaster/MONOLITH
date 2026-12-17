@@ -1,9 +1,10 @@
+import { readProjectManifest } from './manifestImport';
 import { importedAudioWindow } from './importedAudioWindow';
 import { invoke } from '@tauri-apps/api/core';
 import { createInitialTracks, TRACK_COLOR_PALETTE } from '../data/defaultSession';
 import { autoLogicTarget, mapLogicInsert } from './logicMapping';
 import { reviewLogicInserts } from '../components/LogicInsertReview';
-import type { LogicInsertSource, DiscoveredExternalPlugin, ImportedAudioAsset, MonoProjectBundle, TimelineRegion, Track } from '../types/daw';
+import type { LogicInsertSource, DiscoveredExternalPlugin, MonoProjectBundle, TimelineRegion, Track } from '../types/daw';
 import { chooseLogicProject } from './chooseLogicProject';
 import { findFlSample, readFlp } from './flFormat';
 import { engineBridge } from './tauriBridge';
@@ -11,12 +12,16 @@ import { engineBridge } from './tauriBridge';
 const confirm = (title: string, message: string) => invoke<boolean>('confirm_project_action',{title,message});
 const list = (path: string, media: boolean) => invoke<string[]>('fl_files',{path,media});
 
-export async function importFlProject(path: string, library: DiscoveredExternalPlugin[]) {
+export async function importFlProject(path: string, library: DiscoveredExternalPlugin[],
+  projectsRoot: string, checkCurrent: () => void) {
   const paths = await list(path,false);
+  checkCurrent();
   if(!paths.length) throw Error('No .flp files found. For a zipped FL Studio project, extract the pack and select its folder.');
   const file = paths.length===1 ? paths[0] : await chooseLogicProject(paths,'Choose an FL Studio project',paths);
   if(!file) return null;
+  checkCurrent();
   const raw = await invoke<ArrayBuffer>('read_fl_project',{path:file});
+  checkCurrent();
   const song = readFlp(new Uint8Array(raw));
   const options = song.arrangements.filter(a=>a.items.length);
   const warnings: string[] = [];
@@ -24,6 +29,7 @@ export async function importFlProject(path: string, library: DiscoveredExternalP
   if(options.length>1) {
     const selected = await chooseLogicProject(options.map((_,i)=>String(i)), 'Choose an FL arrangement',options.map(a=>a.name));
     if(selected===null) return null;
+    checkCurrent();
     arrangement = options[Number(selected)];
   }
   if(!arrangement) {
@@ -44,6 +50,7 @@ export async function importFlProject(path: string, library: DiscoveredExternalP
     if(ref) samples.add(ref);
   }
   const files = samples.size ? await list(path,true) : [];
+  checkCurrent();
   const resolved = new Map<string,string>();
   const resolve = () => {
     for(const ref of samples) {
@@ -52,9 +59,14 @@ export async function importFlProject(path: string, library: DiscoveredExternalP
     }
   };
   resolve();
-  if(resolved.size<samples.size && await confirm('Locate FL samples', 'Some samples could not be uniquely located. Search an additional sample folder?')) {
-    const extra = await engineBridge.pickFolder('Choose an FL Studio samples folder');
-    if(extra) {files.push(...await list(extra,true));resolve();}
+  if(resolved.size<samples.size) {
+    const search = await confirm('Locate FL samples', 'Some samples could not be uniquely located. Search an additional sample folder?');
+    checkCurrent();
+    if(search) {
+      const extra = await engineBridge.pickFolder('Choose an FL Studio samples folder');
+      checkCurrent();
+      if(extra) { files.push(...await list(extra,true)); checkCurrent(); resolve(); }
+    }
   }
   const defaults = createInitialTracks();
   const tracks = new Map<string,Track>(), regions: TimelineRegion[] = [];
@@ -113,6 +125,7 @@ export async function importFlProject(path: string, library: DiscoveredExternalP
   if(missing.length) warnings.push('Muted placeholders for missing or ambiguous samples:\n'+missing.join('\n'));
   warnings.push('FL instruments, effect states, mixer sends, automation and time stretching require manual setup. MIDI tracks use a MONOLITH preview instrument.');
   if(!await confirm('Import '+title+'?',regions.length+' clips on '+tracks.size+' tracks · '+song.bpm+' BPM\n\n'+warnings.join('\n\n'))) return null;
+  checkCurrent();
   const master:Track={...defaults.find(t=>t.kind==='master')!,id:'master',inserts:[],faderDb:0};
   const ordered=[...tracks.values()];
   for(const [index, strip] of song.mixer.entries()) {
@@ -132,27 +145,35 @@ export async function importFlProject(path: string, library: DiscoveredExternalP
   ordered.forEach((t,i)=>{t.index=i;});
   const reviewed=ordered.some(t=>t.inserts.length) ? await reviewLogicInserts(ordered,library,true,warnings) : ordered;
   if(!reviewed) return null;
-  const created=await engineBridge.createProject(null,title+' (FL import)');
-  const bundle:MonoProjectBundle=JSON.parse(created.project_json);
-  bundle.tracks=reviewed;bundle.regions=regions;
-  const meter={bpm:song.bpm,timeSigNum:song.numerator,timeSigDen:song.denominator};
-  Object.assign(bundle.session,meter,{loopEnabled:false,tempoMap:[{beat:0,...meter}]});
-  const assets=new Map<string,ImportedAudioAsset>();
-  const errors=new Map<string,string>();
-  for(const clip of regions) {
-    const source=sources.get(clip.id);
-    if(!source) continue;
-    if(!assets.has(source) && !errors.has(source)) {
-      try { assets.set(source,await engineBridge.importLocalAudio(source,created.bundle_dir)); }
-      catch(error){ errors.set(source,String(error)); }
+  checkCurrent();
+  const stage = await engineBridge.stageFlImport(title+' (FL import)', projectsRoot, [...new Set(sources.values())]);
+  let published = false;
+  try {
+    checkCurrent();
+    const bundle:MonoProjectBundle=JSON.parse(stage.project_json);
+    bundle.tracks=reviewed;bundle.regions=regions;
+    const meter={bpm:song.bpm,timeSigNum:song.numerator,timeSigDen:song.denominator};
+    Object.assign(bundle.session,meter,{loopEnabled:false,tempoMap:[{beat:0,...meter}]});
+    for(const clip of regions) {
+      const source=sources.get(clip.id);
+      if(!source) continue;
+      const asset=stage.assets[source];
+      if(!asset) throw new Error('Could not link the FL Studio audio for “'+clip.name+'”. Import it again.');
+      Object.assign(clip,{wavPath:asset.wav_relative_path,peakCachePath:asset.peak_relative_path,
+        ...importedAudioWindow(asset,song.bpm,clip.offsetBeats,clip.durationBeats)});
     }
-    const asset=assets.get(source);
-    if(asset) Object.assign(clip,{wavPath:asset.wav_relative_path,peakCachePath:asset.peak_relative_path,
-      ...importedAudioWindow(asset,song.bpm,clip.offsetBeats,clip.durationBeats)});
-    else {clip.muted=true;clip.name='Unreadable · '+clip.name;}
+    const assets=Object.values(stage.assets);
+    bundle.directories={audio:assets.map(a=>a.wav_relative_path),peaks:assets.map(a=>a.peak_relative_path)};
+    const raw=JSON.stringify(bundle);
+    readProjectManifest(raw);
+    checkCurrent();
+    const saved=await engineBridge.publishProjectImport(stage.token,raw);
+    published=true;
+    if(!saved.bundle_dir || !saved.manifest_revision || !saved.media_revision) throw new Error('Could not verify the new FL Studio project.');
+    return {dir:saved.bundle_dir,bundle:readProjectManifest(saved.project_json),revision:saved.manifest_revision,mediaRevision:saved.media_revision};
+  } finally {
+    if(!published) await engineBridge.discardProjectImport(stage.token).catch(error=>{
+      console.warn('Could not clear the private FL Studio import stage', error);
+    });
   }
-  bundle.directories={audio:[...assets.values()].map(a=>a.wav_relative_path),peaks:[...assets.values()].map(a=>a.peak_relative_path)};
-  await engineBridge.saveProjectBundle(created.bundle_dir,JSON.stringify(bundle),created.manifest_revision);
-  if(errors.size) await invoke('show_project_import_message',{message:'These clips were saved as muted placeholders:\n'+[...errors].map(([p,e])=>p+' — '+e).join('\n')});
-  return created.bundle_dir;
 }

@@ -52,6 +52,7 @@ export function App() {
   const themeMode = useDawStore((s) => s.themeMode);
   const studioTheme = useDawStore((s) => s.studioTheme);
   const toastMessage = useDawStore(s => s.toastMessage !== s.projectSaveError ? s.toastMessage : null);
+  const toastAction = useDawStore(s => s.toastAction);
   const clearToast = useDawStore((s) => s.clearToast);
 
   useEffect(() => {
@@ -278,6 +279,12 @@ export function App() {
         >
           <span className="w-1.5 h-1.5 rounded-full bg-[#E59A3C] shrink-0" aria-hidden="true" />
           <span>{toastMessage}</span>
+          {toastAction && (
+            <button type="button" disabled={modalOpen} className="shrink-0 rounded border border-[#69CDDC]/60 px-2 py-1 text-[#69CDDC] hover:bg-[#38B2C4]/10 disabled:opacity-50"
+              onClick={event => { event.stopPropagation(); clearToast(); toastAction.run(); }}>
+              {toastAction.label}
+            </button>
+          )}
         </div>
       )}
     </div>
