@@ -766,11 +766,34 @@ fn save_project_bundle(
 }
 
 #[tauri::command]
-async fn load_project_bundle(bundle_dir: String) -> Result<CreatedProjectResult, String> {
+async fn load_project_bundle(bundle_dir: String, defer_activation: Option<bool>) -> Result<CreatedProjectResult, String> {
     let loaded = tokio::task::spawn_blocking(move || CreatedProjectResult::load(&bundle_dir))
         .await.map_err(|e| e.to_string())??;
-    record_last_opened_bundle(&loaded.bundle_dir);
+    if !defer_activation.unwrap_or(false) {
+        record_last_opened_bundle(&loaded.bundle_dir);
+    }
     Ok(loaded)
+}
+
+#[tauri::command]
+fn workspace_record_opened_bundle(bundle_dir: String, expected_revision: String) -> Result<(), String> {
+    Folder::source(Some(std::path::Path::new(&bundle_dir)), Some(&expected_revision))?;
+    record_last_opened_bundle(&bundle_dir);
+    Ok(())
+}
+
+#[tauri::command]
+async fn workspace_import_manifest_copy(
+    source_bundle_dir: String,
+    project_json: String,
+    expected_revision: Option<String>,
+) -> Result<CreatedProjectResult, String> {
+    tokio::task::spawn_blocking(move || {
+        let copied = workspace::import_manifest_copy(
+            std::path::Path::new(&source_bundle_dir), &project_json, expected_revision.as_deref(),
+        )?;
+        CreatedProjectResult::committed(copied)
+    }).await.map_err(|e| e.to_string())?
 }
 
 fn edit_recovery_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -1138,6 +1161,8 @@ pub fn run() {
             set_external_plugin_state,
             save_project_bundle,
             load_project_bundle,
+            workspace_record_opened_bundle,
+            workspace_import_manifest_copy,
             save_recovery_session,
             load_recovery_session,
             clear_recovery_session,

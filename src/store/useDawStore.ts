@@ -1,3 +1,4 @@
+import { manifestUsesMedia, readProjectManifest, sameBundlePath } from '../engine/manifestImport';
 import { canMoveWorkspaceItem } from '../engine/workspaceRemoval';
 import { referenceGainDb, sameReferenceSource, withReferenceGain } from '../engine/referenceLevels';
 import { readEditRecoveryPreference, writeEditRecoveryPreference, type EditRecoverySummary } from '../engine/editRecovery';
@@ -485,6 +486,7 @@ interface DawState {
   toggleMidiInputPort: (portId: string) => Promise<void>;
   setPluginManagerModalOpen: (open: boolean, targetId?: string) => void;
   setBundleModalOpen: (open: boolean) => void;
+  openProjectFile: (file?: Pick<File, 'text'>) => Promise<void>;
   setProjectTitle: (title: string) => void;
   exportMonoBundleJson: (titleOverride?: string) => MonoProjectBundle;
   importMonoBundleJson: (json: string | MonoProjectBundle) => { ok: boolean; error?: string; playheadBeat?: number };
@@ -1364,6 +1366,93 @@ export const useDawStore = create<DawState>((set, get) => {
         if (accepted()) await engineBridge.clearRecoverySession();
       } catch (error) {
         if (accepted()) get().showToast('Project opened, but workspace history could not be updated: ' + String(error));
+      }
+      refreshAfterSave();
+    });
+  },
+
+  // File > Project files used to bypass the open confirmation entirely.
+  // File reads, native prompts and media copies can all finish after edits.
+  openProjectFile: async file => {
+    requireIdleProjectFiles();
+    const generation = projectGeneration;
+    const source = get().currentBundleDir;
+    const modal = get().bundleModalOpen;
+    const changed = trackDocumentEdits();
+    const checkCurrent = () => {
+      requireIdleProjectFiles(true);
+      if (generation !== projectGeneration || source !== get().currentBundleDir || changed() ||
+          (modal && !get().bundleModalOpen) || bundleLoads || get().updatingNow || get().editRecoveryBusy || get().saveModalOpen) {
+        throw new Error('The session changed. Your latest changes stayed open. Try again.');
+      }
+    };
+    return orderedSave(async () => {
+      checkCurrent();
+      const folder = file ? null : await engineBridge.pickMonoBundle(get().workspace?.projects_root);
+      if (!file && !folder) return;
+      checkCurrent();
+      let disk = folder ? await engineBridge.loadProjectBundle(folder, true) : null;
+      const raw = file ? await file.text() : disk?.project_json;
+      checkCurrent();
+      if (!raw || (folder && !disk?.manifest_revision)) throw new Error('Missing project manifest or revision.');
+      let doc = readProjectManifest(raw);
+      let media: string | null = null;
+      if (file && manifestUsesMedia(doc)) {
+        if (!isTauriRuntime()) throw new Error('Use the desktop app to import a manifest with audio.');
+        media = await engineBridge.pickFolder(
+          'Choose the original .mono folder to copy this backup’s audio into a new project',
+          get().workspace?.projects_root,
+        );
+        if (!media) return;
+        checkCurrent();
+      }
+      if (get().hasUnsavedChanges) {
+        if (!await engineBridge.confirmProjectSwitch()) return;
+        checkCurrent();
+        // A second window may have saved or replaced the destination
+        // while the discard prompt was waiting. Do not open a stale read.
+        if (folder && disk) {
+          const latest = await engineBridge.loadProjectBundle(folder, true);
+          checkCurrent();
+          if (latest.manifest_revision !== disk.manifest_revision) {
+            throw new Error('The selected project changed. Your edits stayed open. Choose the folder again.');
+          }
+        }
+      }
+      if (media) {
+        const same = sameBundlePath(media, source);
+        const expected = same ? get().currentDocumentRevision : null;
+        if (same && !expected) throw new Error('Reopen the original project to verify its audio folder.');
+        disk = await engineBridge.importManifestCopy(media, raw, expected);
+        checkCurrent();
+        if (!disk.bundle_dir || !disk.manifest_revision || sameBundlePath(disk.bundle_dir, media) || sameBundlePath(disk.bundle_dir, source)) {
+          throw new Error('The imported session needs a separate working folder.');
+        }
+        doc = readProjectManifest(disk.project_json);
+      } else if (file) {
+        // Standalone JSON has no native source or destination. New insert
+        // IDs prevent a previous instance from masking the imported preset.
+        for (const track of doc.tracks) {
+          for (const insert of track.inserts) insert.id = crypto.randomUUID();
+        }
+      }
+      const parsed = get().importMonoBundleJson(doc);
+      if (!parsed.ok) throw new Error(parsed.error);
+      if (get().isPlaying) get().stop();
+      const playhead = parsed.playheadBeat ?? 0;
+      engineBridge.setPlayheadBeats(Number.isFinite(playhead) ? playhead : 0);
+      const directory = disk?.bundle_dir ?? null;
+      set({
+        currentBundleDir: directory, currentDocumentRevision: disk?.manifest_revision ?? null,
+        scratchBundleDir: file ? directory : null, projectNamedByUser: !file,
+        hasUnsavedChanges: !!file, workspaceModalOpen: false, bundleModalOpen: false,
+      });
+      void get().prepareSessionAudio();
+      if (!disk) return;
+      try {
+        await engineBridge.recordOpenedBundle(disk.bundle_dir, disk.manifest_revision);
+      } catch (error) {
+        if (generation + 1 === projectGeneration) get().showToast('Opened project, but Recents could not be updated: ' + String(error));
       }
       refreshAfterSave();
     });

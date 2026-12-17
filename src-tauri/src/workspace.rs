@@ -445,6 +445,7 @@ pub fn initialize_workspace(root_dir: &str, install_templates: bool) -> Result<W
 #[derive(Clone, Copy, PartialEq)]
 enum NewBundle {
     Project,
+    ImportedManifest,
     Template,
 }
 
@@ -493,6 +494,7 @@ fn write_new_bundle(
     let mut stage = BundleStage::new(parent)?;
     let slug = match kind {
         NewBundle::Template => template_slug(parent, title)?,
+        NewBundle::ImportedManifest => sanitize_bundle_slug(title),
         NewBundle::Project => {
             doc["session"]["playheadBeat"] = json!(0);
             sanitize_bundle_slug(title)
@@ -506,14 +508,23 @@ fn write_new_bundle(
         } else {
             format!(" {number}")
         };
-        let filename = format!("{slug}{suffix}.mono");
+        // A media import is still awaiting first Save. Its default name
+        // must resolve to this copy, not truncate back to the source.
+        let (candidate, filename) = if kind == NewBundle::ImportedManifest && number > 1 {
+            let base: String = title.chars().take(64 - suffix.len()).collect();
+            let name = format!("{}{suffix}", base.trim_end());
+            let filename = format!("{}.mono", sanitize_bundle_slug(&name));
+            (name, filename)
+        } else {
+            (format!("{title}{suffix}"), format!("{slug}{suffix}.mono"))
+        };
         let target = parent.join(&filename);
-        if kind == NewBundle::Project && target.symlink_metadata().is_ok() {
+        if kind != NewBundle::Template && target.symlink_metadata().is_ok() {
             continue;
         }
         doc["bundleName"] = json!(filename);
         doc["savedAt"] = json!(Utc::now().to_rfc3339());
-        doc["session"]["title"] = json!(format!("{title}{suffix}"));
+        doc["session"]["title"] = json!(candidate);
         let updated = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
         let (entry, receipt) = save_staged_mono_bundle(stage.path(), &updated)?;
         if let Some(source) = source { source.verify()?; }
@@ -611,6 +622,51 @@ pub fn create_unopened_project(
         },
     )?;
     Ok((dir.to_string_lossy().into_owned(), doc, receipt))
+}
+
+// A JSON backup carries relative media names, not the recordings or the
+// authority to write the old project. The artist selects the source folder;
+// stage only the listed media and publish a distinct, unactivated copy.
+pub fn import_manifest_copy(
+    source: &Path,
+    raw: &str,
+    expected_revision: Option<&str>,
+) -> Result<(String, String, String), String> {
+    let root = load_app_settings().projects_root.ok_or("Choose your Projects folder first.")?;
+    import_manifest_in(&Path::new(&root).join("Projects"), source, raw, expected_revision)
+}
+
+fn import_manifest_in(
+    projects: &Path,
+    source: &Path,
+    raw: &str,
+    expected_revision: Option<&str>,
+) -> Result<(String, String, String), String> {
+    if !projects.is_dir() {
+        return Err("Choose your Projects folder first.".into());
+    }
+    // The old project.json may be exactly what this backup is restoring.
+    // Only a real .mono directory is needed; validate every linked file below.
+    if !plain_workspace_entry(source, true)
+        || !source.extension().and_then(|s| s.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("mono"))
+    {
+        return Err("Choose the original .mono project folder containing this backup’s audio.".into());
+    }
+    let guard = match expected_revision {
+        Some(_) => Folder::source(Some(source), expected_revision)?,
+        None => Some(Folder::open(source)?),
+    };
+    crate::project::media::check_copy_parent(source, projects)?;
+    let doc: serde_json::Value = serde_json::from_str(raw).map_err(|e| format!("Invalid manifest: {e}"))?;
+    let name = doc["session"]["title"].as_str().ok_or("Missing project title.")?;
+    let (dir, saved, receipt) = write_new_bundle(
+        guard.as_ref(), projects, name, NewBundle::ImportedManifest, raw,
+        |doc, stage| {
+            fresh_template_slots(doc)?;
+            crate::project::media::copy_manifest_media(doc, source, stage)
+        },
+    )?;
+    Ok((dir.to_string_lossy().into_owned(), saved, receipt))
 }
 
 pub fn save_project_as_template(
@@ -1598,6 +1654,110 @@ mod tests {
         save_mono_bundle(&folder, &raw).unwrap();
         std::fs::write(folder.join("audio/take.wav"), b"retain all takes").unwrap();
         (folder, manifest_revision(&raw))
+    }
+
+    #[test]
+    fn importing_manifest_stages_an_independent_copy_and_preserves_the_original_and_playhead() {
+        use std::fs;
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let (source, _) = removal_fixture(root, "Song.mono");
+        let (_, original, expected) = load_open_project(&source).unwrap();
+        fs::write(source.join("project.json.bak"), b"older edit").unwrap();
+        let mut backup: serde_json::Value = serde_json::from_str(&original).unwrap();
+        backup["session"]["title"] = json!("Song");
+        backup["session"]["playheadBeat"] = json!(7.25);
+        backup["tracks"][0]["inserts"] = json!([{"id":"old","stateChunkB64":"U29uZw=="}]);
+        backup["regions"] = json!([{"wavPath":"audio/voice.wav"}]);
+        backup["directories"] = json!({
+            "audio":["audio/voice.wav"], "peaks":["peaks/empty.peak", "peaks/absent.peak"]
+        });
+        fs::write(source.join("peaks/empty.peak"), []).unwrap();
+        let raw = backup.to_string();
+        let restore = || import_manifest_in(root, &source, &raw, Some(&expected));
+        assert!(restore().unwrap_err().contains("voice.wav"));
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+        let wave = source.join("audio/voice.wav");
+        for invalid in [&b""[..], b"an interrupted recording with no WAV header"] {
+            fs::write(&wave, invalid).unwrap();
+            assert!(restore().unwrap_err().contains("voice.wav"));
+            assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+        }
+        let spec = hound::WavSpec {
+            channels: 2, sample_rate: 48_000, bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        hound::WavWriter::create(&wave, spec).unwrap().finalize().unwrap();
+        assert!(fs::metadata(&wave).unwrap().len() > 0);
+        assert!(restore().unwrap_err().contains("voice.wav"));
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+        assert_eq!(load_mono_bundle(&source).unwrap(), original);
+        assert_eq!(fs::read(source.join("project.json.bak")).unwrap(), b"older edit");
+        synthesize_starter_beat_wav(&wave, &source.join("peaks/voice.peak")).unwrap();
+        let (dir, imported, receipt) = restore().unwrap();
+        let copy = root.join("Song 2.mono");
+        assert!(!copy.join("peaks/empty.peak").exists());
+        assert_eq!(Path::new(&dir), copy);
+        assert_eq!(load_open_project(&copy).unwrap(), (dir, imported.clone(), receipt));
+        let doc: serde_json::Value = serde_json::from_str(&imported).unwrap();
+        assert_eq!(doc["session"]["playheadBeat"], 7.25);
+        assert_ne!(doc["tracks"][0]["inserts"][0]["id"], "old");
+        assert_eq!(doc["tracks"][0]["inserts"][0]["stateChunkB64"], "U29uZw==");
+        let copied = copy.join("audio/voice.wav");
+        assert_eq!(fs::read(&wave).unwrap(), fs::read(&copied).unwrap());
+        assert!(!copy.join("audio/take.wav").exists());
+        fs::write(&copied, b"new take in copy").unwrap();
+        assert!(fs::metadata(&wave).unwrap().len() > 1_000_000);
+        assert_eq!(load_mono_bundle(&source).unwrap(), original);
+        assert_eq!(fs::read(source.join("project.json.bak")).unwrap(), b"older edit");
+        fs::rename(&source, root.join("Archived.mono")).unwrap();
+        save_mono_bundle(&source, &original).unwrap();
+        fs::write(&wave, b"different song").unwrap();
+        assert!(restore().unwrap_err().contains("original project folder"));
+        assert!(!root.join("Song 3.mono").exists());
+
+        // A separately chosen source can supply the recordings even when
+        // only the JSON backup survived. Never repair the source in place.
+        let orphan = root.join("Media only.mono");
+        fs::create_dir_all(orphan.join("audio")).unwrap();
+        let archived = root.join("Archived.mono/audio/voice.wav");
+        fs::copy(&archived, orphan.join("audio/voice.wav")).unwrap();
+        let (new_folder, _, _) = import_manifest_in(root, &orphan, &raw, None).unwrap();
+        assert_eq!(fs::read(Path::new(&new_folder).join("audio/voice.wav")).unwrap(), fs::read(&archived).unwrap());
+        assert!(!orphan.join("project.json").exists());
+    }
+
+    #[test]
+    fn importing_manifest_keeps_first_save_collision_suffix_inside_the_name_budget() {
+        use std::fs;
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let title = "A".repeat(64);
+        let source = root.join(format!("{title}.mono"));
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&build_empty_studio_json(&title)).unwrap();
+        doc["regions"] = json!([{"wavPath":"audio/voice.wav"}]);
+        doc["directories"] = json!({"audio":["audio/voice.wav"], "peaks":[]});
+        let raw = doc.to_string();
+        save_mono_bundle(&source, &raw).unwrap();
+        let wave = source.join("audio/voice.wav");
+        crate::audio::decode::write_stereo_wav_24(&wave, &[0.4], &[-0.4], 48_000).unwrap();
+        let original_wave = fs::read(&wave).unwrap();
+        let original = load_open_project(&source).unwrap();
+        for number in 2..=3 {
+            let (copy, imported, receipt) =
+                import_manifest_in(root, &source, &raw, Some(&original.2)).unwrap();
+            let name = format!("{} {number}", "A".repeat(62));
+            assert_eq!(Path::new(&copy), root.join(format!("{name}.mono")));
+            let parsed: serde_json::Value = serde_json::from_str(&imported).unwrap();
+            assert_eq!(parsed["session"]["title"], name);
+            let (saved, _, _) =
+                save_bundle_to_target(Some(&copy), root, &name, &imported, false, Some(&receipt)).unwrap();
+            assert_eq!(saved, copy);
+            assert_eq!(fs::read(Path::new(&saved).join("audio/voice.wav")).unwrap(), original_wave);
+            assert_eq!(load_open_project(&source).unwrap(), original);
+            assert_eq!(fs::read(&wave).unwrap(), original_wave);
+        }
     }
 
     #[test]

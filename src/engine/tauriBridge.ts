@@ -1344,11 +1344,19 @@ class NativeEngineBridge {
     });
   }
 
-  async loadProjectBundle(bundleDir: string): Promise<DiskProject> {
+  async loadProjectBundle(bundleDir: string, deferActivation = false): Promise<DiskProject> {
     if (!isTauriRuntime()) {
       throw new Error('Loading .mono bundles requires the Monolith Desktop app.');
     }
-    return invoke<DiskProject>('load_project_bundle', { bundleDir });
+    return invoke<DiskProject>('load_project_bundle', { bundleDir, deferActivation });
+  }
+
+  async importManifestCopy(sourceBundleDir: string, projectJson: string, expectedRevision: string | null): Promise<DiskProject> {
+    return invoke<DiskProject>('workspace_import_manifest_copy', { sourceBundleDir, projectJson, expectedRevision });
+  }
+
+  async recordOpenedBundle(bundleDir: string, expectedRevision: string): Promise<void> {
+    return invoke<void>('workspace_record_opened_bundle', { bundleDir, expectedRevision });
   }
 
   async saveAsTemplate(
@@ -1398,7 +1406,9 @@ class NativeEngineBridge {
   }
 
   async confirmProjectSwitch(): Promise<boolean> {
-    return invoke('confirm_project_action', { title: 'Open project', message: 'Leave the current project and discard its unsaved changes?' });
+    const message = 'Leave the current project and discard its unsaved changes?';
+    if (!isTauriRuntime()) return window.confirm(message);
+    return invoke('confirm_project_action', { title: 'Open project', message });
   }
 
   async launchProjectPath(): Promise<string | null> {

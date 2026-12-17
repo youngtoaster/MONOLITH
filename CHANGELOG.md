@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.3.19
+
+- Opening a project folder or importing a JSON backup now checks the project before asking whether to replace unsaved work. Invalid or canceled imports leave the current session and undo history intact.
+- Importing a JSON backup starts a separate working session. For backups that need audio, select the source project folder; MONOLITH copies its media without changing the source, even if the original project document is missing.
+- Import rejects missing audio and files that cannot play their first frame. Optional waveform caches do not block import.
+- Restoring a backup with the same long title gives the working copy a distinct name that can be saved as offered.
+- Export JSON still saves project settings and media references only; it does not include audio files.
+
 ## 3.3.18
 
 - Save As and Save Copy preserve the suggested v2 or Copy suffix even for long titles. If a new name resolves to the current project’s folder, MONOLITH asks for another name instead of saving over the original.

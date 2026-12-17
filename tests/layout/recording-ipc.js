@@ -57,7 +57,13 @@
         case 'get_update_settings': return { auto_check_updates: false, never_ask_updates: true, ignored_update_versions: [] };
         case 'scan_plugins': return [[], []];
         case 'get_yt_tool_status': return { yt_dlp_found: false, ffmpeg_found: false, bin_dir: '' };
-        case 'confirm_project_action': return !!mock.allowProjectSwitch;
+        case 'confirm_project_action':
+          mock.switchPrompts = (mock.switchPrompts ?? 0) + 1;
+          return !!mock.allowProjectSwitch;
+        case 'dialog_pick_mono_bundle': return mock.openFolder ?? null;
+        case 'load_project_bundle':
+          if (!args.deferActivation || args.bundleDir !== mock.openFolder) throw new Error('Unexpected open.');
+          return { bundle_dir: args.bundleDir, project_json: JSON.stringify(mock.templates[0].manifest), manifest_revision: 'e'.repeat(64) };
         case 'workspace_create_project': {
           if (!args.templateBundleDir) {
             mock.scratchDeferred = args.deferActivation;

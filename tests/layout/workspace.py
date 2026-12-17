@@ -951,6 +951,70 @@ with sync_playwright() as playwright:
     assert library.locator(".session-row").get_by_text("Pair 2", exact=True).is_visible()
     page.keyboard.press("Escape")
     assert lyrics.input_value() == "Recovery only"
+    # Project files must not bypass the ordinary dirty-project prompt.
+    # Export and a cancelled import leave the working song untouched.
+    lyrics.fill("Keep this draft")
+    page.set_viewport_size({"width": 1440, "height": 720})
+    page.locator(".studio-transport button[aria-haspopup=menu]").filter(has_text="File").click()
+    page.get_by_role("menuitem", name="Import / Export .mono Manifest...").click()
+    files = page.get_by_role("dialog", name="Project files")
+    page.set_viewport_size({"width": 640, "height": 480})
+    with page.expect_download() as downloaded:
+        files.get_by_role("button", name="Export JSON Backup").click()
+    backup = json.loads(downloaded.value.path().read_bytes())
+    assert backup["session"]["notebook"]["lyrics"] == "Keep this draft"
+    page.evaluate("""() => {
+        mockRecorder.allowProjectSwitch = false;
+        mockRecorder.switchPrompts = 0;
+        mockRecorder.openFolder = 'Studio/Projects/Old mix.mono';
+    }""")
+    files.get_by_role("button", name="Open Folder Bundle...").click()
+    page.wait_for_function("mockRecorder.switchPrompts === 1")
+    assert files.is_visible() and lyrics.input_value() == "Keep this draft"
+    upload = files.locator('input[type=file]')
+    upload.set_input_files({"name": "broken.json", "mimeType": "application/json", "buffer": b"{"})
+    files.get_by_role("alert").get_by_text("Could not parse", exact=False).wait_for()
+    assert page.evaluate("mockRecorder.switchPrompts") == 1
+    # A malformed but parseable document must not reach either the dirty
+    # prompt or the studio. These four shapes previously blanked React.
+    template_doc = page.evaluate("mockRecorder.templates[0].manifest")
+    for field in ("automation", "session key", "clip name", "plugin name"):
+        bad = json.loads(json.dumps(backup))
+        if field == "automation":
+            bad["tracks"][0].update(showAutomation=True, automationLanes=[
+                {"param": "volume", "visible": True, "points": [None]}
+            ])
+        elif field == "session key":
+            bad["session"]["keyRoot"] = {}
+        elif field == "clip name":
+            bad["regions"][0]["name"] = {}
+        else:
+            next(slot for track in bad["tracks"] for slot in track["inserts"])["name"] = {}
+        page.evaluate("doc => { mockRecorder.templates[0].manifest = doc; }", bad)
+        for folder in (False, True):
+            if folder:
+                files.get_by_role("button", name="Open Folder Bundle...").click()
+            else:
+                upload.set_input_files({"name": "unsafe.json", "mimeType": "application/json",
+                                        "buffer": json.dumps(bad).encode()})
+            files.get_by_role("alert").get_by_text("Invalid MONOLITH manifest", exact=False).wait_for()
+            assert page.evaluate("mockRecorder.switchPrompts") == 1
+            assert page.evaluate("mockRecorder.accepted") == "Studio/Projects/Pair 2.mono"
+            assert files.is_visible() and lyrics.input_value() == "Keep this draft"
+    page.evaluate("doc => { mockRecorder.templates[0].manifest = doc; }", template_doc)
+    backup["session"]["notebook"]["lyrics"] = "Imported draft"
+    backup.update(regions=[], directories={"audio": [], "peaks": []}, sourceBeats=[])
+    backup["referenceTrack"]["loaded"] = False
+    backup_file = {"name": "backup.mono.json", "mimeType": "application/json", "buffer": json.dumps(backup).encode()}
+    upload.set_input_files(backup_file)
+    page.wait_for_function("mockRecorder.switchPrompts === 2")
+    assert files.is_visible() and lyrics.input_value() == "Keep this draft"
+    page.evaluate("mockRecorder.allowProjectSwitch = true")
+    upload.set_input_files(backup_file)
+    files.wait_for(state="hidden")
+    assert lyrics.input_value() == "Imported draft"
+    lyrics.press("Control+s")
+    page.get_by_role("dialog", name="Name & Save Project").wait_for()
     page.close()
     browser.close()
 server.shutdown()

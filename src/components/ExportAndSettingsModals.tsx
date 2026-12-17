@@ -1183,15 +1183,16 @@ export const MonoBundleModal: React.FC = () => {
   const setProjectTitle = useDawStore((s) => s.setProjectTitle);
   const currentBundleDir = useDawStore((s) => s.currentBundleDir);
   const exportMonoBundleJson = useDawStore((s) => s.exportMonoBundleJson);
-  const importMonoBundleJson = useDawStore((s) => s.importMonoBundleJson);
+  const openProjectFile = useDawStore((s) => s.openProjectFile);
   const requestSaveProject = useDawStore((s) => s.requestSaveProject);
   const openSaveModal = useDawStore((s) => s.openSaveModal);
-  const openProjectBundle = useDawStore((s) => s.openProjectBundle);
   const setWorkspaceModalOpen = useDawStore((s) => s.setWorkspaceModalOpen);
-  const workspace = useDawStore((s) => s.workspace);
   const showToast = useDawStore((s) => s.showToast);
 
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [opening, setOpening] = useState(false);
+  useEffect(() => { if (open) setLoadError(null); }, [open]);
 
   if (!open) return null;
 
@@ -1208,27 +1209,16 @@ export const MonoBundleModal: React.FC = () => {
     showToast('Exported project manifest JSON');
   };
 
-  const handleUploadJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const text = await file.text();
-    const res = importMonoBundleJson(text);
-    if (!res.ok) {
-      setLoadError(res.error ?? 'Invalid .mono manifest JSON');
-    } else {
-      setLoadError(null);
-      setOpen(false);
-    }
-  };
-
-  const handleOpenDiskBundle = async () => {
-    const picked = await engineBridge.pickMonoBundle(workspace?.projects_root ?? undefined);
-    if (!picked) return;
+  const handleOpen = async (file?: File) => {
+    if (opening) return;
+    setOpening(true);
+    setLoadError(null);
     try {
-      await openProjectBundle(picked);
-      setOpen(false);
+      await openProjectFile(file);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOpening(false);
     }
   };
 
@@ -1236,6 +1226,7 @@ export const MonoBundleModal: React.FC = () => {
     <StudioModalShell
       open={open}
       onClose={() => setOpen(false)}
+      closeDisabled={opening}
       maxWidthClass="max-w-[560px]"
       ariaLabel="Project files"
       accent="amber"
@@ -1243,12 +1234,14 @@ export const MonoBundleModal: React.FC = () => {
       title="Project files"
       subtitle="Inspect active session bundle, import manifests, or save portable copies"
     >
+      {opening && <p role="status">Opening project…</p>}
       {loadError && (
-        <div className="px-3.5 py-2.5 rounded-[7px] bg-[#D64550]/14 border border-[#D64550]/45 text-[#FCA5A5]">
+        <div role="alert" className="break-words px-3.5 py-2.5 rounded-[7px] bg-[#D64550]/14 border border-[#D64550]/45 text-[#FCA5A5]">
           {loadError}
         </div>
       )}
 
+        <fieldset disabled={opening} className="min-w-0 space-y-4 disabled:opacity-60">
           <label className="flex flex-col gap-1.5">
             <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
               Session Title
@@ -1262,7 +1255,7 @@ export const MonoBundleModal: React.FC = () => {
           </label>
 
           <div className="p-3 rounded bg-studio-base border border-studio-line font-mono text-[11px] text-[#9BA1AF] space-y-1">
-            <div>Bundle Directory: {currentBundleDir ?? 'Unsaved (Scratch Memory)'}</div>
+            <div className="break-all">Bundle Directory: {currentBundleDir ?? 'Unsaved (Scratch Memory)'}</div>
             <div>
               Tracks: {bundle.tracks.length} · Regions: {bundle.regions.length} ·{' '}
               {bundle.session.bpm} BPM ({bundle.session.sampleRate / 1000}kHz/{bundle.session.bitDepth}-bit)
@@ -1316,25 +1309,34 @@ export const MonoBundleModal: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={handleOpenDiskBundle}
+              onClick={() => void handleOpen()}
               disabled={!isTauriRuntime()}
               className="h-9 px-3 rounded bg-[#1E2129] hover:bg-[#272B35] border border-studio-line text-[#D8DCE6] flex items-center justify-center gap-1.5 disabled:opacity-40"
             >
               <FolderOpen size={14} className="text-[#38B2C4]" />
               Open Folder Bundle...
             </button>
-            <label className="h-9 px-3 rounded bg-[#1E2129] hover:bg-[#272B35] border border-studio-line text-[#D8DCE6] flex items-center justify-center gap-1.5 cursor-pointer">
+            <label className="relative focus-within:ring-1 focus-within:ring-[#38B2C4] h-9 px-3 rounded bg-[#1E2129] hover:bg-[#272B35] border border-studio-line text-[#D8DCE6] flex items-center justify-center gap-1.5 cursor-pointer">
               <Upload size={14} className="text-[#E59A3C]" />
               Import JSON Manifest
               <input
                 type="file"
+                aria-label="Import JSON Manifest"
                 accept=".json,.mono.json"
-                onChange={handleUploadJson}
-                className="hidden"
+                onChange={e => {
+                  const file = e.currentTarget.files?.[0];
+                  e.currentTarget.value = ''; // A cancelled or repaired backup can be selected again.
+                  if (file) void handleOpen(file);
+                }}
+                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
               />
             </label>
           </div>
 
+          <p className="text-[11px] leading-relaxed text-studio-muted">
+            JSON backups do not contain audio. Import opens a separate session. For recordings,
+            choose the original .mono folder when prompted so MONOLITH can copy the audio.
+          </p>
           <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"
@@ -1352,6 +1354,7 @@ export const MonoBundleModal: React.FC = () => {
               Export JSON Backup
             </button>
           </div>
+        </fieldset>
     </StudioModalShell>
   );
 };

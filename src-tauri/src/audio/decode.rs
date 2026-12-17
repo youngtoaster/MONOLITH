@@ -60,17 +60,7 @@ pub struct ImportedAudioAsset {
 
 /// Decodes WAV, MP3, FLAC, OGG, or AAC/M4A into stereo `f32` PCM and resamples to `target_sr` if non-zero.
 pub fn decode_audio_file(path: &Path, target_sr: u32) -> Result<DecodedAudio, String> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-
-    let mut decoded = if ext == "wav" {
-        decode_wav_fast(path).or_else(|_| decode_with_symphonia(path))?
-    } else {
-        decode_with_symphonia(path)?
-    };
+    let mut decoded = decode_source(path, false)?;
 
     if target_sr > 0 && decoded.sample_rate != target_sr && !decoded.left.is_empty() {
         let (rl, rr) = resample_stereo(&decoded.left, &decoded.right, decoded.sample_rate, target_sr)?;
@@ -83,14 +73,29 @@ pub fn decode_audio_file(path: &Path, target_sr: u32) -> Result<DecodedAudio, St
     Ok(decoded)
 }
 
-fn decode_wav_fast(path: &Path) -> Result<DecodedAudio, String> {
+/// Check a staged recording using the same codecs as playback, without
+/// retaining an entire song in memory. This checks the first frame only.
+pub(crate) fn check_audio_start(path: &Path) -> Result<(), String> {
+    decode_source(path, true).map(|_| ())
+}
+
+fn decode_source(path: &Path, probe: bool) -> Result<DecodedAudio, String> {
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) {
+        decode_wav_fast(path, probe).or_else(|_| decode_with_symphonia(path, probe))
+    } else {
+        decode_with_symphonia(path, probe)
+    }
+}
+
+fn decode_wav_fast(path: &Path, probe: bool) -> Result<DecodedAudio, String> {
     let mut reader = hound::WavReader::open(path).map_err(|e| format!("WAV open error: {e}"))?;
     let spec = reader.spec();
     let channels = spec.channels.max(1) as usize;
     let sr = spec.sample_rate.max(1);
 
+    let limit = if probe { channels } else { usize::MAX };
     let interleaved: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
-        (SampleFormat::Float, 32) => reader.samples::<f32>().filter_map(Result::ok).collect(),
+        (SampleFormat::Float, 32) => reader.samples::<f32>().take(limit).filter_map(Result::ok).collect(),
         (SampleFormat::Float, _) => {
             return Err(format!("Unsupported float WAV bit depth {} — trying Symphonia", spec.bits_per_sample));
         }
@@ -99,6 +104,7 @@ fn decode_wav_fast(path: &Path) -> Result<DecodedAudio, String> {
             let scale = 1.0_f32 / ((1_i64 << (bits - 1)) as f32);
             reader
                 .samples::<i32>()
+                .take(limit)
                 .filter_map(Result::ok)
                 .map(|s| s as f32 * scale)
                 .collect()
@@ -129,7 +135,7 @@ fn decode_wav_fast(path: &Path) -> Result<DecodedAudio, String> {
     })
 }
 
-fn decode_with_symphonia(path: &Path) -> Result<DecodedAudio, String> {
+fn decode_with_symphonia(path: &Path, probe: bool) -> Result<DecodedAudio, String> {
     let file = File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
@@ -182,7 +188,7 @@ fn decode_with_symphonia(path: &Path) -> Result<DecodedAudio, String> {
             Ok(decoded) => {
                 let spec = *decoded.spec();
                 let ch = spec.channels.count().max(1);
-                let frames = decoded.frames();
+                let frames = if probe { decoded.frames().min(1) } else { decoded.frames() };
                 let buf = sample_buf.get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
                 if buf.capacity() < frames * ch {
                     *buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
@@ -196,6 +202,7 @@ fn decode_with_symphonia(path: &Path) -> Result<DecodedAudio, String> {
                     left.push(l);
                     right.push(r);
                 }
+                if probe && frames > 0 { break; }
             }
             Err(SymphoniaError::DecodeError(_)) => continue,
             Err(_) => break,

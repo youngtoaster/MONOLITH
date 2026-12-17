@@ -194,6 +194,26 @@ pub(crate) fn copy_template_media(doc: &Value, source: Option<&Path>, dest: &Pat
     stage_media(&mut media, source, dest)
 }
 
+// Only the manifest importer requires this policy. A failed, zero-byte take
+// is not a recording. Missing or empty peak caches can instead be regenerated.
+pub(crate) fn copy_manifest_media(doc: &Value, source: &Path, dest: &Path) -> Outcome<()> {
+    let mut files = media_plan(doc, Some(source), None)?;
+    for file in &files {
+        if file.bytes == 0 && file.relative.starts_with("audio/") {
+            return Err(format!("Restore the empty audio file {} and try again.", file.relative));
+        }
+    }
+    files.retain(|file| file.bytes > 0);
+    stage_media(&mut files, Some(source), dest)?;
+    // Check the bytes about to be published, not a second read of a
+    // potentially changing source. A valid header alone is not audio.
+    for file in files.iter().filter(|file| file.relative.starts_with("audio/")) {
+        crate::audio::decode::check_audio_start(&dest.join(&file.relative))
+            .map_err(|e| format!("Cannot play {}: {e}. Restore the recording and try again.", file.relative))?;
+    }
+    Ok(())
+}
+
 // Save As and Save Copy include alternate takes and unlisted media, unlike
 // an explicit template. Check before making folders, even for a typed path
 // whose last components do not exist yet.
