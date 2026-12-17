@@ -1,11 +1,14 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useEffect, useRef, useState } from 'react';
-import { isTauriRuntime } from '../engine/tauriBridge';
+import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { recordingBusy, useDawStore } from '../store/useDawStore';
 import { SaveProjectModal } from './SaveProjectModal';
 
 export function ProjectCloseGuard() {
   const dialog = useRef<HTMLDialogElement>(null);
+  const takeDialog = useRef<HTMLDialogElement>(null);
+  const failure = useDawStore(s => s.recordingFailure);
+  const [folderError, setFolderError] = useState('');
   const busy = useRef(false);
   const awaitingName = useRef(false);
   const [error, setError] = useState('');
@@ -13,11 +16,19 @@ export function ProjectCloseGuard() {
   const title = useDawStore(s => s.projectTitle);
 
   useEffect(() => {
+    if (failure && !takeDialog.current?.open) {
+      setFolderError('');
+      takeDialog.current?.showModal();
+    }
+  }, [failure]);
+
+  useEffect(() => {
     if (!isTauriRuntime()) return;
     let active = true;
     const listener = getCurrentWindow().onCloseRequested(event => {
       const state = useDawStore.getState();
       if (!active) { event.preventDefault(); return; }
+      if (state.recordingFailure) { event.preventDefault(); return; }
       if (state.isRecording || recordingBusy()) {
         event.preventDefault();
         state.showToast('Stop recording and let the take finish saving before closing.');
@@ -33,9 +44,15 @@ export function ProjectCloseGuard() {
     return () => { active = false; void listener.then(unlisten => unlisten()); };
   }, []);
 
+  const dismissFailure = () => {
+    takeDialog.current?.close();
+    useDawStore.getState().dismissRecordingFailure();
+  };
   const report = (err: unknown) => { setError(String(err)); useDawStore.getState().showToast(String(err)); };
   const finishSave = async () => {
-    if (useDawStore.getState().hasUnsavedChanges) {
+    const state = useDawStore.getState();
+    if (state.isRecording || recordingBusy() || state.recordingFailure) return;
+    if (state.hasUnsavedChanges) {
       useDawStore.getState().showToast('The project changed while saving. Save again before closing.');
       return;
     }
@@ -55,6 +72,19 @@ export function ProjectCloseGuard() {
     finally { busy.current = false; setSaving(false); }
   };
   return <>
+    <dialog ref={takeDialog} aria-labelledby="recording-error-title" className="fade-editor"
+      onCancel={dismissFailure}>
+      <h2 id="recording-error-title">Could not finish the recording</h2>
+      <p role="alert">{failure?.message}</p>
+      <p>The take wasn't added to the timeline. Check the original project folder for a recoverable WAV:</p>
+      <p className="break-all">{failure?.bundleDir}/{failure?.wavRel}</p>
+      {folderError && <p role="alert">{folderError}</p>}
+      <footer>
+        <button onClick={() => failure && void engineBridge.openPathInExplorer(failure.bundleDir)
+          .catch(err => setFolderError(String(err)))}>Show project folder</button>
+        <button autoFocus onClick={dismissFailure}>Keep editing</button>
+      </footer>
+    </dialog>
     <SaveProjectModal onCancelled={() => { awaitingName.current = false; }} onSaved={() => {
       if (awaitingName.current) { awaitingName.current = false; void finishSave().catch(report); }
     }}/>

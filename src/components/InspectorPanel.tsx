@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, Copy, ExternalLink, Plus, Power, Trash2 } from 'lucide-react';
 import { STOCK_PLUGIN_CATALOG, SYNTH_PATCH_CATALOG } from '../data/defaultSession';
+import { blockedAuxDestinations } from '../engine/auxRouting';
 import { engineBridge } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import type { SynthPatch, Track } from '../types/daw';
@@ -58,6 +59,10 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
   const [dragIdx, setDragIdx] = useState<number | null>(null);
 
   const auxTracks = tracks.filter((t) => t.kind === 'aux');
+  const selected = useDawStore(s => s.selectedTrackIds);
+  const blocked = React.useMemo(() => blockedAuxDestinations(
+    tracks, selected.includes(track.id) ? selected : [track.id],
+  ), [tracks, selected, track.id]);
   const sidechainCandidates = tracks.filter(
     (t) => t.id !== track.id && (t.kind === 'audio' || t.kind === 'midi' || t.kind === 'aux'),
   );
@@ -302,12 +307,13 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
         </div>
       </div>
 
-      {/* Sends (Pre / Post Fader) */}
-      {(track.kind === 'audio' || track.kind === 'midi') && (
+      {/* Imported returns can already have sends. Keep them editable even when
+          the project contains a feedback loop the engine cannot play. */}
+      {(track.kind === 'audio' || track.kind === 'midi' || (track.kind === 'aux' && track.sends.length > 0)) && (
         <div className="px-1.5 py-2 border-b border-white/[0.05] flex flex-col gap-1.5">
           <div className="flex items-center justify-between px-0.5">
             <span className="text-[9px] text-studio-muted font-medium">Sends</span>
-            {auxTracks.length > 0 && (
+            {track.kind !== 'aux' && auxTracks.length > 0 && (
               <button
                 type="button"
                 aria-label={`Add send on ${track.name}`}
@@ -323,6 +329,18 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
             return (
               <div key={snd.id} className="hw-well rounded-[4px] p-1.5">
                 <div className="flex items-center justify-between text-[8.5px] mb-1">
+                  {track.kind === 'aux' && (
+                    <button
+                      type="button"
+                      aria-label={`${snd.enabled ? 'Disable' : 'Enable'} send from ${track.name} to ${bus?.name ?? 'Aux'}`}
+                      aria-pressed={snd.enabled}
+                      title={snd.enabled ? 'Disable send' : 'Enable send'}
+                      onClick={() => updateSend(track.id, snd.id, { enabled: !snd.enabled })}
+                      className={`shrink-0 mr-1 ${snd.enabled ? 'text-[#38B2C4]' : 'text-studio-muted'}`}
+                    >
+                      <Power className="w-2.5 h-2.5" />
+                    </button>
+                  )}
                   <span className="text-[#C8CCD6] truncate">{bus?.name ?? 'Aux'}</span>
                   <div className="flex items-center gap-0.5 shrink-0">
                     <button
@@ -396,10 +414,10 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
           >
             <option value="master">Stereo Out</option>
             {auxTracks
-              .filter((a) => a.id !== track.id)
+              .filter((a) => a.id !== track.id || track.outputBusId === a.id)
               .map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
+                <option key={a.id} value={a.id} disabled={blocked.has(a.id)}>
+                  {a.name}{blocked.has(a.id) ? ' (feedback)' : ''}
                 </option>
               ))}
           </select>
@@ -561,7 +579,7 @@ export const InspectorPanel: React.FC = () => {
       <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
         <div className="flex w-full min-h-full items-stretch">
           <InspectorStrip track={selectedTrack} />
-          {destTrack && <InspectorStrip track={destTrack} isDestination />}
+          {destTrack && destTrack.id !== selectedTrack.id && <InspectorStrip track={destTrack} isDestination />}
         </div>
       </div>
 

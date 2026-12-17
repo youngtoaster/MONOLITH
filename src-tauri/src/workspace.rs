@@ -7,6 +7,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -102,6 +103,9 @@ pub fn default_projects_folder() -> PathBuf {
 }
 
 fn parse_settings_resilient(raw: &str) -> Option<AppPersistedSettings> {
+    if !raw.trim_start().starts_with('{') {
+        return None;
+    }
     if let Ok(parsed) = serde_json::from_str::<AppPersistedSettings>(raw) {
         return Some(parsed);
     }
@@ -150,35 +154,55 @@ pub fn load_app_settings() -> AppPersistedSettings {
     AppPersistedSettings::default()
 }
 
+// Keep the last good file in place until a complete replacement is on disk.
+// Each writer stages in the same directory, including concurrent app instances.
+fn replace_app_data(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let (tmp, mut file) = loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("{}-{id}.tmp", std::process::id()));
+        match std::fs::File::create_new(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let staged = write(&mut file).and_then(|()| file.sync_all());
+    drop(file);
+    let committed = staged.and_then(|()| std::fs::rename(&tmp, path));
+    if committed.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    committed
+}
+
 pub fn save_app_settings(settings: &AppPersistedSettings) -> Result<(), String> {
     let path = app_settings_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create AppData dir: {e}"))?;
-    }
     let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    let bak = path.with_extension("bak.json");
-    std::fs::write(&tmp, json).map_err(|e| format!("Failed to save app settings: {e}"))?;
-    if path.exists() {
-        let _ = std::fs::copy(&path, &bak);
-        #[cfg(target_os = "windows")]
-        let _ = std::fs::remove_file(&path);
+    if let Ok(previous) = std::fs::read_to_string(&path) {
+        // A malformed primary may have been recovered from the backup. Don't
+        // destroy that backup by copying the broken file over it.
+        if parse_settings_resilient(&previous).is_some() {
+            let backup = path.with_extension("bak.json");
+            let _ = replace_app_data(&backup, |file| file.write_all(previous.as_bytes()));
+        }
     }
-    std::fs::rename(&tmp, &path).map_err(|e| format!("Failed replacing app settings: {e}"))
+    replace_app_data(&path, |file| file.write_all(json.as_bytes()))
+        .map_err(|e| format!("Failed to save app settings: {e}"))
 }
 
 pub fn save_recovery_session_json(project_json: &str) -> Result<(), String> {
-    let path = recovery_session_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create AppData dir: {e}"))?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, project_json).map_err(|e| format!("Cannot write recovery session: {e}"))?;
-    #[cfg(target_os = "windows")]
-    if path.exists() {
-        let _ = std::fs::remove_file(&path);
-    }
-    std::fs::rename(&tmp, &path).map_err(|e| format!("Cannot commit recovery session: {e}"))
+    replace_app_data(&recovery_session_path(), |file| {
+        file.write_all(project_json.as_bytes())
+    })
+    .map_err(|e| format!("Cannot save recovery session: {e}"))
 }
 
 pub fn load_recovery_session_json() -> Option<String> {
@@ -1148,7 +1172,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recovery_staging_preserves_prior_data_on_failure_and_isolates_writers() {
+        let dir = std::env::temp_dir().join(format!(
+            "monolith_recovery_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(1)
+        ));
+        let path = dir.join("scratch_recovery.mono.json");
+        replace_app_data(&path, |file| file.write_all(b"original")).unwrap();
+        let failed = replace_app_data(&path, |file| {
+            file.write_all(b"partial")?;
+            Err(io::Error::other("simulated write failure"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+
+        // Finish another write in between staging and committing this one.
+        replace_app_data(&path, |outer| {
+            outer.write_all(b"new")?;
+            replace_app_data(&path, |inner| inner.write_all(b"other writer"))?;
+            assert_eq!(std::fs::read(&path)?, b"other writer");
+            outer.write_all(b" session")
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new session");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn settings_parser_and_atomic_bundle_preserve_user_projects_across_updates() {
+        assert!(parse_settings_resilient("null").is_none());
+        assert!(parse_settings_resilient("[]").is_none());
         // Legacy partial settings JSON (missing new updater / last_opened_bundle fields)
         let legacy = r#"{
             "projects_root": "D:\\Studio\\MyMonolithProjects",

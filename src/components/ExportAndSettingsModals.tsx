@@ -26,6 +26,7 @@ import {
   Users,
 } from 'lucide-react';
 import { UpdatesPage } from './UpdatesPage';
+import { auxFeedbackTrack } from '../engine/auxRouting';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import type { DitherMode, ExportFormat, ExportResult, ExportScope } from '../types/daw';
@@ -43,6 +44,7 @@ export const ExportBounceModal: React.FC = () => {
   const workspace = useDawStore((s) => s.workspace);
   const showToast = useDawStore((s) => s.showToast);
 
+  const review = useDawStore(s => s.reviewAuxRouting);
   const limiter = tracks.find(t => t.kind === 'master')?.inserts.find(p => p.kind === 'clamp-limiter' && !p.bypass);
   const target = STREAMING_LUFS_PRESETS.find(p => p.id === limiter?.params.targetPreset);
   const initialCeiling = Number(limiter?.params.ceilingDbtp ?? -1);
@@ -87,6 +89,7 @@ export const ExportBounceModal: React.FC = () => {
 
   if (!open) return null;
 
+  const feedbackBus = auxFeedbackTrack(tracks, errorMsg);
   const is16Bit = format === 'wav-16';
   const trackStemCount = tracks.filter((t) => t.kind === 'audio' || t.kind === 'midi').length;
   const busStemCount = tracks.filter((t) => t.kind === 'aux' || t.kind === 'master').length;
@@ -146,8 +149,14 @@ export const ExportBounceModal: React.FC = () => {
       subtitle={cleanLogic ? 'Clean playback is on. Export uses the full mix with effects and routing, without the live volume limit.' : 'Export your mix or individual tracks as WAV, FLAC, or MP3.'}
     >
       {errorMsg && (
-        <div className="px-3.5 py-2.5 rounded-[7px] bg-[#D64550]/14 border border-[#D64550]/45 text-[#FCA5A5]">
+        <div role="alert" className="px-3.5 py-2.5 rounded-[7px] bg-[#D64550]/14 border border-[#D64550]/45 text-[#FCA5A5]">
           {errorMsg}
+          {feedbackBus && (
+            <button type="button" className="ml-2 underline" onClick={() => {
+              setOpen(false);
+              review(feedbackBus.id);
+            }}>Review routing</button>
+          )}
         </div>
       )}
 

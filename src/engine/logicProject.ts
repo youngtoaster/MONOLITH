@@ -67,11 +67,11 @@ export function buildLogicMixer(logic: LogicProject, plugins: DiscoveredExternal
       return dest ? [{id:crypto.randomUUID(), targetBusId:dest.id, levelDb:db(send.Level), preFader:send.PreFader, enabled:send.Level>0}] : [];
     });
   });
-  // The audio engine processes returns in mixer order. Put each source before its downstream buses.
+  // Keep imported strips in signal-flow order for readability, independent of rendering.
   const ordered = channels.filter(t => t.kind !== 'aux');
   const pending = channels.filter(t => t.kind === 'aux');
   while (pending.length) {
-    const i = pending.findIndex(t => !pending.some(other => other.outputBusId === t.id || other.sends.some(send => send.targetBusId === t.id)));
+    const i = pending.findIndex(t => !pending.some(other => other.outputBusId === t.id || other.sends.some(send => send.enabled && send.targetBusId === t.id)));
     if (i < 0) { warnings.push('Feedback routing requires manual review.'); ordered.push(...pending); break; }
     ordered.push(pending.splice(i,1)[0]);
   }

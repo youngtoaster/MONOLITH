@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AudioLines, TriangleAlert } from 'lucide-react';
+import { auxFeedbackTrack } from '../engine/auxRouting';
 import { useDawStore } from '../store/useDawStore';
 
 function Elapsed({ started }: { started: number }) {
@@ -17,9 +18,11 @@ export function SessionAudioStatus() {
   const title = useDawStore(s => s.projectTitle);
   const retry = useDawStore(s => s.prepareSessionAudio);
   const settings = useDawStore(s => s.setAudioSettingsModalOpen);
+  const bus = useDawStore(s => auxFeedbackTrack(s.tracks, audio?.error));
+  const review = useDawStore(s => s.reviewAuxRouting);
   if (!audio) return null;
   const failed = audio.phase === 'error';
-  const label = failed ? 'Audio unavailable' : audio.phase === 'checking' ? 'Checking audio output' : 'Preparing audio';
+  const label = bus ? 'Routing needs attention' : failed ? 'Audio unavailable' : audio.phase === 'checking' ? 'Checking audio output' : 'Preparing audio';
   return <aside className="session-audio" aria-label="Session audio">
     <header>
       {failed ? <TriangleAlert size={17} color="#ffbf74" /> : <AudioLines size={18} />}
@@ -28,7 +31,9 @@ export function SessionAudioStatus() {
     </header>
     {failed ? <>
       <p role="alert">{audio.error}</p>
-      <button onClick={() => settings(true)}>Audio settings</button>
+      {bus
+        ? <button onClick={() => review(bus.id)}>Review routing</button>
+        : <button onClick={() => settings(true)}>Audio settings</button>}
       <button onClick={() => void retry()}>Retry</button>
     </> : <>
       <p title={title}>{title}</p>

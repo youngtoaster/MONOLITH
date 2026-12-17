@@ -1,3 +1,4 @@
+import { auxFeedbackTrack, blockedAuxDestinations } from '../engine/auxRouting';
 import { applyTrackPreset, type TrackPreset } from '../engine/trackPresets';
 import { isSessionNotebook } from '../utils/sessionNotebook';
 import type { SessionNotebook, SongSection } from '../types/daw';
@@ -220,6 +221,8 @@ interface DawState {
   activeRecordTrackId: string | null;
   activeRecordBeatStart: number | null;
   activeRecordWavRel: string | null;
+  recordingFailure: { message: string; bundleDir: string; wavRel: string } | null;
+  dismissRecordingFailure: () => void;
   bpmModal: BpmAnalysisModalState;
   toastMessage: string | null;
   sessionAudio: { phase: 'preparing' | 'checking' | 'error'; started: number; error?: string } | null;
@@ -334,6 +337,7 @@ interface DawState {
   setDrawerOpen: (open: boolean) => void;
   setDrawerHeight: (px: number) => void;
   setInspectorOpen: (open: boolean) => void;
+  reviewAuxRouting: (trackId: string) => void;
   setInspectorWidth: (px: number) => void;
   setTrackHeaderWidth: (px: number) => void;
   setMixerStripWidth: (px: number) => void;
@@ -448,21 +452,96 @@ let syncTimer: ReturnType<typeof setTimeout> | null = null;
 
 function scheduleEngineSync(immediate = false, reportFailure = false): Promise<void> {
   if (!isTauriRuntime()) return Promise.resolve();
+  const backgroundSync = () => engineBridge.syncSession(true).catch(error => {
+    const state = useDawStore.getState();
+    const bus = auxFeedbackTrack(state.tracks, String(error));
+    if (bus && !state.sessionAudio) {
+      state.showToast(`Mix unchanged: feedback on ${bus.name}. Check its outputs and sends.`);
+    } else {
+      console.warn('[Monolith IPC] sync_daw_session failed:', error);
+    }
+  });
   if (immediate) {
     if (syncTimer) {
       clearTimeout(syncTimer);
       syncTimer = null;
     }
-    return engineBridge.syncSession(reportFailure);
+    return reportFailure ? engineBridge.syncSession(true) : backgroundSync();
   }
   // A continuous knob drag must reach the engine before pointer release.
   if (!syncTimer) {
     syncTimer = setTimeout(() => {
       syncTimer = null;
-      void engineBridge.syncSession();
+      void backgroundSync();
     }, 35);
   }
   return Promise.resolve();
+}
+
+// Resolve each live event against the current playhead. A pass can cross
+// several clips, wrap a cycle, or run beyond the initial eight-beat region.
+function recordMidiAtBeat(
+  state: DawState, track: Track, beat: number, note?: Pick<MidiNote, 'pitch' | 'velocity'>,
+): Partial<DawState> {
+  if (!Number.isFinite(beat) || beat < 0) return {};
+  let previousEnd = Math.floor(beat);
+  let nextStart = Infinity;
+  let existing: TimelineRegion | undefined;
+  for (const clip of state.regions) {
+    if (clip.trackId !== track.id || clip.kind !== 'midi') continue;
+    const end = clip.startBeat + clip.durationBeats;
+    if (clip.startBeat > beat) {
+      nextStart = Math.min(nextStart, clip.startBeat);
+    } else if (end <= beat) {
+      previousEnd = Math.max(previousEnd, end);
+    } else if (clip.id === state.selectedRegionId) {
+      // Prefer the selected clip only when it actually contains this beat.
+      existing = clip;
+      break;
+    } else if (!existing || clip.startBeat > existing.startBeat) {
+      existing = clip;
+    }
+  }
+
+  if (existing && !note) return {};
+  const region: TimelineRegion = existing ?? {
+    id: `reg_midi_rec_${crypto.randomUUID()}`,
+    trackId: track.id,
+    name: `${track.name} Recording`,
+    kind: 'midi',
+    startBeat: previousEnd,
+    durationBeats: Math.min(8, nextStart - previousEnd),
+    offsetBeats: 0, clipGainDb: 0, fadeInBeats: 0, fadeOutBeats: 0,
+    fadeInCurve: 0, fadeOutCurve: 0, crossfadeOutBeats: 0,
+    color: track.color, muted: false, midiNotes: [],
+  };
+
+  let result = region;
+  if (note) {
+    // Retain sixteenth-note quantization, but shorten notes at a clip's end
+    // instead of moving the last sixteenth back onto the preceding one.
+    const lastGridStep = Math.ceil(region.durationBeats * 4) - 1;
+    const startBeat = Math.min(lastGridStep, Math.round((beat - region.startBeat) * 4)) / 4;
+    const captured = {
+      ...note, id: `mn_live_${crypto.randomUUID()}`, startBeat,
+      durationBeats: Math.min(0.5, region.durationBeats - startBeat),
+    };
+    result = { ...region, midiNotes: [...(region.midiNotes ?? []), captured] };
+  }
+
+  if (existing) {
+    return {
+      regions: state.regions.map(r => r === existing ? result : r),
+      hasUnsavedChanges: true,
+    };
+  }
+  return {
+    regions: [...state.regions, result],
+    selectedRegionId: result.id,
+    selectedRegionIds: [result.id],
+    totalBars: Math.max(state.totalBars, Math.ceil((result.startBeat + result.durationBeats) / state.timeSigNum) + 1),
+    hasUnsavedChanges: true,
+  };
 }
 
 const INITIAL_THEME_PREFS = loadSavedThemePrefs();
@@ -471,6 +550,18 @@ export const useDawStore = create<DawState>((set, get) => {
   let historyDepth = 0;
   let workspaceRequest = 0;
   let openingSession = 0;
+  // Space stops playback immediately, but the WAV and its timeline region are
+  // not safe to snapshot until the native recorder has drained and decoded it.
+  let finalizingTake: Promise<boolean> | null = null;
+  const recordingBlocker = () => {
+    if (get().recordingFailure) return 'Review the recording error before continuing.';
+    if (get().isRecording || recordingBusy()) return 'Stop recording and let the take finish before continuing.';
+    return null;
+  };
+  const requireIdleRecorder = () => {
+    const reason = recordingBlocker();
+    if (reason) throw new Error(reason);
+  };
 
   const monitorInsert = (trackId: string, pluginId: string) => {
     const s = get();
@@ -613,6 +704,9 @@ export const useDawStore = create<DawState>((set, get) => {
     nextHistory: CommandHistoryState,
     toastText: string,
   ) => {
+    // Undoing track creation can remove the destination of an active WAV.
+    const blocked = recordingBlocker();
+    if (blocked) return get().showToast(blocked);
     applySnapshotStateAndSyncEngine(snapshot, syncHistoryFlags(nextHistory));
     if (!collabClient.isRemoteApplying()) {
       collabClient.broadcastLocalState(snapshot, toastText);
@@ -821,6 +915,8 @@ export const useDawStore = create<DawState>((set, get) => {
   activeRecordTrackId: null,
   activeRecordBeatStart: null,
   activeRecordWavRel: null,
+  recordingFailure: null,
+  dismissRecordingFailure: () => set({ recordingFailure: null }),
   bpmModal: {
     open: false,
     regionId: null,
@@ -985,6 +1081,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   createProjectFromTemplate: async (templateBundleDir, projectName) => {
+    requireIdleRecorder();
     const created = await engineBridge.createProject(templateBundleDir, projectName);
     const parsed = get().importMonoBundleJson(created.project_json);
     if (!parsed.ok) {
@@ -1010,7 +1107,7 @@ export const useDawStore = create<DawState>((set, get) => {
 
   pendingImport: null,
   openProjectPath: async (path, logicFolder = false) => {
-    if (get().isRecording) throw new Error('Stop recording before opening a project.');
+    requireIdleRecorder();
     if (get().hasUnsavedChanges && !await engineBridge.confirmProjectSwitch()) return;
     const fl = logicFolder === 'fl' || /\.flp$/i.test(path);
     if (fl || logicFolder || /\.logicx(?:[\\/]|$)|(?:^|[\\/])ProjectData$/i.test(path)) {
@@ -1030,6 +1127,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   openProjectBundle: async (bundleDir, saved) => {
+    requireIdleRecorder();
     // A successful Logic save already registered the bundle and its audio cache.
     const raw = saved ?? await engineBridge.loadProjectBundle(bundleDir);
     if (/\.monolith$|[\\/]project\.json$/i.test(bundleDir)) {
@@ -1117,6 +1215,12 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   saveCurrentProject: async (silent = false) => {
+    if (finalizingTake && !(await finalizingTake)) return false;
+    const blocked = recordingBlocker();
+    if (blocked) {
+      if (!silent) get().showToast(blocked);
+      return false;
+    }
     if (!isTauriRuntime()) {
       if (!silent) {
         set({ saveModalOpen: true, saveModalMode: 'first-save' });
@@ -1158,11 +1262,21 @@ export const useDawStore = create<DawState>((set, get) => {
 
   requestSaveProject: async () => get().saveCurrentProject(false),
 
-  openSaveModal: (mode) => set({ saveModalOpen: true, saveModalMode: mode }),
+  openSaveModal: (mode) => {
+    if (finalizingTake) {
+      void finalizingTake.then(ok => { if (ok) get().openSaveModal(mode); });
+      return;
+    }
+    const blocked = recordingBlocker();
+    if (blocked) return get().showToast(blocked);
+    set({ saveModalOpen: true, saveModalMode: mode });
+  },
 
   closeSaveModal: () => set({ saveModalOpen: false }),
 
   confirmSaveProject: async ({ mode, projectName, targetParentDir, overwrite = false }) => {
+    if (finalizingTake) await finalizingTake;
+    requireIdleRecorder();
     const cleanName = projectName.trim();
     if (!cleanName) {
       throw new Error('Enter a project name.');
@@ -1229,6 +1343,8 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   saveProjectAsTemplate: async (templateName) => {
+    if (finalizingTake) await finalizingTake;
+    requireIdleRecorder();
     const cleanName = templateName.trim();
     if (!cleanName) throw new Error('Enter a template name.');
     const bundleJson = JSON.stringify(get().exportMonoBundleJson(), null, 2);
@@ -1238,6 +1354,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   deleteWorkspaceBundle: async (bundleDir) => {
+    requireIdleRecorder();
     await engineBridge.deleteWorkspaceBundle(bundleDir);
     if (get().currentBundleDir === bundleDir) {
       set({ currentBundleDir: null, hasUnsavedChanges: true });
@@ -1246,11 +1363,14 @@ export const useDawStore = create<DawState>((set, get) => {
     get().showToast('Deleted bundle from Projects Folder');
   },
 
-  setWorkspaceModalOpen: (open, mode) =>
+  setWorkspaceModalOpen: (open, mode) => {
+    const blocked = open && recordingBlocker();
+    if (blocked) return get().showToast(blocked);
     set((s) => ({
       workspaceModalOpen: open,
       workspaceModalMode: mode ?? s.workspaceModalMode,
-    })),
+    }));
+  },
 
   refreshHardwareInventory: async () => {
     const [inv, midiPorts] = await Promise.all([
@@ -1540,27 +1660,23 @@ export const useDawStore = create<DawState>((set, get) => {
     const recTrackId = state.activeRecordTrackId;
     const recStartBeat = state.activeRecordBeatStart ?? 0;
 
-    set({
-      isPlaying: false,
-      isRecording: false,
-      activeRecordTrackId: null,
-      activeRecordBeatStart: null,
-      activeRecordWavRel: null,
-    });
     engineBridge.sendTransport('stop');
     if (!wasPlaying && !wasRecording) {
       engineBridge.setPlayheadBeats(0);
     }
 
-    if (wasRecording && state.activeRecordWavRel && isTauriRuntime() && bundleDir && recTrackId) {
+    const wavRel = state.activeRecordWavRel;
+    if (wasRecording && wavRel && isTauriRuntime() && bundleDir && recTrackId) {
       recordingTransition = true;
-      void engineBridge.stopRecordingTake(bundleDir).then((rec) => {
-        if (!rec || get().currentBundleDir !== bundleDir) return;
+      finalizingTake = engineBridge.stopRecordingTake(bundleDir).then((rec) => {
+        if (!rec) throw new Error('The recorder returned no take.');
+        if (rec.wav_relative_path !== wavRel) throw new Error('The recorder returned a different take.');
         const curr = get();
+        if (curr.currentBundleDir !== bundleDir) throw new Error('The recording project changed.');
         const durBeats = (rec.duration_seconds * state.bpm) / 60;
-        if (durBeats <= 0) return;
+        if (!Number.isFinite(durBeats) || durBeats <= 0) throw new Error('No audio was captured. Check the input and count-in.');
         const recTrack = curr.tracks.find((t) => t.id === recTrackId);
-        if (!recTrack) return;
+        if (!recTrack) throw new Error('The recording track is no longer in this project.');
         const beforeRecord = captureSnapshot();
         const idSuffix = Date.now().toString(36);
         const stamp = new Date().toTimeString().slice(0, 5);
@@ -1663,9 +1779,30 @@ export const useDawStore = create<DawState>((set, get) => {
         recordSnapshotTransition(`Record Take on ${recTrack.name}`, beforeRecord);
         scheduleEngineSync(true);
         get().showToast(`Recorded ${rec.duration_seconds.toFixed(1)}s 24-bit WAV take`);
-      }).catch(err => get().showToast(`Could not finalize recording: ${String(err)}`))
-        .finally(() => { recordingTransition = false; });
+        return true;
+      }).catch(err => {
+        const message = err instanceof Error ? err.message : String(err);
+        // Keep any recoverable file in its original folder even after a later
+        // first save. A transient toast alone can be missed or overwritten.
+        set({
+          recordingFailure: { message, bundleDir, wavRel },
+          hasUnsavedChanges: true,
+          scratchBundleDir: null,
+        });
+        return false;
+      }).finally(() => {
+        recordingTransition = false;
+        finalizingTake = null;
+      });
     }
+    set({
+      isPlaying: false,
+      isRecording: false,
+      activeRecordTrackId: null,
+      activeRecordBeatStart: null,
+      activeRecordWavRel: null,
+    });
+    if (wasRecording && finalizingTake) get().showToast('Finishing recording…');
   },
 
   rewind: () => {
@@ -1674,6 +1811,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   toggleRecord: () => {
+    if (get().updatingNow && !get().isRecording) return;
     if (recordingTransition || (get().sessionAudio && !get().isRecording)) return;
     const state = get();
     if (state.isRecording) {
@@ -1738,44 +1876,11 @@ export const useDawStore = create<DawState>((set, get) => {
     }
 
     if (armedMidi) {
-      const regId = `reg_midi_rec_${Date.now().toString(36)}`;
-      const existing = state.regions.find(
-        (r) =>
-          r.trackId === armedMidi.id &&
-          r.kind === 'midi' &&
-          startBeat >= r.startBeat &&
-          startBeat <= r.startBeat + r.durationBeats
-      );
-      if (!existing) {
-        set((s) => ({
-          regions: [
-            ...s.regions,
-            {
-              id: regId,
-              trackId: armedMidi.id,
-              name: `${armedMidi.name} Recording`,
-              kind: 'midi',
-              startBeat: Math.floor(startBeat),
-              durationBeats: 8,
-              offsetBeats: 0,
-              clipGainDb: 0,
-              fadeInBeats: 0,
-              fadeOutBeats: 0,
-              fadeInCurve: 0,
-              fadeOutCurve: 0,
-              crossfadeOutBeats: 0,
-              color: armedMidi.color,
-              muted: false,
-              midiNotes: [],
-            },
-          ],
-          selectedRegionId: regId,
-          selectedRegionIds: [regId],
-          hasUnsavedChanges: true,
-        }));
-      }
+      set({
+        ...recordMidiAtBeat(state, armedMidi, startBeat),
+        isPlaying: true, isRecording: true, activeRecordTrackId: armedMidi.id,
+      });
       scheduleEngineSync(true);
-      set({ isPlaying: true, isRecording: true, activeRecordTrackId: armedMidi.id });
       engineBridge.sendTransport('play');
       get().showToast(`Recording live MIDI on ${armedMidi.name}`);
       return;
@@ -2108,6 +2213,9 @@ export const useDawStore = create<DawState>((set, get) => {
     const state = get();
     const toDelete = new Set((ids ?? state.selectedTrackIds).filter((id) => id !== 'master'));
     if (toDelete.size === 0) return;
+    if (recordingBusy() || (state.activeRecordTrackId && toDelete.has(state.activeRecordTrackId))) {
+      return state.showToast('Wait for the recording to finish before deleting tracks.');
+    }
 
     const arrangeRemaining = state.tracks.filter(
       (t) => (t.kind === 'audio' || t.kind === 'midi') && !toDelete.has(t.id),
@@ -2240,6 +2348,11 @@ export const useDawStore = create<DawState>((set, get) => {
   setDrawerOpen: (open) => set({ drawerOpen: open }),
   setDrawerHeight: (px) => set({ drawerHeightPx: clamp(px, 160, 640) }),
   setInspectorOpen: (open) => set({ inspectorOpen: open }),
+  reviewAuxRouting: (trackId) => {
+    if (!get().tracks.some(t => t.id === trackId && t.kind === 'aux')) return;
+    get().selectTrack(trackId);
+    set({ inspectorOpen: true, editorExpanded: false, drawerOpen: false });
+  },
   setInspectorWidth: (px) => set({ inspectorWidthPx: clamp(px, 196, 440) }),
   setTrackHeaderWidth: (px) => set({ trackHeaderWidthPx: clamp(px, 180, 440) }),
   setMixerStripWidth: (px) => set({ mixerStripWidthPx: clamp(px, 96, 200) }),
@@ -2355,6 +2468,9 @@ export const useDawStore = create<DawState>((set, get) => {
   deleteTrack: (trackId) => {
     if (trackId === 'master') return;
     const state = get();
+    if (recordingBusy() || state.activeRecordTrackId === trackId) {
+      return state.showToast('Wait for the recording to finish before deleting tracks.');
+    }
     const target = state.tracks.find((t) => t.id === trackId);
     if (!target) return;
     if (target.kind === 'audio' || target.kind === 'midi') {
@@ -2419,13 +2535,15 @@ export const useDawStore = create<DawState>((set, get) => {
   updateTrack: (trackId, patch) => {
     const keys = Object.keys(patch);
     const isVisualOnly = keys.length === 1 && keys[0] === 'showAutomation';
+    const { selectedTrackIds, tracks } = get();
+    const applyBatch = patch.name === undefined && selectedTrackIds.length > 1 && selectedTrackIds.includes(trackId);
+    const batchSet = applyBatch ? new Set(selectedTrackIds) : null;
+    if (patch.outputBusId && blockedAuxDestinations(tracks, applyBatch ? selectedTrackIds : [trackId]).has(patch.outputBusId)) {
+      get().showToast('That output would create feedback. Choose a different bus or Stereo Out.');
+      return;
+    }
     const applyPatch = () => {
       set((s) => {
-        const applyBatch =
-          patch.name === undefined &&
-          s.selectedTrackIds.length > 1 &&
-          s.selectedTrackIds.includes(trackId);
-        const batchSet = applyBatch ? new Set(s.selectedTrackIds) : null;
         const nextTracks = s.tracks.map((t) => {
           if (t.id !== trackId && !(batchSet && batchSet.has(t.id) && t.kind !== 'master')) return t;
           const updated = { ...t, ...patch };
@@ -2643,6 +2761,10 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   addSend: (trackId, targetBusId) => {
+    if (blockedAuxDestinations(get().tracks, [trackId]).has(targetBusId)) {
+      get().showToast('That send would create feedback. Choose a different bus.');
+      return;
+    }
     const busName = get().tracks.find((t) => t.id === targetBusId)?.name ?? 'Bus';
     withHistory(`Add Send to ${busName}`, () => {
       set((s) => ({
@@ -2662,6 +2784,14 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   updateSend: (trackId, sendId, patch) => {
+    if (patch.enabled) {
+      const { tracks } = get();
+      const send = tracks.find(t => t.id === trackId)?.sends.find(s => s.id === sendId);
+      if (send && blockedAuxDestinations(tracks, [trackId]).has(send.targetBusId)) {
+        get().showToast('That send would create feedback. Change the return routing first.');
+        return;
+      }
+    }
     const isLevel = patch.levelDb !== undefined;
     withHistory(
       isLevel ? 'Adjust Send Level' : 'Update Send Routing',
@@ -3760,35 +3890,18 @@ export const useDawStore = create<DawState>((set, get) => {
         sustainDown = (evt.value ?? 0) >= 64;
       }
 
-      // If recording and the target MIDI track is record-armed, capture live incoming Note On into its region
-      let nextRegions = s.regions;
+      let recording: Partial<DawState> = {};
       if (evt.kind === 'note_on' && evt.note !== undefined && s.isRecording) {
-        const targetTrack = s.tracks.find((t) => t.id === evt.targetTrackId && t.kind === 'midi');
-        if (targetTrack?.recordArm) {
-          const playhead = engineBridge.getLatestFrame().playheadBeats;
-          const targetRegion = s.regions.find((r) => r.trackId === targetTrack.id && r.kind === 'midi');
-          if (targetRegion) {
-            const relBeat = clamp(
-              Math.round((playhead - targetRegion.startBeat) * 4) / 4,
-              0,
-              Math.max(0, targetRegion.durationBeats - 0.5),
-            );
-            const captured: MidiNote = {
-              id: `mn_live_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-              pitch: evt.note,
-              startBeat: relBeat,
-              durationBeats: 0.5,
-              velocity: clamp(evt.velocity ?? 100, 1, 127),
-            };
-            nextRegions = s.regions.map((r) =>
-              r.id === targetRegion.id ? { ...r, midiNotes: [...(r.midiNotes ?? []), captured] } : r,
-            );
-          }
+        const track = s.tracks.find(t => t.id === evt.targetTrackId && t.kind === 'midi');
+        if (track?.recordArm) {
+          recording = recordMidiAtBeat(s, track, engineBridge.getLatestFrame().playheadBeats, {
+            pitch: evt.note, velocity: clamp(evt.velocity ?? 100, 1, 127),
+          });
         }
       }
 
       return {
-        regions: nextRegions,
+        ...recording,
         midiRouting: {
           ...s.midiRouting,
           sustainDown,
@@ -4093,6 +4206,8 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   importMonoBundleJson: (json) => {
+    const blocked = recordingBlocker();
+    if (blocked) return { ok: false, error: blocked };
     const parsed = parseMonoProjectBundle(json);
     if (!parsed.ok) return { ok: false, error: parsed.error };
     const b = parsed.bundle;
@@ -4204,7 +4319,8 @@ export const useDawStore = create<DawState>((set, get) => {
 
       if (!manual) {
         const isIgnored = prefs.ignored_update_versions.includes(info.latest_version);
-        if (prefs.auto_check_updates && !prefs.never_ask_updates && !isIgnored && info.update_available) {
+        if (prefs.auto_check_updates && !prefs.never_ask_updates && !isIgnored && info.update_available &&
+            !get().isRecording && !recordingBusy()) {
           set({ updateModalOpen: true });
         }
         return;
@@ -4225,8 +4341,10 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   installAvailableUpdate: async () => {
-    const info = get().updateInfo;
-    if (!info?.installer_url) {
+    const initial = get();
+    if (initial.updatingNow) return;
+    const info = initial.updateInfo;
+    if (!info?.update_available || !info.installer_url) {
       get().showToast('No Windows installer asset found on this release.');
       return;
     }
@@ -4237,12 +4355,33 @@ export const useDawStore = create<DawState>((set, get) => {
       updateError: null,
     });
     try {
-      if (get().currentBundleDir && get().hasUnsavedChanges) {
-        await get().saveCurrentProject(true);
-      } else if (!get().currentBundleDir) {
-        const scratchJson = JSON.stringify(get().exportMonoBundleJson(), null, 2);
-        await engineBridge.saveRecoverySession(scratchJson);
+      const revision = projectRevision;
+      const assertSafeToRestart = () => {
+        const state = get();
+        if (state.isRecording || recordingBusy()) {
+          throw new Error('Stop recording and let the take finish saving before updating.');
+        }
+        if ('recordingFailure' in state && state.recordingFailure) {
+          throw new Error('Resolve the unfinished recording before updating.');
+        }
+        if (state.currentBundleDir !== initial.currentBundleDir || projectRevision !== revision) {
+          throw new Error('The session changed while preparing the update. Save it and try again.');
+        }
+      };
+      assertSafeToRestart();
+      if (initial.hasUnsavedChanges) {
+        if (initial.currentBundleDir) {
+          if (!await get().saveCurrentProject(true) || get().hasUnsavedChanges) {
+            throw new Error('Save the latest project changes before updating.');
+          }
+        } else {
+          // Never replace a previous recovery with the untouched launch session.
+          const scratch = await engineBridge.snapshotProjectPlugins(initial.exportMonoBundleJson());
+          assertSafeToRestart();
+          await engineBridge.saveRecoverySession(JSON.stringify(scratch, null, 2));
+        }
       }
+      assertSafeToRestart();
       await engineBridge.downloadAndInstallUpdate(
         info.installer_url,
         info.installer_name ?? `Monolith-Setup-${info.latest_version}.exe`,

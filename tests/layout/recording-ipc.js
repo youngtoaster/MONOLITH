@@ -1,0 +1,58 @@
+// Desktop event and recording boundary for the bundled-renderer smoke test.
+// The test controls when the native WAV finishes; no real device or files.
+(() => {
+  const callbacks = new Map();
+  const listeners = new Map();
+  let seq = 0;
+  const source = 'Studio/Projects/Untitled Session.mono';
+  const audio = 'audio/rec01.wav';
+  const mock = window.mockRecorder = {
+    saves: [], destroyed: 0,
+    async close() {
+      const event = 'tauri://close-requested';
+      const id = listeners.get(event);
+      await callbacks.get(id)({ event, id, payload: null });
+    },
+  };
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } },
+    transformCallback(fn) { const id = ++seq; callbacks.set(id, fn); return id; },
+    unregisterCallback(id) { callbacks.delete(id); },
+    async invoke(cmd, args = {}) {
+      switch (cmd) {
+        case 'plugin:event|listen': listeners.set(args.event, args.handler); return args.handler;
+        case 'plugin:window|destroy': mock.destroyed++; return;
+        case 'workspace_status': return {
+          needs_setup: false, projects_root: 'Studio', suggested_default: 'Studio', projects: [], templates: [],
+          last_opened_bundle: null, custom_plugin_paths: [], bounces_dir: null, library_dir: null,
+        };
+        case 'get_audio_inventory': return {
+          output_devices: ['Out'], input_devices: ['Mic'], active_output: 'Out', selected_output: 'Out',
+          active_input: 'Mic', sample_rate: 48000, buffer_size: 256, stream_active: true,
+        };
+        case 'get_midi_inputs': return [];
+        case 'get_update_settings': return { auto_check_updates: false, never_ask_updates: true, ignored_update_versions: [] };
+        case 'scan_plugins': return [[], []];
+        case 'get_yt_tool_status': return { yt_dlp_found: false, ffmpeg_found: false, bin_dir: '' };
+        case 'workspace_create_project': return { bundle_dir: source, project_json: '{}' };
+        case 'start_recording_take': return audio;
+        case 'stop_recording_take': return new Promise((resolve, reject) => {
+          mock.finish = success => {
+            if (!success) return reject('Disk full');
+            resolve({
+              wav_relative_path: audio, peak_relative_path: 'peaks/rec01.peak',
+              duration_seconds: 4, peaks: [0.1, 0.2], transients: [0.5],
+            });
+          };
+        });
+        case 'workspace_save_project_as':
+          mock.saves.push({ consumeScratch: args.consumeScratch, manifest: JSON.parse(args.projectJson) });
+          return { bundle_dir: 'Studio/Projects/Chorus.mono', project_json: args.projectJson };
+        case 'save_project_bundle': mock.saves.push({ manifest: JSON.parse(args.projectJson) }); return args.bundleDir;
+        case 'workspace_open_explorer': mock.openedFolder = args.path; return;
+        default: return null;
+      }
+    },
+  };
+})();

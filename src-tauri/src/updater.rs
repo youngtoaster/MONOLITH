@@ -5,6 +5,7 @@
 //! upgrading, and cleanly restarts the desktop application.
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tauri::ipc::Channel;
@@ -52,6 +53,7 @@ struct GitHubAsset {
     name: String,
     browser_download_url: String,
     size: Option<u64>,
+    digest: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -73,9 +75,18 @@ pub fn normalize_semver(raw: &str) -> (u64, u64, u64) {
     let trimmed = raw.trim().trim_start_matches(['v', 'V']);
     let core = trimmed.split(['-', '+']).next().unwrap_or(trimmed);
     let mut parts = core.split('.');
-    let major = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-    let minor = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-    let patch = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let major = parts
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    let minor = parts
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    let patch = parts
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
     (major, minor, patch)
 }
 
@@ -92,17 +103,71 @@ pub fn is_version_newer(candidate: &str, current: &str) -> bool {
     normalize_semver(candidate) > normalize_semver(current)
 }
 
-pub fn is_allowed_github_download_url(url: &str) -> bool {
-    url.starts_with("https://github.com/")
-        || url.starts_with("https://objects.githubusercontent.com/")
-        || url.starts_with("https://release-assets.githubusercontent.com/")
-        || url.starts_with("https://github-releases.githubusercontent.com/")
+struct Installer<'a> {
+    name: &'a str,
+    url: &'a str,
+    size: u64,
+    sha256: &'a str,
 }
 
-pub async fn check_github_latest_release() -> Result<AppUpdateInfo, String> {
+impl GitHubRelease {
+    fn installer(&self) -> Result<Installer<'_>, String> {
+        let (major, minor, patch) = normalize_semver(&self.tag_name);
+        let version = format!("{major}.{minor}.{patch}");
+        if self.draft || self.prerelease || self.tag_name != format!("v{version}") {
+            return Err("This is not a stable MONOLITH release.".into());
+        }
+
+        let name = format!("Monolith-Setup-{version}.exe");
+        let url =
+            format!("https://github.com/youngtoaster/MONOLITH/releases/download/v{version}/{name}");
+        let asset = self
+            .assets
+            .iter()
+            .find(|a| a.name == name && a.browser_download_url == url)
+            .ok_or("The official Windows installer is unavailable for this release.")?;
+        let size = asset
+            .size
+            .filter(|&size| size >= 500_000)
+            .ok_or("Missing or invalid Windows installer size.")?;
+        let sha256 = asset
+            .digest
+            .as_deref()
+            .and_then(|s| s.strip_prefix("sha256:"))
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or("GitHub has not provided a valid installer checksum. Check again later.")?;
+        Ok(Installer {
+            name: &asset.name,
+            url: &asset.browser_download_url,
+            size,
+            sha256,
+        })
+    }
+}
+
+impl Installer<'_> {
+    fn verify(&self, bytes: &[u8]) -> Result<(), String> {
+        if bytes.len() as u64 != self.size || !bytes.starts_with(b"MZ") {
+            return Err("The Windows installer is incomplete or invalid. Please retry.".into());
+        }
+        let actual: String = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if !actual.eq_ignore_ascii_case(self.sha256) {
+            return Err("The installer checksum does not match GitHub. Update canceled.".into());
+        }
+        Ok(())
+    }
+}
+
+async fn fetch_latest_release() -> Result<GitHubRelease, String> {
     let ua = format!("Monolith-DAW/{CURRENT_APP_VERSION}");
     let mut cmd = Command::new("curl.exe");
     cmd.args([
+        "--disable",
+        "--proto",
+        "=https",
         "-sSL",
         "--fail",
         "--max-time",
@@ -130,9 +195,11 @@ pub async fn check_github_latest_release() -> Result<AppUpdateInfo, String> {
         });
     }
 
-    let rel: GitHubRelease = serde_json::from_slice(&out.stdout)
-        .map_err(|e| format!("Invalid GitHub release JSON: {e}"))?;
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("Invalid GitHub release JSON: {e}"))
+}
 
+pub async fn check_github_latest_release() -> Result<AppUpdateInfo, String> {
+    let rel = fetch_latest_release().await?;
     if rel.draft || rel.prerelease {
         return Ok(AppUpdateInfo {
             current_version: CURRENT_APP_VERSION.to_string(),
@@ -149,23 +216,11 @@ pub async fn check_github_latest_release() -> Result<AppUpdateInfo, String> {
     }
 
     let latest_version = clean_version_label(&rel.tag_name);
-    let setup_asset = rel
-        .assets
-        .iter()
-        .find(|a| {
-            let low = a.name.to_ascii_lowercase();
-            low.ends_with(".exe") && low.contains("setup")
-        })
-        .or_else(|| {
-            rel.assets
-                .iter()
-                .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
-        });
-
-    let installer_url = setup_asset.map(|a| a.browser_download_url.clone());
-    let installer_name = setup_asset.map(|a| a.name.clone());
-    let installer_size_bytes = setup_asset.and_then(|a| a.size).unwrap_or(0);
-    let newer = is_version_newer(&latest_version, CURRENT_APP_VERSION) && installer_url.is_some();
+    let setup_asset = rel.installer()?;
+    let installer_url = Some(setup_asset.url.to_owned());
+    let installer_name = Some(setup_asset.name.to_owned());
+    let installer_size_bytes = setup_asset.size;
+    let newer = is_version_newer(&latest_version, CURRENT_APP_VERSION);
 
     Ok(AppUpdateInfo {
         current_version: CURRENT_APP_VERSION.to_string(),
@@ -193,6 +248,7 @@ pub fn build_apply_update_script(
     exe_path: &Path,
     log_path: &Path,
     runner_log: &Path,
+    expected_sha256: &str,
 ) -> String {
     let esc = |p: &Path| p.to_string_lossy().replace('\'', "''");
     format!(
@@ -221,14 +277,22 @@ for ($i = 0; $i -lt 12; $i++) {{
 }}
 # NOTE: Inno Setup expects outer quotes around the whole switch ("/LOG=..."), never inner quotes after '='
 $argLine = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS `"/LOG=$installLog`" `"/DIR=$installDir`""
+# The file can change while we wait for the app to exit. Check again before each launch.
+function Invoke-VerifiedSetup([string]$options) {{
+  if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne '{expected_sha256}') {{
+    Log-Step "Installer checksum changed. Canceling the upgrade."
+    return -2
+  }}
+  $proc = Start-Process -FilePath $installer -ArgumentList $options -Wait -PassThru
+  if ($proc) {{ return $proc.ExitCode }}
+  return -1
+}}
 Log-Step "Launching silent installer: $installer $argLine"
-$proc = Start-Process -FilePath $installer -ArgumentList $argLine -Wait -PassThru
-$exitCode = if ($proc) {{ $proc.ExitCode }} else {{ -1 }}
+$exitCode = Invoke-VerifiedSetup $argLine
 Log-Step "Installer finished with exit code $exitCode"
-if ($exitCode -ne 0) {{
+if ($exitCode -ne 0 -and $exitCode -ne -2) {{
   Log-Step "Silent upgrade returned non-zero ($exitCode); falling back to interactive installer"
-  $fallback = Start-Process -FilePath $installer -ArgumentList "`"/DIR=$installDir`"" -Wait -PassThru
-  $fbCode = if ($fallback) {{ $fallback.ExitCode }} else {{ -1 }}
+  $fbCode = Invoke-VerifiedSetup "`"/DIR=$installDir`""
   Log-Step "Interactive installer fallback exited with $fbCode"
 }}
 Start-Sleep -Milliseconds 450
@@ -255,31 +319,23 @@ pub async fn download_and_install_github_update(
     expected_size_bytes: u64,
     on_progress: Channel<UpdateProgressEvent>,
 ) -> Result<(), String> {
-    if !is_allowed_github_download_url(&installer_url) {
-        return Err("Refusing update download from non-GitHub release host.".to_string());
+    // Fetch fresh metadata at the point of installation; never trust a URL or
+    // checksum supplied by the webview, and never switch versions under the user.
+    let release = fetch_latest_release().await?;
+    let installer = release.installer()?;
+    if !is_version_newer(&release.tag_name, CURRENT_APP_VERSION)
+        || installer.url != installer_url
+        || installer.name != installer_name
+        || installer.size != expected_size_bytes
+    {
+        return Err("The available update has changed. Check for updates again.".into());
     }
-
-    let safe_name: String = installer_name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let final_name = if safe_name.to_ascii_lowercase().ends_with(".exe") {
-        safe_name
-    } else {
-        "Monolith-Setup-Update.exe".to_string()
-    };
-
+    let final_name = installer.name;
     let update_dir = std::env::temp_dir().join("MonolithUpdate");
     tokio::fs::create_dir_all(&update_dir)
         .await
         .map_err(|e| format!("Failed to create updater temp directory: {e}"))?;
-    let installer_path = update_dir.join(&final_name);
+    let installer_path = update_dir.join(final_name);
     let _ = tokio::fs::remove_file(&installer_path).await;
 
     let _ = on_progress.send(UpdateProgressEvent {
@@ -291,15 +347,20 @@ pub async fn download_and_install_github_update(
     let ua = format!("Monolith-DAW/{CURRENT_APP_VERSION}");
     let mut dl_cmd = Command::new("curl.exe");
     dl_cmd.args([
+        "--disable",
+        "--proto",
+        "=https",
         "-sSL",
         "--fail",
         "--max-time",
         "240",
+        "--max-filesize",
+        &installer.size.to_string(),
         "-H",
         &format!("User-Agent: {ua}"),
         "-o",
         &installer_path.to_string_lossy(),
-        &installer_url,
+        installer.url,
     ]);
     #[cfg(target_os = "windows")]
     dl_cmd.creation_flags(CREATE_NO_WINDOW);
@@ -320,11 +381,7 @@ pub async fn download_and_install_github_update(
             _ = tokio::time::sleep(tokio::time::Duration::from_millis(250)) => {
                 if let Ok(meta) = tokio::fs::metadata(&installer_path).await {
                     let bytes = meta.len();
-                    let pct = if expected_size_bytes > 0 {
-                        ((bytes as f64 / expected_size_bytes as f64) * 88.0 + 6.0).clamp(6.0, 94.0) as f32
-                    } else {
-                        ((bytes as f64 / (6.5 * 1024.0 * 1024.0)) * 80.0 + 10.0).clamp(10.0, 92.0) as f32
-                    };
+                    let pct = ((bytes as f64 / installer.size as f64) * 88.0 + 6.0).clamp(6.0, 94.0) as f32;
                     let mb = bytes as f64 / (1024.0 * 1024.0);
                     let _ = on_progress.send(UpdateProgressEvent {
                         stage: "downloading".to_string(),
@@ -339,8 +396,9 @@ pub async fn download_and_install_github_update(
     let bytes = tokio::fs::read(&installer_path)
         .await
         .map_err(|e| format!("Downloaded installer unreadable: {e}"))?;
-    if bytes.len() < 500_000 || !bytes.starts_with(b"MZ") {
-        return Err("Downloaded file is not a valid Windows installer executable.".to_string());
+    if let Err(error) = installer.verify(&bytes) {
+        let _ = tokio::fs::remove_file(&installer_path).await;
+        return Err(error);
     }
 
     let _ = on_progress.send(UpdateProgressEvent {
@@ -369,6 +427,7 @@ pub async fn download_and_install_github_update(
         &current_exe,
         &log_path,
         &runner_log,
+        installer.sha256,
     );
     tokio::fs::write(&script_path, script_body)
         .await
@@ -417,10 +476,56 @@ mod tests {
         assert!(is_version_newer("3.0.0", "2.9.9"));
         assert!(!is_version_newer("v2.1.0", "2.1.0"));
         assert!(!is_version_newer("2.0.2", "2.1.0"));
-        assert!(is_allowed_github_download_url(
-            "https://github.com/youngtoaster/MONOLITH/releases/download/v2.1.0/Monolith-Setup-2.1.0.exe"
-        ));
-        assert!(!is_allowed_github_download_url("https://evil.example.com/setup.exe"));
+    }
+
+    fn fixture() -> (GitHubRelease, Vec<u8>) {
+        let mut bytes = vec![0; 500_000];
+        bytes[..2].copy_from_slice(b"MZ");
+        let release = serde_json::from_value(serde_json::json!({
+            "tag_name": "v3.3.5",
+            "assets": [
+                {"name": "Other-Setup.exe", "browser_download_url": "https://github.com/other/setup.exe"},
+                {
+                    "name": "Monolith-Setup-3.3.5.exe",
+                    "browser_download_url": "https://github.com/youngtoaster/MONOLITH/releases/download/v3.3.5/Monolith-Setup-3.3.5.exe",
+                    "size": bytes.len(),
+                    "digest": "sha256:106e83a0fa17fb7364941bb6812f3d6383848c9120cc7b0de8938649f7d77607"
+                }
+            ]
+        })).unwrap();
+        (release, bytes)
+    }
+
+    #[test]
+    fn updater_verifies_the_exact_release_asset_and_bytes() {
+        let (release, mut bytes) = fixture();
+        let installer = release.installer().unwrap();
+        assert_eq!(installer.name, "Monolith-Setup-3.3.5.exe");
+        installer.verify(&bytes).unwrap();
+        assert!(installer.verify(&bytes[1..]).is_err());
+        bytes[42] ^= 1;
+        assert!(installer.verify(&bytes).is_err());
+    }
+
+    #[test]
+    fn updater_rejects_mislabeled_or_unverifiable_installers() {
+        let (mut release, _) = fixture();
+        release.prerelease = true;
+        assert!(release.installer().is_err());
+        release.prerelease = false;
+        release.tag_name = "v3.3.6".into();
+        assert!(release.installer().is_err());
+        release.tag_name = "v3.3.5".into();
+        release.assets[1].browser_download_url = release.assets[1]
+            .browser_download_url
+            .replace("youngtoaster", "other");
+        assert!(release.installer().is_err());
+
+        let (mut release, _) = fixture();
+        release.assets[1].digest = None;
+        assert!(release.installer().is_err());
+        release.assets[1].digest = Some("sha256:invalid".into());
+        assert!(release.installer().is_err());
     }
 
     #[test]
@@ -432,7 +537,10 @@ mod tests {
             Path::new(r"C:\Users\John Doe\AppData\Local\Programs\MONOLITH\Monolith.exe"),
             Path::new(r"C:\Temp\John Doe\install.log"),
             Path::new(r"C:\Temp\John Doe\updater.log"),
+            &"a".repeat(64),
         );
+        assert!(script.contains("Get-FileHash -LiteralPath $installer -Algorithm SHA256"));
+        assert!(script.contains(&"a".repeat(64)));
         assert!(script.contains(r#"`"/LOG=$installLog`""#));
         assert!(script.contains(r#"`"/DIR=$installDir`""#));
         assert!(!script.contains(r#"/LOG=""#));

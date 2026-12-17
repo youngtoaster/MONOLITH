@@ -1,9 +1,12 @@
-"""Exercise the shipped Windows worker with a crashing insert and a healthy sibling."""
+"""Exercise the shipped --host-plugin entry point with real stereo blocks and controls."""
+import base64
+from contextlib import contextmanager
 import json
+from pathlib import Path
 import struct
 import subprocess
 import sys
-from pathlib import Path
+from threading import Timer
 
 
 def frame(value):
@@ -11,23 +14,100 @@ def frame(value):
     return struct.pack("<I", len(payload)) + payload
 
 
-def start(uid):
-    worker = subprocess.Popen([sys.argv[1], "--host-plugin"], stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE)
-    spec = dict(uid=uid, path=str(Path(sys.argv[2]).resolve()), format="Clap", name=uid)
-    worker.stdin.write(frame([spec, 48000.0, False]))
+def reply(worker):
+    length, = struct.unpack("<I", worker.stdout.read(4))
+    result = json.loads(worker.stdout.read(length))
+    assert "Ok" in result, result
+    return result["Ok"]
+
+
+@contextmanager
+def start(uid, offline=False, **options):
+    with subprocess.Popen([sys.argv[1], "--host-plugin"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as worker:
+        timeout = Timer(30, worker.kill)
+        timeout.start()
+        try:
+            spec = dict(uid=uid, path=str(Path(sys.argv[2]).resolve()),
+                        format="Clap", name=uid, **options)
+            worker.stdin.write(frame([spec, 48000.0, offline]))
+            worker.stdin.flush()
+            if uid != "crash":
+                assert reply(worker) is None
+            yield worker
+            if uid != "crash":
+                worker.stdin.close()
+                assert worker.wait(timeout=15) == 0
+        finally:
+            timeout.cancel()
+            if worker.poll() is None:
+                worker.kill()
+
+
+def control(worker, request):
+    worker.stdin.write(b"\x02" + frame(request))
     worker.stdin.flush()
-    return worker
+    return reply(worker)
+
+
+def check_audio(worker, gain, tempo=120.0):
+    samples = (1, -1, 0.5, -0.5)
+    worker.stdin.write(struct.pack("<BId4f", 1, 2, tempo, *samples))
+    worker.stdin.flush()
+    assert worker.stdout.read(1) == b"\xa6"
+    actual = struct.unpack("<4f", worker.stdout.read(16))
+    expected = tuple(value * gain for value in samples)
+    assert actual == expected, (actual, expected)
 
 
 with start("gain") as healthy:
-    length, = struct.unpack("<I", healthy.stdout.read(4))
-    assert json.loads(healthy.stdout.read(length)) == {"Ok": None}
     with start("crash") as failed:
         assert failed.wait(timeout=15) != 0
-    healthy.stdin.write(struct.pack("<BId4f", 1, 2, 120.0, 1, -1, 0.5, -0.5))
-    healthy.stdin.flush()
-    assert healthy.stdout.read(1) == bytes([0xa6])
-    assert struct.unpack("<4f", healthy.stdout.read(16)) == (0.5, -0.5, 0.25, -0.25)
-    healthy.stdin.close()
-    assert healthy.wait(timeout=15) == 0
+    check_audio(healthy, 0.5)
+    assert control(healthy, {"SetParameter": [7, 0.375]}) is None
+    check_audio(healthy, 0.75)
+    # A second live instance must not pick up this track's knob position.
+    with start("gain") as sibling:
+        check_audio(sibling, 0.5)
+    check_audio(healthy, 0.75)
+
+with start("sync") as synced:
+    check_audio(synced, 0.375, tempo=90)
+    check_audio(synced, 0.75, tempo=180)
+
+with start("dropout") as recovering:
+    check_audio(recovering, 1.0)  # bypass exactly the rejected block
+    check_audio(recovering, 0.5)
+
+with start("bad-save") as broken:
+    assert control(broken, "State") == ""
+
+with start("gain") as edited:
+    # Save while transport is stopped, without a process call to apply edits.
+    control(edited, {"SetParameter": [7, 0.375]})
+    control(edited, {"SetParameter": [8, 0.5]})
+    params = control(edited, "Parameters")
+    assert params[0]["value_normalized"] == 0.375 and params[1]["read_only"]
+    saved = control(edited, "State")
+    assert base64.b64decode(saved) == struct.pack("<d", 0.75)
+    control(edited, {"SetParameter": [7, 0.125]})
+    assert control(edited, {"Restore": saved})
+    check_audio(edited, 0.75)
+
+with start("gain", offline=True, state_chunk_b64=saved) as bounce:
+    check_audio(bounce, 0.75)
+
+with start("process-only") as deferred:
+    control(deferred, {"SetParameter": [7, 0.625]})
+    # The host must not flush process-only events or overwrite the queued value
+    # with the stale preset value when snapshotting during stopped transport.
+    assert base64.b64decode(control(deferred, "State")) == struct.pack("<d", 0.5)
+    assert control(deferred, "Parameters")[0]["value_normalized"] == 0.625
+    assert not control(deferred, {"Restore": "AA=="})
+    check_audio(deferred, 1.25)
+    assert base64.b64decode(control(deferred, "State")) == struct.pack("<d", 1.25)
+
+with start("stepped") as discrete:
+    control(discrete, {"SetParameter": [7, 0.875]})
+    assert control(discrete, "Parameters")[0]["step_count"] == 2
+    check_audio(discrete, 1.0)

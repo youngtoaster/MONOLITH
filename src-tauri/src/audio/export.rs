@@ -121,6 +121,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
         .or_else(|| engine.get_last_session())
         .ok_or_else(|| "No active session synced to render.".to_string())?;
 
+    let aux_order = session.aux_render_order()?;
     for track in &mut session.tracks {
         for insert in &mut track.inserts {
             if !insert.bypass {
@@ -435,11 +436,8 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
             }
         }
 
-        for t in 0..track_count {
+        for &t in &aux_order {
             let trk = &tracks[t];
-            if trk.kind != TrackKindRt::Aux {
-                continue;
-            }
             let muted = trk.mute || (any_solo && !trk.solo && !trk.solo_safe);
             for i in 0..n { track_work_l[t][i] *= trk.trim_lin; track_work_r[t][i] *= trk.trim_lin; }
             let _ = track_racks[t].process_block(&mut track_work_l[t][..n], &mut track_work_r[t][..n], Some((beat_start,spb)), &sidechain_keys);
@@ -449,7 +447,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
             let fader = if muted { 0.0 } else { level * trk.phase };
             for send in &trk.sends {
                 let dst = send.target_bus_index;
-                if muted || !send.enabled || dst <= t || dst >= track_count || tracks[dst].kind != TrackKindRt::Aux { continue; }
+                if muted || !send.enabled || dst == t || dst >= track_count || tracks[dst].kind != TrackKindRt::Aux { continue; }
                 let gain = db_to_lin(send.level_db) * if send.pre_fader { 1.0 } else { fader };
                 for i in 0..n {
                     let left = track_work_l[t][i] * gain;
@@ -462,7 +460,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
             let pan_l = pan_angle.cos() * fader;
             let pan_r = pan_angle.sin() * fader;
             let downstream_aux = trk.output_bus_index.filter(|&dst| {
-                dst > t && dst < track_count && tracks[dst].kind == TrackKindRt::Aux
+                dst != t && dst < track_count && tracks[dst].kind == TrackKindRt::Aux
             });
             for i in 0..n {
                 let fl = track_work_l[t][i] * pan_l;
@@ -810,7 +808,8 @@ mod tests {
             .map(|i| ((i as f32 / sr as f32) * 330.0 * std::f32::consts::TAU).sin() * 0.35)
             .collect();
         let (mut producer, consumer) = ringbuf::HeapRb::<f32>::new(sine.len() * 2).split();
-        let capture = DiskRecorder::start(bundle.join("audio/clip.wav"), sr, 2, 24, consumer);
+        let capture = DiskRecorder::start(bundle.join("audio/clip.wav"), sr, 2, 24, consumer)
+            .expect("start recording");
         for sample in sine {
             producer.try_push(sample).unwrap();
             producer.try_push(sample).unwrap();

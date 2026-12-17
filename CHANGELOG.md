@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.3.8
+
+- Aux routing: Reordering linked returns no longer changes playback or the exported mix. Feedback loops keep the last valid playback graph and block export until routing is corrected.
+- Session memory: Closing or switching projects releases unused decoded audio. Active playback and exports keep the buffers they still need.
+- MIDI recording: Notes land in the clip under the playhead, rather than the first clip on the track. Recording respects neighboring clips and loop boundaries.
+- Saving a take: Saving, opening another project, or closing waits for the recording file to finish. If writing the take fails, recovery guidance stays visible and the scratch files are preserved.
+- Starting a take: MONOLITH checks that it can open a new WAV before starting the recording. A duplicate start cannot overwrite an existing take.
+- Interrupted recordings: The disk writer checkpoints WAV headers about once a second, so a stopped process can leave earlier completed audio readable. This is not a full-project or power-loss recovery guarantee.
+- CLAP plug-ins: Tempo-synced effects receive the correct tempo, rejected processing blocks pass through dry without a level spike, and stopped-transport edits are saved when the plug-in supports flushing outside playback.
+- Installer verification: The built-in updater checks the official release, file size, and SHA-256 before launching the installer.
+- Update and restart: Updates wait for recording and saving to finish. If verification fails, the project stays open and the error and retry controls remain visible on compact windows.
+- Recovery and settings: Replacement files are staged and synced before being moved into place, so a failed write cannot delete the last good copy first.
+
 ## 3.3.7
 
 - Audio imported at a different sample rate keeps its original timing and duration. Conversion now preserves the end of the file instead of dropping the last samples.

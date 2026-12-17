@@ -3,6 +3,9 @@
 //! `ebur128` loudness metering, multi-track clip/automation/MIDI playback, and
 //! per-track native Rust DSP chains.
 
+mod cache;
+use cache::DecodedAudioCache;
+
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use crossbeam_channel::{bounded, Receiver, Sender};
 use ebur128::{EbuR128, Mode};
@@ -10,7 +13,6 @@ use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::HeapRb;
 use rustfft::{num_complex::Complex, Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -207,6 +209,52 @@ pub struct MixSessionSyncPayload {
     pub reference: Option<EngineReferenceSpec>,
 }
 
+impl MixSessionSyncPayload {
+    // Plan once on the control thread, not in the audio callback. Keep the
+    // original track indices for meters, edits, inserts and sidechains.
+    pub(super) fn aux_render_order(&self) -> Result<Vec<usize>, String> {
+        #[derive(Clone, Copy)]
+        enum Visit { New, Active, Done }
+
+        let mut state = vec![Visit::New; self.tracks.len()];
+        let mut stack = Vec::new();
+        let mut order = Vec::new();
+        // Reverse postorder preserves mixer order for already sorted sessions.
+        // Use an explicit stack; imported projects may contain long bus chains.
+        for root in (0..self.tracks.len()).rev() {
+            if self.tracks[root].kind != "aux" || matches!(state[root], Visit::Done) {
+                continue;
+            }
+            stack.push((root, false));
+            while let Some((idx, leaving)) = stack.pop() {
+                if leaving {
+                    state[idx] = Visit::Done;
+                    order.push(idx);
+                    continue;
+                }
+                match state[idx] {
+                    Visit::Done => continue,
+                    Visit::Active => return Err(format!(
+                        "Aux feedback at mixer channel {}. In the inspector, choose Stereo Out or disable a send in the loop.",
+                        idx + 1
+                    )),
+                    Visit::New => state[idx] = Visit::Active,
+                }
+                stack.push((idx, true));
+                let track = &self.tracks[idx];
+                let sends = track.sends.iter().filter(|s| s.enabled).map(|s| s.target_bus_index);
+                for dst in track.output_bus_index.into_iter().chain(sends) {
+                    if self.tracks.get(dst).is_some_and(|t| t.kind == "aux") {
+                        stack.push((dst, false));
+                    }
+                }
+            }
+        }
+        order.reverse();
+        Ok(order)
+    }
+}
+
 #[derive(Clone)]
 pub struct PreparedTakeSegment {
     pub start_beat: f64,
@@ -272,6 +320,7 @@ pub struct PreparedGraph {
     pub loop_start_beat: f64,
     pub loop_end_beat: f64,
     pub tracks: Vec<PreparedTrack>,
+    pub aux_order: Vec<usize>,
     pub regions: Vec<PreparedRegion>,
     pub ref_audio: Option<Arc<DecodedAudio>>,
     pub ref_active_b: bool,
@@ -505,6 +554,7 @@ pub struct RtProcessor {
     record_tx: Option<ringbuf::HeapProd<f32>>,
     input_rx: Arc<Mutex<Option<ringbuf::HeapCons<f32>>>>,
     reaper_tx: Sender<PreparedGraph>,
+    deferred_graph: Option<PreparedGraph>,
 
     pub sample_rate: f64,
     bpm: f64,
@@ -592,6 +642,7 @@ impl RtProcessor {
             loop_start_beat: 0.0,
             loop_end_beat: 32.0,
             tracks: Vec::new(),
+            aux_order: Vec::new(),
             regions: Vec::new(),
             ref_audio: None,
             ref_active_b: false,
@@ -605,6 +656,7 @@ impl RtProcessor {
             record_tx: None,
             input_rx,
             reaper_tx,
+            deferred_graph: None,
             sample_rate: sr as f64,
             bpm: 120.0,
             time_sig_num: 4,
@@ -841,8 +893,19 @@ impl RtProcessor {
     /// Invoked strictly inside the real-time audio callback (zero heap allocs for normal block sizes).
     pub fn process_interleaved(&mut self, output: &mut [f32], channels: usize, emit_sound: bool) {
         let ch = channels.max(1);
-        while let Ok(cmd) = self.cmd_rx.try_recv() {
-            self.apply_command(cmd, emit_sound);
+        while let Some(cmd) = self.deferred_graph.take().map(EngineCommand::SwapGraph)
+            .or_else(|| self.cmd_rx.try_recv().ok())
+        {
+            match cmd {
+                // This callback is the only producer. If the reaper is behind,
+                // keep playing rather than free a song's PCM on the audio thread.
+                // Leave later commands (especially confirmation) in FIFO order.
+                EngineCommand::SwapGraph(graph) if self.reaper_tx.is_full() => {
+                    self.deferred_graph = Some(graph);
+                    break;
+                }
+                cmd => self.apply_command(cmd, emit_sound),
+            }
         }
         let mut remaining = output;
         while !remaining.is_empty() {
@@ -1161,11 +1224,9 @@ impl RtProcessor {
         }
 
         // 7. Process Aux Buses -> DSP rack -> Aux/Master Bus
-        for t in 0..track_count {
+        for &t in &self.graph.aux_order {
+            if t >= track_count { continue; }
             let trk = &self.graph.tracks[t];
-            if trk.kind != TrackKindRt::Aux {
-                continue;
-            }
             let muted = trk.mute || (any_solo && !trk.solo && !trk.solo_safe);
             for i in 0..n { self.track_bufs_l[t][i] *= trk.trim_lin; self.track_bufs_r[t][i] *= trk.trim_lin; }
             let gr_db = self.racks[t].process_block(
@@ -1182,7 +1243,7 @@ impl RtProcessor {
             let fader = if muted { 0.0 } else { level * trk.phase };
             for send in &trk.sends {
                 let dst = send.target_bus_index;
-                if muted || !send.enabled || dst <= t || dst >= track_count || self.graph.tracks[dst].kind != TrackKindRt::Aux { continue; }
+                if muted || !send.enabled || dst == t || dst >= track_count || self.graph.tracks[dst].kind != TrackKindRt::Aux { continue; }
                 let gain = db_to_lin(send.level_db) * if send.pre_fader { 1.0 } else { fader };
                 for i in 0..n {
                     let left = self.track_bufs_l[t][i] * gain;
@@ -1195,7 +1256,7 @@ impl RtProcessor {
             let pan_l = pan_angle.cos() * fader;
             let pan_r = pan_angle.sin() * fader;
             let downstream_aux = trk.output_bus_index.filter(|&dst| {
-                dst > t && dst < track_count && self.graph.tracks[dst].kind == TrackKindRt::Aux
+                dst != t && dst < track_count && self.graph.tracks[dst].kind == TrackKindRt::Aux
             });
 
             let mut pk_l = 0.0_f32;
@@ -1535,7 +1596,7 @@ pub struct AudioEngineHandle {
 
     supervisor_tx: Sender<SupervisorCmd>,
     active_sr: Arc<std::sync::atomic::AtomicU32>,
-    audio_cache: Mutex<HashMap<String, Arc<DecodedAudio>>>,
+    audio_cache: DecodedAudioCache,
     active_recorder: Mutex<Option<(DiskRecorder, PathBuf, String)>>,
     last_bundle_dir: Mutex<Option<PathBuf>>,
     last_session: Mutex<Option<MixSessionSyncPayload>>,
@@ -1658,7 +1719,7 @@ impl AudioEngineHandle {
             config: Mutex::new(config),
             supervisor_tx: sup_tx,
             active_sr,
-            audio_cache: Mutex::new(HashMap::new()),
+            audio_cache: DecodedAudioCache::default(),
             active_recorder: Mutex::new(None),
             last_bundle_dir: Mutex::new(None),
             last_session: Mutex::new(None),
@@ -2071,20 +2132,7 @@ impl AudioEngineHandle {
             return None;
         };
 
-        let cache_key = format!("{}@{}", abs.to_string_lossy(), target_sr);
-        if let Ok(cache) = self.audio_cache.lock() {
-            if let Some(hit) = cache.get(&cache_key) {
-                return Some(Arc::clone(hit));
-            }
-        }
-        if let Ok(decoded) = decode_audio_file(&abs, target_sr) {
-            let arc = Arc::new(decoded);
-            if let Ok(mut cache) = self.audio_cache.lock() {
-                cache.insert(cache_key, Arc::clone(&arc));
-            }
-            return Some(arc);
-        }
-        None
+        self.audio_cache.resolve(abs, target_sr)
     }
 
     pub fn current_sample_rate(&self) -> u32 {
@@ -2095,6 +2143,8 @@ impl AudioEngineHandle {
         if payload.tracks.len() > MAX_MIX_TRACKS {
             return Err(format!("Session exceeds the {MAX_MIX_TRACKS} channel playback limit, including buses and master."));
         }
+        let aux_order = payload.aux_render_order()?;
+        let _preloads = self.audio_cache.begin_session();
         let target_sr = self.current_sample_rate();
         let bundle_dir = payload.bundle_dir.as_deref().map(PathBuf::from);
         if let Ok(mut guard) = self.last_bundle_dir.lock() {
@@ -2220,6 +2270,7 @@ impl AudioEngineHandle {
             loop_start_beat: payload.loop_start_beat,
             loop_end_beat: payload.loop_end_beat,
             tracks,
+            aux_order,
             regions,
             ref_audio,
             ref_active_b,
@@ -2243,11 +2294,7 @@ impl AudioEngineHandle {
 
     pub fn cache_decoded_audio(&self, bundle_dir: &Path, wav_relative_path: &str, decoded: DecodedAudio) {
         let rel = wav_relative_path.trim().trim_start_matches(['/', '\\']);
-        let abs = bundle_dir.join(rel);
-        let cache_key = format!("{}@{}", abs.to_string_lossy(), decoded.sample_rate);
-        if let Ok(mut cache) = self.audio_cache.lock() {
-            cache.insert(cache_key, Arc::new(decoded));
-        }
+        self.audio_cache.warm(bundle_dir.join(rel), decoded);
     }
 
     pub fn start_recording_take(&self, bundle_dir: &Path, count_in: bool, time_sig_num: u32) -> Result<String, String> {
@@ -2256,29 +2303,37 @@ impl AudioEngineHandle {
         if !inventory.stream_active || inventory.active_input.is_empty() || inventory.active_input == "None" {
             return Err("Choose an active input and output in Studio settings before recording.".into());
         }
+        let count_in_beats = if count_in { time_sig_num.max(1) as f64 } else { 0.0 };
+        Self::arm_recording(&self.active_recorder, &self.cmd_tx, bundle_dir, sr, count_in_beats)
+    }
+
+    fn arm_recording(
+        active: &Mutex<Option<(DiskRecorder, PathBuf, String)>>,
+        commands: &Sender<EngineCommand>,
+        bundle_dir: &Path,
+        sr: u32,
+        count_in_beats: f64,
+    ) -> Result<String, String> {
+        let mut guard = active.lock().map_err(|e| e.to_string())?;
+        if guard.is_some() {
+            return Err("Stop the current recording before starting a new take.".into());
+        }
         let stamp = chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f");
         let wav_rel = format!("audio/rec_{stamp}.wav");
         let abs_wav = bundle_dir.join(&wav_rel);
         std::fs::create_dir_all(bundle_dir.join("audio")).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(bundle_dir.join("peaks")).map_err(|e| e.to_string())?;
 
-        let rb = HeapRb::<f32>::new(sr as usize * 8);
-        let (rec_tx, rec_rx) = rb.split();
-        let recorder = DiskRecorder::start(abs_wav.clone(), sr, 2, 24, rec_rx);
-
-        {
-            let mut guard = self.active_recorder.lock().map_err(|e| e.to_string())?;
-            if let Some((prev_rec, _, _)) = guard.take() {
-                let _ = prev_rec.stop();
-            }
-            *guard = Some((recorder, abs_wav, wav_rel.clone()));
+        let (rec_tx, rec_rx) = HeapRb::<f32>::new(sr as usize * 8).split();
+        let recorder = DiskRecorder::start(abs_wav.clone(), sr, 2, 24, rec_rx)?;
+        // A full transport queue is a failed start, not a silent recording.
+        let command = EngineCommand::StartRecording { tx: Some(rec_tx), count_in_beats };
+        if commands.try_send(command).is_err() {
+            let _ = recorder.stop();
+            let _ = std::fs::remove_file(&abs_wav);
+            return Err("The audio engine did not accept the recording. Try again.".into());
         }
-
-        self.send(EngineCommand::StartRecording {
-            tx: Some(rec_tx),
-            count_in_beats: if count_in { time_sig_num.max(1) as f64 } else { 0.0 },
-        });
-
+        *guard = Some((recorder, abs_wav, wav_rel.clone()));
         Ok(wav_rel)
     }
 
@@ -2303,15 +2358,13 @@ impl AudioEngineHandle {
         let pairs: Vec<(f32, f32)> = peaks.iter().map(|&p| (-p, p)).collect();
         let _ = write_peak_cache(&peak_abs, &pairs);
 
-        let cache_key = format!("{}@{}", abs_wav.to_string_lossy(), self.current_sample_rate());
-        if let Ok(mut cache) = self.audio_cache.lock() {
-            cache.insert(cache_key, Arc::new(decoded.clone()));
-        }
+        let duration_seconds = decoded.duration_seconds;
+        self.audio_cache.warm(abs_wav, decoded);
 
         Ok(Some(RecordedTakeResult {
             wav_relative_path: wav_rel,
             peak_relative_path: peak_rel,
-            duration_seconds: decoded.duration_seconds,
+            duration_seconds,
             peaks,
             transients,
         }))
@@ -2323,6 +2376,39 @@ mod tests {
     use super::*;
     use crate::dsp::plugins::{EqBandConfig, StockPluginKind};
     use hound::{SampleFormat, WavSpec, WavWriter};
+    use std::collections::HashMap;
+
+    #[test]
+    fn failed_or_duplicate_record_starts_do_not_lose_the_current_take() {
+        let tmp = std::env::temp_dir().join(format!(
+            "monolith_record_start_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+        ));
+        let active = Mutex::new(None);
+        let (commands, receiver) = bounded(1);
+        let start = || AudioEngineHandle::arm_recording(&active, &commands, &tmp, 48_000, 4.0);
+        commands.try_send(EngineCommand::Stop).unwrap();
+        assert!(start().unwrap_err().contains("did not accept"));
+        assert!(active.lock().unwrap().is_none());
+        assert_eq!(std::fs::read_dir(tmp.join("audio")).unwrap().count(), 0);
+        receiver.try_recv().unwrap();
+
+        let wav_rel = start().unwrap();
+        let EngineCommand::StartRecording { tx: Some(mut tx), count_in_beats } = receiver.try_recv().unwrap() else {
+            panic!("missing recording command");
+        };
+        assert_eq!(count_in_beats, 4.0);
+        assert!(start().unwrap_err().contains("current recording"));
+        assert!(receiver.is_empty());
+        tx.try_push(0.25).unwrap();
+        tx.try_push(-0.25).unwrap();
+        let (recorder, path, relative) = active.lock().unwrap().take().unwrap();
+        assert_eq!(relative, wav_rel);
+        assert_eq!(recorder.stop().unwrap(), path);
+        assert_eq!(hound::WavReader::open(path).unwrap().duration(), 1);
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
 
     fn make_slot(id: &str, kind: StockPluginKind) -> PluginSlotConfig {
         PluginSlotConfig {
@@ -2498,6 +2584,7 @@ mod tests {
             loop_enabled: true,
             loop_start_beat: 0.0,
             loop_end_beat: 16.0,
+            aux_order: vec![1, 2],
             tracks: vec![
                 PreparedTrack {
                     kind: TrackKindRt::Audio,
@@ -2707,6 +2794,7 @@ mod tests {
             loop_enabled: false,
             loop_start_beat: 0.0,
             loop_end_beat: 16.0,
+            aux_order: vec![],
             tracks: vec![
                 PreparedTrack {
                     kind: TrackKindRt::Audio,
@@ -2909,3 +2997,6 @@ mod clip_fade_tests {
         assert_eq!(shape.sample(2.0,4.0,1.0,1.0),(2.0,1.0));
     }
 }
+
+#[cfg(test)]
+mod routing_tests;

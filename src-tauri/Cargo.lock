@@ -2299,7 +2299,7 @@ dependencies = [
 
 [[package]]
 name = "monolith-daw"
-version = "3.3.7"
+version = "3.3.8"
 dependencies = [
  "base64 0.22.1",
  "biquad",
@@ -2317,6 +2317,7 @@ dependencies = [
  "rustfft",
  "serde",
  "serde_json",
+ "sha2",
  "symphonia",
  "tauri",
  "tauri-build",

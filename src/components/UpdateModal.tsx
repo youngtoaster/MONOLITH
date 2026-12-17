@@ -25,6 +25,13 @@ export const UpdateModal: React.FC = () => {
   const ignoreUpdateForNow = useDawStore((s) => s.ignoreUpdateForNow);
   const neverAskForUpdatesAgain = useDawStore((s) => s.neverAskForUpdatesAgain);
 
+  const feedback = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    if (open && (updatingNow || updateError)) {
+      feedback.current?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [open, updatingNow, updateError]);
+
   if (!open || !info) return null;
 
   const sizeMb =
@@ -118,18 +125,8 @@ export const UpdateModal: React.FC = () => {
         </a>
       </div>
 
-      <div className="space-y-1.5">
-        <div className="text-[10px] font-bold uppercase tracking-[0.09em] text-[#8E96A8]">
-          What’s new in v{info.latest_version}
-        </div>
-        <div className="hw-well rounded-[8px] border border-white/[0.07] p-3.5 max-h-48 overflow-y-auto whitespace-pre-wrap text-[11px] leading-relaxed text-[#D8DDE6] font-mono">
-          {info.release_notes.trim() ||
-            'No release notes were supplied for this version.'}
-        </div>
-      </div>
-
       {updatingNow && (
-        <div className="space-y-2 p-3.5 rounded-[8px] hw-well border border-[#38B2C4]/40">
+        <div ref={feedback} className="space-y-2 p-3.5 rounded-[8px] hw-well border border-[#38B2C4]/40">
           <div className="flex items-center justify-between text-[11px] font-mono">
             <span className="text-[#69CDDC] flex items-center gap-1.5">
               <RefreshCw size={12} className="animate-spin" />
@@ -137,7 +134,13 @@ export const UpdateModal: React.FC = () => {
             </span>
             <span className="text-studio-ink tabular-nums">{Math.round(progressPct)}%</span>
           </div>
-          <div className="w-full h-2 rounded-full bg-[#151820] overflow-hidden border border-white/[0.07]">
+          <div
+            role="progressbar"
+            aria-label="Software update progress"
+            aria-valuenow={Math.round(progressPct)}
+            aria-valuetext={`${Math.round(progressPct)}% · ${statusText || 'Downloading installer…'}`}
+            className="w-full h-2 rounded-full bg-[#151820] overflow-hidden border border-white/[0.07]"
+          >
             <div
               className="h-full bg-gradient-to-r from-[#38B2C4] to-[#E59A3C] transition-all duration-150"
               style={{ width: `${Math.min(100, Math.max(2, progressPct))}%` }}
@@ -150,10 +153,20 @@ export const UpdateModal: React.FC = () => {
       )}
 
       {updateError && (
-        <div className="px-3.5 py-2.5 rounded-[7px] bg-[#D64550]/15 border border-[#D64550]/45 text-[11.5px] text-[#FCA5A5]">
+        <div ref={feedback} role="alert" className="px-3.5 py-2.5 rounded-[7px] bg-[#D64550]/15 border border-[#D64550]/45 text-[11.5px] text-[#FCA5A5]">
           {updateError}
         </div>
       )}
+
+      <div className="space-y-1.5">
+        <div className="text-[10px] font-bold uppercase tracking-[0.09em] text-[#8E96A8]">
+          What’s new in v{info.latest_version}
+        </div>
+        <div className="hw-well rounded-[8px] border border-white/[0.07] p-3.5 max-h-48 overflow-y-auto whitespace-pre-wrap text-[11px] leading-relaxed text-[#D8DDE6] font-mono">
+          {info.release_notes.trim() ||
+            'No release notes were supplied for this version.'}
+        </div>
+      </div>
     </StudioModalShell>
   );
 };

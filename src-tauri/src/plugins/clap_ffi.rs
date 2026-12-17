@@ -97,6 +97,11 @@ pub struct ClapEventParamValue {
 
 pub const CLAP_CORE_EVENT_SPACE_ID: u16 = 0;
 pub const CLAP_EVENT_PARAM_VALUE: u16 = 5;
+pub const CLAP_EVENT_TRANSPORT: u16 = 9;
+pub const CLAP_TRANSPORT_HAS_TEMPO: u32 = 1 << 0;
+pub const CLAP_PARAM_IS_STEPPED: u32 = 1 << 0;
+pub const CLAP_PARAM_IS_READONLY: u32 = 1 << 3;
+pub const CLAP_PARAM_REQUIRES_PROCESS: u32 = 1 << 15;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -156,6 +161,7 @@ pub struct ClapProcess {
     pub out_events: *const ClapOutputEvents,
 }
 
+pub const CLAP_PROCESS_ERROR: i32 = 0;
 pub const CLAP_PROCESS_CONTINUE: i32 = 1;
 pub const CLAP_PROCESS_CONTINUE_IF_NOT_QUIET: i32 = 2;
 pub const CLAP_PROCESS_TAIL: i32 = 3;

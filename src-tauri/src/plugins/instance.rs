@@ -6,7 +6,10 @@ use super::clap_ffi::{
     ClapEventTransport, ClapHost, ClapIStream, ClapInputEvents, ClapOStream, ClapOutputEvents,
     ClapParamInfo, ClapPlugin, ClapPluginEntry, ClapPluginFactory, ClapPluginGui,
     ClapPluginParams, ClapPluginState, ClapProcess, ClapWindow, ClapWindowHandle,
-    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE,
+    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, CLAP_EVENT_TRANSPORT,
+    CLAP_PARAM_IS_READONLY, CLAP_PARAM_IS_STEPPED, CLAP_PARAM_REQUIRES_PROCESS,
+    CLAP_PROCESS_CONTINUE, CLAP_PROCESS_CONTINUE_IF_NOT_QUIET, CLAP_PROCESS_SLEEP,
+    CLAP_PROCESS_TAIL, CLAP_TRANSPORT_HAS_TEMPO,
 };
 use super::host::{
     dll_with_exit, dll_with_init, probe_module_direct, PluginFormat,
@@ -802,6 +805,23 @@ struct ClapInEventsCtx {
     events: Vec<ClapEventParamValue>,
 }
 
+impl ClapInEventsCtx {
+    // These pointers are borrowed only during process() or flush(). Both calls
+    // happen serially on the same worker, while the backend mutex is held.
+    fn interfaces(&mut self) -> (ClapInputEvents, ClapOutputEvents) {
+        let input = ClapInputEvents {
+            ctx: (self as *mut Self).cast(),
+            size: Some(clap_in_events_size),
+            get: Some(clap_in_events_get),
+        };
+        let output = ClapOutputEvents {
+            ctx: std::ptr::null_mut(),
+            try_push: Some(clap_out_events_push),
+        };
+        (input, output)
+    }
+}
+
 unsafe extern "C" fn clap_in_events_size(list: *const ClapInputEvents) -> u32 {
     if list.is_null() || (*list).ctx.is_null() {
         return 0;
@@ -875,8 +895,8 @@ struct ClapRuntime {
     plugin: *const ClapPlugin,
     in_scratch: Vec<Vec<f32>>,
     out_scratch: Vec<Vec<f32>>,
-    pending_edits: Mutex<Vec<(u32, f64)>>,
-    param_ranges: Vec<(u32, f64, f64)>,
+    pending_edits: ClapInEventsCtx,
+    param_ranges: HashMap<u32, (f64, f64, u32)>,
 }
 
 #[cfg(target_os = "windows")]
@@ -941,7 +961,7 @@ impl ClapRuntime {
                 }
             }
 
-            let mut ranges = Vec::new();
+            let mut ranges = HashMap::new();
             if let Some(get_ext) = p.get_extension {
                 let params_ptr = get_ext(plugin, c"clap.params".as_ptr());
                 if !params_ptr.is_null() {
@@ -951,20 +971,20 @@ impl ClapRuntime {
                         if let Some(gi) = params.get_info {
                             let mut info: ClapParamInfo = std::mem::zeroed();
                             if gi(plugin, i, &mut info) {
-                                ranges.push((info.id, info.min_value, info.max_value));
+                                ranges.insert(info.id, (info.min_value, info.max_value, info.flags));
                             }
                         }
                     }
                 }
             }
 
-            let me = Self {
+            let mut me = Self {
                 _module: module,
                 _host: host,
                 plugin,
                 in_scratch: vec![vec![0.0_f32; MAX_BLOCK_FRAMES]; 2],
                 out_scratch: vec![vec![0.0_f32; MAX_BLOCK_FRAMES]; 2],
-                pending_edits: Mutex::new(Vec::new()),
+                pending_edits: ClapInEventsCtx { events: Vec::with_capacity(ranges.len()) },
                 param_ranges: ranges,
             };
 
@@ -978,7 +998,7 @@ impl ClapRuntime {
         }
     }
 
-    fn set_state_bytes(&self, bytes: &[u8]) -> bool {
+    fn set_state_bytes(&mut self, bytes: &[u8]) -> bool {
         unsafe {
             let p = &*self.plugin;
             if let Some(get_ext) = p.get_extension {
@@ -994,7 +1014,12 @@ impl ClapRuntime {
                             ctx: &mut cur as *mut ClapReadCursor as *mut c_void,
                             read: Some(clap_istream_read),
                         };
-                        return load(self.plugin, &stream);
+                        let accepted = load(self.plugin, &stream);
+                        if accepted {
+                            // A restored preset supersedes any gestures queued before it.
+                            self.pending_edits.events.clear();
+                        }
+                        return accepted;
                     }
                 }
             }
@@ -1002,7 +1027,29 @@ impl ClapRuntime {
         false
     }
 
-    fn get_state_bytes(&self) -> Vec<u8> {
+    fn flush_before_save(&mut self) {
+        // While stopped there may be no audio block between a knob change and
+        // Save. The CLAP params extension can commit edits without advancing DSP.
+        // Process-only edits stay queued and are included in the parameter snapshot.
+        let must_process = |edit: &ClapEventParamValue| {
+            self.param_ranges.get(&edit.param_id)
+                .map_or(true, |&(_, _, flags)| flags & CLAP_PARAM_REQUIRES_PROCESS != 0)
+        };
+        if self.pending_edits.events.is_empty() || self.pending_edits.events.iter().any(must_process) {
+            return;
+        }
+        unsafe {
+            let Some(get_ext) = (*self.plugin).get_extension else { return; };
+            let params = get_ext(self.plugin, c"clap.params".as_ptr()).cast::<ClapPluginParams>();
+            let Some(flush) = params.as_ref().and_then(|p| p.flush) else { return; };
+            let (input, output) = self.pending_edits.interfaces();
+            flush(self.plugin, &input, &output);
+            self.pending_edits.events.clear();
+        }
+    }
+
+    fn get_state_bytes(&mut self) -> Vec<u8> {
+        self.flush_before_save();
         let mut buf = Vec::new();
         unsafe {
             let p = &*self.plugin;
@@ -1015,7 +1062,10 @@ impl ClapRuntime {
                             ctx: &mut buf as *mut Vec<u8> as *mut c_void,
                             write: Some(clap_ostream_write),
                         };
-                        let _ = save(self.plugin, &stream);
+                        if !save(self.plugin, &stream) {
+                            // A plug-in may have written a partial chunk before failing.
+                            buf.clear();
+                        }
                     }
                 }
             }
@@ -1045,7 +1095,9 @@ impl ClapRuntime {
                     continue;
                 }
                 let mut raw_val = info.default_value;
-                if let Some(gv) = params.get_value {
+                if let Some(edit) = self.pending_edits.events.iter().find(|e| e.param_id == info.id) {
+                    raw_val = edit.value;
+                } else if let Some(gv) = params.get_value {
                     let _ = gv(self.plugin, info.id, &mut raw_val);
                 }
                 let span = (info.max_value - info.min_value).abs().max(1e-9);
@@ -1054,6 +1106,7 @@ impl ClapRuntime {
                 let mut txt = [0 as c_char; 128];
                 let display = if let Some(v2t) = params.value_to_text {
                     if v2t(self.plugin, info.id, raw_val, txt.as_mut_ptr(), 128) {
+                        txt[txt.len() - 1] = 0;
                         cptr_to_string(txt.as_ptr())
                     } else {
                         format!("{:.2}", raw_val)
@@ -1061,6 +1114,7 @@ impl ClapRuntime {
                 } else {
                     format!("{:.2}", raw_val)
                 };
+                info.name[info.name.len() - 1] = 0;
                 out.push(ExternalParamInfo {
                     id: info.id,
                     title: cptr_to_string(info.name.as_ptr()),
@@ -1068,28 +1122,46 @@ impl ClapRuntime {
                     value_normalized: val_norm,
                     default_normalized: def_norm,
                     display,
-                    step_count: 0,
-                    read_only: false,
+                    step_count: if info.flags & CLAP_PARAM_IS_STEPPED != 0 { span as i32 } else { 0 },
+                    read_only: info.flags & CLAP_PARAM_IS_READONLY != 0,
                 });
             }
             out
         }
     }
 
-    fn set_parameter(&self, id: u32, normalized: f64) {
+    fn set_parameter(&mut self, id: u32, normalized: f64) {
+        if !normalized.is_finite() { return; }
         let clamped = normalized.clamp(0.0, 1.0);
-        let plain = if let Some(&(_, lo, hi)) = self.param_ranges.iter().find(|r| r.0 == id) {
-            lo + clamped * (hi - lo)
+        let value = if let Some(&(lo, hi, flags)) = self.param_ranges.get(&id) {
+            if flags & CLAP_PARAM_IS_READONLY != 0 { return; }
+            let plain = lo + clamped * (hi - lo);
+            if flags & CLAP_PARAM_IS_STEPPED != 0 { plain.trunc() } else { plain }
         } else {
             clamped
         };
-        if let Ok(mut q) = self.pending_edits.lock() {
-            if let Some(existing) = q.iter_mut().find(|(pid, _)| *pid == id) {
-                existing.1 = plain;
-            } else {
-                q.push((id, plain));
-            }
+        if !value.is_finite() { return; }
+        let events = &mut self.pending_edits.events;
+        if let Some(edit) = events.iter_mut().find(|e| e.param_id == id) {
+            edit.value = value;
+            return;
         }
+        events.push(ClapEventParamValue {
+            header: ClapEventHeader {
+                size: std::mem::size_of::<ClapEventParamValue>() as u32,
+                time: 0,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                type_id: CLAP_EVENT_PARAM_VALUE,
+                flags: 0,
+            },
+            param_id: id,
+            cookie: std::ptr::null_mut(),
+            note_id: -1,
+            port_index: -1,
+            channel: -1,
+            key: -1,
+            value,
+        });
     }
 
     fn process(&mut self, l: &mut [f32], r: &mut [f32], bpm: f64) {
@@ -1115,38 +1187,7 @@ impl ClapRuntime {
         self.out_scratch[0][..n].fill(0.0);
         self.out_scratch[1][..n].fill(0.0);
 
-        let mut events = Vec::new();
-        if let Ok(mut q) = self.pending_edits.try_lock() {
-            for &(pid, plain_val) in q.iter() {
-                events.push(ClapEventParamValue {
-                    header: ClapEventHeader {
-                        size: std::mem::size_of::<ClapEventParamValue>() as u32,
-                        time: 0,
-                        space_id: CLAP_CORE_EVENT_SPACE_ID,
-                        type_id: CLAP_EVENT_PARAM_VALUE,
-                        flags: 0,
-                    },
-                    param_id: pid,
-                    cookie: std::ptr::null_mut(),
-                    note_id: -1,
-                    port_index: -1,
-                    channel: -1,
-                    key: -1,
-                    value: plain_val,
-                });
-            }
-            q.clear();
-        }
-        let mut in_ctx = ClapInEventsCtx { events };
-        let in_events = ClapInputEvents {
-            ctx: &mut in_ctx as *mut ClapInEventsCtx as *mut c_void,
-            size: Some(clap_in_events_size),
-            get: Some(clap_in_events_get),
-        };
-        let out_events = ClapOutputEvents {
-            ctx: std::ptr::null_mut(),
-            try_push: Some(clap_out_events_push),
-        };
+        let (in_events, out_events) = self.pending_edits.interfaces();
 
         let mut in_ptrs = [
             self.in_scratch[0].as_mut_ptr(),
@@ -1175,10 +1216,10 @@ impl ClapRuntime {
                 size: std::mem::size_of::<ClapEventTransport>() as u32,
                 time: 0,
                 space_id: CLAP_CORE_EVENT_SPACE_ID,
-                type_id: 9,
+                type_id: CLAP_EVENT_TRANSPORT,
                 flags: 0,
             },
-            flags: 1 << 2,
+            flags: CLAP_TRANSPORT_HAS_TEMPO,
             song_pos_beats: 0,
             song_pos_seconds: 0,
             tempo: bpm.clamp(30.0, 300.0),
@@ -1208,7 +1249,14 @@ impl ClapRuntime {
         unsafe {
             let p = &*self.plugin;
             if let Some(proc_fn) = p.process {
-                let _ = proc_fn(self.plugin, &proc_arg);
+                let status = proc_fn(self.plugin, &proc_arg);
+                // CLAP_PROCESS_ERROR means both output buffers are undefined.
+                // Keep the original stereo block and retry pending edits next time.
+                if !matches!(status, CLAP_PROCESS_CONTINUE | CLAP_PROCESS_CONTINUE_IF_NOT_QUIET
+                    | CLAP_PROCESS_TAIL | CLAP_PROCESS_SLEEP) {
+                    return;
+                }
+                self.pending_edits.events.clear();
                 l[..n].copy_from_slice(&self.out_scratch[0][..n]);
                 r[..n].copy_from_slice(&self.out_scratch[1][..n]);
             }

@@ -1,6 +1,6 @@
 [package]
 name = "monolith-daw"
-version = "3.3.7"
+version = "3.3.8"
 description = "Monolith — Standalone desktop Digital Audio Workstation for Windows with real-time Rust audio & DSP engine"
 edition = "2021"
 rust-version = "1.79"
@@ -16,6 +16,7 @@ tauri-build = { version = "2.0", features = [] }
 tauri = { version = "2.0", features = [] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.11"
 tokio = { version = "1.41", features = ["rt-multi-thread", "macros", "process", "time", "sync", "fs"] }
 thiserror = "2.0"
 base64 = "0.22"

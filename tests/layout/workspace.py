@@ -403,5 +403,53 @@ with sync_playwright() as playwright:
             page.keyboard.press("Control+z")
             assert headers.evaluate_all("nodes => nodes.map(n => n.dataset.testid)") == original_ids
         page.close()
+    # Simulate desktop close events while a WAV is still being finalized.
+    for success in (True, False):
+        page = browser.new_page(viewport={"width": 1440, "height": 900}, reduced_motion="reduce")
+        page.add_init_script(path="tests/layout/recording-ipc.js")
+        page.goto(f"http://127.0.0.1:{server.server_port}/")
+        page.locator(".launch-stage").wait_for(state="detached")
+        library = page.get_by_role("dialog", name="MONOLITH Projects & Templates")
+        library.get_by_role("button", name="Close modal").click()
+        run_command("Prepare vocal recording")
+        page.locator(".studio-arrange").focus()
+        page.keyboard.press("r")
+        page.locator('[data-transport-state="recording"]').wait_for()
+        page.keyboard.press("Control+s")
+        page.evaluate("mockRecorder.close()")
+        assert page.evaluate("!mockRecorder.destroyed && !mockRecorder.saves.length")
+        assert not page.get_by_role("dialog").count()
+        page.keyboard.press("Space")
+        page.wait_for_function("typeof mockRecorder.finish === 'function'")
+        page.keyboard.press("Control+o")
+        page.keyboard.press("Control+s")
+        page.evaluate("mockRecorder.close()")
+        assert page.evaluate("!mockRecorder.destroyed && !mockRecorder.saves.length")
+        assert not page.get_by_role("dialog").count()
+        page.evaluate("success => mockRecorder.finish(success)", success)
+        if not success:
+            error = page.get_by_role("dialog", name="Could not finish the recording")
+            error.wait_for()
+            assert "Disk full" in error.inner_text() and "audio/rec01.wav" in error.inner_text()
+            page.evaluate("mockRecorder.close()")
+            assert page.evaluate("!mockRecorder.destroyed && !mockRecorder.saves.length")
+            error.get_by_role("button", name="Show project folder").click()
+            assert page.evaluate("mockRecorder.openedFolder") == "Studio/Projects/Untitled Session.mono"
+            error.get_by_role("button", name="Keep editing").click()
+            page.evaluate("mockRecorder.close()")
+            prompt = page.get_by_role("dialog", name="Save changes to")
+            prompt.get_by_role("button", name="Save and close").click()
+        naming = page.get_by_role("dialog", name="Name & Save Project")
+        naming.get_by_label("Project Name").fill("Chorus")
+        naming.get_by_role("button", name="Save Project", exact=True).click()
+        naming.wait_for(state="hidden")
+        assert page.evaluate("mockRecorder.saves.length") == 1
+        assert page.evaluate("mockRecorder.saves[0].consumeScratch") == success
+        assert page.evaluate("mockRecorder.saves[0].manifest.regions.some(r=>r.wavPath==='audio/rec01.wav')") == success
+        if success:
+            assert not page.evaluate("mockRecorder.destroyed")
+            page.evaluate("mockRecorder.close()")
+        page.wait_for_function("mockRecorder.destroyed === 1")
+        page.close()
     browser.close()
 server.shutdown()
