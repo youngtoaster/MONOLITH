@@ -1,4 +1,4 @@
-import { referenceGainDb, withReferenceGain } from '../engine/referenceLevels';
+import { referenceGainDb, sameReferenceSource, withReferenceGain } from '../engine/referenceLevels';
 import { readEditRecoveryPreference, writeEditRecoveryPreference, type EditRecoverySummary } from '../engine/editRecovery';
 import { placeStemBatch } from '../engine/stemImport';
 import { paintCompRange, switchCompTake } from '../engine/vocalComp';
@@ -86,6 +86,7 @@ import {
   canUndoHistory,
   cancelTransaction,
   clearHistory,
+  closeCommandGroup,
   commitTransaction,
   createHistoryState,
   getRedoLabel,
@@ -93,6 +94,8 @@ import {
   jumpToHistoryCursor,
   reconcileSelectionAfterSnapshot,
   recordCommand,
+  recordLyricsEdit,
+  type HistoryRestore,
   redoHistory,
   undoHistory,
   type CommandHistoryState,
@@ -749,6 +752,12 @@ export const useDawStore = create<DawState>((set, get) => {
     };
   };
 
+  const markManualSave = () => {
+    const history = get().commandHistory;
+    const closed = closeCommandGroup(history);
+    if (closed !== history) set({ commandHistory: closed });
+  };
+
   const refreshAfterSave = () => {
     // The manifest is already on disk. Scanning the project catalogue
     // must neither stall later writes nor report a false save failure.
@@ -890,16 +899,19 @@ export const useDawStore = create<DawState>((set, get) => {
   };
 
   const applyRestoredSnapshot = (
-    snapshot: DawHistorySnapshot,
-    nextHistory: CommandHistoryState,
+    { snapshot, lyrics, history }: HistoryRestore,
     toastText: string,
   ) => {
     // Undoing track creation can remove the destination of an active WAV.
     const blocked = recordingBlocker();
     if (blocked) return get().showToast(blocked);
-    applySnapshotStateAndSyncEngine(snapshot, syncHistoryFlags(nextHistory));
+    if (snapshot) {
+      applySnapshotStateAndSyncEngine(snapshot, syncHistoryFlags(history));
+    } else if (lyrics) {
+      set(s => ({ notebook: { ...s.notebook, lyrics: lyrics.value }, ...syncHistoryFlags(history) }));
+    } else return;
     if (!collabClient.isRemoteApplying()) {
-      collabClient.broadcastLocalState(snapshot, toastText);
+      collabClient.broadcastLocalState(snapshot ?? captureSnapshot(), toastText);
     }
     get().showToast(toastText);
   };
@@ -1016,8 +1028,20 @@ export const useDawStore = create<DawState>((set, get) => {
   loopEndBeat: 16,
   notebook: { sections: [], mixes: [] },
   beatInfoRegionId: null,
-  setLyrics: lyrics => withHistory('Edit lyrics', () =>
-    set(s => ({ notebook: { ...s.notebook, lyrics } })), { coalesceKey: 'lyrics' }),
+  setLyrics: lyrics => {
+    const { notebook, commandHistory } = get();
+    if ((notebook.lyrics ?? '') === lyrics) return;
+    const next = { ...notebook, lyrics };
+    if (historyDepth || commandHistory.activeTransaction) {
+      set({ notebook: next });
+      return;
+    }
+    const history = recordLyricsEdit(commandHistory, notebook.lyrics, lyrics);
+    set({ notebook: next, ...syncHistoryFlags(history) });
+    if (!collabClient.isRemoteApplying()) {
+      collabClient.broadcastLocalState(historySnapshot(), 'Edit lyrics');
+    }
+  },
   metronomeEnabled: false,
   countInEnabled: true,
   countInBars: 1,
@@ -1189,8 +1213,9 @@ export const useDawStore = create<DawState>((set, get) => {
     if (!(useDawStore as unknown as { __monolithSubAttached?: boolean }).__monolithSubAttached) {
       (useDawStore as unknown as { __monolithSubAttached?: boolean }).__monolithSubAttached = true;
       useDawStore.subscribe((curr, prev) => {
-        if (
-          curr.notebook !== prev.notebook ||
+        // A lyric, section marker or monitor switch changes the saved
+        // document but must not rebuild every track and plug-in while playing.
+        const graphChanged =
           curr.tracks !== prev.tracks ||
           curr.regions !== prev.regions ||
           curr.bpm !== prev.bpm ||
@@ -1198,18 +1223,22 @@ export const useDawStore = create<DawState>((set, get) => {
           curr.loopEnabled !== prev.loopEnabled ||
           curr.loopStartBeat !== prev.loopStartBeat ||
           curr.loopEndBeat !== prev.loopEndBeat ||
+          curr.audioSettings.sampleRate !== prev.audioSettings.sampleRate ||
+          !sameReferenceSource(curr.referenceTrack, prev.referenceTrack);
+        if (
+          graphChanged ||
+          curr.notebook !== prev.notebook ||
           curr.referenceTrack !== prev.referenceTrack ||
           curr.projectTitle !== prev.projectTitle ||
           curr.keyRoot !== prev.keyRoot || curr.keyScale !== prev.keyScale ||
           curr.timeSigDen !== prev.timeSigDen || curr.sourceBeats !== prev.sourceBeats ||
-          curr.audioSettings.sampleRate !== prev.audioSettings.sampleRate ||
           curr.audioSettings.bitDepth !== prev.audioSettings.bitDepth
         ) {
           projectRevision++;
           if (!curr.hasUnsavedChanges) {
             set({ hasUnsavedChanges: true });
           }
-          scheduleEngineSync(false);
+          if (graphChanged) scheduleEngineSync(false);
         }
       });
     }
@@ -1290,27 +1319,47 @@ export const useDawStore = create<DawState>((set, get) => {
 
   createProjectFromTemplate: async (templateBundleDir, projectName) => {
     requireIdleProjectFiles();
-    const created = await engineBridge.createProject(templateBundleDir, projectName);
-    const parsed = get().importMonoBundleJson(created.project_json);
-    if (!parsed.ok) {
-      throw new Error(parsed.error ?? 'Failed parsing created project bundle.');
-    }
-    if (get().isPlaying) {
-      get().stop();
-    }
-    engineBridge.setPlayheadBeats(0);
-    set({
-      currentBundleDir: created.bundle_dir,
-      scratchBundleDir: null,
-      projectNamedByUser: true,
-      hasUnsavedChanges: false,
-      workspaceModalOpen: false,
-      ...syncHistoryFlags(clearHistory(get().commandHistory)),
+    const name = projectName.trim();
+    if (!name) throw new Error('Enter a project name.');
+    const generation = projectGeneration;
+    const source = get().currentBundleDir;
+    const changed = trackDocumentEdits();
+    const current = () => generation === projectGeneration && source === get().currentBundleDir;
+    const stale = () => !current() || changed() || get().updatingNow || get().saveModalOpen ||
+      !!recordingBlocker() || !!importBlocker() || get().editRecoveryBusy;
+    return orderedSave(async () => {
+      if (stale()) return;
+      if (get().hasUnsavedChanges && !await engineBridge.confirmProjectSwitch()) return;
+      if (stale()) {
+        if (current()) get().showToast('The session changed. Review your latest edits before switching.');
+        return;
+      }
+      // The worker stages and publishes a standalone copy. Only an accepted
+      // result can replace the session, update Resume or clear recovery.
+      const created = await engineBridge.createProject(templateBundleDir, name, true);
+      if (stale()) {
+        refreshAfterSave();
+        if (current()) get().showToast('Copy created in Projects. Your newer edits stayed open.');
+        return;
+      }
+      const parsed = get().importMonoBundleJson(created.project_json);
+      if (!parsed.ok) throw new Error(parsed.error ?? 'Failed parsing created project bundle.');
+      if (get().isPlaying) get().stop();
+      engineBridge.setPlayheadBeats(0);
+      set({
+        currentBundleDir: created.bundle_dir, scratchBundleDir: null, projectNamedByUser: true,
+        hasUnsavedChanges: false, workspaceModalOpen: false,
+      });
+      void get().prepareSessionAudio();
+      const accepted = () => projectGeneration === generation + 1 && get().currentBundleDir === created.bundle_dir;
+      try {
+        await engineBridge.recordCreatedProject(created.bundle_dir);
+        if (accepted()) await engineBridge.clearRecoverySession();
+      } catch (error) {
+        if (accepted()) get().showToast('Project opened, but workspace history could not be updated: ' + String(error));
+      }
+      refreshAfterSave();
     });
-    await engineBridge.clearRecoverySession();
-    await get().refreshWorkspaceStatus();
-    await scheduleEngineSync(true);
-    get().showToast(`Opened project "${projectName.trim()}"`);
   },
 
   pendingImport: null,
@@ -1416,7 +1465,9 @@ export const useDawStore = create<DawState>((set, get) => {
       const rawTitle = get().projectTitle.trim();
       const scratchName =
         rawTitle && rawTitle !== 'Empty Studio Session' ? rawTitle : 'Untitled Session';
-      const created = await engineBridge.createProject(null, scratchName);
+      // A provisional folder must not take over Resume if another song
+      // wins the race while its worker is still creating the bundle.
+      const created = await engineBridge.createProject(null, scratchName, true);
       if (generation !== projectGeneration) return null;
       if (get().currentBundleDir) return get().currentBundleDir;
       set({
@@ -1424,8 +1475,17 @@ export const useDawStore = create<DawState>((set, get) => {
         scratchBundleDir: created.bundle_dir,
         projectNamedByUser: false,
       });
-      await get().refreshWorkspaceStatus();
-      return generation === projectGeneration ? created.bundle_dir : null;
+      const current = () => generation === projectGeneration && get().currentBundleDir === created.bundle_dir;
+      if (!current()) return null;
+      try {
+        await engineBridge.recordCreatedProject(created.bundle_dir);
+      } catch (error) {
+        // History is ancillary: the scratch already exists and is usable.
+        console.warn('Could not register working project', error);
+      }
+      if (!current()) return null;
+      refreshAfterSave();
+      return created.bundle_dir;
     })();
     scratchCreation = { generation, pending };
     try {
@@ -1566,6 +1626,9 @@ export const useDawStore = create<DawState>((set, get) => {
           bundleDir = await get().ensureWorkingBundleDir();
           if (!bundleDir || !current()) return false;
         }
+        // Seal before capture, not after the native write. Later typing
+        // belongs to a new undo step even during a slow plug-in snapshot.
+        if (!silent) markManualSave();
         const changed = trackDocumentEdits();
         const bundle = await engineBridge.snapshotProjectPlugins(get().exportMonoBundleJson());
         if (!current()) return false;
@@ -1638,6 +1701,7 @@ export const useDawStore = create<DawState>((set, get) => {
 
       const isCopy = mode === 'save-copy';
       const consumeScratch = !isCopy && !!currentDir && get().scratchBundleDir === currentDir;
+      markManualSave();
       const changed = trackDocumentEdits();
       const bundle = await engineBridge.snapshotProjectPlugins(get().exportMonoBundleJson(cleanName));
       requireCurrent();
@@ -1675,14 +1739,32 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   saveProjectAsTemplate: async (templateName) => {
-    if (finalizingTake) await finalizingTake;
-    requireIdleProjectFiles();
     const cleanName = templateName.trim();
     if (!cleanName) throw new Error('Enter a template name.');
-    const bundleJson = JSON.stringify(get().exportMonoBundleJson(), null, 2);
-    await engineBridge.saveAsTemplate(get().currentBundleDir, cleanName, bundleJson);
-    await get().refreshWorkspaceStatus();
-    get().showToast(`Saved template "${cleanName}"`);
+    const generation = projectGeneration;
+    if (finalizingTake) await finalizingTake;
+    return orderedSave(async () => {
+      const source = get().currentBundleDir;
+      const current = () => generation === projectGeneration && get().currentBundleDir === source;
+      const checkSource = () => {
+        if (!current()) throw new Error('The session changed. The template was not saved.');
+        requireIdleProjectFiles(true);
+      };
+      checkSource();
+      markManualSave();
+      const bundle = await engineBridge.snapshotProjectPlugins(get().exportMonoBundleJson(cleanName));
+      checkSource();
+      const saved = await engineBridge.saveAsTemplate(source, cleanName, JSON.stringify(bundle, null, 2));
+      if (!current()) return;
+      // The template is an independent copy. Never clear the original's
+      // dirty flag or save warning, even when catalogue refresh succeeds.
+      const ws = get().workspace;
+      if (ws) set({ workspace: {
+        ...ws, templates: [saved, ...ws.templates.filter(item => item.bundle_dir !== saved.bundle_dir)],
+      } });
+      refreshAfterSave();
+      get().showToast('Saved template "' + cleanName + '"');
+    });
   },
 
   deleteWorkspaceBundle: async (bundleDir) => {
@@ -2375,7 +2457,14 @@ export const useDawStore = create<DawState>((set, get) => {
     const next = withReferenceGain({ ...ref, autoLoudnessMatch: !ref.autoLoudnessMatch });
     withHistory('Toggle Reference Loudness Match', () => {
       set({ referenceTrack: next });
-      engineBridge.sendReferenceAB(next.activeB, next.gainOffsetDb, next.autoLoudnessMatch);
+      engineBridge.sendReferenceAB(next.activeB, next.gainOffsetDb, next.autoLoudnessMatch, message => {
+        // The setting remains useful if no B media is audible. For an
+        // active reference, retry the full graph only on control failure.
+        if (!next.activeB || get().sessionAudio) return;
+        void scheduleEngineSync(true, true).catch(() => {
+          if (get().referenceTrack === next) get().showToast(message);
+        });
+      });
     });
   },
 
@@ -3875,15 +3964,15 @@ export const useDawStore = create<DawState>((set, get) => {
   undo: () => {
     const state = get();
     const result = undoHistory(state.commandHistory);
-    if (!result.snapshot || !result.entry) return;
-    applyRestoredSnapshot(result.snapshot, result.history, `Undo: ${result.entry.label}`);
+    if (!result.entry) return;
+    applyRestoredSnapshot(result, `Undo: ${result.entry.label}`);
   },
 
   redo: () => {
     const state = get();
     const result = redoHistory(state.commandHistory);
-    if (!result.snapshot || !result.entry) return;
-    applyRestoredSnapshot(result.snapshot, result.history, `Redo: ${result.entry.label}`);
+    if (!result.entry) return;
+    applyRestoredSnapshot(result, `Redo: ${result.entry.label}`);
   },
 
   undoTimeline: () => {
@@ -3893,13 +3982,13 @@ export const useDawStore = create<DawState>((set, get) => {
   jumpHistoryTo: (cursor) => {
     const state = get();
     const res = jumpToHistoryCursor(state.commandHistory, cursor);
-    if (!res.snapshot || res.direction === 'none') return;
+    if (res.direction === 'none') return;
     const verb = res.direction === 'undo' ? 'Undid' : 'Redid';
     const toastText =
       res.steps === 1 && res.label
         ? `${res.direction === 'undo' ? 'Undo' : 'Redo'}: ${res.label}`
         : `${verb} ${res.steps} step${res.steps > 1 ? 's' : ''}`;
-    applyRestoredSnapshot(res.snapshot, res.history, toastText);
+    applyRestoredSnapshot(res, toastText);
   },
 
   clearCommandHistory: () => {

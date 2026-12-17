@@ -70,6 +70,7 @@ export const WorkspaceSetupModal: React.FC = () => {
   const [sortBy, setSortBy] = useState<HubSort>('recent');
   const [searchQuery, setSearchQuery] = useState('');
   const [busy, setBusy] = useState(false);
+  const [fileOperation, setFileOperation] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmDeleteDir, setConfirmDeleteDir] = useState<string | null>(null);
 
@@ -165,14 +166,13 @@ export const WorkspaceSetupModal: React.FC = () => {
     }
     setBusy(true);
     setErrorMsg(null);
+    setFileOperation(selectedTemplateDir ? 'Copying template into a new project…' : 'Creating project…');
     try {
-      const state = useDawStore.getState();
-      if (state.isRecording) throw new Error('Stop recording before creating a project.');
-      if (state.hasUnsavedChanges && !await engineBridge.confirmProjectSwitch()) return;
       await createProjectFromTemplate(selectedTemplateDir, name);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
+      setFileOperation(null);
       setBusy(false);
     }
   };
@@ -228,12 +228,16 @@ export const WorkspaceSetupModal: React.FC = () => {
     const name = (templateSaveName || `${projectTitle} Template`).trim();
     setBusy(true);
     setErrorMsg(null);
+    setFileOperation('Saving template and its audio…');
     try {
       await saveProjectAsTemplate(name);
       setTemplateSaveName('');
+      setSearchQuery('');
+      setFilter('templates');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
+      setFileOperation(null);
       setBusy(false);
     }
   };
@@ -304,8 +308,11 @@ export const WorkspaceSetupModal: React.FC = () => {
           : 'flex-1 min-h-0 flex flex-col overflow-hidden text-[12px]'
       }
     >
+      {fileOperation && (
+        <div role="status" className="mx-6 mt-3 text-[12px] text-studio-muted shrink-0">{fileOperation}</div>
+      )}
       {errorMsg && (
-        <div className="mx-6 mt-4 px-3.5 py-2.5 rounded-[7px] bg-[#D64550]/12 border border-[#D64550]/40 text-[#FCA5A5] text-[11.5px] shrink-0">
+        <div role="alert" className="mx-6 mt-4 px-3.5 py-2.5 rounded-[7px] bg-[#D64550]/12 border border-[#D64550]/40 text-[#FCA5A5] text-[11.5px] shrink-0">
           {errorMsg}
         </div>
       )}

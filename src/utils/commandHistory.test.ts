@@ -17,6 +17,7 @@ import {
   jumpToHistoryCursor,
   reconcileSelectionAfterSnapshot,
   recordCommand,
+  recordLyricsEdit,
   redoHistory,
   undoHistory,
   type DawHistorySnapshot,
@@ -142,6 +143,7 @@ test('continuous gestures sharing a coalesceKey within window merge into one und
 
   // Still only 1 coalesced entry preserving original before=120 and latest after=128
   assert.equal(h.past.length, 1);
+  assert.ok(h.past[0].kind === 'session');
   assert.equal(h.past[0].before.bpm, 120);
   assert.equal(h.past[0].after.bpm, 128);
 
@@ -152,6 +154,7 @@ test('continuous gestures sharing a coalesceKey within window merge into one und
     timestamp: 2500,
   });
   assert.equal(h.past.length, 2);
+  assert.ok(h.past[1].kind === 'session');
   assert.equal(h.past[1].before.bpm, 128);
   assert.equal(h.past[1].after.bpm, 132);
 });
@@ -201,6 +204,7 @@ test('beginTransaction and commitTransaction group compound edits into one atomi
   assert.equal(h.activeTransaction, null);
   assert.equal(h.past.length, 1);
   assert.equal(h.past[0].label, 'Sync Beat Tempo & Key');
+  assert.ok(h.past[0].kind === 'session');
   assert.equal(h.past[0].before.bpm, 120);
   assert.equal(h.past[0].after.bpm, 142);
   assert.equal(h.past[0].after.keyRoot, 'F');
@@ -261,4 +265,42 @@ test('reconcileSelectionAfterSnapshot cleans up deleted tracks, regions, and plu
   assert.deepEqual(reconciled.selectedTrackIds, [firstTrack.id]);
   assert.equal(reconciled.openPluginWindows.length, firstPlugin ? 1 : 0);
   assert.ok(snap.tracks.some((t) => t.id === reconciled.midiRouting.activeTrackId));
+});
+
+test('lyric entries are time-bounded, capped and never merge through an undo branch', () => {
+  let history = recordLyricsEdit(createHistoryState(3), undefined, 'Verse', 1000);
+  history = recordLyricsEdit(history, 'Verse', 'Verse 1', 1300);
+  assert.equal(history.past.length, 1);
+  history = recordLyricsEdit(history, 'Verse 1', 'Chorus', 2500);
+  history = recordLyricsEdit(history, 'Chorus', 'Bridge', 3700);
+  history = recordLyricsEdit(history, 'Bridge', 'Outro', 4700);
+  assert.equal(history.past.length, 3);
+  const earlier = undoHistory(history);
+  assert.equal(earlier.lyrics?.value, 'Bridge');
+  const branch = recordLyricsEdit(earlier.history, 'Bridge', 'Bridge 2', 3740);
+  assert.equal(branch.future.length, 0);
+  assert.equal(undoHistory(branch).lyrics?.value, 'Bridge');
+});
+
+test('history jumps clone at most one session and never mutate an earlier entry', t => {
+  let history = createHistoryState(50);
+  let snapshot = makeSnapshot({ bpm: 120 });
+  for (let i = 1; i <= 12; i++) {
+    const next = { ...snapshot, bpm: 120 + i };
+    history = recordCommand(history, 'Tempo', snapshot, next);
+    snapshot = next;
+  }
+  history = recordLyricsEdit(history, undefined, 'Chorus');
+  const clone = t.mock.method(globalThis, 'structuredClone');
+  const first = jumpToHistoryCursor(history, 0);
+  assert.equal(first.snapshot?.bpm, 120);
+  assert.equal(clone.mock.callCount(), 1);
+  const last = jumpToHistoryCursor(first.history, 13);
+  assert.equal(last.snapshot?.bpm, 132);
+  assert.equal(last.snapshot?.notebook?.lyrics, 'Chorus');
+  assert.equal(clone.mock.callCount(), 2);
+  const prior = undoHistory(last.history);
+  assert.equal(prior.lyrics?.value, undefined);
+  assert.equal(clone.mock.callCount(), 2);
+  assert.equal(jumpToHistoryCursor(first.history, 12).snapshot?.notebook?.lyrics, undefined);
 });

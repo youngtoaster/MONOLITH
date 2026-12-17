@@ -654,6 +654,8 @@ with sync_playwright() as playwright:
         page.locator(".studio-arrange").focus()
         page.keyboard.press("r")
         page.locator('[data-transport-state="recording"]').wait_for()
+        assert page.evaluate("mockRecorder.scratchDeferred && !mockRecorder.cleared")
+        assert page.evaluate("mockRecorder.scratchAccepted") == "Studio/Projects/Untitled Session.mono"
         page.keyboard.press("Control+s")
         page.evaluate("mockRecorder.close()")
         assert page.evaluate("!mockRecorder.destroyed && !mockRecorder.saves.length")
@@ -723,6 +725,15 @@ with sync_playwright() as playwright:
     # native write stalls. A failed third write must offer a real retry.
     page.get_by_role("tab", name="Lyrics", exact=True).click()
     lyrics = page.get_by_role("textbox", name="Project lyrics")
+    # Typing and live A/B controls must not rebuild all plug-ins.
+    page.wait_for_timeout(80)
+    before_lyrics = page.evaluate("mockRecorder.graphs")
+    lyrics.fill("Bridge")
+    page.locator(".studio-arrange").focus()
+    page.keyboard.press("Control+z")
+    assert lyrics.input_value() == ""
+    page.keyboard.press("Control+Shift+z")
+    assert lyrics.input_value() == "Bridge"
     page.evaluate("mockRecorder.holdWrite = true")
     lyrics.fill("Verse 1")
     lyrics.press("Control+s")
@@ -735,6 +746,11 @@ with sync_playwright() as playwright:
     page.evaluate("mockRecorder.releaseWrite()")
     page.wait_for_function("mockRecorder.saves.length === 3")
     assert page.evaluate("mockRecorder.saves.slice(1).map(s => s.manifest.session.notebook.lyrics)") == ["Verse 1", "Verse 2"]
+    page.locator(".studio-arrange").focus()
+    page.keyboard.press("Control+z")
+    assert lyrics.input_value() == "Verse 1"
+    page.keyboard.press("Control+Shift+z")
+    assert lyrics.input_value() == "Verse 2"
     lyrics.fill("Chorus")
     page.evaluate("mockRecorder.failWrite = true")
     lyrics.press("Control+s")
@@ -744,6 +760,8 @@ with sync_playwright() as playwright:
     notice.get_by_role("button", name="Retry save").click()
     notice.wait_for(state="hidden")
     assert page.evaluate("mockRecorder.saves.at(-1).manifest.session.notebook.lyrics") == "Chorus"
+    page.wait_for_timeout(80)
+    assert page.evaluate("mockRecorder.graphs") == before_lyrics
     # Opt-in recovery must include both imported WAVs without masquerading
     # as a regular Save. Drive the actual timer without waiting a minute.
     page.evaluate("""() => {
@@ -755,6 +773,18 @@ with sync_playwright() as playwright:
     }""")
     lyrics.fill("Recovery only")
     lyrics.press("Control+o")
+    # Templates must capture unsaved session edits without saving the original.
+    library.get_by_label("Search library").fill("unrelated")
+    library.locator(".library-settings summary").click()
+    library.get_by_label("Template name").fill("Vocal pair")
+    library.get_by_role("button", name="Save session as template").click()
+    library.locator(".session-row").get_by_text("Vocal pair", exact=True).wait_for()
+    assert library.get_by_label("Search library").input_value() == ""
+    template = page.evaluate("mockRecorder.templates[0]")
+    assert template["manifest"]["session"]["notebook"]["lyrics"] == "Recovery only"
+    assert template["manifest"]["directories"]["audio"] == ["audio/Lead.wav", "audio/Double.wav"]
+    assert template["source"] == "Studio/Projects/Chorus.mono"
+    assert page.evaluate("mockRecorder.saves.at(-1).manifest.session.notebook.lyrics") == "Chorus"
     library.get_by_role("button", name="Recovery", exact=True).click()
     toggle = library.get_by_role("checkbox", name="Keep local recovery copies")
     assert not toggle.is_checked()
@@ -767,6 +797,8 @@ with sync_playwright() as playwright:
     assert doc["session"]["notebook"]["lyrics"] == "Recovery only"
     assert doc["directories"]["audio"] == ["audio/Lead.wav", "audio/Double.wav"]
     assert page.evaluate("mockRecorder.saves.at(-1).manifest.session.notebook.lyrics") == "Chorus"
+    page.wait_for_timeout(80)
+    assert page.evaluate("mockRecorder.graphs") == before_lyrics
     lyrics.press("Control+o")
     library.get_by_role("button", name="Recovery", exact=True).click()
     panel = library.get_by_role("region", name="Local recovery copies")
@@ -794,6 +826,8 @@ with sync_playwright() as playwright:
     page.evaluate("mockRecorder.finishReference()")
     page.wait_for_function("mockRecorder.saves.at(-1).manifest.referenceTrack.loaded")
     assert "audio/ref.wav" in page.evaluate("mockRecorder.saves.at(-1).manifest.directories.audio")
+    page.wait_for_function("mockRecorder.session?.reference?.wav_path === 'audio/ref.wav'")
+    builds = page.evaluate("mockRecorder.graphs")
     page.evaluate("mockRecorder.rejectReferenceSwitch = true")
     compare.click()
     page.get_by_text("Reference switch failed: Reference file unavailable.", exact=True).wait_for()
@@ -804,6 +838,11 @@ with sync_playwright() as playwright:
         "activeB": True, "matchGainDb": -2, "autoMatch": True,
         "bundleDir": "Studio/Projects/Chorus.mono", "wavPath": "audio/ref.wav",
     }
+    page.get_by_role("button", name="Auto LUFS -2.0 dB", exact=True).click()
+    page.get_by_role("button", name="Auto LUFS Off", exact=True).click()
+    page.wait_for_timeout(80)
+    assert page.evaluate("mockRecorder.graphs") == builds
+    assert page.evaluate("mockRecorder.referenceAB.matchGainDb") == -2
     page.evaluate("mockRecorder.failReference = true")
     load.click()
     page.get_by_role("alert").get_by_text("Reference import failed: Reference unavailable.", exact=True).wait_for()
@@ -822,6 +861,36 @@ with sync_playwright() as playwright:
     held.click()
     page.evaluate("mockRecorder.frame(NaN)")
     assert peak.inner_text() == "—" and "—" in held.inner_text()
+    # A duplicate must keep the user's input and original template. Accept a
+    # delayed copy only when its manifest has arrived, never while closing.
+    page.locator(".studio-arrange").focus()
+    page.keyboard.press("Control+o")
+    library.get_by_role("button", name="Templates", exact=False).click()
+    settings = library.locator(".library-settings")
+    if not settings.evaluate("el => el.open"):
+        settings.locator("summary").click()
+    library.get_by_label("Template name").fill("Vocal pair")
+    library.get_by_role("button", name="Save session as template").click()
+    library.get_by_role("alert").get_by_text("Template already exists.", exact=False).wait_for()
+    assert library.get_by_label("Template name").input_value() == "Vocal pair"
+    assert page.evaluate("mockRecorder.templates.length") == 1
+    library.locator(".session-row").get_by_text("Vocal pair", exact=True).click()
+    assert library.locator(".create-session select").input_value() == "Studio/Templates/Vocal pair.mono"
+    library.locator(".create-session input").fill("Pair")
+    page.evaluate("() => { mockRecorder.allowProjectSwitch = true; mockRecorder.holdCreate = true; }")
+    library.get_by_role("button", name="Create project", exact=True).click()
+    page.wait_for_function("typeof mockRecorder.finishCreate === 'function'")
+    library.get_by_text("Copying template into a new project…", exact=True).wait_for()
+    assert library.get_by_role("button", name="Close modal").is_disabled()
+    page.keyboard.press("Escape")
+    page.evaluate("mockRecorder.close()")
+    assert library.is_visible()
+    assert page.evaluate("!mockRecorder.accepted && !mockRecorder.cleared && !mockRecorder.destroyed")
+    page.evaluate("mockRecorder.finishCreate()")
+    library.wait_for(state="hidden")
+    page.wait_for_function("mockRecorder.accepted === 'Studio/Projects/Pair 2.mono' && mockRecorder.cleared")
+    page.get_by_role("tab", name="Lyrics", exact=True).click()
+    assert lyrics.input_value() == "Recovery only"
     page.close()
     browser.close()
 server.shutdown()

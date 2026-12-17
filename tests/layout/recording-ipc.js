@@ -8,7 +8,7 @@
   let take = 0;
   let audio;
   const mock = window.mockRecorder = {
-    saves: [], recoveries: [], destroyed: 0, virtual: [], reads: [],
+    graphs: 0, saves: [], templates: [], recoveries: [], destroyed: 0, virtual: [], reads: [],
     async close() {
       const event = 'tauri://close-requested';
       const id = listeners.get(event);
@@ -25,7 +25,7 @@
         case 'plugin:event|listen': listeners.set(args.event, args.handler); return args.handler;
         case 'plugin:window|destroy': mock.destroyed++; return;
         case 'workspace_status': return {
-          needs_setup: false, projects_root: 'Studio', suggested_default: 'Studio', projects: [], templates: [],
+          needs_setup: false, projects_root: 'Studio', suggested_default: 'Studio', projects: [], templates: mock.templates.map(t => t.summary),
           last_opened_bundle: null, custom_plugin_paths: [], bounces_dir: null, library_dir: null,
         };
         case 'get_audio_inventory': return {
@@ -53,11 +53,30 @@
           return;
         }
         case 'send_virtual_midi': mock.virtual.push(args.bytes); return;
-        case 'sync_daw_session': mock.session = args.payload; return;
+        case 'sync_daw_session': mock.graphs++; mock.session = args.payload; return;
         case 'get_update_settings': return { auto_check_updates: false, never_ask_updates: true, ignored_update_versions: [] };
         case 'scan_plugins': return [[], []];
         case 'get_yt_tool_status': return { yt_dlp_found: false, ffmpeg_found: false, bin_dir: '' };
-        case 'workspace_create_project': return { bundle_dir: source, project_json: '{}' };
+        case 'confirm_project_action': return !!mock.allowProjectSwitch;
+        case 'workspace_create_project': {
+          if (!args.templateBundleDir) {
+            mock.scratchDeferred = args.deferActivation;
+            return { bundle_dir: source, project_json: '{}' };
+          }
+          if (!args.deferActivation) throw new Error('Template must wait for activation.');
+          const item = mock.templates.find(t => t.summary.bundle_dir === args.templateBundleDir);
+          if (!item) throw new Error('Missing template');
+          if (mock.holdCreate) await new Promise(resolve => { mock.finishCreate = resolve; });
+          const project = structuredClone(item.manifest);
+          project.session.title = args.projectName + ' 2';
+          project.session.playheadBeat = 0;
+          return { bundle_dir: 'Studio/Projects/' + project.session.title + '.mono', project_json: JSON.stringify(project) };
+        }
+        case 'workspace_record_created_project':
+          if (args.bundleDir === source) mock.scratchAccepted = args.bundleDir;
+          else mock.accepted = args.bundleDir;
+          return;
+        case 'clear_recovery_session': mock.cleared = true; return;
         case 'dialog_pick_audio_file': return mock.referenceFile ?? null;
         case 'analyze_reference_audio': {
           if (mock.failReference) throw new Error('Reference unavailable.');
@@ -100,6 +119,21 @@
             });
           };
         });
+        case 'workspace_save_as_template': {
+          if (mock.templates.some(t => t.summary.title === args.templateName)) {
+            throw new Error('Template already exists. Choose a different template name.');
+          }
+          const manifest = JSON.parse(args.projectJson);
+          const summary = {
+            name: args.templateName + '.mono', title: args.templateName, is_template: true,
+            bundle_dir: 'Studio/Templates/' + args.templateName + '.mono',
+            track_count: manifest.tracks.length, region_count: manifest.regions.length,
+            saved_at: manifest.savedAt, bpm: manifest.session.bpm, sample_rate: 48000,
+            key_root: 'C', key_scale: 'Minor',
+          };
+          mock.templates.push({ manifest, summary, source: args.sourceBundleDir });
+          return summary;
+        }
         case 'workspace_save_project_as':
           mock.saves.push({ consumeScratch: args.consumeScratch, manifest: JSON.parse(args.projectJson) });
           return { bundle_dir: 'Studio/Projects/Chorus.mono', project_json: args.projectJson };

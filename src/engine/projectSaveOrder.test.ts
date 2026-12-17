@@ -299,3 +299,42 @@ test('a successful silent retry does not resurrect an expired save warning', asy
   assert.equal(state().projectSaveError, null);
   assert.equal(state().toastMessage, null);
 });
+
+for (const mode of ['save', 'save-as', 'save-copy'] as const) {
+  test(mode + ' keeps its lyric as an Undo target even during a slow plug-in capture', async t => {
+    const { finish, writes } = desktop(t, 'snapshot');
+    t.mock.method(Date, 'now', () => 1200);
+    state().setLyrics('Keep this line');
+    const saving = mode === 'save' ? state().requestSaveProject() : state().confirmSaveProject({ ...name, mode });
+    await tick();
+    state().setLyrics('Keep this line, plus a new idea');
+    finish();
+    await saving;
+    assert.equal(writes[0][1], 'Keep this line');
+    assert.equal(state().hasUnsavedChanges, true);
+    state().undo();
+    assert.equal(state().notebook.lyrics, 'Keep this line');
+    state().redo();
+    assert.equal(state().notebook.lyrics, 'Keep this line, plus a new idea');
+  });
+}
+
+test('a background autosave does not interrupt a line of typing', async t => {
+  desktop(t);
+  t.mock.method(Date, 'now', () => 1200);
+  state().setLyrics('Keep this');
+  assert.equal(await state().saveCurrentProject(true), true);
+  state().setLyrics('Keep this line');
+  state().undo();
+  assert.equal(state().notebook.lyrics, 'Verse 1');
+});
+
+test('a tempo gesture after Ctrl+S cannot erase the just-saved tempo on one Undo', async t => {
+  desktop(t);
+  t.mock.method(Date, 'now', () => 1200);
+  state().setBpm(135);
+  assert.ok(await state().requestSaveProject());
+  state().setBpm(138);
+  state().undo();
+  assert.equal(state().bpm, 135);
+});

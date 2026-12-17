@@ -153,3 +153,30 @@ test('an old rejection cannot replace the current reference', async t => {
   assert.equal(state().referenceTrack, next);
   assert.doesNotMatch(state().toastMessage ?? '', /Previous file failed/);
 });
+
+test('acknowledged live switches keep Logic resume available without rebuilding plug-ins', async t => {
+  const { commands, resolve } = desktop(t, 'set_reference_ab');
+  useDawStore.setState({
+    tracks: state().tracks.map((track, i) => i ? track : { ...track, logicProjectData: 'original' }),
+  });
+  await engineBridge.syncSession(true);
+  assert.equal(engineBridge.canResumeLogic(), true);
+  state().toggleReferenceAB();
+  assert.equal(engineBridge.canResumeLogic(), false);
+  resolve(); await tick();
+  assert.equal(engineBridge.canResumeLogic(), true);
+  assert.deepEqual(commands, ['graph', 'B']);
+  useDawStore.setState({ referenceTrack: { ...reference, filePath: 'audio/another.wav' } });
+  assert.equal(engineBridge.canResumeLogic(), false);
+});
+
+test('an active reference retries a full graph only if live Auto LUFS is rejected', async t => {
+  const { commands, result, reject } = desktop(t, 'set_reference_ab');
+  useDawStore.setState({ referenceTrack: { ...reference, activeB: true } });
+  await engineBridge.syncSession(true);
+  state().toggleReferenceAutoMatch();
+  reject(new Error('Audio queue full'));
+  await tick();
+  assert.deepEqual(commands, ['graph', 'graph']);
+  assert.deepEqual(result, { b: true, gain: 0 });
+});

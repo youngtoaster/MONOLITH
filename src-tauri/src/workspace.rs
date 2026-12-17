@@ -13,6 +13,7 @@ use std::process::Command;
 
 use crate::audio::decode::{compute_peaks_and_transients, write_stereo_wav_24};
 use crate::audio::engine::AudioDeviceConfig;
+use crate::project::publication::BundleStage;
 use crate::project::bundle::{load_mono_bundle, save_mono_bundle, write_peak_cache};
 
 fn default_true() -> bool {
@@ -233,14 +234,25 @@ pub fn record_last_opened_bundle(bundle_dir: &str) {
 }
 
 pub fn record_opened_edit_recovery(bundle_dir: &str) -> Result<(), String> {
+    let name = Path::new(bundle_dir).file_name().and_then(|name| name.to_str());
+    if !name.is_some_and(|name| name.starts_with("Recovered - ")) {
+        return Err("The restored project is no longer in Projects.".into());
+    }
+    record_created_project(bundle_dir)
+}
+
+// Copies are created without activating them. Only the renderer knows whether
+// the user has edited or replaced the source before the worker completed.
+pub fn record_created_project(bundle_dir: &str) -> Result<(), String> {
     let mut settings = load_app_settings();
     let root = settings.projects_root.as_deref().ok_or("Projects folder is unavailable.")?;
     let path = Path::new(bundle_dir);
     if path.parent() != Some(&Path::new(root).join("Projects"))
-        || !path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("Recovered - ") && n.ends_with(".mono"))
-        || !path.join("project.json").is_file()
+        || path.extension().and_then(|s| s.to_str()) != Some("mono")
+        || !path.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+        || !path.join("project.json").symlink_metadata().is_ok_and(|meta| meta.is_file())
     {
-        return Err("The restored project is no longer in Projects.".into());
+        return Err("The new project is no longer in Projects.".into());
     }
     mark_opened(&mut settings, bundle_dir);
     save_app_settings(&settings)
@@ -423,45 +435,172 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum NewBundle {
+    Project,
+    Template,
+}
+
+fn duplicate_template(slug: &str) -> String {
+    format!("Template \"{slug}.mono\" already exists. Choose a different template name.")
+}
+
+// A fast duplicate check avoids copying large audio unnecessarily. It is *not*
+// authorization to write: publication itself is always a no-replace move.
+fn template_slug(parent: &Path, title: &str) -> Result<String, String> {
+    let slug = sanitize_bundle_slug(title);
+    let existing = std::fs::read_dir(parent).map_err(|e| format!("Cannot list templates: {e}"))?;
+    for entry in existing {
+        let name = entry.map_err(|e| e.to_string())?.file_name();
+        if let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".mono")) {
+            if sanitize_bundle_slug(stem).eq_ignore_ascii_case(&slug) {
+                return Err(duplicate_template(stem));
+            }
+        }
+    }
+    for starter in ["Vocal + Beat Session", "Beat & 808 Lab"] {
+        if starter.eq_ignore_ascii_case(title) {
+            return Ok(starter.into());
+        }
+    }
+    Ok(slug)
+}
+
+fn write_new_bundle(
+    parent: &Path,
+    title: &str,
+    kind: NewBundle,
+    raw: &str,
+    copy_assets: impl FnOnce(&mut serde_json::Value, &Path) -> Result<(), String>,
+) -> Result<(PathBuf, String), String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("Enter a name for the project or template.".into());
+    }
+    let mut doc: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid project JSON: {e}"))?;
+    if doc["format"] != "monolith.project.bundle"
+        || doc["schemaVersion"] != 1
+        || !doc["session"].is_object()
+        || !doc["tracks"].is_array()
+        || !doc["regions"].is_array()
+    {
+        return Err("Unsupported or incomplete project manifest.".into());
+    }
+    let mut stage = BundleStage::new(parent)?;
+    let slug = match kind {
+        NewBundle::Template => template_slug(parent, title)?,
+        NewBundle::Project => {
+            doc["session"]["playheadBeat"] = json!(0);
+            sanitize_bundle_slug(title)
+        }
+    };
+    copy_assets(&mut doc, stage.path())?;
+    for number in 1u32..=10_000 {
+        let suffix = if number == 1 {
+            String::new()
+        } else {
+            format!(" {number}")
+        };
+        let filename = format!("{slug}{suffix}.mono");
+        let target = parent.join(&filename);
+        if kind == NewBundle::Project && target.symlink_metadata().is_ok() {
+            continue;
+        }
+        doc["bundleName"] = json!(filename);
+        doc["savedAt"] = json!(Utc::now().to_rfc3339());
+        doc["session"]["title"] = json!(format!("{title}{suffix}"));
+        let updated = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+        let entry = save_mono_bundle(stage.path(), &updated)?;
+        match stage.publish(&target) {
+            Ok(()) => return Ok((target, updated)),
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists
+                    || target.symlink_metadata().is_ok() =>
+            {
+                if kind == NewBundle::Template {
+                    return Err(duplicate_template(&slug));
+                }
+                // Another session won this name while our media was staging.
+                // Keep the audio and restamp only our private manifests.
+                std::fs::remove_file(entry).map_err(|e| e.to_string())?;
+                std::fs::remove_file(stage.path().join("project.json"))
+                    .map_err(|e| e.to_string())?;
+            }
+            Err(error) => return Err(format!("Cannot publish {}: {error}", target.display())),
+        }
+    }
+    Err("Too many projects use that name. Choose another name.".into())
+}
+
 pub fn create_project_from_template(
     template_bundle_dir: Option<&str>,
     project_name: &str,
 ) -> Result<(String, String), String> {
-    let settings = load_app_settings();
-    let root = settings
+    let (dir, doc) = create_unopened_project(template_bundle_dir, project_name)?;
+    record_last_opened_bundle(&dir);
+    Ok((dir, doc))
+}
+
+// The native host caches live instances by insert ID. A new project made
+// from a template must load its saved state, not a still-open source's knobs.
+// Track IDs own routing, regions, notebook mix scenes and automation; leave
+// those, plug-in UIDs, preset bytes and parameter IDs exactly as saved.
+fn fresh_template_slots(doc: &mut serde_json::Value) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let prefix = format!(
+        "template-{:016x}{:08x}{:08x}",
+        Utc::now().timestamp_nanos_opt().unwrap_or_default(),
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let mut slot = 0usize;
+    for track in doc["tracks"]
+        .as_array_mut()
+        .ok_or("Invalid template tracks.")?
+    {
+        let inserts = track
+            .get_mut("inserts")
+            .and_then(|value| value.as_array_mut())
+            .ok_or("Invalid template insert list.")?;
+        for insert in inserts {
+            if !insert.is_object() {
+                return Err("Invalid template plug-in.".into());
+            }
+            insert["id"] = json!(format!("{prefix}-{slot}"));
+            slot += 1;
+        }
+    }
+    Ok(())
+}
+
+pub fn create_unopened_project(
+    template_bundle_dir: Option<&str>,
+    project_name: &str,
+) -> Result<(String, String), String> {
+    let root = load_app_settings()
         .projects_root
         .ok_or_else(|| "Projects Folder is not configured yet.".to_string())?;
-    let slug = sanitize_bundle_slug(project_name);
-    let mut target_dir = PathBuf::from(&root).join("Projects").join(format!("{slug}.mono"));
-    if target_dir.exists() {
-        let stamp = Utc::now().format("%H%M%S");
-        target_dir = PathBuf::from(&root)
-            .join("Projects")
-            .join(format!("{slug}_{stamp}.mono"));
-    }
-
-    if let Some(tpl_dir_str) = template_bundle_dir {
-        let tpl_dir = PathBuf::from(tpl_dir_str);
-        if !tpl_dir.is_dir() {
-            return Err("The selected template is no longer available.".into());
-        }
-        copy_dir_recursive(&tpl_dir, &target_dir)?;
-        let mut val: serde_json::Value =
-            serde_json::from_str(&load_mono_bundle(&target_dir)?).map_err(|e| e.to_string())?;
-        val["bundleName"] = json!(target_dir.file_name().and_then(|s| s.to_str()).unwrap_or("session.mono"));
-        val["savedAt"] = json!(Utc::now().to_rfc3339());
-        val["session"]["title"] = json!(project_name.trim());
-        let updated = serde_json::to_string_pretty(&val).map_err(|e| e.to_string())?;
-        save_mono_bundle(&target_dir, &updated)?;
-        record_last_opened_bundle(&target_dir.to_string_lossy());
-        return Ok((target_dir.to_string_lossy().to_string(), updated));
-    }
-
-    // Fallback: create clean minimal Empty Studio bundle
-    let empty_json = build_empty_studio_json(project_name.trim());
-    save_mono_bundle(&target_dir, &empty_json)?;
-    record_last_opened_bundle(&target_dir.to_string_lossy());
-    Ok((target_dir.to_string_lossy().to_string(), empty_json))
+    let source = template_bundle_dir.map(Path::new);
+    let raw = match source {
+        Some(path) if path.is_dir() => load_mono_bundle(path)?,
+        Some(_) => return Err("The selected template is no longer available.".into()),
+        None => build_empty_studio_json(project_name.trim()),
+    };
+    let (dir, doc) = write_new_bundle(
+        &PathBuf::from(root).join("Projects"),
+        project_name,
+        NewBundle::Project,
+        &raw,
+        |doc, stage| {
+            if source.is_some() {
+                fresh_template_slots(doc)?;
+            }
+            crate::project::media::copy_template_media(doc, source, stage)
+        },
+    )?;
+    Ok((dir.to_string_lossy().into_owned(), doc))
 }
 
 pub fn save_project_as_template(
@@ -469,36 +608,41 @@ pub fn save_project_as_template(
     template_name: &str,
     project_json: &str,
 ) -> Result<WorkspaceBundleSummary, String> {
-    let settings = load_app_settings();
-    let root = settings
+    let root = load_app_settings()
         .projects_root
         .ok_or_else(|| "Projects Folder is not configured yet.".to_string())?;
-    let slug = sanitize_bundle_slug(template_name);
-    let target_dir = PathBuf::from(&root).join("Templates").join(format!("{slug}.mono"));
+    let source = source_bundle_dir.map(Path::new);
+    let (dir, _) = write_new_bundle(
+        &PathBuf::from(root).join("Templates"),
+        template_name,
+        NewBundle::Template,
+        project_json,
+        |doc, stage| crate::project::media::copy_template_media(doc, source, stage),
+    )?;
+    summarize_bundle(&dir, true).ok_or_else(|| "Saved template could not be indexed.".to_string())
+}
 
-    if let Some(src) = source_bundle_dir {
-        let src_path = PathBuf::from(src);
-        if src_path.exists() && src_path != target_dir {
-            for sub in ["audio", "peaks"] {
-                let s_sub = src_path.join(sub);
-                if s_sub.exists() {
-                    copy_dir_recursive(&s_sub, &target_dir.join(sub))?;
-                }
-            }
-        }
+// The existence check alone can race the project/template creator. Keep
+// the same duplicate prompt if another writer wins during the media copy.
+fn save_to_new_destination(
+    parent: &Path,
+    target: &Path,
+    write: impl FnOnce(&Path) -> Result<String, String>,
+) -> Result<String, String> {
+    let duplicate = || {
+        let name = target.file_name().unwrap_or_default().to_string_lossy();
+        format!("A project named \"{name}\" already exists in this folder.")
+    };
+    if target.symlink_metadata().is_ok() {
+        return Err(duplicate());
     }
-
-    let mut val: serde_json::Value = serde_json::from_str(project_json).map_err(|e| e.to_string())?;
-    val["bundleName"] = json!(format!("{slug}.mono"));
-    val["savedAt"] = json!(Utc::now().to_rfc3339());
-    val["session"]["title"] = json!(template_name.trim());
-    let updated = serde_json::to_string_pretty(&val).map_err(|e| e.to_string())?;
-    save_mono_bundle(&target_dir, &updated)?;
-
-    scan_bundle_dir(&PathBuf::from(&root).join("Templates"), true)
-        .into_iter()
-        .find(|t| t.bundle_dir == target_dir.to_string_lossy())
-        .ok_or_else(|| "Saved template could not be indexed.".to_string())
+    let mut stage = BundleStage::new(parent)?;
+    let updated = write(stage.path())?;
+    match stage.publish(target) {
+        Ok(()) => Ok(updated),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists || target.symlink_metadata().is_ok() => Err(duplicate()),
+        Err(error) => Err(format!("Cannot publish {}: {error}", target.display())),
+    }
 }
 
 pub fn save_bundle_to_target(
@@ -524,30 +668,32 @@ pub fn save_bundle_to_target(
         .map(PathBuf::from);
     let same_target = src_opt.as_ref().map(|s| s == &target_dir).unwrap_or(false);
 
-    if target_dir.exists() && !same_target && !overwrite {
-        return Err(format!(
-            "A project named \"{slug}.mono\" already exists in this folder."
-        ));
-    }
-
-    if let Some(ref src_path) = src_opt {
-        if src_path.exists() && src_path != &target_dir {
-            for sub in ["audio", "peaks"] {
-                let s_sub = src_path.join(sub);
-                if s_sub.exists() {
-                    copy_dir_recursive(&s_sub, &target_dir.join(sub))?;
+    let write = |output: &Path| -> Result<String, String> {
+        if let Some(ref src_path) = src_opt {
+            if src_path.exists() && src_path != &target_dir {
+                for sub in ["audio", "peaks"] {
+                    let s_sub = src_path.join(sub);
+                    if s_sub.exists() {
+                        copy_dir_recursive(&s_sub, &output.join(sub))?;
+                    }
                 }
             }
         }
-    }
 
-    let mut val: serde_json::Value =
-        serde_json::from_str(project_json).map_err(|e| format!("Invalid project JSON: {e}"))?;
-    val["bundleName"] = json!(format!("{slug}.mono"));
-    val["savedAt"] = json!(Utc::now().to_rfc3339());
-    val["session"]["title"] = json!(clean_title);
-    let updated = serde_json::to_string_pretty(&val).map_err(|e| e.to_string())?;
-    save_mono_bundle(&target_dir, &updated)?;
+        let mut val: serde_json::Value =
+            serde_json::from_str(project_json).map_err(|e| format!("Invalid project JSON: {e}"))?;
+        val["bundleName"] = json!(format!("{slug}.mono"));
+        val["savedAt"] = json!(Utc::now().to_rfc3339());
+        val["session"]["title"] = json!(clean_title);
+        let updated = serde_json::to_string_pretty(&val).map_err(|e| e.to_string())?;
+        save_mono_bundle(output, &updated)?;
+        Ok(updated)
+    };
+    let updated = if same_target || overwrite {
+        write(&target_dir)?
+    } else {
+        save_to_new_destination(projects_parent_dir, &target_dir, write)?
+    };
 
     if consume_scratch {
         if let Some(ref src_path) = src_opt {
@@ -796,37 +942,40 @@ fn synthesize_starter_beat_wav(path: &Path, peak_path: &Path) -> Result<(Vec<f32
 }
 
 fn ensure_starter_templates(templates_dir: &Path) -> Result<(), String> {
-    // 1. Empty Studio
-    let empty_dir = templates_dir.join("Empty Studio.mono");
-    if !empty_dir.join("project.json").exists() {
-        save_mono_bundle(&empty_dir, &build_empty_studio_json("Empty Studio"))?;
+    fn install(
+        dir: PathBuf,
+        build: impl FnOnce(&Path) -> Result<String, String>,
+    ) -> Result<(), String> {
+        // Existing and in-progress folders are never ours to replace.
+        if dir.symlink_metadata().is_ok() {
+            return Ok(());
+        }
+        let mut stage = BundleStage::new(dir.parent().ok_or("Missing template folder.")?)?;
+        let raw = build(stage.path())?;
+        save_mono_bundle(stage.path(), &raw)?;
+        match stage.publish(&dir) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists || dir.symlink_metadata().is_ok() => Ok(()),
+            Err(e) => Err(format!("Cannot create {}: {e}", dir.display())),
+        }
     }
-
-    // 2. Vocal + Beat Session (with real synthesized 24-bit/48kHz WAV beat)
-    let vox_dir = templates_dir.join("Vocal + Beat Session.mono");
-    if !vox_dir.join("project.json").exists() {
-        std::fs::create_dir_all(vox_dir.join("audio")).map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(vox_dir.join("peaks")).map_err(|e| e.to_string())?;
-        let wav_path = vox_dir.join("audio/starter_beat_142bpm_fm.wav");
-        let peak_path = vox_dir.join("peaks/starter_beat_142bpm_fm.peak");
-        let (peaks, transients) = synthesize_starter_beat_wav(&wav_path, &peak_path)?;
-        let json = build_vocal_beat_template_json(&peaks, &transients);
-        save_mono_bundle(&vox_dir, &json)?;
-    }
-
-    // 3. Beat & 808 Lab (real MIDI drum + bass + keys multi-track production)
-    let beat_dir = templates_dir.join("Beat & 808 Lab.mono");
-    if !beat_dir.join("project.json").exists() {
-        save_mono_bundle(&beat_dir, &build_beat_lab_template_json())?;
-    }
-
-    // 4. Mastering Suite
-    let mast_dir = templates_dir.join("Mastering Suite.mono");
-    if !mast_dir.join("project.json").exists() {
-        save_mono_bundle(&mast_dir, &build_mastering_template_json())?;
-    }
-
-    Ok(())
+    install(templates_dir.join("Empty Studio.mono"), |_| {
+        Ok(build_empty_studio_json("Empty Studio"))
+    })?;
+    install(templates_dir.join("Vocal + Beat Session.mono"), |stage| {
+        std::fs::create_dir(stage.join("audio")).map_err(|e| e.to_string())?;
+        std::fs::create_dir(stage.join("peaks")).map_err(|e| e.to_string())?;
+        let wav = stage.join("audio/starter_beat_142bpm_fm.wav");
+        let peak = stage.join("peaks/starter_beat_142bpm_fm.peak");
+        let (peaks, transients) = synthesize_starter_beat_wav(&wav, &peak)?;
+        Ok(build_vocal_beat_template_json(&peaks, &transients))
+    })?;
+    install(templates_dir.join("Beat & 808 Lab.mono"), |_| {
+        Ok(build_beat_lab_template_json())
+    })?;
+    install(templates_dir.join("Mastering Suite.mono"), |_| {
+        Ok(build_mastering_template_json())
+    })
 }
 
 fn master_inserts_json() -> serde_json::Value {
@@ -1200,6 +1349,439 @@ fn build_mastering_template_json() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TemplateStudio(PathBuf);
+    impl TemplateStudio {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "monolith-template-{}-{}",
+                std::process::id(),
+                Utc::now().timestamp_nanos_opt().unwrap()
+            ));
+            std::fs::create_dir(&root).unwrap();
+            Self(root)
+        }
+    }
+    impl Drop for TemplateStudio {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn same_name_templates_are_exclusive_and_parallel_projects_are_numbered() {
+        let studio = TemplateStudio::new();
+        let templates = studio.0.join("Templates");
+        let projects = studio.0.join("Projects");
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let jobs = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let raw = build_empty_studio_json("Original");
+                        barrier.wait();
+                        let template = write_new_bundle(
+                            &templates,
+                            "Vocal?Mix",
+                            NewBundle::Template,
+                            &raw,
+                            |_, _| Ok(()),
+                        );
+                        let (dir, json) =
+                            write_new_bundle(&projects, "Jam", NewBundle::Project, &raw, |_, _| Ok(()))
+                                .unwrap();
+                        assert_eq!(load_mono_bundle(&dir).unwrap(), json);
+                        let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+                        assert_eq!(
+                            doc["bundleName"],
+                            dir.file_name().unwrap().to_str().unwrap()
+                        );
+                        assert_eq!(
+                            doc["session"]["title"],
+                            dir.file_stem().unwrap().to_str().unwrap()
+                        );
+                        (template, dir)
+                    })
+                })
+                .collect::<Vec<_>>();
+            let results = jobs
+                .into_iter()
+                .map(|job| job.join().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                results.iter().filter(|(result, _)| result.is_ok()).count(),
+                1
+            );
+            assert!(results
+                .iter()
+                .filter_map(|(result, _)| result.as_ref().err())
+                .all(|e| e.contains("already exists")));
+            assert_eq!(
+                results
+                    .iter()
+                    .map(|(_, dir)| dir)
+                    .collect::<std::collections::HashSet<_>>()
+                    .len(),
+                8
+            );
+        });
+        assert!(projects.join("Jam.mono").is_dir());
+        assert!(projects.join("Jam 8.mono").is_dir());
+        assert_eq!(scan_bundle_dir(&projects, false).len(), 8);
+        assert_eq!(scan_bundle_dir(&templates, true).len(), 1);
+        let file = templates.join("Vocal_Mix.mono");
+        let original = load_mono_bundle(&file).unwrap();
+        let err = write_new_bundle(
+            &templates,
+            "Vocal/Mix",
+            NewBundle::Template,
+            &build_empty_studio_json("Other"),
+            |_, _| panic!("duplicate entered asset copy"),
+        )
+        .unwrap_err();
+        assert!(err.contains("different template name"));
+        assert_eq!(load_mono_bundle(&file).unwrap(), original);
+    }
+
+    #[test]
+    fn template_instances_get_fresh_slots_without_changing_routing_or_preset_data() {
+        let mut source: serde_json::Value =
+            serde_json::from_str(&build_empty_studio_json("Session")).unwrap();
+        source["tracks"][0]["inserts"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":"live-gain", "kind":"external", "externalUid":"gain", "externalFormat":"CLAP",
+                "stateChunkB64":"U2F2ZWQgcmV2ZXJi", "externalParams":{"7":0.1875},
+                "sidechainSourceId":"trk_midi_1", "logicSource":{"Slot":4,"Raw":"opaque"}
+            }));
+        source["regions"] = json!([{"id":"clip","trackId":"trk_aud_1"}]);
+        source["session"]["notebook"] = json!({"mixes":[{"tracks":[{"id":"trk_aud_1"}]}]});
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..2 {
+            let mut copy = source.clone();
+            fresh_template_slots(&mut copy).unwrap();
+            for (i, track) in copy["tracks"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .enumerate()
+            {
+                for (j, slot) in track["inserts"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .enumerate()
+                {
+                    let old = source["tracks"][i]["inserts"][j]["id"].clone();
+                    assert_ne!(slot["id"], old);
+                    assert!(seen.insert(slot["id"].as_str().unwrap().to_owned()));
+                    slot["id"] = old;
+                }
+            }
+            assert_eq!(copy, source);
+        }
+    }
+
+    #[test]
+    fn a_late_new_project_cannot_be_overwritten_by_an_inflight_save_as() {
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let target = root.join("Late.mono");
+        let raw = build_empty_studio_json("Late");
+        let competing = build_empty_studio_json("Winner");
+        let result = save_to_new_destination(root, &target, |stage| {
+            save_mono_bundle(stage, &raw)?;
+            std::fs::write(stage.join("audio/same.wav"), b"first copy").unwrap();
+            assert!(!target.exists());
+            assert!(scan_bundle_dir(root, false).is_empty());
+            let (dir, _) =
+                write_new_bundle(root, "Late", NewBundle::Project, &competing, |_, temp| {
+                    std::fs::create_dir(temp.join("audio")).unwrap();
+                    std::fs::write(temp.join("audio/same.wav"), b"winning take").unwrap();
+                    Ok(())
+                })?;
+            assert_eq!(dir, target);
+            std::fs::write(target.join("winner.marker"), b"independent").unwrap();
+            Ok(raw.clone())
+        });
+        assert_eq!(
+            result.unwrap_err(),
+            "A project named \"Late.mono\" already exists in this folder."
+        );
+        assert_eq!(
+            std::fs::read(target.join("audio/same.wav")).unwrap(),
+            b"winning take"
+        );
+        assert_eq!(
+            std::fs::read(target.join("winner.marker")).unwrap(),
+            b"independent"
+        );
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+        assert_eq!(
+            load_mono_bundle(&target).unwrap(),
+            std::fs::read_to_string(target.join("project.json")).unwrap()
+        );
+    }
+
+    #[test]
+    fn standalone_save_as_preserves_all_media_and_existing_overwrite_semantics() {
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let src = root.join("Original.mono");
+        let dest = root.join("Replica.mono");
+        let raw = build_empty_studio_json("Original");
+        save_mono_bundle(&src, &raw).unwrap();
+        let assets = ["audio/extra.wav", "audio/comp/take.wav", "peaks/take.peak"];
+        for (i, name) in assets.iter().enumerate() {
+            let path = src.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, vec![i as u8; 4097 + i]).unwrap();
+        }
+        let save =
+            |overwrite| save_bundle_to_target(src.to_str(), root, "Replica", &raw, overwrite, false);
+        let (folder, copy) = save(false).unwrap();
+        assert_eq!(Path::new(&folder), dest);
+        assert_eq!(
+            load_mono_bundle(&dest.join("replica.monolith")).unwrap(),
+            copy
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest.join("project.json")).unwrap(),
+            copy
+        );
+        let mut restored: serde_json::Value = serde_json::from_str(&copy).unwrap();
+        let original: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        for key in ["bundleName", "savedAt"] {
+            restored[key] = original[key].clone();
+        }
+        restored["session"]["title"] = original["session"]["title"].clone();
+        assert_eq!(restored, original);
+        for path in assets {
+            assert_eq!(
+                std::fs::read(src.join(path)).unwrap(),
+                std::fs::read(dest.join(path)).unwrap()
+            );
+        }
+        std::fs::write(src.join(assets[0]), b"changed").unwrap();
+        assert!(save(false).unwrap_err().contains("already exists"));
+        assert_eq!(std::fs::read(dest.join(assets[0])).unwrap(), vec![0; 4097]);
+        save(true).unwrap();
+        assert_eq!(std::fs::read(dest.join(assets[0])).unwrap(), b"changed");
+        assert!(dest.join("project.json.bak").is_file());
+        assert_eq!(load_mono_bundle(&src).unwrap(), raw);
+        assert!(save_bundle_to_target(src.to_str(), root, "Original", &raw, false, false).is_ok());
+    }
+
+    #[test]
+    fn failed_new_save_as_does_not_publish_or_consume_the_scratch() {
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let source = root.join("Untitled Session.mono");
+        let dest = root.join("Song.mono");
+        let raw = build_empty_studio_json("Untitled Session");
+        save_mono_bundle(&source, &raw).unwrap();
+        std::fs::write(source.join("audio/first.wav"), b"first take").unwrap();
+        assert!(save_bundle_to_target(source.to_str(), root, "Song", "invalid", false, true).is_err());
+        assert!(!dest.exists());
+        assert_eq!(
+            std::fs::read(source.join("audio/first.wav")).unwrap(),
+            b"first take"
+        );
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+        let (_, saved) =
+            save_bundle_to_target(source.to_str(), root, "Song", &raw, false, true).unwrap();
+        assert_eq!(
+            std::fs::read(dest.join("audio/first.wav")).unwrap(),
+            b"first take"
+        );
+        assert_eq!(load_mono_bundle(&dest).unwrap(), saved);
+        assert!(!source.exists());
+    }
+
+    #[test]
+    fn a_late_writer_keeps_both_manifests_and_audio_after_a_template_race() {
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let target = root.join("Shared.mono");
+        let other = build_empty_studio_json("Other session");
+        let ours = build_empty_studio_json("Shared");
+        let pending = write_new_bundle(root, "Shared", NewBundle::Template, &ours, |_, stage| {
+            assert!(!target.exists());
+            assert!(scan_bundle_dir(root, true).is_empty());
+            std::fs::create_dir(&target).unwrap();
+            std::fs::write(target.join("shared.monolith"), &other).unwrap();
+            std::fs::write(target.join("project.json"), &other).unwrap();
+            std::fs::create_dir(target.join("audio")).unwrap();
+            std::fs::write(target.join("audio/first.wav"), b"keep this take").unwrap();
+            std::fs::create_dir(stage.join("audio")).unwrap();
+            std::fs::write(stage.join("audio/first.wav"), b"our take").unwrap();
+            Ok(())
+        });
+        assert!(pending.unwrap_err().contains("already exists"));
+        assert_eq!(load_mono_bundle(&target).unwrap(), other);
+        assert_eq!(
+            std::fs::read_to_string(target.join("project.json")).unwrap(),
+            other
+        );
+        assert_eq!(
+            std::fs::read(target.join("audio/first.wav")).unwrap(),
+            b"keep this take"
+        );
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn exclusive_publication_never_replaces_even_an_empty_directory_or_strands_a_retry() {
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let target = root.join("Partial.mono");
+        let raw = build_empty_studio_json("Partial");
+        for empty in [true, false] {
+            let pending = write_new_bundle(root, "Partial", NewBundle::Template, &raw, |_, _| {
+                std::fs::create_dir(&target).unwrap();
+                if !empty {
+                    std::fs::create_dir(target.join("project.json")).unwrap();
+                }
+                Ok(())
+            });
+            assert!(pending.is_err());
+            assert!(scan_bundle_dir(root, true).is_empty());
+            assert!(!target.join("partial.monolith").exists());
+            if !empty {
+                std::fs::remove_dir(target.join("project.json")).unwrap();
+            }
+            // Only the test removes its own deliberately placed obstruction.
+            std::fs::remove_dir(&target).unwrap();
+            assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+        }
+        let (path, saved) =
+            write_new_bundle(root, "Partial", NewBundle::Template, &raw, |_, _| Ok(())).unwrap();
+        assert_eq!(path, target);
+        assert_eq!(
+            load_mono_bundle(&path.join("partial.monolith")).unwrap(),
+            saved
+        );
+    }
+
+    #[test]
+    fn a_fully_staged_bundle_stays_private_until_single_directory_commit() {
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let raw = build_empty_studio_json("Finished");
+        let target = root.join("Finished.mono");
+        let mut stage = BundleStage::new(root).unwrap();
+        save_mono_bundle(stage.path(), &raw).unwrap();
+        assert!(scan_bundle_dir(root, false).is_empty());
+        assert!(scan_bundle_dir(root, true).is_empty());
+        assert!(!target.exists());
+        stage.publish(&target).unwrap();
+        assert_eq!(scan_bundle_dir(root, false).len(), 1);
+        assert_eq!(load_mono_bundle(&target).unwrap(), raw);
+        assert_eq!(
+            load_mono_bundle(&target.join("finished.monolith")).unwrap(),
+            raw
+        );
+    }
+
+    #[test]
+    fn failed_staging_never_publishes_a_partial_template_or_discards_neighboring_files() {
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let raw = build_empty_studio_json("Original");
+        let target = root.join("Live.mono");
+        for invalid in [
+            r#"{"session":false}"#,
+            r#"{"format":"monolith.project.bundle","schemaVersion":1,"tracks":[],"regions":[],"session":false}"#,
+        ] {
+            assert!(
+                write_new_bundle(root, "Live", NewBundle::Template, invalid, |_, _| Ok(())).is_err()
+            );
+            assert!(!target.exists());
+        }
+        let result = write_new_bundle(root, "Live", NewBundle::Template, &raw, |_, stage| {
+            std::fs::write(stage.join("partial.wav"), b"partial").unwrap();
+            save_mono_bundle(stage, &raw).unwrap();
+            assert!(scan_bundle_dir(root, true).is_empty());
+            Err("Disk full".into())
+        });
+        assert!(result.unwrap_err().contains("Disk full"));
+        assert!(scan_bundle_dir(root, true).is_empty());
+        assert!(!target.exists());
+        let result = write_new_bundle(root, "Live", NewBundle::Template, &raw, |_, _| {
+            assert!(!target.exists());
+            std::fs::create_dir(&target).unwrap();
+            std::fs::write(target.join("keep.txt"), b"unrelated").unwrap();
+            Err("Disk full".into())
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read(target.join("keep.txt")).unwrap(),
+            b"unrelated"
+        );
+        assert!(scan_bundle_dir(root, true).is_empty());
+    }
+
+    #[test]
+    fn template_round_trip_never_mutates_starters_and_copies_only_linked_assets() {
+        let studio = TemplateStudio::new();
+        let templates = &studio.0;
+        ensure_starter_templates(templates).unwrap();
+        for item in scan_bundle_dir(templates, true) {
+            let source = Path::new(&item.bundle_dir);
+            let title = source.file_stem().unwrap().to_str().unwrap();
+            let initial = load_mono_bundle(source).unwrap();
+            let err = write_new_bundle(
+                templates,
+                title,
+                NewBundle::Template,
+                &build_empty_studio_json("Replacement"),
+                |_, _| Ok(()),
+            )
+            .unwrap_err();
+            assert!(err.contains("already exists"));
+            assert_eq!(load_mono_bundle(source).unwrap(), initial);
+        }
+        let source = templates.join("Vocal + Beat Session.mono");
+        let raw = load_mono_bundle(&source).unwrap();
+        let relative = "audio/starter_beat_142bpm_fm.wav";
+        let original = std::fs::read(source.join(relative)).unwrap();
+        assert!(original.len() > 100_000);
+        std::fs::write(source.join("audio/outtake.wav"), b"not referenced").unwrap();
+        let copy = |name, doc: &str| {
+            write_new_bundle(templates, name, NewBundle::Template, doc, |doc, stage| {
+                crate::project::media::copy_template_media(doc, Some(&source), stage)
+            })
+        };
+        let (dir, saved) = copy("Reuse", &raw).unwrap();
+        assert_eq!(
+            load_mono_bundle(&dir.join("reuse.monolith")).unwrap(),
+            saved
+        );
+        assert_eq!(std::fs::read(dir.join(relative)).unwrap(), original);
+        assert!(!dir.join("audio/outtake.wav").exists());
+        std::fs::write(dir.join(relative), b"changed").unwrap();
+        assert_eq!(std::fs::read(source.join(relative)).unwrap(), original);
+
+        let mut doc: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        doc["regions"][0]["takeFolder"] = json!({"takes":[{"wavPath":"audio/missing.wav"}]});
+        doc["directories"]["audio"] = json!([relative, "audio/missing.wav"]);
+        assert!(copy("Broken", &doc.to_string()).is_err());
+        assert!(!templates.join("Broken.mono").exists());
+        assert_eq!(scan_bundle_dir(templates, true).len(), 5);
+    }
+
+    #[test]
+    fn starter_install_never_uses_or_overwrites_an_existing_unpublished_folder() {
+        let studio = TemplateStudio::new();
+        let source = studio.0.join("Vocal + Beat Session.mono");
+        let audio = source.join("audio/starter_beat_142bpm_fm.wav");
+        std::fs::create_dir_all(audio.parent().unwrap()).unwrap();
+        std::fs::write(&audio, b"user audio").unwrap();
+        ensure_starter_templates(&studio.0).unwrap();
+        assert_eq!(std::fs::read(audio).unwrap(), b"user audio");
+        assert!(!source.join("project.json").exists());
+    }
 
     #[test]
     fn project_discovery_never_lists_an_unpublished_recovery_or_deletes_its_data() {

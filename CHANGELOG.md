@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.3.14
+
+- Typing lyrics, changing A/B monitoring, and other document-only edits no longer rebuild the audio engine. Audio and playback edits still update it.
+- Lyric Undo and Redo no longer copy the entire project or change A/B, track selection, or routing. Saving creates a boundary so later lyric or tempo edits do not merge into the earlier edit.
+- Saving a template captures the current project, including unsaved edits and live plug-in settings. New projects from templates get independent plug-in instances, so changing the source cannot affect the copy.
+- Creating projects and templates runs in the background. Duplicate project names get numbered copies, and bundled starter templates are protected from overwrite.
+- New projects, templates, and Save As copies appear only after all files are ready. If a competing project takes the same name, it is not overwritten. Ordinary Save and explicitly confirmed overwrite keep their behavior.
+- Unfinished scratch projects do not replace the Resume choice. A newly created project appears in Recents after it opens successfully.
+
 ## 3.3.13
 
 - Reference imports keep Save and Undo consistent. Failed or late imports leave the previous reference intact and cannot appear in another project.

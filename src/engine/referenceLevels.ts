@@ -3,6 +3,14 @@ import type { ReferenceTrackState } from '../types/daw';
 export const MAX_REFERENCE_BOOST_DB = 6;
 export const REFERENCE_CEILING_DBTP = -1;
 
+// A/B and Auto LUFS are monitor commands. Only reference media or
+// measurement changes need another decoder/plug-in graph build.
+export function sameReferenceSource(a: ReferenceTrackState, b: ReferenceTrackState): boolean {
+  return a === b || (a.loaded === b.loaded && a.filePath === b.filePath &&
+    a.integratedLufs === b.integratedLufs && a.truePeakDbtp === b.truePeakDbtp &&
+    a.mixIntegratedLufs === b.mixIntegratedLufs);
+}
+
 // Old bundles can contain a gain calculated from silence, an unavailable
 // meter, or a previously loaded mix. Never trust that persisted offset.
 export function referenceGainDb(ref: ReferenceTrackState): number {

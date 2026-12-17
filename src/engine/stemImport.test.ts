@@ -24,14 +24,20 @@ function desktop(t: test.TestContext, blocked = '') {
   let finish!: () => void;
   const hold = new Promise<void>(resolve => { finish = resolve; });
   const messages: string[] = [], calls: string[] = [], scratch: string[] = [], saves: string[][] = [];
+  const activations: Array<[string, string | null]> = [];
   Object.defineProperty(globalThis, 'window', {
     configurable: true, value: { __TAURI_INTERNALS__: {
-      async invoke(cmd: string, args: { sourcePath: string; message: string; projectJson: string }) {
+      async invoke(cmd: string, args: { sourcePath: string; message: string; projectJson: string; deferActivation?: boolean; bundleDir: string }) {
         if (cmd === blocked) await hold;
         switch (cmd) {
           case 'dialog_pick_audio_files': return ['Voice.wav'];
           case 'workspace_status': return workspace;
-          case 'workspace_create_project': scratch.push(cmd); return { bundle_dir: 'Untitled.mono', project_json: '{}' };
+          case 'workspace_create_project':
+            scratch.push(args.deferActivation ? 'deferred' : 'eager');
+            return { bundle_dir: 'Untitled.mono', project_json: '{}' };
+          case 'workspace_record_created_project':
+            activations.push([args.bundleDir, state().currentBundleDir]);
+            return;
           case 'show_project_import_message': messages.push(args.message); return;
           case 'save_project_bundle': saves.push(JSON.parse(args.projectJson).directories.audio); return;
           case 'import_local_audio': {
@@ -53,7 +59,7 @@ function desktop(t: test.TestContext, blocked = '') {
   t.after(async () => {
     finish(); await tick(); state().stop(); state().clearToast(); Reflect.deleteProperty(globalThis, 'window');
   });
-  return { finish, messages, calls, scratch, saves };
+  return { finish, messages, calls, scratch, saves, activations };
 }
 
 test('an unreadable middle stem does not strand an untracked partial import', async t => {
@@ -143,7 +149,7 @@ test('a finishing import gets its own undo even during a mixer drag', async t =>
 
 for (const stage of ['dialog_pick_audio_files', 'workspace_create_project', 'Lead.wav', 'same folder reload']) {
   test('opening a different session rejects a late completion during ' + stage, async t => {
-    const { calls, finish } = desktop(t, stage === 'same folder reload' ? 'Lead.wav' : stage);
+    const { calls, finish, scratch, activations } = desktop(t, stage === 'same folder reload' ? 'Lead.wav' : stage);
     if (stage === 'workspace_create_project') useDawStore.setState({ currentBundleDir: null });
     const paths = stage === 'dialog_pick_audio_files' ? undefined : ['Lead.wav', 'Harmony.wav'];
     const imported = state().importLocalAudioToTrack('trk_vox', 4, paths);
@@ -159,18 +165,23 @@ for (const stage of ['dialog_pick_audio_files', 'workspace_create_project', 'Lea
     assert.equal(state().hasUnsavedChanges, false);
     assert.equal(state().canUndo, false);
     assert.equal(state().toastMessage, 'Opened new project');
+    if (stage === 'workspace_create_project') {
+      assert.deepEqual(scratch, ['deferred']);
+      assert.deepEqual(activations, []);
+    }
     assert.deepEqual(calls, ['Lead.wav', 'same folder reload'].includes(stage) ? ['Lead.wav'] : []);
   });
 }
 
 test('simultaneous drops share one scratch project and retain separate undo steps', async t => {
-  const { finish, scratch } = desktop(t, 'workspace_create_project');
+  const { finish, scratch, activations } = desktop(t, 'workspace_create_project');
   useDawStore.setState({ currentBundleDir: null });
   const lead = state().importLocalAudioToTrack('trk_vox', 0, ['Lead.wav']);
   const harmony = state().importLocalAudioToTrack('trk_vox', 0, ['Harmony.wav']);
   finish();
   await Promise.all([lead, harmony]);
-  assert.equal(scratch.length, 1);
+  assert.deepEqual(scratch, ['deferred']);
+  assert.deepEqual(activations, [['Untitled.mono', 'Untitled.mono']]);
   assert.equal(state().regions.length, 2);
   assert.equal(new Set(state().regions.map(r => r.id)).size, 2);
   assert.deepEqual(state().regions.map(r => r.startBeat), [0, 4]);
@@ -281,4 +292,29 @@ test('file operations and updates cannot move or replace a scratch bundle during
   assert.equal(state().stemImports.length, 0);
   state().openSaveModal('save-as');
   assert.equal(state().saveModalOpen, true);
+});
+
+test('an accepted scratch does not fail its first import when the catalogue is temporarily offline', async t => {
+  const { activations } = desktop(t);
+  useDawStore.setState({
+    currentBundleDir: null,
+    refreshWorkspaceStatus: async () => { throw new Error('Index offline'); },
+  });
+  await state().importLocalAudioToTrack('trk_vox', 0, ['Lead.wav']);
+  assert.deepEqual(activations, [['Untitled.mono', 'Untitled.mono']]);
+  assert.equal(state().regions[0]?.wavPath, 'audio/Lead.wav');
+  assert.equal(state().projectNamedByUser, false);
+  assert.equal(state().scratchBundleDir, 'Untitled.mono');
+});
+
+test('a different destination chosen during scratch creation retains Resume project', async t => {
+  const { finish, scratch, activations } = desktop(t, 'workspace_create_project');
+  useDawStore.setState({ currentBundleDir: null });
+  const pending = state().ensureWorkingBundleDir();
+  await tick();
+  useDawStore.setState({ currentBundleDir: 'Named.mono', projectNamedByUser: true });
+  finish();
+  assert.equal(await pending, 'Named.mono');
+  assert.deepEqual(scratch, ['deferred']);
+  assert.deepEqual(activations, []);
 });

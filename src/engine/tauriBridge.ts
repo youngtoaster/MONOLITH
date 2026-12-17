@@ -583,7 +583,13 @@ class NativeEngineBridge {
       }
       await invoke<void>('set_reference_ab', {
         bundleDir, wavPath: referenceTrack.filePath, activeB, matchGainDb, autoMatch,
-      }).catch(failed);
+      }).then(() => {
+        // Keep unchanged Logic playback resumable. Do not mark any other
+        // edit as accepted or overwrite a newer graph that just finished.
+        if (this.lastSync === accepted && current()) {
+          this.lastSync = { ...accepted, referenceTrack };
+        }
+      }, failed);
     };
     // A graph getting built still contains its old A/B selection. Send
     // only the latest immutable choice after that exact graph is queued,
@@ -1277,7 +1283,8 @@ class NativeEngineBridge {
 
   async createProject(
     templateBundleDir: string | null,
-    projectName: string
+    projectName: string,
+    deferActivation = false,
   ): Promise<{ bundle_dir: string; project_json: string }> {
     if (!isTauriRuntime()) {
       throw new Error('Creating disk .mono bundles requires the Monolith Desktop app.');
@@ -1285,7 +1292,12 @@ class NativeEngineBridge {
     return invoke<{ bundle_dir: string; project_json: string }>('workspace_create_project', {
       templateBundleDir,
       projectName,
+      deferActivation,
     });
+  }
+
+  async recordCreatedProject(bundleDir: string): Promise<void> {
+    return invoke<void>('workspace_record_created_project', { bundleDir });
   }
 
   async saveProjectBundle(bundleDir: string, projectJson: string): Promise<string> {

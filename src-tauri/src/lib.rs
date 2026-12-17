@@ -831,25 +831,35 @@ fn workspace_initialize(root_dir: String, install_templates: bool) -> Result<Wor
 }
 
 #[tauri::command]
-fn workspace_create_project(
+async fn workspace_create_project(
     template_bundle_dir: Option<String>,
     project_name: String,
+    defer_activation: Option<bool>,
 ) -> Result<CreatedProjectResult, String> {
-    let (bundle_dir, project_json) =
-        create_project_from_template(template_bundle_dir.as_deref(), &project_name)?;
-    Ok(CreatedProjectResult {
-        bundle_dir,
-        project_json,
-    })
+    tokio::task::spawn_blocking(move || {
+        let (bundle_dir, project_json) = if defer_activation.unwrap_or(false) {
+            workspace::create_unopened_project(template_bundle_dir.as_deref(), &project_name)?
+        } else {
+            create_project_from_template(template_bundle_dir.as_deref(), &project_name)?
+        };
+        Ok(CreatedProjectResult { bundle_dir, project_json })
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn workspace_save_as_template(
+fn workspace_record_created_project(bundle_dir: String) -> Result<(), String> {
+    workspace::record_created_project(&bundle_dir)
+}
+
+#[tauri::command]
+async fn workspace_save_as_template(
     source_bundle_dir: Option<String>,
     template_name: String,
     project_json: String,
 ) -> Result<WorkspaceBundleSummary, String> {
-    save_project_as_template(source_bundle_dir.as_deref(), &template_name, &project_json)
+    tokio::task::spawn_blocking(move || {
+        save_project_as_template(source_bundle_dir.as_deref(), &template_name, &project_json)
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1095,6 +1105,7 @@ pub fn run() {
             workspace_status,
             workspace_initialize,
             workspace_create_project,
+            workspace_record_created_project,
             workspace_save_project_as,
             workspace_save_as_template,
             workspace_delete_bundle,

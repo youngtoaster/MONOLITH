@@ -32,14 +32,16 @@ export interface DawHistorySnapshot {
   referenceTrack: ReferenceTrackState;
 }
 
-export interface HistoryCommandEntry {
+interface CommandInfo {
   id: string;
   label: string;
-  before: DawHistorySnapshot;
-  after: DawHistorySnapshot;
   timestamp: number;
   coalesceKey?: string;
 }
+export type HistoryCommandEntry = CommandInfo & (
+  | { kind: 'session'; before: DawHistorySnapshot; after: DawHistorySnapshot }
+  | { kind: 'lyrics'; before: string | undefined; after: string }
+);
 
 export interface HistoryTransaction {
   label: string;
@@ -137,9 +139,9 @@ export function recordCommand(
   const coalesceKey = options.coalesceKey;
   const clonedAfter = cloneHistorySnapshot(after);
 
-  if (coalesceKey && history.past.length > 0) {
+  if (!history.future.length && coalesceKey && history.past.length > 0) {
     const last = history.past[history.past.length - 1];
-    if (last.coalesceKey === coalesceKey && now - last.timestamp <= windowMs) {
+    if (last.kind === 'session' && last.coalesceKey === coalesceKey && now - last.timestamp <= windowMs) {
       // If user dragged back to the exact starting state, pop the coalesced no-op entry
       if (snapshotsAreEqual(last.before, clonedAfter)) {
         return {
@@ -163,6 +165,7 @@ export function recordCommand(
   }
 
   const entry: HistoryCommandEntry = {
+    kind: 'session',
     id: `cmd_${now.toString(36)}_${commandSeq++}`,
     label,
     before: cloneHistorySnapshot(before),
@@ -171,6 +174,33 @@ export function recordCommand(
     coalesceKey,
   };
 
+  return appendCommand(history, entry);
+}
+
+// A keystroke edits only the lyric string, not audio, selections or routing.
+// Keep the two immutable strings rather than cloning a project's waveform
+// data for each key. Explicit transactions still use a full session entry.
+export function recordLyricsEdit(
+  history: CommandHistoryState,
+  before: string | undefined,
+  after: string,
+  timestamp = Date.now(),
+): CommandHistoryState {
+  if (history.activeTransaction || (before ?? '') === after) return history;
+  const last = history.past.at(-1);
+  if (!history.future.length && last?.kind === 'lyrics' && last.coalesceKey && last.after === before &&
+      timestamp - last.timestamp <= DEFAULT_COALESCE_WINDOW_MS) {
+    const past = history.past.slice(0, -1);
+    if ((last.before ?? '') !== after) past.push({ ...last, after, timestamp });
+    return { ...history, past, future: [] };
+  }
+  return appendCommand(history, {
+    kind: 'lyrics', id: `cmd_${timestamp.toString(36)}_${commandSeq++}`,
+    label: 'Edit lyrics', coalesceKey: 'lyrics', timestamp, before, after,
+  });
+}
+
+function appendCommand(history: CommandHistoryState, entry: HistoryCommandEntry): CommandHistoryState {
   const nextPast = [...history.past, entry];
   const trimmedPast =
     nextPast.length > history.maxEntries
@@ -182,6 +212,14 @@ export function recordCommand(
     past: trimmedPast,
     future: [],
   };
+}
+
+// A deliberate save or history move is a point the user may want to
+// return to, even if the next edit occurs in the same coalescing window.
+export function closeCommandGroup(history: CommandHistoryState): CommandHistoryState {
+  const last = history.past.at(-1);
+  if (!last?.coalesceKey) return history;
+  return { ...history, past: [...history.past.slice(0, -1), { ...last, coalesceKey: undefined }] };
 }
 
 export function beginTransaction(
@@ -226,10 +264,35 @@ export function cancelTransaction(history: CommandHistoryState): CommandHistoryS
   };
 }
 
-export interface HistoryStepResult {
+export interface HistoryRestore {
   history: CommandHistoryState;
-  entry: HistoryCommandEntry | null;
   snapshot: DawHistorySnapshot | null;
+  lyrics?: { value: string | undefined };
+}
+
+export interface HistoryStepResult extends HistoryRestore {
+  entry: HistoryCommandEntry | null;
+}
+
+// Only the last full snapshot in traversal order can affect the result.
+// Subsequent lyric changes overlay it, or update the live notebook alone.
+function restoreEntries(entries: HistoryCommandEntry[], side: 'before' | 'after') {
+  let session: DawHistorySnapshot | null = null;
+  let lyrics: HistoryRestore['lyrics'];
+  for (const entry of entries) {
+    if (entry.kind === 'lyrics') {
+      lyrics = { value: entry[side] };
+    } else {
+      session = entry[side];
+      lyrics = undefined;
+    }
+  }
+  if (!session) return { snapshot: null, lyrics };
+  const snapshot = cloneHistorySnapshot(session);
+  if (lyrics) {
+    snapshot.notebook = { ...(snapshot.notebook ?? { sections: [], mixes: [] }), lyrics: lyrics.value };
+  }
+  return { snapshot };
 }
 
 export function undoHistory(history: CommandHistoryState): HistoryStepResult {
@@ -240,14 +303,11 @@ export function undoHistory(history: CommandHistoryState): HistoryStepResult {
   const nextPast = history.past.slice(0, -1);
   const nextFuture = [entry, ...history.future];
   return {
-    history: {
-      ...history,
-      past: nextPast,
-      future: nextFuture,
-      activeTransaction: null,
-    },
+    history: closeCommandGroup({
+      ...history, past: nextPast, future: nextFuture, activeTransaction: null,
+    }),
     entry,
-    snapshot: cloneHistorySnapshot(entry.before),
+    ...restoreEntries([entry], 'before'),
   };
 }
 
@@ -258,20 +318,15 @@ export function redoHistory(history: CommandHistoryState): HistoryStepResult {
   const [entry, ...restFuture] = history.future;
   const nextPast = [...history.past, entry];
   return {
-    history: {
-      ...history,
-      past: nextPast,
-      future: restFuture,
-      activeTransaction: null,
-    },
+    history: closeCommandGroup({
+      ...history, past: nextPast, future: restFuture, activeTransaction: null,
+    }),
     entry,
-    snapshot: cloneHistorySnapshot(entry.after),
+    ...restoreEntries([entry], 'after'),
   };
 }
 
-export interface HistoryJumpResult {
-  history: CommandHistoryState;
-  snapshot: DawHistorySnapshot | null;
+export interface HistoryJumpResult extends HistoryRestore {
   steps: number;
   direction: 'undo' | 'redo' | 'none';
   label: string | null;
@@ -290,44 +345,23 @@ export function jumpToHistoryCursor(
   const totalEntries = history.past.length + history.future.length;
   const clamped = Math.max(0, Math.min(totalEntries, Math.floor(targetCursor)));
 
-  if (clamped === currentCursor) {
+  if (clamped === currentCursor || Number.isNaN(clamped)) {
     return { history, snapshot: null, steps: 0, direction: 'none', label: null };
   }
 
-  let cur = history;
-  let lastSnapshot: DawHistorySnapshot | null = null;
-  let lastLabel: string | null = null;
-
-  if (clamped < currentCursor) {
-    const steps = currentCursor - clamped;
-    for (let i = 0; i < steps; i++) {
-      const res = undoHistory(cur);
-      cur = res.history;
-      if (res.snapshot) lastSnapshot = res.snapshot;
-      if (res.entry) lastLabel = res.entry.label;
-    }
-    return {
-      history: cur,
-      snapshot: lastSnapshot,
-      steps,
-      direction: 'undo',
-      label: lastLabel,
-    };
-  }
-
-  const steps = clamped - currentCursor;
-  for (let i = 0; i < steps; i++) {
-    const res = redoHistory(cur);
-    cur = res.history;
-    if (res.snapshot) lastSnapshot = res.snapshot;
-    if (res.entry) lastLabel = res.entry.label;
-  }
+  const timeline = [...history.past, ...history.future];
+  const undo = clamped < currentCursor;
+  const entries = undo
+    ? timeline.slice(clamped, currentCursor).reverse()
+    : timeline.slice(currentCursor, clamped);
   return {
-    history: cur,
-    snapshot: lastSnapshot,
-    steps,
-    direction: 'redo',
-    label: lastLabel,
+    history: closeCommandGroup({
+      ...history, past: timeline.slice(0, clamped), future: timeline.slice(clamped), activeTransaction: null,
+    }),
+    ...restoreEntries(entries, undo ? 'before' : 'after'),
+    steps: entries.length,
+    direction: undo ? 'undo' : 'redo',
+    label: entries.at(-1)?.label ?? null,
   };
 }
 

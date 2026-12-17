@@ -1,19 +1,18 @@
 //! Opt-in local edit recovery. Independent of both the real project and the
 //! updater's scratch recovery file. Only committed version directories count.
 use super::bundle::save_mono_bundle;
+use super::media::{media_plan, stage_media, Media};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
 use std::sync::{
     atomic::{AtomicU32, Ordering},
     Mutex, OnceLock,
 };
-use std::time::UNIX_EPOCH;
 
 const VERSION_LIMIT: usize = 3;
 const TOTAL_LIMIT: usize = 12;
@@ -33,14 +32,6 @@ pub struct Summary {
     pub tracks: usize,
     pub regions: usize,
     pub unreadable: bool,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct Media {
-    relative: String,
-    bytes: u64,
-    modified_ns: u64,
-    digest: [u8; 32],
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -181,169 +172,11 @@ fn validate_project(raw: &str) -> Outcome<Value> {
     Ok(doc)
 }
 
-fn relative(name: &str, kind: &str) -> Outcome<String> {
-    let clean = name.replace('\\', "/");
-    let mut components = clean.split('/');
-    if components.next() != Some(kind)
-        || clean.len() > 512
-        || clean.bytes().any(|b| b == b':' || b < 32)
-        || components.any(|n| n.is_empty() || n.ends_with(['.', ' ']))
-        || !clean.contains('/')
-    {
-        return Err(
-            "Recovery requires media inside this project's audio and peaks folders.".into(),
-        );
-    }
-    Ok(clean)
-}
-
-// Do not publish a "complete" copy if a stale/older client omitted a
-// reference from its media list or tried to resolve media outside the bundle.
-fn check_references(doc: &Value, listed: &HashSet<String>) -> Outcome<()> {
-    let check = |file: &Value, kind: &str| -> Outcome<()> {
-        if file.is_null() || file == "" {
-            return Ok(());
-        }
-        let name = relative(file.as_str().ok_or("Invalid audio reference.")?, kind)?;
-        if !listed.contains(&name) {
-            return Err(format!("Media is not in this project's file list: {name}"));
-        }
-        Ok(())
-    };
-    for region in doc["regions"].as_array().into_iter().flatten() {
-        let takes = region["takeFolder"]["takes"]
-            .as_array()
-            .into_iter()
-            .flatten();
-        for clip in std::iter::once(region).chain(takes) {
-            check(&clip["wavPath"], "audio")?;
-            check(&clip["peakCachePath"], "peaks")?;
-        }
-    }
-    for beat in doc["sourceBeats"].as_array().into_iter().flatten() {
-        check(&beat["wavRelativePath"], "audio")?;
-    }
-    if doc["referenceTrack"]["loaded"] == true {
-        check(&doc["referenceTrack"]["filePath"], "audio")?;
-    }
-    Ok(())
-}
-
-fn media_plan(doc: &Value, bundle: Option<&Path>) -> Outcome<Vec<Media>> {
-    let mut seen = HashSet::new();
-    let mut files = vec![];
-    for kind in ["audio", "peaks"] {
-        let paths = doc["directories"][kind]
-            .as_array()
-            .ok_or("Missing project media list.")?;
-        for item in paths {
-            let path = relative(item.as_str().ok_or("Invalid media path.")?, kind)?;
-            if !seen.insert(path.clone()) {
-                continue;
-            }
-            if seen.len() > FILE_LIMIT {
-                return Err("Too many files for local recovery.".into());
-            }
-            let bundle = bundle.ok_or("Project media has no source folder.")?;
-            let file = bundle.join(&path);
-            if kind == "peaks" && !file.exists() {
-                continue;
-            } // optional cache
-            let meta = fs::symlink_metadata(&file)
-                .map_err(|e| format!("Cannot read {path} for recovery: {e}"))?;
-            let base = bundle.canonicalize().map_err(|e| e.to_string())?;
-            if !meta.is_file()
-                || !file
-                    .canonicalize()
-                    .is_ok_and(|p| p.starts_with(base.join(kind)))
-            {
-                return Err(format!("Media must be a local project file: {path}"));
-            }
-            files.push(Media {
-                relative: path,
-                bytes: meta.len(),
-                modified_ns: stamp(&meta),
-                digest: [0; 32],
-            });
-        }
-    }
-    check_references(doc, &seen)?;
-    Ok(files)
-}
-
 fn write_new(path: &Path, data: &[u8]) -> Outcome<()> {
     let mut file = File::create_new(path).map_err(|e| e.to_string())?;
     file.write_all(data)
         .and_then(|_| file.sync_all())
         .map_err(|e| e.to_string())
-}
-
-fn stamp(meta: &fs::Metadata) -> u64 {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |elapsed| elapsed.as_nanos() as u64)
-}
-
-fn copy_media(src: &Path, dst: &Path, expected: u64) -> Outcome<[u8; 32]> {
-    let mut input = File::open(src).map_err(|e| format!("Cannot read project media: {e}"))?;
-    let mut output = File::create_new(dst).map_err(|e| format!("Cannot create media copy: {e}"))?;
-    let mut digest = Sha256::new();
-    let mut bytes = 0u64;
-    let mut buffer = vec![0; 128 * 1024];
-    loop {
-        let n = input.read(&mut buffer).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        bytes += n as u64;
-        if bytes > expected {
-            break;
-        }
-        output
-            .write_all(&buffer[..n])
-            .map_err(|e| format!("Cannot copy project media: {e}"))?;
-        digest.update(&buffer[..n]);
-    }
-    if bytes != expected {
-        return Err("Media changed while copying. Try again when editing has stopped.".into());
-    }
-    output
-        .sync_all()
-        .map_err(|e| format!("Cannot finalize media copy: {e}"))?;
-    Ok(digest.finalize().into())
-}
-
-// Byte identity cannot be inferred from size + modification time. Always
-// re-read the source and create an independent file, even for repeated takes.
-fn stage_media(files: &mut [Media], source: Option<&Path>, dest: &Path) -> Outcome<()> {
-    for media in files {
-        let path = &media.relative;
-        let kind = if path.starts_with("audio/") {
-            "audio"
-        } else {
-            "peaks"
-        };
-        relative(path, kind)?;
-        let target = dest.join(path);
-        fs::create_dir_all(target.parent().ok_or("Missing media folder.")?)
-            .map_err(|e| e.to_string())?;
-        let source = source.ok_or("Missing project media.")?;
-        let original = source.join(path);
-        let base = source.canonicalize().map_err(|e| e.to_string())?;
-        if !original
-            .canonicalize()
-            .is_ok_and(|p| p.starts_with(base.join(kind)))
-        {
-            return Err(format!("Missing or invalid media: {path}"));
-        }
-        media.digest = copy_media(&original, &target, media.bytes)?;
-        let latest = fs::symlink_metadata(&original).map_err(|e| e.to_string())?;
-        if !latest.is_file() || latest.len() != media.bytes || stamp(&latest) != media.modified_ns {
-            return Err(format!("Media changed while copying {path}. Try again."));
-        }
-    }
-    Ok(())
 }
 
 fn payload_size(json_bytes: u64, files: &[Media]) -> Outcome<u64> {
@@ -360,7 +193,7 @@ fn payload_size(json_bytes: u64, files: &[Media]) -> Outcome<u64> {
 pub fn save(root: &Path, session: &str, bundle: Option<&Path>, raw: &str) -> Outcome<Summary> {
     let owner = owner(session)?;
     let doc = validate_project(raw)?;
-    let files = media_plan(&doc, bundle)?;
+    let files = media_plan(&doc, bundle, Some(FILE_LIMIT))?;
     let bytes = payload_size(raw.len() as u64, &files)?;
     locked(root, || {
         let existing = entries(root)?;
@@ -443,7 +276,7 @@ pub fn restore(root: &Path, key: &str, projects: &Path) -> Outcome<String> {
             return Err("The recovery document is damaged. Try another version.".into());
         }
         let mut doc = validate_project(&raw)?;
-        let mut media = media_plan(&doc, Some(&source))?;
+        let mut media = media_plan(&doc, Some(&source), Some(FILE_LIMIT))?;
         if payload_size(raw.len() as u64, &media)? != entry.summary.bytes
             || media.len() != entry.files.len()
             || media
@@ -501,6 +334,7 @@ mod tests {
     use super::*;
     use crate::audio::decode::{decode_audio_file, write_stereo_wav_24};
     use crate::project::bundle::load_mono_bundle;
+    use crate::project::media::relative;
     use serde_json::json;
     use std::path::PathBuf;
 
