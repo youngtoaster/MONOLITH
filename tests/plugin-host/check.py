@@ -109,6 +109,64 @@ with start("changing-save") as moving:
     assert values == {"7": 0.3125}
     check_audio(moving, 0.625)
 
+# A failed live query must not save/reopen at the display default.
+with start("unreadable") as unreadable:
+    control(unreadable, {"SetParameter": [7, 0.8125]})
+    check_audio(unreadable, 1.625)
+    assert control(unreadable, "Parameters")[0]["value_normalized"] == 0.25
+    control(unreadable, "CheckedParameters", expected_error="could not read control 7")
+    control(unreadable, capture, expected_error="could not read control 7")
+    check_audio(unreadable, 1.625)
+    control(unreadable, {"SetParameter": [7, 0.3125]})
+    check_audio(unreadable, 0.625)
+    assert control(unreadable, "CheckedParameters") == {"7": 0.3125}
+    state, values = control(unreadable, capture)
+    assert state == "" and values == {"7": 0.3125}
+with start("unreadable", param_overrides=values) as recalled:
+    check_audio(recalled, 0.625)
+
+# An invalid ABI result cannot be mistaken for a healthy stateless effect.
+for uid, reason in (
+    ("false-value", "could not read control 7"),
+    ("unwritten-value", "invalid value or range for control 7"),
+    ("no-count", "could not report its control count"),
+    ("no-value", "could not read its control values"),
+    ("read-after-save", "could not read control 7"),
+):
+    with start(uid) as rejected:
+        control(rejected, capture, expected_error=reason)
+        check_audio(rejected, 0.5)
+
+with start("missing-info") as partial:
+    control(partial, {"SetParameter": [7, 0.8125]})
+    check_audio(partial, 1.625)
+    assert [p["id"] for p in control(partial, "Parameters")] == [8, 9]
+    control(partial, capture, expected_error="could not describe control #0")
+    check_audio(partial, 1.625)
+
+for uid in ("stateless", "readonly"):
+    with start(uid) as empty:
+        assert control(empty, "CheckedParameters") == {}
+        assert control(empty, capture) == ["", {}]
+        check_audio(empty, 0.5)
+
+# Display stays bounded at 512; persistence verifies and restores even a
+# writable plain-range control after that boundary.
+with start("late-control") as many:
+    assert len(control(many, "Parameters")) == 512
+    control(many, {"SetParameter": [519, 0.8125]})
+    check_audio(many, 1.625)
+    assert control(many, capture) == ["", {"519": 0.8125}]
+with start("late-control", param_overrides={"519": 0.8125}) as recalled:
+    check_audio(recalled, 1.625)
+
+with start("queued-unreadable") as pending:
+    control(pending, capture, expected_error="could not read control 7")
+    control(pending, {"SetParameter": [7, 0.625]})
+    assert control(pending, capture) == ["", {"7": 0.625}]
+    check_audio(pending, 1.25)
+    assert control(pending, capture) == ["", {"7": 0.625}]
+
 with start("gain") as edited:
     # Save while transport is stopped, without a process call to apply edits.
     control(edited, {"SetParameter": [7, 0.375]})

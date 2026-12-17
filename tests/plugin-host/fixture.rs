@@ -28,6 +28,7 @@ unsafe extern "C" fn factory(_: *const c_char) -> *const c_void {
 }
 
 struct Fixture {
+    kind: Box<[u8]>,
     gain: f64,
     sync: bool,
     fail_next_block: bool,
@@ -35,6 +36,7 @@ struct Fixture {
     no_state: bool,
     empty_save: bool,
     change_on_save: bool,
+    refuse_after_save: bool,
     process_only: bool,
     stepped: bool,
 }
@@ -49,14 +51,18 @@ unsafe extern "C" fn create(
         std::process::abort();
     }
     let state = Box::new(Fixture {
+        kind: id.into(),
         gain: if id == b"stepped" { 0.0 } else { 0.5 },
         sync: id == b"sync",
         fail_next_block: id == b"dropout",
         fail_save: id == b"bad-save",
-        no_state: id == b"no-state",
+        no_state: matches!(id, b"no-state" | b"unreadable" | b"false-value" | b"unwritten-value"
+            | b"missing-info" | b"no-count" | b"no-value" | b"readonly" | b"stateless"
+            | b"late-control" | b"queued-unreadable"),
         empty_save: id == b"empty-save",
         change_on_save: id == b"changing-save",
-        process_only: id == b"process-only",
+        refuse_after_save: false,
+        process_only: matches!(id, b"process-only" | b"queued-unreadable"),
         stepped: id == b"stepped",
     });
     Box::into_raw(Box::new(ClapPlugin {
@@ -98,18 +104,28 @@ unsafe extern "C" fn extension(p: *const ClapPlugin, id: *const c_char) -> *cons
         save: Some(save),
         load: Some(load),
     };
+    static NO_COUNT: ClapPluginParams = ClapPluginParams { count: None, ..PARAMS };
+    static NO_VALUE: ClapPluginParams = ClapPluginParams { get_value: None, ..PARAMS };
+    let fixture = &*(*p).plugin_data.cast::<Fixture>();
     match CStr::from_ptr(id).to_bytes() {
+        b"clap.params" if fixture.kind.as_ref() == b"stateless" => std::ptr::null(),
+        b"clap.params" if fixture.kind.as_ref() == b"no-count" => (&NO_COUNT as *const ClapPluginParams).cast(),
+        b"clap.params" if matches!(fixture.kind.as_ref(), b"no-value" | b"readonly") => {
+            (&NO_VALUE as *const ClapPluginParams).cast()
+        }
         b"clap.params" => (&PARAMS as *const ClapPluginParams).cast(),
-        b"clap.state" if !(*(*p).plugin_data.cast::<Fixture>()).no_state => (&STATE as *const ClapPluginState).cast(),
+        b"clap.state" if !fixture.no_state => (&STATE as *const ClapPluginState).cast(),
         _ => std::ptr::null(),
     }
 }
 
-unsafe extern "C" fn count(_: *const ClapPlugin) -> u32 {
-    3
+unsafe extern "C" fn count(p: *const ClapPlugin) -> u32 {
+    if (*(*p).plugin_data.cast::<Fixture>()).kind.as_ref() == b"late-control" { 513 } else { 3 }
 }
 unsafe extern "C" fn info(p: *const ClapPlugin, index: u32, out: *mut ClapParamInfo) -> bool {
-    if index > 2 {
+    let fixture = &*(*p).plugin_data.cast::<Fixture>();
+    let kind = fixture.kind.as_ref();
+    if index >= count(p) || (index == 0 && kind == b"missing-info" && fixture.gain == 1.625) {
         return false;
     }
     let mut result: ClapParamInfo = std::mem::zeroed();
@@ -121,8 +137,7 @@ unsafe extern "C" fn info(p: *const ClapPlugin, index: u32, out: *mut ClapParamI
         *out = result;
         return true;
     }
-    let fixture = &*(*p).plugin_data.cast::<Fixture>();
-    result.flags = if index == 1 {
+    result.flags = if index == 1 || kind == b"readonly" || (kind == b"late-control" && index != 512) {
         1 << 3 // read-only meter
     } else if fixture.process_only {
         1 << 15 // requires a processing call
@@ -137,14 +152,25 @@ unsafe extern "C" fn info(p: *const ClapPlugin, index: u32, out: *mut ClapParamI
     true
 }
 unsafe extern "C" fn value(p: *const ClapPlugin, id: u32, out: *mut f64) -> bool {
+    let fixture = &*(*p).plugin_data.cast::<Fixture>();
     if id == 9 {
         *out = std::process::id() as f64;
         return true;
     }
-    if id != 7 && id != 8 {
+    if id == 7 {
+        match fixture.kind.as_ref() {
+            b"unreadable" if fixture.gain == 1.625 => return false,
+            b"false-value" => { *out = 0.0625; return false; }
+            b"unwritten-value" => return true,
+            b"queued-unreadable" if fixture.gain == 0.5 => return false,
+            b"read-after-save" if fixture.refuse_after_save => return false,
+            _ => {}
+        }
+    }
+    if !matches!(id, 7 | 8 | 519) {
         return false;
     }
-    *out = (*(*p).plugin_data.cast::<Fixture>()).gain;
+    *out = fixture.gain;
     true
 }
 unsafe extern "C" fn flush(
@@ -157,7 +183,7 @@ unsafe extern "C" fn flush(
         let header = (*events).get.unwrap()(events, i);
         if (*header).type_id == 5 && (*header).space_id == 0 {
             let event = &*header.cast::<ClapEventParamValue>();
-            if event.param_id == 7 {
+            if matches!(event.param_id, 7 | 519) {
                 fixture.gain = event.value;
             }
             // A write to the read-only meter is a host protocol error.
@@ -169,6 +195,7 @@ unsafe extern "C" fn flush(
 }
 unsafe extern "C" fn save(p: *const ClapPlugin, s: *const ClapOStream) -> bool {
     let fixture = &mut *(*p).plugin_data.cast::<Fixture>();
+    if fixture.kind.as_ref() == b"read-after-save" { fixture.refuse_after_save = true; }
     if fixture.empty_save { return true; }
     // Simulate a native editor gesture inside the serialization interval.
     if fixture.change_on_save {

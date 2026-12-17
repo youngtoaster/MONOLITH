@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.36
+
+- Saving a project or preset and exporting audio no longer silently use default values when a running third-party plug-in fails to report a writable control. MONOLITH stops the affected operation and leaves the last saved project and earlier bounces untouched.
+- Checked captures preserve all verified writable controls, including plug-ins with more than 512 controls. The ordinary plug-in control display is unchanged.
+
 ## 3.3.35
 
 - The Export audio dialog now shows render and encoding progress and lets you cancel before publishing. Cancel removes the current bounce's temporary files, not previous exports.

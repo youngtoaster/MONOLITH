@@ -791,12 +791,19 @@ fn close_external_plugin_editor_cmd(slot_id: String) {
 }
 
 #[derive(Serialize)]
+struct VerifiedPluginParameter {
+    id: u32,
+    value_normalized: f64,
+    read_only: bool,
+}
+
+#[derive(Serialize)]
 #[serde(untagged)]
 enum PluginParameterRead {
     Missing { missing_plugin: bool },
     Display(Vec<plugins::instance::ExternalParamInfo>),
     Verified {
-        parameters: Vec<plugins::instance::ExternalParamInfo>,
+        parameters: Vec<VerifiedPluginParameter>,
         editor_closed: bool,
     },
 }
@@ -819,7 +826,10 @@ async fn get_external_plugin_params(
                 return Ok(PluginParameterRead::Missing { missing_plugin: true });
             };
             return Ok(PluginParameterRead::Verified {
-                parameters: live.checked_parameters(finish)?,
+                parameters: live.checked_parameters(finish)?.into_iter()
+                    .map(|(id, value_normalized)| VerifiedPluginParameter {
+                        id, value_normalized, read_only: false,
+                    }).collect(),
                 editor_closed: finish,
             });
         }

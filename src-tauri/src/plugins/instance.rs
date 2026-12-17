@@ -30,13 +30,17 @@ use super::vst3_ffi::{
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_void, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 const MAX_BLOCK_FRAMES: usize = 4096;
+const DISPLAY_PARAMETER_LIMIT: u32 = 512;
+// Keep the generic editor's small list, but never serialize a silently
+// truncated preset. Bound verified reads from untrusted plug-in callbacks.
+const CHECKED_PARAMETER_LIMIT: u32 = 16_384;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ExternalParamInfo {
@@ -654,7 +658,7 @@ impl Vst3Runtime {
         }
         unsafe {
             let e_vtbl = &*(*(self.controller as *mut *const IEditControllerVtbl));
-            let count = (e_vtbl.getParameterCount)(self.controller).clamp(0, 512);
+            let count = (e_vtbl.getParameterCount)(self.controller).clamp(0, DISPLAY_PARAMETER_LIMIT as i32);
             let mut out = Vec::with_capacity(count as usize);
             for idx in 0..count {
                 let mut info = ParameterInfo::default();
@@ -703,6 +707,28 @@ impl Vst3Runtime {
             } else {
                 q.push((id, clamped));
             }
+        }
+    }
+
+    fn checked_controls(&self) -> Result<HashMap<u32, f64>, String> {
+        if self.controller.is_null() {
+            return Ok(HashMap::new());
+        }
+        unsafe {
+            let vtbl = &*(*(self.controller as *mut *const IEditControllerVtbl));
+            let count = u32::try_from((vtbl.getParameterCount)(self.controller))
+                .map_err(|_| "VST3 plug-in returned an invalid control count")?;
+            read_checked_controls(count, |index| {
+                let mut info = ParameterInfo { id: u32::MAX, ..ParameterInfo::default() };
+                if (vtbl.getParameterInfo)(self.controller, index as i32, &mut info) != K_RESULT_OK
+                    || info.id == u32::MAX
+                {
+                    return Err(format!("VST3 plug-in could not describe control #{index}"));
+                }
+                let value = (info.flags & PARAM_FLAG_IS_READ_ONLY == 0)
+                    .then(|| (vtbl.getParamNormalized)(self.controller, info.id));
+                Ok((info.id, value))
+            })
         }
     }
 
@@ -983,7 +1009,9 @@ impl ClapRuntime {
                 let params_ptr = get_ext(plugin, c"clap.params".as_ptr());
                 if !params_ptr.is_null() {
                     let params = &*(params_ptr as *const ClapPluginParams);
-                    let cnt = params.count.map(|f| f(plugin)).unwrap_or(0).min(512);
+                    // Presets may include controls past the generic editor's
+                    // display limit; recall needs their actual plain ranges.
+                    let cnt = params.count.map(|f| f(plugin)).unwrap_or(0).min(CHECKED_PARAMETER_LIMIT);
                     for i in 0..cnt {
                         if let Some(gi) = params.get_info {
                             let mut info: ClapParamInfo = std::mem::zeroed();
@@ -1001,7 +1029,7 @@ impl ClapRuntime {
                 plugin,
                 in_scratch: vec![vec![0.0_f32; MAX_BLOCK_FRAMES]; 2],
                 out_scratch: vec![vec![0.0_f32; MAX_BLOCK_FRAMES]; 2],
-                pending_edits: ClapInEventsCtx { events: Vec::with_capacity(ranges.len()) },
+                pending_edits: ClapInEventsCtx { events: Vec::with_capacity(ranges.len().min(DISPLAY_PARAMETER_LIMIT as usize)) },
                 param_ranges: ranges,
             };
 
@@ -1100,7 +1128,7 @@ impl ClapRuntime {
                 return Vec::new();
             }
             let params = &*(params_ptr as *const ClapPluginParams);
-            let count = params.count.map(|f| f(self.plugin)).unwrap_or(0).min(512);
+            let count = params.count.map(|f| f(self.plugin)).unwrap_or(0).min(DISPLAY_PARAMETER_LIMIT);
             let mut out = Vec::with_capacity(count as usize);
             for i in 0..count {
                 let Some(gi) = params.get_info else {
@@ -1143,6 +1171,47 @@ impl ClapRuntime {
                 });
             }
             out
+        }
+    }
+
+    fn checked_controls(&self) -> Result<HashMap<u32, f64>, String> {
+        unsafe {
+            let Some(extension) = (*self.plugin).get_extension else { return Ok(HashMap::new()); };
+            let Some(params) = extension(self.plugin, c"clap.params".as_ptr())
+                .cast::<ClapPluginParams>().as_ref() else { return Ok(HashMap::new()); };
+            let count = params.count.ok_or("CLAP plug-in could not report its control count")?;
+            let pending: HashMap<_, _> = self.pending_edits.events.iter()
+                .map(|edit| (edit.param_id, edit.value)).collect();
+            read_checked_controls(count(self.plugin), |index| {
+                let get_info = params.get_info.ok_or("CLAP plug-in could not describe its controls")?;
+                let mut info: ClapParamInfo = std::mem::zeroed();
+                info.id = u32::MAX;
+                if !get_info(self.plugin, index, &mut info) || info.id == u32::MAX {
+                    return Err(format!("CLAP plug-in could not describe control #{index}"));
+                }
+                if info.flags & CLAP_PARAM_IS_READONLY != 0 {
+                    return Ok((info.id, None));
+                }
+                let value = if let Some(&value) = pending.get(&info.id) {
+                    // A queued host edit is what the next block will play,
+                    // even if the plug-in requires processing to apply it.
+                    value
+                } else {
+                    let get_value = params.get_value.ok_or("CLAP plug-in could not read its control values")?;
+                    // A failed/unwritten SDK read is not the default value.
+                    let mut raw = f64::NAN;
+                    if !get_value(self.plugin, info.id, &mut raw) {
+                        return Err(format!("CLAP plug-in could not read control {}", info.id));
+                    }
+                    raw
+                };
+                let span = info.max_value - info.min_value;
+                if !span.is_finite() || !(info.min_value..=info.max_value).contains(&value) {
+                    return Err(format!("CLAP plug-in returned an invalid value or range for control {}", info.id));
+                }
+                let normalized = if span == 0.0 { 0.0 } else { (value - info.min_value) / span };
+                Ok((info.id, Some(normalized)))
+            })
         }
     }
 
@@ -1383,19 +1452,29 @@ impl HostedExternalPlugin {
     }
 
     pub fn list_parameters(&self) -> Vec<ExternalParamInfo> {
-        self.checked_parameters(false).unwrap_or_default()
+        let Ok(mut guard) = self.backend.lock() else { return Vec::new(); };
+        match &mut *guard {
+            #[cfg(target_os = "windows")]
+            RuntimeBackend::Worker(w) => w.list_parameters().unwrap_or_default(),
+            #[cfg(target_os = "windows")]
+            RuntimeBackend::Vst3(v) => v.list_parameters(),
+            #[cfg(target_os = "windows")]
+            RuntimeBackend::Clap(c) => c.list_parameters(),
+            #[cfg(not(target_os = "windows"))]
+            RuntimeBackend::Unsupported => Vec::new(),
+        }
     }
 
-    // A failed worker request is not a successful empty parameter list.
-    pub fn checked_parameters(&self, finish_editing: bool) -> Result<Vec<ExternalParamInfo>, String> {
+    // Verified values for persistence/editor guards, never display fallbacks.
+    pub fn checked_parameters(&self, finish_editing: bool) -> Result<HashMap<u32, f64>, String> {
         let mut guard = self.backend.lock().map_err(|_| "Plug-in host is unavailable")?;
         match &mut *guard {
             #[cfg(target_os = "windows")]
             RuntimeBackend::Worker(w) => w.checked_parameters(finish_editing),
             #[cfg(target_os = "windows")]
-            RuntimeBackend::Vst3(v) => Ok(v.list_parameters()),
+            RuntimeBackend::Vst3(v) => v.checked_controls(),
             #[cfg(target_os = "windows")]
-            RuntimeBackend::Clap(c) => Ok(c.list_parameters()),
+            RuntimeBackend::Clap(c) => c.checked_controls(),
             #[cfg(not(target_os = "windows"))]
             RuntimeBackend::Unsupported => {
                 let _ = finish_editing;
@@ -1451,9 +1530,9 @@ impl HostedExternalPlugin {
         }
         #[cfg(not(target_os = "windows"))]
         let _ = finish_editing;
-        let before = writable_controls(self.checked_parameters(false)?)?;
+        let before = self.checked_parameters(false)?;
         let state = self.checked_state_chunk_b64()?;
-        let after = writable_controls(self.checked_parameters(false)?)?;
+        let after = self.checked_parameters(false)?;
         if before != after {
             return Err("Plug-in controls changed during capture".into());
         }
@@ -1736,13 +1815,26 @@ fn vst3_preset(result: i32, bytes: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-fn writable_controls(controls: Vec<ExternalParamInfo>) -> Result<HashMap<u32, f64>, String> {
+fn read_checked_controls(
+    count: u32,
+    mut read: impl FnMut(u32) -> Result<(u32, Option<f64>), String>,
+) -> Result<HashMap<u32, f64>, String> {
+    if count > CHECKED_PARAMETER_LIMIT {
+        return Err(format!("The plug-in exposes too many controls to verify ({count})"));
+    }
+    let mut ids = HashSet::new();
     let mut values = HashMap::new();
-    for control in controls.into_iter().filter(|p| !p.read_only) {
-        if !control.value_normalized.is_finite() {
-            return Err("The plug-in returned an invalid control value".into());
+    for index in 0..count {
+        let (id, value) = read(index)?;
+        if !ids.insert(id) {
+            return Err(format!("The plug-in returned duplicate control {id}"));
         }
-        values.insert(control.id, control.value_normalized);
+        if let Some(value) = value {
+            if !(0.0..=1.0).contains(&value) {
+                return Err(format!("The plug-in returned an invalid value for control {id}"));
+            }
+            values.insert(id, value);
+        }
     }
     Ok(values)
 }
@@ -2350,19 +2442,28 @@ mod tests {
         let slot = "monolith-test:never-loaded";
         assert_eq!(checked_live_snapshot(slot, spec.clone(), false).unwrap(), None);
         assert!(get_live_slot_instance(slot).is_none());
-        let knob = ExternalParamInfo {
-            id: 7, title: "Gain".into(), units: String::new(), display: String::new(),
-            value_normalized: 0.1875, default_normalized: 0.5, step_count: 0, read_only: false,
-        };
-        let meter = ExternalParamInfo { id: 8, read_only: true, ..knob.clone() };
-        let invalid = ExternalParamInfo { value_normalized: f64::NAN, ..knob.clone() };
-        assert!(verified_preset(spec.clone(), writable_controls(vec![knob.clone()]).unwrap(), String::new()).is_err());
-        assert!(writable_controls(vec![invalid]).is_err());
+        let values = read_checked_controls(2, |i| Ok(if i == 0 { (7, Some(0.1875)) } else { (8, None) })).unwrap();
+        assert!(verified_preset(spec.clone(), values.clone(), String::new()).is_err());
         let controls_only = ExternalPluginSpec { state_chunk_b64: String::new(), ..spec.clone() };
-        assert!(verified_preset(controls_only, writable_controls(vec![meter.clone()]).unwrap(), String::new()).is_err());
-        let next = verified_preset(spec, writable_controls(vec![knob, meter]).unwrap(), "bmV3".into()).unwrap();
+        assert!(verified_preset(controls_only, HashMap::new(), String::new()).is_err());
+        let next = verified_preset(spec, values, "bmV3".into()).unwrap();
         assert_eq!(next.state_chunk_b64, "bmV3");
         assert_eq!(next.param_overrides, HashMap::from([(7, 0.1875)]));
+    }
+
+    #[test]
+    fn checked_control_enumeration_does_not_accept_invalid_partial_or_duplicate_values() {
+        for invalid in [f64::NAN, f64::INFINITY, -0.1, 1.1] {
+            assert!(read_checked_controls(1, |_| Ok((7, Some(invalid)))).is_err());
+        }
+        assert!(read_checked_controls(2, |_| Ok((7, None))).is_err());
+        assert!(read_checked_controls(2, |i| {
+            if i == 0 { Ok((7, Some(0.25))) } else { Err("could not describe second control".into()) }
+        }).is_err());
+        assert!(read_checked_controls(0, |_| panic!("no controls")).unwrap().is_empty());
+        assert!(read_checked_controls(CHECKED_PARAMETER_LIMIT + 1, |_| panic!("count must be bounded")).is_err());
+        let values = read_checked_controls(DISPLAY_PARAMETER_LIMIT + 1, |i| Ok((i, Some(0.75)))).unwrap();
+        assert_eq!(values[&DISPLAY_PARAMETER_LIMIT], 0.75);
     }
 
     #[test]
