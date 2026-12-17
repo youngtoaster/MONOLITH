@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.34
+
+- Large bounces can export without holding every stem in RAM. Above 256 MiB of captured stereo audio, MONOLITH uses private temporary disk space. Source audio, plug-ins, and the rest of the app still use memory separately.
+- Track Stems no longer allocate an unused master buffer. WAV, FLAC, and MP3 keep the same sound and normalization whether the bounce uses memory or temporary disk space.
+- If a temporary write or encoder fails, MONOLITH removes its temporary files and does not publish a partial stem set. Existing exports stay untouched.
+
 ## 3.3.33
 
 - Soloing an Aux return or VCA group now plays the intended tracks instead of silencing the mix. Nested buses and required output routes stay active in both playback and audio exports.

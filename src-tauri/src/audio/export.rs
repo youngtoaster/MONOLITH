@@ -3,16 +3,20 @@
 //! (`flacenc`), MP3 320kbps (via ffmpeg when present), and EBU R128 loudness normalization.
 
 use ebur128::{EbuR128, Mode};
-use flacenc::component::BitRepr;
-use flacenc::error::Verify;
 use hound::{SampleFormat, WavSpec, WavWriter};
 use serde::{Deserialize, Serialize};
-use std::io::{BufWriter, Write};
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod destination;
+mod flac;
+mod plan;
+mod storage;
 use destination::ExportBatch;
+use flac::write_flac_24;
+use plan::{channel_kind, RenderPlan};
+use storage::{Pcm, RenderTargets, BLOCK, MEMORY_LIMIT};
 
 use super::engine::{
     db_to_lin, fader_norm_to_db, plan_solo, AudioEngineHandle, EngineAutoPoint, MixSessionSyncPayload, SoloRoute,
@@ -146,18 +150,23 @@ fn verify_export_racks(
 }
 
 pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Result<ExportResult, String> {
+    render_with_budget(engine, req, MEMORY_LIMIT, &std::env::temp_dir())
+}
+
+pub(super) fn render_with_budget(engine: &AudioEngineHandle, req: ExportRequest, budget: u64, temp: &Path) -> Result<ExportResult, String> {
     let mut session = req
         .session
         .clone()
         .or_else(|| engine.get_last_session())
         .ok_or_else(|| "No active session synced to render.".to_string())?;
 
+    let sr = req.sample_rate.clamp(44_100, 96_000);
+    let plan = RenderPlan::new(&session, &req.scope, &req.format, sr)?;
     let aux_order = session.aux_render_order()?;
     for track in &mut session.tracks {
         prepare_export_inserts(&mut track.inserts, checked_live_snapshot)?;
     }
 
-    let sr = req.sample_rate.clamp(44_100, 96_000);
     let bundle_dir = session.bundle_dir.as_deref().map(PathBuf::from);
     let out_dir = PathBuf::from(&req.output_dir);
 
@@ -165,13 +174,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
         .tracks
         .iter()
         .map(|t| PreparedTrack {
-            kind: match t.kind.as_str() {
-                "midi" => TrackKindRt::Midi,
-                "aux" => TrackKindRt::Aux,
-                "vca" => TrackKindRt::Vca,
-                "master" => TrackKindRt::Master,
-                _ => TrackKindRt::Audio,
-            },
+            kind: channel_kind(&t.kind),
             trim_lin: db_to_lin(t.trim_db),
             fader_lin: db_to_lin(t.fader_db),
             pan: t.pan.clamp(-1.0, 1.0),
@@ -244,20 +247,8 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
     }
 
     let bpm = session.bpm.clamp(30.0, 300.0);
-    let max_region_beat = regions
-        .iter()
-        .filter(|r| !r.muted)
-        .map(|r| r.start_beat + r.duration_beats)
-        .fold(0.0_f64, f64::max);
-    let render_beats = if max_region_beat > 0.25 {
-        max_region_beat + 2.0 // Include reverb/delay tail
-    } else if session.loop_end_beat > session.loop_start_beat {
-        session.loop_end_beat
-    } else {
-        16.0
-    };
-    let total_frames = ((render_beats * 60.0 / bpm) * sr as f64).ceil() as usize;
-    let block = 512usize;
+    let total_frames = plan.frames;
+    let block = BLOCK;
 
     let track_count = tracks.len();
     let mut track_racks: Vec<TrackDspRack> = tracks
@@ -275,18 +266,9 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
     let mut solo = vec![SoloRoute::default(); track_count];
     plan_solo(&tracks, &aux_order, &mut solo);
 
-    // Pre-allocate stereo render targets per track/bus/master
-    let mut track_rendered: Vec<Vec<f32>> = tracks.iter().map(|track| {
-        let needed = match req.scope {
-            ExportScope::MasterMix => false,
-            ExportScope::TrackStems => matches!(track.kind, TrackKindRt::Audio | TrackKindRt::Midi),
-            ExportScope::BusStems => track.kind == TrackKindRt::Aux,
-        };
-        if needed { vec![0.0; total_frames * 2] } else { Vec::new() }
-    }).collect();
+    let mut outputs = RenderTargets::new(&plan, &req.scope, &tracks, budget.min(MEMORY_LIMIT), temp)?;
+    let mut stereo = [0.0_f32; BLOCK * 2];
     let mut sidechain_keys = vec![vec![0.0; block]; track_count];
-    let mut master_pcm = vec![0.0_f32; total_frames * 2];
-
     let mut track_work_l = vec![vec![0.0_f32; block]; track_count];
     let mut track_work_r = vec![vec![0.0_f32; block]; track_count];
     let mut master_work_l = vec![0.0_f32; block];
@@ -392,9 +374,9 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
             for i in 0..n {
                 let fl = track_work_l[t][i] * post_gain * pan_l;
                 let fr = track_work_r[t][i] * post_gain * pan_r;
-                if !track_rendered[t].is_empty() {
-                    track_rendered[t][(frame_pos + i) * 2] = fl;
-                    track_rendered[t][(frame_pos + i) * 2 + 1] = fr;
+                if outputs.tracks[t].enabled() {
+                    stereo[i * 2] = fl;
+                    stereo[i * 2 + 1] = fr;
                 }
                 if let Some(bus_idx) = trk.output_bus_index {
                     if bus_idx < track_count && bus_idx != t && tracks[bus_idx].kind == TrackKindRt::Aux {
@@ -406,6 +388,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
                 master_work_l[i] += fl;
                 master_work_r[i] += fr;
             }
+            outputs.tracks[t].append(&stereo[..n * 2])?;
         }
 
         for &t in &aux_order {
@@ -439,9 +422,9 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
             for i in 0..n {
                 let fl = track_work_l[t][i] * pan_l;
                 let fr = track_work_r[t][i] * pan_r;
-                if !track_rendered[t].is_empty() {
-                    track_rendered[t][(frame_pos + i) * 2] = fl;
-                    track_rendered[t][(frame_pos + i) * 2 + 1] = fr;
+                if outputs.tracks[t].enabled() {
+                    stereo[i * 2] = fl;
+                    stereo[i * 2 + 1] = fr;
                 }
                 if let Some(dst) = downstream_aux {
                     track_work_l[dst][i] += fl;
@@ -451,6 +434,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
                     master_work_r[i] += fr;
                 }
             }
+            outputs.tracks[t].append(&stereo[..n * 2])?;
         }
 
         if let Some(m_idx) = tracks.iter().position(|t| t.kind == TrackKindRt::Master) {
@@ -463,9 +447,14 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
             let _ = track_racks[m_idx].process_block(&mut master_work_l[..n], &mut master_work_r[..n], Some((beat_start,spb)), &sidechain_keys);
         }
 
-        for i in 0..n {
-            master_pcm[(frame_pos + i) * 2] = master_work_l[i];
-            master_pcm[(frame_pos + i) * 2 + 1] = master_work_r[i];
+        // Still run and verify the master rack for every scope. Track stems
+        // do not print a master, so they need no whole-song master buffer.
+        if outputs.master.enabled() {
+            for i in 0..n {
+                stereo[i * 2] = master_work_l[i];
+                stereo[i * 2 + 1] = master_work_r[i];
+            }
+            outputs.master.append(&stereo[..n * 2])?;
         }
 
         // Verify every rack before publishing even the first stem.
@@ -473,6 +462,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
         frame_pos += n;
     }
 
+    outputs.finish(total_frames)?;
     let ext = match req.format {
         ExportFormat::Mp3320 => "mp3",
         ExportFormat::Flac => "flac",
@@ -484,37 +474,40 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
         None
     };
 
-
     let mut batch = ExportBatch::new(out_dir, &req.scope, &req.base_name, ext)?;
     let mut final_lufs = -14.0;
     let mut final_peak = -1.0;
-    let mut encode = |id: &str, pcm: &mut [f32]| -> Result<(), String> {
+    let mut encode = |id: &str, pcm: &mut Pcm| -> Result<(), String> {
         (final_lufs, final_peak) = write_exported_file(
             &batch.next_file(id), pcm, sr, &req.format, &req.dither, norm,
         )?;
         Ok(())
     };
     match req.scope {
-        ExportScope::MasterMix => encode("", &mut master_pcm)?,
+        ExportScope::MasterMix => encode("", &mut outputs.master)?,
         ExportScope::TrackStems => {
             for (idx, trk) in tracks.iter().enumerate() {
                 if matches!(trk.kind, TrackKindRt::Audio | TrackKindRt::Midi) {
-                    encode(&session.tracks[idx].id, &mut track_rendered[idx])?;
+                    encode(&session.tracks[idx].id, &mut outputs.tracks[idx])?;
+                    // Let the encoded stem replace its scratch space as we go.
+                    outputs.tracks[idx] = Pcm::Skip;
                 }
             }
         }
         ExportScope::BusStems => {
             for (idx, trk) in tracks.iter().enumerate() {
                 let pcm = match trk.kind {
-                    TrackKindRt::Master => &mut master_pcm,
-                    TrackKindRt::Aux => &mut track_rendered[idx],
+                    TrackKindRt::Master => &mut outputs.master,
+                    TrackKindRt::Aux => &mut outputs.tracks[idx],
                     _ => continue,
                 };
                 encode(&session.tracks[idx].id, pcm)?;
+                outputs.tracks[idx] = Pcm::Skip;
             }
         }
     }
 
+    drop(outputs);
     let (output_dir, files) = batch.publish()?;
     Ok(ExportResult {
         output_dir,
@@ -525,9 +518,21 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
     })
 }
 
+#[derive(Clone, Copy, Default)]
+struct Gain(Option<(f64, f64)>);
+
+impl Gain {
+    fn apply(self, sample: f32) -> f32 {
+        match self.0 {
+            Some((scale, ceiling)) => (sample as f64 * scale).clamp(-ceiling, ceiling) as f32,
+            None => sample,
+        }
+    }
+}
+
 fn write_exported_file(
     path: &Path,
-    stereo_pcm: &mut [f32],
+    stereo_pcm: &mut Pcm,
     sample_rate: u32,
     format: &ExportFormat,
     dither: &DitherMode,
@@ -535,7 +540,7 @@ fn write_exported_file(
 ) -> Result<(f64, f64), String> {
     let mut meter = EbuR128::new(2, sample_rate, Mode::I | Mode::TRUE_PEAK)
         .map_err(|e| format!("EBU R128 init error: {e:?}"))?;
-    meter.add_frames_f32(stereo_pcm).map_err(|e| format!("{e:?}"))?;
+    stereo_pcm.read_chunks(4096, |pcm| meter.add_frames_f32(pcm).map_err(|e| format!("{e:?}")))?;
     let mut integrated = meter.loudness_global().unwrap_or(-24.0);
     if !integrated.is_finite() || integrated < -70.0 {
         integrated = -70.0;
@@ -545,6 +550,7 @@ fn write_exported_file(
         .unwrap_or(0.0)
         .max(meter.true_peak(1).unwrap_or(0.0));
 
+    let mut gain = Gain::default();
     if let Some((target_lufs, ceiling_dbtp)) = normalize_lufs {
         let ceiling_lin = 10.0_f64.powf(ceiling_dbtp / 20.0);
         if integrated.is_finite() && integrated > -69.0 {
@@ -553,9 +559,7 @@ fn write_exported_file(
             if true_peak_lin * gain_lin > ceiling_lin && true_peak_lin > 0.0 {
                 gain_lin = ceiling_lin / true_peak_lin;
             }
-            for s in stereo_pcm.iter_mut() {
-                *s = (*s as f64 * gain_lin).clamp(-ceiling_lin, ceiling_lin) as f32;
-            }
+            gain = Gain(Some((gain_lin, ceiling_lin)));
             integrated += 20.0 * gain_lin.log10();
             true_peak_lin *= gain_lin;
         }
@@ -563,11 +567,11 @@ fn write_exported_file(
 
     match format {
         ExportFormat::Flac => {
-            write_flac_24(path, stereo_pcm, sample_rate)?;
+            write_flac_24(path, stereo_pcm, sample_rate, gain)?;
         }
         ExportFormat::Mp3320 => {
             let temp_wav = path.with_extension("tmp.wav");
-            write_wav_pcm(&temp_wav, stereo_pcm, sample_rate, &ExportFormat::Wav24, dither)?;
+            write_wav_pcm(&temp_wav, stereo_pcm, sample_rate, &ExportFormat::Wav24, dither, gain)?;
             let ffmpeg_bin = crate::youtube::importer::resolve_tool_executable("ffmpeg");
             let mut cmd = Command::new(&ffmpeg_bin);
             cmd.args(["-nostdin", "-n", "-i"]).arg(&temp_wav)
@@ -591,7 +595,7 @@ fn write_exported_file(
             }
         }
         _ => {
-            write_wav_pcm(path, stereo_pcm, sample_rate, format, dither)?;
+            write_wav_pcm(path, stereo_pcm, sample_rate, format, dither, gain)?;
         }
     }
 
@@ -603,32 +607,13 @@ fn write_exported_file(
     Ok((integrated, peak_dbtp))
 }
 
-fn write_flac_24(path: &Path, stereo_pcm: &[f32], sample_rate: u32) -> Result<(), String> {
-    let scale = ((1_i32 << 23) - 1) as f32;
-    let samples_i32: Vec<i32> = stereo_pcm
-        .iter()
-        .map(|&s| (s.clamp(-1.0, 1.0) * scale).round() as i32)
-        .collect();
-    let config = flacenc::config::Encoder::default()
-        .into_verified()
-        .map_err(|e| format!("FLAC config error: {e:?}"))?;
-    let source = flacenc::source::MemSource::from_samples(&samples_i32, 2, 24, sample_rate as usize);
-    let flac_stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
-        .map_err(|e| format!("FLAC encode error: {e:?}"))?;
-    let mut sink = flacenc::bitsink::ByteSink::new();
-    flac_stream
-        .write(&mut sink)
-        .map_err(|e| format!("FLAC write error: {e:?}"))?;
-    std::fs::File::create_new(path).and_then(|mut file| file.write_all(sink.as_slice()))
-        .map_err(|e| format!("Failed to write FLAC: {e}"))
-}
-
 fn write_wav_pcm(
     path: &Path,
-    stereo_pcm: &[f32],
+    stereo_pcm: &mut Pcm,
     sample_rate: u32,
     format: &ExportFormat,
     dither: &DitherMode,
+    gain: Gain,
 ) -> Result<(), String> {
     let (bits, sample_format) = match format {
         ExportFormat::Wav16 => (16, SampleFormat::Int),
@@ -652,38 +637,42 @@ fn write_wav_pcm(
     let mut err_l = 0.0_f32;
     let mut err_r = 0.0_f32;
 
-    match bits {
-        32 => {
-            for &s in stereo_pcm {
-                writer.write_sample(s).map_err(|e| e.to_string())?;
+    // Preserve dither, noise-shaping state and phase across disk chunks.
+    stereo_pcm.read_chunks(4096, |stereo_pcm| {
+        match bits {
+            32 => {
+                for &s in stereo_pcm {
+                    writer.write_sample(gain.apply(s)).map_err(|e| e.to_string())?;
+                }
             }
-        }
-        24 => {
-            let scale = ((1_i32 << 23) - 1) as f32;
-            for &s in stereo_pcm {
-                writer
-                    .write_sample((s.clamp(-1.0, 1.0) * scale).round() as i32)
-                    .map_err(|e| e.to_string())?;
+            24 => {
+                let scale = ((1_i32 << 23) - 1) as f32;
+                for &s in stereo_pcm {
+                    writer
+                        .write_sample((gain.apply(s).clamp(-1.0, 1.0) * scale).round() as i32)
+                        .map_err(|e| e.to_string())?;
+                }
             }
-        }
-        _ => {
-            let scale = 32767.0_f32;
-            for frame in stereo_pcm.chunks_exact(2) {
-                for (ch, &s) in frame.iter().enumerate() {
-                    let prev_err = if ch == 0 { &mut err_l } else { &mut err_r };
-                    let scaled = s.clamp(-1.0, 1.0) * scale;
-                    let shaped = match dither {
-                        DitherMode::None => scaled,
-                        DitherMode::Tpdf => scaled + rng.tpdf(),
-                        DitherMode::NoiseShaped => scaled - *prev_err * 0.5 + rng.tpdf(),
-                    };
-                    let quantized = shaped.round().clamp(-32768.0, 32767.0);
-                    *prev_err = quantized - scaled;
-                    writer.write_sample(quantized as i16).map_err(|e| e.to_string())?;
+            _ => {
+                let scale = 32767.0_f32;
+                for frame in stereo_pcm.chunks_exact(2) {
+                    for (ch, &s) in frame.iter().enumerate() {
+                        let prev_err = if ch == 0 { &mut err_l } else { &mut err_r };
+                        let scaled = gain.apply(s).clamp(-1.0, 1.0) * scale;
+                        let shaped = match dither {
+                            DitherMode::None => scaled,
+                            DitherMode::Tpdf => scaled + rng.tpdf(),
+                            DitherMode::NoiseShaped => scaled - *prev_err * 0.5 + rng.tpdf(),
+                        };
+                        let quantized = shaped.round().clamp(-32768.0, 32767.0);
+                        *prev_err = quantized - scaled;
+                        writer.write_sample(quantized as i16).map_err(|e| e.to_string())?;
+                    }
                 }
             }
         }
-    }
+        Ok(())
+    })?;
 
     writer.finalize().map_err(|e| e.to_string())
 }
@@ -743,7 +732,7 @@ mod tests {
         }
 
         let wav_path = tmp.join("test_master.wav");
-        let mut wav_pcm = pcm.clone();
+        let mut wav_pcm = Pcm::Memory(pcm.clone());
         let (lufs, peak_dbtp) = write_exported_file(
             &wav_path,
             &mut wav_pcm,
@@ -759,7 +748,7 @@ mod tests {
         assert!(peak_dbtp <= -0.95, "true peak exceeded ceiling: {peak_dbtp}");
 
         let flac_path = tmp.join("test_master.flac");
-        let mut flac_pcm = pcm;
+        let mut flac_pcm = Pcm::Memory(pcm);
         write_exported_file(
             &flac_path,
             &mut flac_pcm,
