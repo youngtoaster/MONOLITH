@@ -754,12 +754,15 @@ async fn capture_logic_plugin(
 }
 
 #[tauri::command]
-fn snapshot_external_plugin(
+async fn snapshot_external_plugin(
     slot_id: String,
-    mut spec: plugins::instance::ExternalPluginSpec,
-) -> plugins::instance::ExternalPluginSpec {
-    plugins::instance::refresh_offline_spec(&slot_id, &mut spec);
-    spec
+    spec: plugins::instance::ExternalPluginSpec,
+) -> Result<Option<plugins::instance::ExternalPluginSpec>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        plugins::instance::checked_live_snapshot(&slot_id, spec, false)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]

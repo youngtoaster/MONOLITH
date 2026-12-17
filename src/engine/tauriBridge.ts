@@ -570,6 +570,11 @@ class NativeEngineBridge {
   private hostRequests = new Set<Promise<unknown>>();
   private retiringHosts: Promise<unknown> | null = null;
   private logicPresets = new Map<string, LogicPreset>();
+  // Remember only evidence of a live host, never a substitute preset. A later
+  // missing response must not overwrite its last verified save with old data.
+  private capturedHosts = new Map<string, {
+    uid: string; path: string; format: string; hadState: boolean; hadControls: boolean;
+  }>();
   private openingEditors = new Set<Promise<void>>();
   private editorChecks = 0;
   private editorEpoch = 0;
@@ -581,6 +586,7 @@ class NativeEngineBridge {
   beginPluginSession(): void {
     ++this.pluginSession;
     this.logicPresets.clear();
+    this.capturedHosts.clear();
     this.watchedEditors.clear();
     this.openingEditors.clear();
     // The next accepted graph drops the old native slots. Keep them
@@ -982,7 +988,10 @@ class NativeEngineBridge {
           this.logicPresets = pending;
           // These editors were closed and checked before releasing the
           // workers. Reopening one starts a new watch on the recalled host.
-          for (const id of pending.keys()) this.watchedEditors.delete(id);
+          for (const id of pending.keys()) {
+            this.watchedEditors.delete(id);
+            this.capturedHosts.delete(id);
+          }
         },
       };
     } finally { --this.editorChecks; }
@@ -998,15 +1007,39 @@ class NativeEngineBridge {
             (playback?.cleanLogicPlayback && !playback.monitoredInserts?.has(insert.id))) return insert;
         const spec = this.buildExternalSpec(insert);
         if (!spec) return insert;
-        const snapshot = await this.keepHostsUntil(invoke<typeof spec>('snapshot_external_plugin', {
-          slotId: this.hostSlot(insert.id),
-          spec,
-        }));
-        return {
-          ...insert,
-          stateChunkB64: snapshot.state_chunk_b64,
-          externalParams: snapshot.param_overrides,
-        };
+        const session = this.pluginSession;
+        const previous = this.capturedHosts.get(insert.id);
+        const known = previous?.path === spec.path && previous.uid === spec.uid && previous.format === spec.format;
+        const watch = this.watchedEditors.get(insert.id);
+        const baseline = watch?.path === spec.path && watch.uid === insert.externalUid ? watch.values : null;
+        try {
+          const snapshot = await this.keepHostsUntil(invoke<typeof spec | null>('snapshot_external_plugin', {
+            slotId: this.hostSlot(insert.id), spec,
+          }));
+          if (snapshot === null && !known && !baseline) return insert; // Genuinely missing, preserve exact bytes.
+          if (!snapshot || snapshot.uid !== spec.uid || snapshot.path !== spec.path ||
+              snapshot.format !== spec.format || typeof snapshot.state_chunk_b64 !== 'string' ||
+              !snapshot.param_overrides || typeof snapshot.param_overrides !== 'object' ||
+              Array.isArray(snapshot.param_overrides) ||
+              Object.values(snapshot.param_overrides).some(value => !Number.isFinite(value))) {
+            throw new Error('The live preset was not verified.');
+          }
+          const hadState = !!snapshot.state_chunk_b64;
+          const hadControls = Object.keys(snapshot.param_overrides).length > 0;
+          if ((!hadState && (spec.state_chunk_b64 || (known && previous.hadState))) ||
+              (!hadState && !hadControls && (Object.keys(spec.param_overrides).length || (known && previous.hadControls))) ||
+              compareEditorControls(baseline, snapshot.param_overrides) === 'unverified') {
+            throw new Error('The plug-in returned an incomplete preset.');
+          }
+          if (session === this.pluginSession) this.capturedHosts.set(insert.id,
+            { uid: spec.uid, path: spec.path, format: spec.format, hadState, hadControls });
+          return { ...insert, stateChunkB64: snapshot.state_chunk_b64, externalParams: snapshot.param_overrides };
+        } catch (error) {
+          const reason = (error instanceof Error ? error.message : String(error))
+            .replace(' Remove and reinsert this effect to retry.', '').replace(/[. ]+$/, '');
+          throw new Error('Could not capture plug-in: ' + track.name + ' / ' + insert.name + '. ' + reason +
+            '. Keep this project open and retry. Back up your last save before reopening.');
+        }
       })),
     })));
     return { ...bundle, tracks };

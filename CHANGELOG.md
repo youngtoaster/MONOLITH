@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.26
+
+- Save, Save As, Save Copy, and edit recovery no longer overwrite a project with older settings after a running plug-in stops responding or fails to save its state. MONOLITH leaves the previously saved files intact and reports the problem.
+- MONOLITH rejects a plug-in capture if its writable controls change during the read. You can stop moving the control and retry without closing the editor.
+- A plug-in that was unavailable when the project opened keeps its existing preset, so you can still save unrelated edits.
+
 ## 3.3.25
 
 - Switching a Logic import from Full Logic Mix to Clean Playback keeps the live third-party plug-in settings. Switching back restores those settings instead of the ones that came with the import.

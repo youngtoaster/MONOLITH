@@ -620,12 +620,12 @@ impl Vst3Runtime {
         }
     }
 
-    fn get_state_bytes(&self) -> Vec<u8> {
+    fn get_state_bytes(&self) -> Result<Vec<u8>, String> {
         unsafe {
             let stream = MemoryStreamObj::new_raw(Vec::new());
             let c_vtbl = &*(*(self.component as *mut *const IComponentVtbl));
             let result = (c_vtbl.getState)(self.component, stream as *mut c_void);
-            let out = if result == K_RESULT_OK { (*stream).data.clone() } else { Vec::new() };
+            let out = vst3_preset(result, &(*stream).data);
             com_release(stream as *mut c_void);
             out
         }
@@ -1048,7 +1048,7 @@ impl ClapRuntime {
         }
     }
 
-    fn get_state_bytes(&mut self) -> Vec<u8> {
+    fn get_state_bytes(&mut self) -> Result<Vec<u8>, String> {
         self.flush_before_save();
         let mut buf = Vec::new();
         unsafe {
@@ -1063,14 +1063,15 @@ impl ClapRuntime {
                             write: Some(clap_ostream_write),
                         };
                         if !save(self.plugin, &stream) {
-                            // A plug-in may have written a partial chunk before failing.
-                            buf.clear();
+                            // Partial data is never a successful controls-only preset.
+                            return Err("CLAP plug-in failed to save its preset".into());
                         }
                     }
                 }
             }
         }
-        buf
+        // No state extension or a successful empty save is legitimate.
+        Ok(buf)
     }
 
     fn list_parameters(&self) -> Vec<ExternalParamInfo> {
@@ -1417,13 +1418,35 @@ impl HostedExternalPlugin {
             #[cfg(target_os = "windows")]
             RuntimeBackend::Worker(w) => return w.checked_state(),
             #[cfg(target_os = "windows")]
-            RuntimeBackend::Vst3(v) => v.get_state_bytes(),
+            RuntimeBackend::Vst3(v) => v.get_state_bytes()?,
             #[cfg(target_os = "windows")]
-            RuntimeBackend::Clap(c) => c.get_state_bytes(),
+            RuntimeBackend::Clap(c) => c.get_state_bytes()?,
             #[cfg(not(target_os = "windows"))]
             RuntimeBackend::Unsupported => Vec::new(),
         };
         Ok(B64.encode(&bytes))
+    }
+
+    pub(super) fn capture_preset(&self, finish_editing: bool) -> Result<CapturedPreset, String> {
+        // One request owns the worker while it reads the complete preset.
+        // Audio keeps its nonblocking try_lock path. Native GUI gestures can
+        // still race serialization, so verify the writable controls on both sides.
+        #[cfg(target_os = "windows")]
+        {
+            let mut guard = self.backend.lock().map_err(|_| "Plug-in host is unavailable")?;
+            if let RuntimeBackend::Worker(worker) = &mut *guard {
+                return worker.capture_preset(finish_editing);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = finish_editing;
+        let before = writable_controls(self.checked_parameters(false)?)?;
+        let state = self.checked_state_chunk_b64()?;
+        let after = writable_controls(self.checked_parameters(false)?)?;
+        if before != after {
+            return Err("Plug-in controls changed during capture".into());
+        }
+        Ok((state, after))
     }
 
     pub fn set_state_chunk_b64(&self, b64: &str) -> bool {
@@ -1644,25 +1667,51 @@ pub fn set_slot_parameter(slot_id: &str, param_id: u32, normalized: f64) -> Resu
     Ok(())
 }
 
-/// Copy live state into a fresh offline instance without reapplying stale project values.
 // Going dry removes these workers from the graph. Unlike a normal offline
 // fallback, never substitute an old preset if the current worker fails.
 pub fn capture_logic_plugin(
     slot_id: &str,
-    mut spec: ExternalPluginSpec,
+    spec: ExternalPluginSpec,
 ) -> Result<Option<ExternalPluginSpec>, String> {
-    let Some(live) = get_live_slot_instance(slot_id) else {
-        // A missing/unassigned plug-in must not be instantiated by a mode switch.
-        return Ok(None);
-    };
+    checked_live_snapshot(slot_id, spec, true)
+}
+
+// Unlike the best-effort offline render path, a project write must never
+// substitute the original preset after losing a worker. Never instantiate a
+// plug-in on Save: a genuinely missing slot keeps its on-disk preset untouched.
+pub fn checked_live_snapshot(
+    slot_id: &str,
+    spec: ExternalPluginSpec,
+    finish_editing: bool,
+) -> Result<Option<ExternalPluginSpec>, String> {
+    let live = registry().slots.lock()
+        .map_err(|_| "Plug-in registry is unavailable")?
+        .get(slot_id).map(|entry| entry.instance.clone());
+    let Some(live) = live else { return Ok(None); };
     if !live.spec.same_plugin(&spec) {
-        return Err("The insert was replaced during the switch".into());
+        return Err("The insert was replaced during capture".into());
     }
-    let controls = live.checked_parameters(true)?;
-    let state = live.checked_state_chunk_b64()?;
-    if state.is_empty() && !spec.state_chunk_b64.is_empty() {
-        return Err("The plug-in did not return its preset".into());
+    // Ordinary saves leave the user's editor open. A mode switch closes it
+    // first because the very next graph will release this worker entirely.
+    let (state, controls) = live.capture_preset(finish_editing)?;
+    if !get_live_slot_instance(slot_id).is_some_and(|now| Arc::ptr_eq(&now, &live)) {
+        return Err("The insert changed while reading its preset".into());
     }
+    verified_preset(spec, controls, state).map(Some)
+}
+
+pub(super) type CapturedPreset = (String, HashMap<u32, f64>);
+
+fn vst3_preset(result: i32, bytes: &[u8]) -> Result<Vec<u8>, String> {
+    match result {
+        K_RESULT_OK => Ok(bytes.to_vec()),
+        // A controls-only processor may not implement serialization.
+        super::vst3_ffi::K_NOT_IMPLEMENTED if bytes.is_empty() => Ok(Vec::new()),
+        _ => Err("VST3 plug-in failed to save its preset".into()),
+    }
+}
+
+fn writable_controls(controls: Vec<ExternalParamInfo>) -> Result<HashMap<u32, f64>, String> {
     let mut values = HashMap::new();
     for control in controls.into_iter().filter(|p| !p.read_only) {
         if !control.value_normalized.is_finite() {
@@ -1670,14 +1719,26 @@ pub fn capture_logic_plugin(
         }
         values.insert(control.id, control.value_normalized);
     }
+    Ok(values)
+}
+
+fn verified_preset(
+    mut spec: ExternalPluginSpec,
+    values: HashMap<u32, f64>,
+    state: String,
+) -> Result<ExternalPluginSpec, String> {
+    if state.is_empty() && !spec.state_chunk_b64.is_empty() {
+        return Err("The plug-in did not return its preset".into());
+    }
     if state.is_empty() && values.is_empty() && !spec.param_overrides.is_empty() {
         return Err("The plug-in did not return its controls".into());
     }
     spec.state_chunk_b64 = state;
     spec.param_overrides = values;
-    Ok(Some(spec))
+    Ok(spec)
 }
 
+/// Copy live state into a fresh offline instance without reapplying stale project values.
 pub fn refresh_offline_spec(slot_id: &str, spec: &mut ExternalPluginSpec) {
     if let Some(inst) = get_live_slot_instance(slot_id) {
         inst.snapshot_into(spec);
@@ -2239,6 +2300,38 @@ unsafe fn open_single_editor_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_project_snapshots_distinguish_absent_incomplete_and_live_presets() {
+        let spec = ExternalPluginSpec {
+            name: "Gain".into(), uid: "missing".into(), path: "not-installed.clap".into(),
+            format: PluginFormat::Clap, state_chunk_b64: "b2xk".into(),
+            param_overrides: HashMap::from([(7, 0.75)]),
+        };
+        use super::super::vst3_ffi::{K_NOT_IMPLEMENTED, K_RESULT_FALSE};
+        assert_eq!(vst3_preset(K_RESULT_OK, &[3, 5]).unwrap(), [3, 5]);
+        assert!(vst3_preset(K_RESULT_OK, &[]).unwrap().is_empty());
+        assert!(vst3_preset(K_NOT_IMPLEMENTED, &[]).unwrap().is_empty());
+        assert!(vst3_preset(K_NOT_IMPLEMENTED, &[3]).is_err());
+        assert!(vst3_preset(K_RESULT_FALSE, &[3]).is_err());
+        assert!(vst3_preset(K_RESULT_FALSE, &[]).is_err());
+        let slot = "monolith-test:never-loaded";
+        assert_eq!(checked_live_snapshot(slot, spec.clone(), false).unwrap(), None);
+        assert!(get_live_slot_instance(slot).is_none());
+        let knob = ExternalParamInfo {
+            id: 7, title: "Gain".into(), units: String::new(), display: String::new(),
+            value_normalized: 0.1875, default_normalized: 0.5, step_count: 0, read_only: false,
+        };
+        let meter = ExternalParamInfo { id: 8, read_only: true, ..knob.clone() };
+        let invalid = ExternalParamInfo { value_normalized: f64::NAN, ..knob.clone() };
+        assert!(verified_preset(spec.clone(), writable_controls(vec![knob.clone()]).unwrap(), String::new()).is_err());
+        assert!(writable_controls(vec![invalid]).is_err());
+        let controls_only = ExternalPluginSpec { state_chunk_b64: String::new(), ..spec.clone() };
+        assert!(verified_preset(controls_only, writable_controls(vec![meter.clone()]).unwrap(), String::new()).is_err());
+        let next = verified_preset(spec, writable_controls(vec![knob, meter]).unwrap(), "bmV3".into()).unwrap();
+        assert_eq!(next.state_chunk_b64, "bmV3");
+        assert_eq!(next.param_overrides, HashMap::from([(7, 0.1875)]));
+    }
 
     #[test]
     fn five_channel_reverb_accepts_stereo_and_returns_center_and_surrounds() {

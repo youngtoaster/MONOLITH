@@ -32,6 +32,9 @@ struct Fixture {
     sync: bool,
     fail_next_block: bool,
     fail_save: bool,
+    no_state: bool,
+    empty_save: bool,
+    change_on_save: bool,
     process_only: bool,
     stepped: bool,
 }
@@ -50,6 +53,9 @@ unsafe extern "C" fn create(
         sync: id == b"sync",
         fail_next_block: id == b"dropout",
         fail_save: id == b"bad-save",
+        no_state: id == b"no-state",
+        empty_save: id == b"empty-save",
+        change_on_save: id == b"changing-save",
         process_only: id == b"process-only",
         stepped: id == b"stepped",
     });
@@ -79,7 +85,7 @@ unsafe extern "C" fn destroy(p: *const ClapPlugin) {
     drop(Box::from_raw(p.cast_mut()));
 }
 
-unsafe extern "C" fn extension(_: *const ClapPlugin, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn extension(p: *const ClapPlugin, id: *const c_char) -> *const c_void {
     static PARAMS: ClapPluginParams = ClapPluginParams {
         count: Some(count),
         get_info: Some(info),
@@ -94,7 +100,7 @@ unsafe extern "C" fn extension(_: *const ClapPlugin, id: *const c_char) -> *cons
     };
     match CStr::from_ptr(id).to_bytes() {
         b"clap.params" => (&PARAMS as *const ClapPluginParams).cast(),
-        b"clap.state" => (&STATE as *const ClapPluginState).cast(),
+        b"clap.state" if !(*(*p).plugin_data.cast::<Fixture>()).no_state => (&STATE as *const ClapPluginState).cast(),
         _ => std::ptr::null(),
     }
 }
@@ -162,7 +168,13 @@ unsafe extern "C" fn flush(
     }
 }
 unsafe extern "C" fn save(p: *const ClapPlugin, s: *const ClapOStream) -> bool {
-    let fixture = &*(*p).plugin_data.cast::<Fixture>();
+    let fixture = &mut *(*p).plugin_data.cast::<Fixture>();
+    if fixture.empty_save { return true; }
+    // Simulate a native editor gesture inside the serialization interval.
+    if fixture.change_on_save {
+        fixture.change_on_save = false;
+        fixture.gain = 0.625;
+    }
     let bytes = fixture.gain.to_le_bytes();
     let wrote = (*s).write.unwrap()(s, bytes.as_ptr().cast(), 8);
     wrote == 8 && !fixture.fail_save

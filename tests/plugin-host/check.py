@@ -14,9 +14,12 @@ def frame(value):
     return struct.pack("<I", len(payload)) + payload
 
 
-def reply(worker):
+def reply(worker, expected_error=None):
     length, = struct.unpack("<I", worker.stdout.read(4))
     result = json.loads(worker.stdout.read(length))
+    if expected_error:
+        assert expected_error in result.get("Err", ""), result
+        return
     assert "Ok" in result, result
     return result["Ok"]
 
@@ -44,10 +47,10 @@ def start(uid, offline=False, **options):
                 worker.kill()
 
 
-def control(worker, request):
+def control(worker, request, expected_error=None):
     worker.stdin.write(b"\x02" + frame(request))
     worker.stdin.flush()
-    return reply(worker)
+    return reply(worker, expected_error)
 
 
 def check_audio(worker, gain, tempo=120.0):
@@ -79,8 +82,25 @@ with start("dropout") as recovering:
     check_audio(recovering, 1.0)  # bypass exactly the rejected block
     check_audio(recovering, 0.5)
 
+capture = {"CapturePreset": False}
 with start("bad-save") as broken:
-    assert control(broken, "State") == ""
+    assert control(broken, "State") == ""  # compatibility with the old best-effort command
+    control(broken, {"SetParameter": [7, 0.3125]})
+    control(broken, capture, expected_error="failed to save its preset")
+    check_audio(broken, 0.625)
+
+for uid in ("no-state", "empty-save"):
+    with start(uid) as controls_only:
+        control(controls_only, {"SetParameter": [7, 0.3125]})
+        assert control(controls_only, capture) == ["", {"7": 0.3125}]
+        check_audio(controls_only, 0.625)
+
+with start("changing-save") as moving:
+    control(moving, capture, expected_error="controls changed during capture")
+    chunk, values = control(moving, capture)
+    assert base64.b64decode(chunk) == struct.pack("<d", 0.625)
+    assert values == {"7": 0.3125}
+    check_audio(moving, 0.625)
 
 with start("gain") as edited:
     # Save while transport is stopped, without a process call to apply edits.
@@ -103,6 +123,9 @@ with start("process-only") as deferred:
     # with the stale preset value when snapshotting during stopped transport.
     assert base64.b64decode(control(deferred, "State")) == struct.pack("<d", 0.5)
     assert control(deferred, "Parameters")[0]["value_normalized"] == 0.625
+    stopped, overrides = control(deferred, capture)
+    assert base64.b64decode(stopped) == struct.pack("<d", 0.5)
+    assert overrides == {"7": 0.625}
     assert not control(deferred, {"Restore": "AA=="})
     check_audio(deferred, 1.25)
     assert base64.b64decode(control(deferred, "State")) == struct.pack("<d", 1.25)

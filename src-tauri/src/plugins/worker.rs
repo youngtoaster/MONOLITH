@@ -1,5 +1,5 @@
 //! One native process per external insert, including its editor and DSP state.
-use super::instance::{ExternalParamInfo, ExternalPluginSpec, HostedExternalPlugin};
+use super::instance::{CapturedPreset, ExternalParamInfo, ExternalPluginSpec, HostedExternalPlugin};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
@@ -15,13 +15,17 @@ const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 #[derive(Serialize, Deserialize)]
 enum Control {
     Open(String, usize), Close, Parameters, FinishEditing, SetParameter(u32, f64), State, Restore(String),
+    CapturePreset(bool),
 }
 
 fn write_json(w: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
-    let data = serde_json::to_vec(value)?;
+    write_frame(w, &serde_json::to_vec(value)?)
+}
+
+fn write_frame(w: &mut impl Write, data: &[u8]) -> io::Result<()> {
     if data.len() > MAX_MESSAGE { return Err(io::Error::other("Plug-in message too large")); }
     w.write_all(&(data.len() as u32).to_le_bytes())?;
-    w.write_all(&data)?;
+    w.write_all(data)?;
     w.flush()
 }
 
@@ -113,6 +117,9 @@ impl Worker {
     pub(super) fn checked_parameters(&mut self, finish_editing: bool) -> Result<Vec<ExternalParamInfo>, String> {
         self.control(if finish_editing { Control::FinishEditing } else { Control::Parameters })
     }
+    pub(super) fn capture_preset(&mut self, finish_editing: bool) -> Result<CapturedPreset, String> {
+        self.control(Control::CapturePreset(finish_editing))
+    }
     pub(super) fn set(&mut self, id: u32, value: f64) { let _ = self.control::<()>(Control::SetParameter(id, value)); }
     pub(super) fn checked_state(&mut self) -> Result<String, String> { self.control(Control::State) }
     pub(super) fn restore(&mut self, s: &str) -> bool { self.control(Control::Restore(s.into())).unwrap_or(false) }
@@ -180,7 +187,26 @@ pub fn run() -> io::Result<()> {
                     write_json(&mut output, &controls)?;
                 }
                 Control::SetParameter(id, v) => { plugin.set_parameter(id, v); write_json(&mut output, &Result::<(),String>::Ok(()))?; }
-                Control::State => write_json(&mut output, &plugin.checked_state_chunk_b64())?,
+                // Preserve the original best-effort request used by existing
+                // previews. Project writes use the strict operation below.
+                Control::State => write_json(&mut output, &Result::<_, String>::Ok(plugin.get_state_chunk_b64()))?,
+                Control::CapturePreset(finish_editing) => {
+                    let ready = if finish_editing {
+                        super::instance::finish_local_editor("worker")
+                    } else { Ok(()) };
+                    let preset = ready.and_then(|()| plugin.capture_preset(false));
+                    // Bound the complete reply, not just the opaque state.
+                    // Decline oversized presets without killing a healthy worker.
+                    if !matches!(&preset, Ok((state, _)) if state.len() > MAX_MESSAGE) {
+                        let bytes = serde_json::to_vec(&preset)?;
+                        if bytes.len() <= MAX_MESSAGE {
+                            write_frame(&mut output, &bytes)?;
+                            continue;
+                        }
+                    }
+                    let error = Result::<CapturedPreset, String>::Err("Plug-in preset is too large".into());
+                    write_json(&mut output, &error)?;
+                }
                 Control::Restore(s) => write_json(&mut output, &Result::<_,String>::Ok(plugin.set_state_chunk_b64(&s)))?,
             },
             _ => return Err(io::Error::other("Invalid plug-in command")),

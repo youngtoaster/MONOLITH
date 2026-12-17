@@ -28,7 +28,7 @@ function studio(t: test.TestContext, delay = '') {
   const hosts = new Map<string, string>();
   const panel = {
     value: 0.75, meter: 0, readOnly: false, hold: false, unavailable: false, empty: false, warning: '',
-    failOpen: false, failSave: false, prompts: 0, discard: false,
+    failOpen: false, failSave: false, snapshot: 'healthy', prompts: 0, discard: false,
     showing: false, closed: false, holdResponse: false, noControls: false,
     changeOnOpen: false, changeOnClose: false, loseAck: false,
   };
@@ -44,7 +44,7 @@ function studio(t: test.TestContext, delay = '') {
   engineBridge.bindStateProvider(() => ({ ...state(), bundleDir: state().currentBundleDir, playheadBeats: 0 }));
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { __TAURI_INTERNALS__: {
     async invoke(cmd: string, args: {
-      slotId: string; message: string; finishEditing?: boolean; payload: FixturePayload; projectJson: string; bundleDir: string;
+      slotId: string; spec: { state_chunk_b64: string }; message: string; finishEditing?: boolean; payload: FixturePayload; projectJson: string; bundleDir: string;
       request: { session: FixturePayload };
     }) {
       if (args?.slotId) requests.push([cmd, args.slotId]);
@@ -60,9 +60,18 @@ function studio(t: test.TestContext, delay = '') {
           graphs.push(slot.id);
           return;
         }
-        case 'snapshot_external_plugin': return {
-          state_chunk_b64: hosts.get(args.slotId), param_overrides: { 7: panel.value },
-        };
+        case 'snapshot_external_plugin': {
+          if (panel.snapshot === 'interrupted') throw new Error('The plug-in host stopped responding. Remove and reinsert this effect to retry.');
+          if (panel.snapshot === 'missing') return null;
+          const snapshot = {
+            ...args.spec, state_chunk_b64: hosts.get(args.slotId) ?? args.spec.state_chunk_b64,
+            param_overrides: { 7: panel.value },
+          };
+          if (panel.snapshot === 'changed') return { ...snapshot, uid: 'another-plugin' };
+          if (panel.snapshot === 'empty') return { ...snapshot, state_chunk_b64: '' };
+          if (panel.snapshot === 'invalid') return { ...snapshot, param_overrides: { 7: null } };
+          return snapshot;
+        }
         case 'open_external_plugin_editor':
           if (panel.failOpen) throw new Error('Unavailable editor');
           panel.showing = true;
@@ -436,3 +445,71 @@ test('foreign import keeps a checked native editor closed until a failing read r
   assert.equal(panel.showing, true);
   assert.equal(requests.filter(([cmd]) => cmd === 'open_external_plugin_editor').length, 2);
 });
+
+
+test('an interrupted live read preserves all save destinations, the old receipt and the active edit until retry', async t => {
+  const { hosts, graphs, panel, writes } = studio(t);
+  await engineBridge.syncSession(true);
+  await engineBridge.openExternalPluginEditor(gain.id, gain);
+  hosts.set(graphs[0], 'bGl2ZQ==');
+  panel.value = 0.1875;
+  assert.equal(await state().saveCurrentProject(), true);
+  assert.equal(writes[0].tracks[0].inserts[0].stateChunkB64, 'bGl2ZQ==');
+  assert.equal(panel.showing, true);
+  const saved = structuredClone(writes[0]);
+  const revision = state().currentDocumentRevision;
+  state().setLyrics('An unsaved bridge');
+  panel.value = 0.3125;
+  panel.snapshot = 'interrupted';
+  for (const silent of [false, true]) {
+    assert.equal(await state().saveCurrentProject(silent), false);
+    assert.match(state().projectSaveError!, /Could not capture plug-in: .*Gain.*host stopped responding.*retry/);
+    assert.doesNotMatch(state().projectSaveError!, /remove and reinsert/i);
+  }
+  for (const mode of ['save-as', 'save-copy'] as const) {
+    await assert.rejects(state().confirmSaveProject({ mode, projectName: 'Other', targetParentDir: 'Studio/Projects' }),
+      /host stopped responding/);
+  }
+  await assert.rejects(state().saveProjectAsTemplate('Other'), /host stopped responding/);
+  useDawStore.setState({ editRecoveryEnabled: true });
+  assert.equal(await state().captureEditRecovery(true), null);
+  assert.match(state().editRecoveryError!, /host stopped responding/);
+  assert.equal(state().currentBundleDir, original);
+  assert.equal(state().currentDocumentRevision, revision);
+  assert.equal(state().notebook.lyrics, 'An unsaved bridge');
+  assert.equal(state().hasUnsavedChanges, true);
+  assert.deepEqual(writes, [saved]);
+  panel.snapshot = 'healthy';
+  assert.equal(await state().requestSaveProject(), true);
+  assert.equal(writes[1].tracks[0].inserts[0].externalParams?.[7], 0.3125);
+  assert.equal(writes[1].session.notebook?.lyrics, 'An unsaved bridge');
+  assert.equal(state().hasUnsavedChanges, false);
+  assert.equal(state().projectSaveError, null);
+  assert.equal(panel.showing, true);
+});
+
+test('missing in a newly opened project preserves its exact stored preset, unlike a disappeared live host', async t => {
+  const { panel, doc, writes } = studio(t);
+  await engineBridge.syncSession(true);
+  assert.equal(await state().saveCurrentProject(), true);
+  panel.snapshot = 'missing';
+  assert.equal(await state().saveCurrentProject(), false);
+  assert.equal(writes.length, 1);
+  assert.ok(state().importMonoBundleJson(doc).ok);
+  useDawStore.setState({ currentBundleDir: copy, projectNamedByUser: true });
+  state().setLyrics('No plug-in installed here');
+  assert.equal(await state().saveCurrentProject(), true);
+  assert.deepEqual(writes[1].tracks[0].inserts[0], doc.tracks[0].inserts[0]);
+  assert.equal(writes[1].session.notebook?.lyrics, 'No plug-in installed here');
+});
+
+for (const response of ['changed', 'empty', 'invalid']) {
+  test('refuse a ' + response + ' live plug-in snapshot before publishing the project', async t => {
+    const { panel, writes } = studio(t);
+    await engineBridge.syncSession(true);
+    panel.snapshot = response;
+    assert.equal(await state().saveCurrentProject(), false);
+    assert.match(state().projectSaveError!, /Could not capture plug-in/);
+    assert.equal(writes.length, 0);
+  });
+}
