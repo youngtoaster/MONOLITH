@@ -152,7 +152,7 @@ jobs:
           $logs = Join-Path $env:RUNNER_TEMP 'MONOLITH installed editor logs'
           Write-Host ("Installer source " + (git rev-parse HEAD))
           Get-FileHash -LiteralPath $env:MONOLITH_INSTALLER | Format-List
-          python tests/windows/installed-editor-popup.py "$app" "$logs"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/windows/installed-editor-uia.ps1 -InstalledExe "$app" -Logs "$logs"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload installed test diagnostics (not the installer)
         if: always()
