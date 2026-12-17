@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.3.47
+
+- Drag the divider above the Mixer and other lower editors to give them more space, or focus the divider and use the arrow keys. The split keeps the timeline in view and remembers the size when switching tabs or restoring from an expanded editor.
+
 ## 3.3.46
 
 - Short piano-roll previews no longer cut held notes. You can audition the same pitch again immediately after Stop or Pause.

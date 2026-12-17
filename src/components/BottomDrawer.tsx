@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { AudioWaveform, ChevronDown, NotebookPen, Maximize2, Minimize2, Gauge, Piano, Sliders } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import type { EditorTab } from '../types/daw';
+import { DockSplitter, useDockHeight } from './DockSplitter';
 import { DeskMixer } from './DeskMixer';
 import { KeyMatrixEditor } from './KeyMatrixEditor';
 import { MasterRackView } from './MasterRackView';
@@ -35,41 +36,17 @@ export const BottomDrawer: React.FC = () => {
   const setDrawerHeight = useDawStore((s) => s.setDrawerHeight);
 
   const drawerRef = useRef<HTMLElement>(null);
-  const resizeRef = useRef<{ startY: number; startH: number } | null>(null);
+  const dock = useDockHeight(drawerRef, drawerHeightPx);
 
   return (
     <section
       ref={drawerRef}
       data-expanded={drawerOpen && expanded}
       aria-label="Multi-Editor Drawer"
-      style={{ height: drawerOpen ? drawerHeightPx : 38 }}
+      style={{ height: drawerOpen ? dock.height : 38 }}
       className="studio-drawer w-full border-t border-white/[0.08] flex flex-col shrink-0 z-20"
     >
-      {/* Precision Drag-to-Resize Handle */}
-      {drawerOpen && !expanded && (
-        <div
-          role="separator"
-          aria-orientation="horizontal"
-          aria-label="Resize bottom editor drawer"
-          onPointerDown={(e) => {
-            e.preventDefault();
-            e.currentTarget.setPointerCapture(e.pointerId);
-            resizeRef.current = { startY: e.clientY, startH: drawerRef.current?.clientHeight ?? drawerHeightPx };
-          }}
-          onPointerMove={(e) => {
-            if (!resizeRef.current) return;
-            const dy = resizeRef.current.startY - e.clientY;
-            setDrawerHeight(resizeRef.current.startH + dy);
-          }}
-          onPointerUp={() => {
-            resizeRef.current = null;
-          }}
-          onPointerCancel={() => { resizeRef.current = null; }}
-          className="group touch-none h-[5px] w-full flex items-center justify-center bg-transparent hover:bg-[#E59A3C]/15 cursor-ns-resize transition-colors shrink-0"
-        >
-          <span className="w-9 h-[2px] rounded-full bg-white/[0.1] group-hover:bg-[#E59A3C]/70 transition-colors" />
-        </div>
-      )}
+      {drawerOpen && !expanded && <DockSplitter {...dock} setHeight={setDrawerHeight} />}
 
       {/* Sleek Underline Tab Bar */}
       <div className="studio-editor-tabs studio-panel-bar h-[36px] border-b border-white/[0.06] px-3 flex items-center justify-between shrink-0">

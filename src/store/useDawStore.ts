@@ -3243,7 +3243,7 @@ export const useDawStore = create<DawState>((set, get) => {
       activeEditorTab: view === 'master' ? 'master' : 'desk'});
   },
   setDrawerOpen: (open) => set({ drawerOpen: open }),
-  setDrawerHeight: (px) => set({ drawerHeightPx: clamp(px, 160, 640) }),
+  setDrawerHeight: (px) => set({ drawerHeightPx: Math.max(45, Math.round(px)) }),
   setInspectorOpen: (open) => set({ inspectorOpen: open }),
   reviewAuxRouting: (trackId) => {
     if (!get().tracks.some(t => t.id === trackId && t.kind === 'aux')) return;

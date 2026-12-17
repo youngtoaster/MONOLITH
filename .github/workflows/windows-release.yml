@@ -68,6 +68,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/layout/piano-audition.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/dock-resize.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/layout/factory-editors.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/layout/audio-device-guard.py

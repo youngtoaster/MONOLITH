@@ -28,7 +28,7 @@ import { extractRoomCode } from './utils/collabProtocol';
 import { applyThemeToDocument } from './utils/themes';
 
 const modalSelector = 'dialog[open], [aria-modal="true"]';
-const activationSelector = 'button, a[href], [role="menu"]';
+const activationSelector = 'button, a[href], [role="menu"], [role="separator"][aria-label="Resize bottom editor drawer"]';
 
 export function App() {
   // StudioModalShell overlays are not native dialogs. Keep the timeline from
