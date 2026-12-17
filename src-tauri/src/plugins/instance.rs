@@ -15,11 +15,11 @@ use super::host::{
 use super::host::{win_free_library, win_get_proc, win_load_library_isolated};
 use super::vst3_ffi::{
     com_add_ref, com_query_interface, com_release, hex_to_uid, utf16_buf_to_string,
-    AudioBusBuffers, BusInfo, ComponentHandlerObj, HostApplicationObj, IAudioProcessorVtbl,
-    IComponentVtbl, IConnectionPointVtbl, IEditControllerVtbl, IPlugViewVtbl,
+    AudioBusBuffers, BusInfo, ComponentConnection, ComponentHandlerObj, HostApplicationObj,
+    IAudioProcessorVtbl, IComponentVtbl, IEditControllerVtbl, IPlugViewVtbl,
     IPluginFactory3Vtbl, IPluginFactoryVtbl, MemoryStreamObj, ParamID, ParameterChangesObj,
     ParameterInfo, PlugFrameObj, ProcessContext, ProcessData, ProcessSetup, ViewRect, DIR_INPUT,
-    DIR_OUTPUT, IID_IAUDIO_PROCESSOR, IID_ICOMPONENT, IID_ICONNECTION_POINT,
+    DIR_OUTPUT, IID_IAUDIO_PROCESSOR, IID_ICOMPONENT,
     IID_IEDIT_CONTROLLER, IID_IPLUGIN_FACTORY3, K_RESULT_OK, MEDIA_AUDIO, MEDIA_EVENT,
     PARAM_FLAG_IS_READ_ONLY, PROCESS_OFFLINE, PROCESS_REALTIME, SAMPLE_32, SPEAKER_MONO,
     SPEAKER_STEREO,
@@ -299,8 +299,7 @@ struct Vst3Runtime {
     processor: *mut c_void,
     controller: *mut c_void,
     controller_is_component: bool,
-    comp_conn_pt: Option<*mut c_void>,
-    ctrl_conn_pt: Option<*mut c_void>,
+    connection: Option<ComponentConnection>,
     handler: *mut c_void,
     sample_size: i32,
     input_mix: Vec<(f32, f32)>,
@@ -334,14 +333,8 @@ impl Drop for Vst3Runtime {
             let c_vtbl = &*(*(self.component as *mut *const IComponentVtbl));
             let _ = (c_vtbl.setActive)(self.component, 0);
 
-            if let (Some(cp_c), Some(cp_e)) = (self.comp_conn_pt, self.ctrl_conn_pt) {
-                let cp_v1 = &*(*(cp_c as *mut *const IConnectionPointVtbl));
-                let cp_v2 = &*(*(cp_e as *mut *const IConnectionPointVtbl));
-                let _ = (cp_v1.disconnect)(cp_c, cp_e);
-                let _ = (cp_v2.disconnect)(cp_e, cp_c);
-                com_release(cp_c);
-                com_release(cp_e);
-            }
+            // Disconnect before either endpoint is terminated or its DLL unloaded.
+            drop(self.connection.take());
 
             if !self.controller_is_component && !self.controller.is_null() {
                 let e_vtbl = &*(*(self.controller as *mut *const IEditControllerVtbl));
@@ -535,22 +528,6 @@ impl Vst3Runtime {
                 }
             };
 
-            let mut comp_conn_pt = None;
-            let mut ctrl_conn_pt = None;
-            if !controller_is_component && !ctrl_ptr.is_null() {
-                if let (Some(cp_c), Some(cp_e)) = (
-                    com_query_interface(comp_ptr, &IID_ICONNECTION_POINT),
-                    com_query_interface(ctrl_ptr, &IID_ICONNECTION_POINT),
-                ) {
-                    let cp_v1 = &*(*(cp_c as *mut *const IConnectionPointVtbl));
-                    let cp_v2 = &*(*(cp_e as *mut *const IConnectionPointVtbl));
-                    let _ = (cp_v1.connect)(cp_c, cp_e);
-                    let _ = (cp_v2.connect)(cp_e, cp_c);
-                    comp_conn_pt = Some(cp_c);
-                    ctrl_conn_pt = Some(cp_e);
-                }
-            }
-
             let pending_edits = Arc::new(Mutex::new(Vec::new()));
             let restart_flags = Arc::new(AtomicI32::new(0));
             let handler =
@@ -563,14 +540,19 @@ impl Vst3Runtime {
                 ctrl_ptr = std::ptr::null_mut();
             }
 
+            let connection = if !controller_is_component && !ctrl_ptr.is_null() {
+                ComponentConnection::connect(comp_ptr, ctrl_ptr)
+            } else {
+                None
+            };
+
             let me = Self {
                 _module: module,
                 component: comp_ptr,
                 processor: proc_ptr,
                 controller: ctrl_ptr,
                 controller_is_component,
-                comp_conn_pt,
-                ctrl_conn_pt,
+                connection,
                 handler,
                 sample_size,
                 input_mix: speaker_mix(input_layout, true),
@@ -729,16 +711,7 @@ impl Vst3Runtime {
             channel[..n].fill(0.0);
         }
 
-        if let Ok(mut pending) = self.pending_edits.try_lock() {
-            if !pending.is_empty() {
-                self.param_changes.set_updates(&pending);
-                pending.clear();
-            } else {
-                self.param_changes.active_len = 0;
-            }
-        } else {
-            self.param_changes.active_len = 0;
-        }
+        self.param_changes.drain_pending(&self.pending_edits);
 
         let mut in_ptrs = [std::ptr::null_mut(); 64];
         let mut out_ptrs = [std::ptr::null_mut(); 64];

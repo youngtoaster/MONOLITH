@@ -67,7 +67,7 @@ pub const IID_ICOMPONENT: TUID = vst3_uid(0xE831FF31, 0xF2D54301, 0x928EBBEE, 0x
 pub const IID_IAUDIO_PROCESSOR: TUID = vst3_uid(0x42043F99, 0xB7DA453C, 0xA569E79D, 0x9AAEC33D);
 pub const IID_IEDIT_CONTROLLER: TUID = vst3_uid(0xDCD7BBE3, 0x7742448D, 0xA874AACC, 0x979C759E);
 pub const IID_ICOMPONENT_HANDLER: TUID = vst3_uid(0x93A0BEA3, 0x0BD045DB, 0x8E890B0C, 0xC1E46AC6);
-pub const IID_ICONNECTION_POINT: TUID = vst3_uid(0x70A4156F, 0x6E644026, 0x989148BF, 0xAA60D8D1);
+pub const IID_ICONNECTION_POINT: TUID = vst3_uid(0x70A4156F, 0x6E6E4026, 0x989148BF, 0xAA60D8D1);
 pub const IID_IPLUG_VIEW: TUID = vst3_uid(0x5BC32507, 0xD06049EA, 0xA6151B52, 0x2B755B29);
 pub const IID_IPLUG_FRAME: TUID = vst3_uid(0x367FAF01, 0xAFA94693, 0x8D4DA2A0, 0xED0882A3);
 pub const IID_IBSTREAM: TUID = vst3_uid(0xC3BF6EA2, 0x30994752, 0x9B6BF990, 0x1EE33E9B);
@@ -510,6 +510,48 @@ pub struct IConnectionPointVtbl {
     pub notify: unsafe extern "system" fn(this: *mut c_void, message: *mut c_void) -> TResult,
 }
 
+/// Own the two QueryInterface references until both sides are disconnected.
+/// Combined processor/controllers do not need this optional messaging link.
+pub(super) struct ComponentConnection {
+    component: *mut c_void,
+    controller: *mut c_void,
+}
+
+impl ComponentConnection {
+    /// Both arguments must be live VST3 interfaces on the plug-in's control thread.
+    pub(super) unsafe fn connect(component: *mut c_void, controller: *mut c_void) -> Option<Self> {
+        let component = com_query_interface(component, &IID_ICONNECTION_POINT)?;
+        let Some(controller) = com_query_interface(controller, &IID_ICONNECTION_POINT) else {
+            com_release(component);
+            return None;
+        };
+        let processor_vt = &**(component as *const *const IConnectionPointVtbl);
+        let editor_vt = &**(controller as *const *const IConnectionPointVtbl);
+        if component != controller && (processor_vt.connect)(component, controller) == K_RESULT_OK {
+            if (editor_vt.connect)(controller, component) == K_RESULT_OK {
+                return Some(Self { component, controller });
+            }
+            (processor_vt.disconnect)(component, controller);
+        }
+        com_release(component);
+        com_release(controller);
+        None
+    }
+}
+
+impl Drop for ComponentConnection {
+    fn drop(&mut self) {
+        unsafe {
+            let processor_vt = &**(self.component as *const *const IConnectionPointVtbl);
+            let editor_vt = &**(self.controller as *const *const IConnectionPointVtbl);
+            (processor_vt.disconnect)(self.component, self.controller);
+            (editor_vt.disconnect)(self.controller, self.component);
+            com_release(self.component);
+            com_release(self.controller);
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
 pub struct ViewRect {
@@ -919,13 +961,21 @@ unsafe extern "system" fn comp_handler_perform_edit(
     id: ParamID,
     value_normalized: f64,
 ) -> TResult {
+    if !value_normalized.is_finite() {
+        return K_INVALID_ARGUMENT;
+    }
     let me = &*(this as *mut ComponentHandlerObj);
-    if let Ok(mut q) = me.pending_edits.try_lock() {
-        if let Some(existing) = q.iter_mut().find(|(pid, _)| *pid == id) {
-            existing.1 = value_normalized.clamp(0.0, 1.0);
-        } else {
-            q.push((id, value_normalized.clamp(0.0, 1.0)));
-        }
+    // performEdit is a VST3 UI-thread callback. Never acknowledge a dropped edit
+    // when the processor is draining the previous block, especially on mouse-up.
+    // The audio-thread consumer still only tries the lock, never waits for it.
+    let Ok(mut q) = me.pending_edits.lock() else {
+        return K_RESULT_FALSE;
+    };
+    let value = value_normalized.clamp(0.0, 1.0);
+    if let Some(existing) = q.iter_mut().find(|(pid, _)| *pid == id) {
+        existing.1 = value;
+    } else {
+        q.push((id, value));
     }
     K_RESULT_OK
 }
@@ -1193,6 +1243,15 @@ impl ParameterChangesObj {
         })
     }
 
+    pub(super) fn drain_pending(&mut self, pending: &Mutex<Vec<(ParamID, f64)>>) {
+        if let Ok(mut edits) = pending.try_lock() {
+            self.set_updates(&edits);
+            edits.clear();
+        } else {
+            self.active_len = 0;
+        }
+    }
+
     pub fn set_updates(&mut self, updates: &[(ParamID, f64)]) {
         self.active_len = 0;
         for &(pid, val) in updates {
@@ -1336,3 +1395,6 @@ impl PlugFrameObj {
         })) as *mut c_void
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -24,7 +24,15 @@ import { useDawStore } from './store/useDawStore';
 import { extractRoomCode } from './utils/collabProtocol';
 import { applyThemeToDocument } from './utils/themes';
 
+const modalSelector = 'dialog[open], [aria-modal="true"]';
+const activationSelector = 'button, a[href], [role="menu"]';
+
 export function App() {
+  // StudioModalShell overlays are not native dialogs. Keep the timeline from
+  // acting on keys (including Delete and Enter) while focus moves to the modal.
+  const modalOpen = useDawStore(s => s.workspaceModalOpen || s.saveModalOpen ||
+    s.youtubeModalOpen || s.bpmModal.open || s.exportModalOpen || s.audioSettingsModalOpen ||
+    s.pluginManagerModalOpen || s.bundleModalOpen || (s.updateModalOpen && !!s.updateInfo));
   const inspectorOpen = useDawStore((s) => s.inspectorOpen);
   useEffect(() => {
     const compact = window.matchMedia('(max-width: 920px)');
@@ -73,9 +81,11 @@ export function App() {
     const onTransportKey = (event: KeyboardEvent) => {
       if ((event.code !== 'Space' && event.key !== ' ') || event.isComposing ||
           event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      if (event.defaultPrevented || document.querySelector(modalSelector)) return;
       const target = event.target;
       if (target instanceof HTMLElement && (target.isContentEditable ||
-          target.closest('textarea, input:not([type=range]):not([type=button]):not([type=checkbox]):not([type=radio]), [role=textbox]'))) return;
+          target.closest('textarea, select, input:not([type=range]), [role=textbox]') ||
+          target.closest(activationSelector))) return;
       event.preventDefault();
       event.stopPropagation();
       if (!event.repeat) useDawStore.getState().togglePlay();
@@ -89,7 +99,13 @@ export function App() {
       else control.blur();
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('dialog[open]') || (useDawStore.getState().saveModalOpen && e.key === 'Escape')) return;
+      if (e.defaultPrevented || e.isComposing) return;
+      if (document.querySelector(modalSelector)) {
+        // Leave Escape and control activation to the dialog. Never open a second
+        // file picker or replace a partially entered Save As name.
+        if ((e.ctrlKey || e.metaKey) && ['s', 'o', 'i'].includes(e.key.toLowerCase())) e.preventDefault();
+        return;
+      }
       const target = e.target as HTMLElement | null;
       const isFormEl =
         target &&
@@ -101,6 +117,7 @@ export function App() {
       const st = useDawStore.getState();
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
+        if (e.repeat) return;
         if (e.shiftKey) {
           st.openSaveModal('save-as');
         } else if (e.altKey) {
@@ -112,12 +129,12 @@ export function App() {
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
         e.preventDefault();
-        st.setWorkspaceModalOpen(true, 'hub');
+        if (!e.repeat) st.setWorkspaceModalOpen(true, 'hub');
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'i') {
         e.preventDefault();
-        void st.importLocalAudioToTrack();
+        if (!e.repeat) void st.importLocalAudioToTrack();
         return;
       }
       if (
@@ -148,18 +165,7 @@ export function App() {
       }
 
       if (e.key === 'Escape') {
-        if (st.updateModalOpen && !st.updatingNow) {
-          st.deferUpdateLater();
-
-        } else if (st.workspaceModalOpen && st.workspace?.projects_root) {
-          st.setWorkspaceModalOpen(false);
-        } else if (st.youtubeModalOpen) st.setYoutubeModalOpen(false);
-        else if (st.exportModalOpen) st.setExportModalOpen(false);
-        else if (st.audioSettingsModalOpen) st.setAudioSettingsModalOpen(false);
-        else if (st.pluginManagerModalOpen) st.setPluginManagerModalOpen(false);
-        else if (st.bundleModalOpen) st.setBundleModalOpen(false);
-        else if (st.bpmModal.open) st.closeBpmModal();
-        else if (st.openPluginWindows.length > 0) {
+        if (st.openPluginWindows.length > 0) {
           st.closePluginWindow(st.openPluginWindows[st.openPluginWindows.length - 1].pluginId);
         }
         return;
@@ -168,14 +174,18 @@ export function App() {
       if (isFormEl) return;
 
       if (e.key === 'Enter') {
+        if (target?.closest(activationSelector)) {
+          if (e.repeat) e.preventDefault();
+          return;
+        }
         e.preventDefault();
-        useDawStore.getState().rewind();
+        if (!e.repeat) st.rewind();
       } else if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        useDawStore.getState().toggleLoop();
+        if (!e.repeat) st.toggleLoop();
       } else if (e.key.toLowerCase() === 'k' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        useDawStore.getState().toggleMetronome();
-      } else if ((e.key === 'r' || e.key === 'R') && !e.metaKey && !e.ctrlKey) {
-        useDawStore.getState().toggleRecord();
+        if (!e.repeat) st.toggleMetronome();
+      } else if (e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (!e.repeat) st.toggleRecord();
       } else if ((e.key === 't' || e.key === 'T') && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         const st = useDawStore.getState();
@@ -200,7 +210,7 @@ export function App() {
       className="monolith-shell h-dvh w-full overflow-hidden bg-[#0C0C0E] text-[#F1F2F4]"
     >
       {/* 1. Top Control Bar & Hardware LCD Display */}
-      <div className="studio-console">
+      <div className="studio-console" inert={modalOpen}>
       <TopControlBar />
 
       {/* 1b. Active Live Multiplayer Session Ribbon (in-flow, zero panel overlap) */}

@@ -1,14 +1,16 @@
-import { flWrapperNativeState, readFlWrapperPlugin } from './flFormat';
+import { flWrapperNativeState, matchesFlPlugin, readFlWrapperPlugin, type FlPluginIdentity } from './flFormat';
 import { createStockPlugin, STOCK_PLUGIN_CATALOG } from '../data/defaultSession';
 import type { DiscoveredExternalPlugin, LogicInsertSource, PluginInstance, Track } from '../types/daw';
 
-const flKeys = new WeakMap<LogicInsertSource, string | null>();
-function flPluginKey(source: LogicInsertSource) {
-  if (!flKeys.has(source)) {
+const flIdentities = new WeakMap<LogicInsertSource, FlPluginIdentity | null>();
+function flIdentity(source: LogicInsertSource) {
+  if (source.Manufacturer !== 'FL Studio') return null;
+  if (!flIdentities.has(source)) {
     const plugin = readFlWrapperPlugin(source.Raw);
-    flKeys.set(source, plugin ? JSON.stringify(['FL Studio', plugin.format, plugin.uid]) : null);
+    // Don't retain a second copy of the whole preset in the cache.
+    flIdentities.set(source, plugin ? { format: plugin.format, uid: plugin.uid } : null);
   }
-  return flKeys.get(source);
+  return flIdentities.get(source);
 }
 
 const normalized = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -34,24 +36,34 @@ function remakeTarget(name: string) {
     .replace(/^(req|renaissanceeq|renaissanceequalizer|doubler)[246](?:bands?)?$/, '$1');
   return Object.hasOwn(remakeNames,key) ? remakeNames[key] : undefined;
 }
-export function linkMissingRemakes(tracks: Track[]) {
-  return tracks.map(track=>{
-    let changed=false;
-    const inserts=track.inserts.map(insert=>{
-      const source=insert.logicSource;
+
+function preferredImportTarget(source: LogicInsertSource, library: DiscoveredExternalPlugin[]) {
+  const native = flIdentity(source);
+  if (native) {
+    const matches = library.filter(p => matchesFlPlugin(native, p.format, p.uid));
+    if (matches.length) return matches.length === 1 ? matches[0].id : '';
+  }
+  const remake = remakeTarget(source.WavesName || '') ?? remakeTarget(source.Name);
+  if (remake) return 'stock:' + remake;
+  // With an explicit component ID, never guess an external replacement by label.
+  return native ? '' : undefined;
+}
+
+export function linkMissingImports(tracks: Track[], library: DiscoveredExternalPlugin[]) {
+  return tracks.map(track => {
+    const inserts = track.inserts.map(insert => {
+      const source = insert.logicSource;
       if (!source || !needsImportedPluginAssignment(insert)) return insert;
-      const kind=remakeTarget(source.WavesName || '') ?? remakeTarget(source.Name);
-      if (!kind) return insert;
-      changed=true;
-      return {...mapLogicInsert(source,'stock:'+kind,[]),mode:insert.mode,sidechainSourceId:insert.sidechainSourceId};
+      const target = preferredImportTarget(source, library);
+      return target ? replaceImportedInsert(insert, source, target, library) : insert;
     });
-    return changed ? {...track,inserts} : track;
+    return inserts.some((insert, i) => insert !== track.inserts[i]) ? { ...track, inserts } : track;
   });
 }
 
 export function autoLogicTarget(fx: LogicInsertSource, library: DiscoveredExternalPlugin[]): string {
-  const remake = remakeTarget(fx.WavesName || '') ?? remakeTarget(fx.Name);
-  if (remake) return 'stock:' + remake;
+  const preferred = preferredImportTarget(fx, library);
+  if (preferred !== undefined) return preferred;
   const stockName = normalized(fx.Name.replace(/^(?:Apple|Logic Pro(?: X)?)\s*[:·-]?\s+/i, '')
     .replace(/\s*\((?:stereo|mono|dual mono)\)$/i, ''));
   const stock = logicEffects[stockName];
@@ -72,7 +84,7 @@ export function autoLogicTarget(fx: LogicInsertSource, library: DiscoveredExtern
     if (stereo.length === 1 && (waves || candidates.every(p => /waves/i.test(p.vendor)))) return stereo[0].id;
   }
   if (candidates.length === 1) return candidates[0].id;
-  if (!candidates.length && fx.Manufacturer === 'FL Studio' && !flPluginKey(fx) && stock) return 'stock:' + stock;
+  if (!candidates.length && fx.Manufacturer === 'FL Studio' && stock) return 'stock:' + stock;
   return '';
 }
 
@@ -96,8 +108,8 @@ export function importedPluginKey(source: LogicInsertSource) {
   // Component codes are case-sensitive. Waves shells can also share a component code.
   const name = (value?: string) => (value ?? '').trim().toLowerCase();
   const fl = source.Manufacturer === 'FL Studio';
-  const nativeKey = fl ? flPluginKey(source) : null;
-  if (nativeKey) return nativeKey;
+  const native = flIdentity(source);
+  if (native) return JSON.stringify(['FL Studio', native.format, native.uid]);
   return JSON.stringify([source.Manufacturer, fl ? name(source.Subtype) : source.Subtype, name(source.Role),
     name(source.Name), name(source.WavesName)]);
 }
@@ -113,6 +125,24 @@ function isExternalTarget(insert: PluginInstance, plugin: DiscoveredExternalPlug
     && insert.externalPath === plugin.path && insert.externalFormat === plugin.format;
 }
 
+function replaceImportedInsert(insert: PluginInstance, original: LogicInsertSource,
+  target: string, library: DiscoveredExternalPlugin[]) {
+  const replacement = mapLogicInsert(original, target, library);
+  // The old ID belongs to a different hosted instance. Retain per-slot controls
+  // while keeping native state and parameter IDs tied to their original plug-in.
+  return {
+    ...replacement,
+    bypass: replacement.bypass || (insert.logicRecall !== 'skipped' && !needsImportedPluginAssignment(insert) && insert.bypass),
+    mode: insert.mode,
+    sidechainSourceId: insert.sidechainSourceId,
+    params: {
+      ...replacement.params,
+      ...(insert.params.mixPct === undefined ? {} : { mixPct: insert.params.mixPct }),
+      ...(insert.params.outputDb === undefined ? {} : { outputDb: insert.params.outputDb }),
+    },
+  };
+}
+
 export function replaceLogicAssignments(tracks: Track[], source: LogicInsertSource,
   target: string, library: DiscoveredExternalPlugin[]) {
   const key = importedPluginKey(source);
@@ -124,20 +154,7 @@ export function replaceLogicAssignments(tracks: Track[], source: LogicInsertSour
       if (target === 'skip' && insert.logicRecall === 'skipped') return insert;
       if (plugin && isExternalTarget(insert, plugin) && insert.logicRecall !== 'unmatched') return insert;
       if (target === 'stock:' + insert.kind || (target === 'missing' && insert.logicRecall === 'unmatched')) return insert;
-      const replacement = mapLogicInsert(original, target, library);
-      // The old ID belongs to a different hosted instance. Retain per-slot controls
-      // while keeping native state and parameter IDs tied to their original plug-in.
-      return {
-        ...replacement,
-        bypass: replacement.bypass || (insert.logicRecall !== 'skipped' && !needsImportedPluginAssignment(insert) && insert.bypass),
-        mode: insert.mode,
-        sidechainSourceId: insert.sidechainSourceId,
-        params: {
-          ...replacement.params,
-          ...(insert.params.mixPct === undefined ? {} : { mixPct: insert.params.mixPct }),
-          ...(insert.params.outputDb === undefined ? {} : { outputDb: insert.params.outputDb }),
-        },
-      };
+      return replaceImportedInsert(insert, original, target, library);
     });
     return inserts.some((insert, index) => insert !== track.inserts[index]) ? { ...track, inserts } : track;
   });

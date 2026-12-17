@@ -436,6 +436,66 @@ impl PreparedRegion {
 // The meter wire format is limited to 32 channels. It must not truncate audio buses.
 const MAX_MIX_TRACKS: usize = 256;
 
+// Keep the complete stereo frame together on overrun: a single-channel write would
+// swap left and right on every subsequent frame. There is only one producer.
+#[inline]
+fn push_stereo(tx: &mut ringbuf::HeapProd<f32>, left: f32, right: f32) {
+    if tx.vacant_len() >= 2 {
+        tx.push_slice(&[left, right]);
+    }
+}
+
+// Read directly from the occupied ring slices, never through the destination.
+// Downsampling can need more source frames than the entire output scratch buffer.
+// The clock remainder is in units of 1/output_rate source frames.
+fn read_live_input(
+    rx: &mut ringbuf::HeapCons<f32>,
+    dest: &mut [f32],
+    input_rate: u32,
+    output_rate: u32,
+    phase: &mut u64,
+) -> usize {
+    let frames = dest.len() / 2;
+    let input = u64::from(input_rate);
+    let output = u64::from(output_rate);
+    let needed = (frames as u64 * input).div_ceil(output) as usize;
+    let queued = rx.occupied_len() / 2;
+    // An input packet can span several output callbacks, especially when a
+    // callback is split at a loop boundary. Don't discard it as stale audio.
+    let keep = needed.max(input_rate as usize / 100) * 3;
+    if queued > keep {
+        rx.skip((queued - needed) * 2);
+        *phase = 0;
+    }
+    if input == output {
+        *phase = 0;
+        return rx.pop_slice(dest) / 2;
+    }
+
+    let (head, tail) = rx.as_slices();
+    let available = (head.len() + tail.len()) / 2;
+    let sample = |i: usize| if i < head.len() { head[i] } else { tail[i - head.len()] };
+    let mut position = *phase;
+    let mut written = 0;
+    for frame in dest.chunks_exact_mut(2) {
+        let i = (position / output) as usize;
+        if i >= available {
+            break;
+        }
+        let next = (i + 1).min(available - 1);
+        let frac = (position % output) as f32 / output as f32;
+        for (ch, out) in frame.iter_mut().enumerate() {
+            *out = sample(i * 2 + ch) * (1.0 - frac) + sample(next * 2 + ch) * frac;
+        }
+        position += input;
+        written += 1;
+    }
+    let consumed = ((position / output) as usize).min(available);
+    rx.skip(consumed * 2);
+    *phase = if written == frames { position - consumed as u64 * output } else { 0 };
+    written
+}
+
 /// Real-time audio processor executed strictly inside the `cpal` audio thread
 /// (or fallback tick thread when no audio device exists).
 pub struct RtProcessor {
@@ -456,8 +516,7 @@ pub struct RtProcessor {
     recorded_samples: u64,
     live_input_peak: f32,
     input_sr: Arc<AtomicU32>,
-    in_last_l: f32,
-    in_last_r: f32,
+    input_phase: u64,
     loop_enabled: bool,
     loop_start: f64,
     loop_end: f64,
@@ -556,8 +615,7 @@ impl RtProcessor {
             recorded_samples: 0,
             live_input_peak: 0.0,
             input_sr: Arc::new(AtomicU32::new(sr)),
-            in_last_l: 0.0,
-            in_last_r: 0.0,
+            input_phase: 0,
             loop_enabled: false,
             loop_start: 0.0,
             loop_end: 32.0,
@@ -604,6 +662,7 @@ impl RtProcessor {
     }
 
     pub fn set_sample_rate(&mut self, new_sr: u32) {
+        self.input_phase = 0;
         let sr = new_sr.max(8000);
         if (self.sample_rate - sr as f64).abs() < 1.0 {
             return;
@@ -657,9 +716,10 @@ impl RtProcessor {
             EngineCommand::StartRecording { tx, count_in_beats } => {
                 if let Ok(mut guard) = self.input_rx.try_lock() {
                     if let Some(ref mut rx) = *guard {
-                        while rx.try_pop().is_some() {}
+                        rx.clear();
                     }
                 }
+                self.input_phase = 0;
                 self.record_tx = tx;
                 self.recorded_samples = 0;
                 self.live_input_peak = 0.0;
@@ -805,73 +865,22 @@ impl RtProcessor {
         let n = output.len() / ch;
         self.ensure_block_capacity(n);
 
-        // Read & sample-rate match live audio input samples from lock-free ring buffer (non-blocking)
-        let mut input_len_frames = 0usize;
-        let mut block_in_peak = 0.0_f32;
+        // Monitor and record the same rate-matched stereo signal.
+        let mut input_len_frames = 0;
         if let Ok(mut guard) = self.input_rx.try_lock() {
-            if let Some(ref mut rx) = *guard {
-                let in_sr = self.input_sr.load(Ordering::Relaxed).max(8_000) as f64;
-                let ratio = (in_sr / self.sample_rate.max(8_000.0)).clamp(0.15, 4.0);
-                let avail_frames = rx.occupied_len() / 2;
-                let max_keep = ((n as f64 * ratio).ceil() as usize * 3).max(n * 3);
-                if avail_frames > max_keep {
-                    let drop_frames = avail_frames - ((n as f64 * ratio).ceil() as usize);
-                    for _ in 0..(drop_frames * 2) {
-                        let _ = rx.try_pop();
-                    }
-                }
-
-                let avail_now = rx.occupied_len() / 2;
-                let target_in_frames = ((n as f64 * ratio).round() as usize).max(1);
-                let read_frames = avail_now.min(target_in_frames.max(n));
-
-                if read_frames > 0 {
-                    if (ratio - 1.0).abs() < 0.002 && avail_now >= n {
-                        for f in 0..n {
-                            let l = rx.try_pop().unwrap_or(0.0);
-                            let r = rx.try_pop().unwrap_or(l);
-                            self.input_scratch[f * 2] = l;
-                            self.input_scratch[f * 2 + 1] = r;
-                            block_in_peak = block_in_peak.max(l.abs()).max(r.abs());
-                            self.in_last_l = l;
-                            self.in_last_r = r;
-                        }
-                        input_len_frames = n;
-                    } else {
-                        let pop_frames = avail_now.min(target_in_frames);
-                        for k in 0..pop_frames {
-                            let l = rx.try_pop().unwrap_or(0.0);
-                            let r = rx.try_pop().unwrap_or(l);
-                            self.input_scratch[k * 2] = l;
-                            self.input_scratch[k * 2 + 1] = r;
-                        }
-                        if pop_frames > 0 {
-                            // Linearly resample from pop_frames -> n frames in-place from back to front so zero allocs needed
-                            for f in (0..n).rev() {
-                                let src_pos = if pop_frames > 1 && n > 1 {
-                                    (f as f64 / (n - 1) as f64) * (pop_frames - 1) as f64
-                                } else {
-                                    0.0
-                                };
-                                let i0 = (src_pos as usize).min(pop_frames - 1);
-                                let i1 = (i0 + 1).min(pop_frames - 1);
-                                let frac = (src_pos - i0 as f64) as f32;
-                                let l = self.input_scratch[i0 * 2] * (1.0 - frac)
-                                    + self.input_scratch[i1 * 2] * frac;
-                                let r = self.input_scratch[i0 * 2 + 1] * (1.0 - frac)
-                                    + self.input_scratch[i1 * 2 + 1] * frac;
-                                self.input_scratch[f * 2] = l;
-                                self.input_scratch[f * 2 + 1] = r;
-                                block_in_peak = block_in_peak.max(l.abs()).max(r.abs());
-                            }
-                            self.in_last_l = self.input_scratch[(n - 1) * 2];
-                            self.in_last_r = self.input_scratch[(n - 1) * 2 + 1];
-                            input_len_frames = n;
-                        }
-                    }
-                }
+            if let Some(rx) = guard.as_mut() {
+                input_len_frames = read_live_input(
+                    rx,
+                    &mut self.input_scratch[..n * 2],
+                    self.input_sr.load(Ordering::Relaxed).max(8_000),
+                    self.sample_rate as u32,
+                    &mut self.input_phase,
+                );
             }
         }
+        let block_in_peak = self.input_scratch[..input_len_frames * 2]
+            .iter()
+            .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
         self.live_input_peak = if block_in_peak > self.live_input_peak {
             block_in_peak
         } else {
@@ -885,10 +894,9 @@ impl RtProcessor {
                     let (il, ir) = if f < input_len_frames {
                         (self.input_scratch[f * 2], self.input_scratch[f * 2 + 1])
                     } else {
-                        (self.in_last_l * 0.5, self.in_last_r * 0.5)
+                        (0.0, 0.0)
                     };
-                    let _ = rec_tx.try_push(il);
-                    let _ = rec_tx.try_push(ir);
+                    push_stereo(rec_tx, il, ir);
                 }
                 self.recorded_samples += n as u64;
             }
@@ -1361,10 +1369,11 @@ impl RtProcessor {
                 self.count_in_samples_left = 0;
                 if let Ok(mut guard) = self.input_rx.try_lock() {
                     if let Some(ref mut rx) = *guard {
-                        while rx.try_pop().is_some() {}
+                        rx.clear();
                     }
                 }
                 self.recorded_samples = 0;
+                self.input_phase = 0;
                 self.recording = self.record_tx.is_some();
             } else {
                 self.count_in_samples_left -= n as u64;
@@ -1724,8 +1733,7 @@ impl AudioEngineHandle {
                             for frame in data.chunks(in_ch) {
                                 let l = frame[0] as f32 / 32768.0;
                                 let r = if in_ch >= 2 { frame[1] as f32 / 32768.0 } else { l };
-                                let _ = in_prod.try_push(l);
-                                let _ = in_prod.try_push(r);
+                                push_stereo(&mut in_prod, l, r);
                             }
                         },
                         |_| {},
@@ -1738,8 +1746,7 @@ impl AudioEngineHandle {
                             for frame in data.chunks(in_ch) {
                                 let l = frame[0] as f32 * SCALE;
                                 let r = if in_ch >= 2 { frame[1] as f32 * SCALE } else { l };
-                                let _ = in_prod.try_push(l);
-                                let _ = in_prod.try_push(r);
+                                push_stereo(&mut in_prod, l, r);
                             }
                         },
                         |_| {},
@@ -1751,8 +1758,7 @@ impl AudioEngineHandle {
                             for frame in data.chunks(in_ch) {
                                 let l = (frame[0] as f32 - 32768.0) / 32768.0;
                                 let r = if in_ch >= 2 { (frame[1] as f32 - 32768.0) / 32768.0 } else { l };
-                                let _ = in_prod.try_push(l);
-                                let _ = in_prod.try_push(r);
+                                push_stereo(&mut in_prod, l, r);
                             }
                         },
                         |_| {},
@@ -1764,8 +1770,7 @@ impl AudioEngineHandle {
                             for frame in data.chunks(in_ch) {
                                 let l = frame[0];
                                 let r = if in_ch >= 2 { frame[1] } else { l };
-                                let _ = in_prod.try_push(l);
-                                let _ = in_prod.try_push(r);
+                                push_stereo(&mut in_prod, l, r);
                             }
                         },
                         |_| {},
@@ -2341,6 +2346,108 @@ mod tests {
             } else {
                 Vec::new()
             },
+        }
+    }
+
+    // Run the actual output callback with a stereo ramp at the microphone's clock.
+    // Check the raw stream sent to the recorder and the post-pan monitor together.
+    fn check_live_input(input_rate: u32, output_rate: u32, blocks: &[usize]) {
+        let (_, cmd_rx) = bounded(4);
+        let (_, midi_rx) = bounded(4);
+        let (telemetry_tx, _) = HeapRb::new(8).split();
+        let (reaper_tx, _) = bounded(2);
+        let (mut mic, input) = HeapRb::<f32>::new(INPUT_RB_CAPACITY).split();
+        let mut rt = RtProcessor::new(
+            output_rate, 4096, cmd_rx, midi_rx, telemetry_tx,
+            Arc::new(Mutex::new(Some(input))), reaper_tx,
+        );
+        rt.input_sr.store(input_rate, Ordering::Relaxed);
+        rt.graph.tracks.push(PreparedTrack {
+            kind: TrackKindRt::Audio, trim_lin: 1.0, fader_lin: 1.0, pan: 0.0,
+            mute: false, solo: false, solo_safe: false, record_arm: true,
+            input_monitor: true, phase: 1.0, output_bus_index: None,
+            group_id: None, vca_target_group: None, synth_patch: SynthPatch::AnalogPad,
+            automation_enabled: false, automation_points: vec![], sends: vec![], inserts: vec![],
+        });
+        let (tx, mut recorded) = HeapRb::<f32>::new(8192).split();
+        rt.apply_command(EngineCommand::StartRecording { tx: Some(tx), count_in_beats: 0.0 }, true);
+        let ratio = input_rate as f64 / output_rate as f64;
+        let mut supplied = 0usize;
+        let mut played = 0usize;
+        for &n in blocks {
+            let target = ((played + n) as f64 * ratio).ceil() as usize + 1;
+            while supplied < target {
+                let x = supplied as f32 / 65_536.0;
+                push_stereo(&mut mic, x, -0.25 - x);
+                supplied += 1;
+            }
+            let mut output = vec![0.0; n * 2];
+            rt.process_interleaved(&mut output, 2, true);
+            assert_eq!(recorded.occupied_len(), n * 2);
+            for frame in output.chunks_exact(2) {
+                let x = (played as f64 * ratio / 65_536.0) as f32;
+                for (monitor, expected) in frame.iter().zip([x, -0.25 - x]) {
+                    let raw = recorded.try_pop().unwrap();
+                    assert!((raw - expected).abs() < 1e-6, "frame {played}: {raw} != {expected}");
+                    assert!((monitor - expected * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+                }
+                played += 1;
+            }
+        }
+
+        // An input dropout must not repeat the last microphone sample as DC.
+        rt.input_rx.lock().unwrap().as_mut().unwrap().clear();
+        let mut output = [1.0; 16];
+        rt.process_interleaved(&mut output, 2, true);
+        assert_eq!(output, [0.0; 16]);
+        let mut raw = [1.0; 16];
+        assert_eq!(recorded.pop_slice(&mut raw), 16);
+        assert_eq!(raw, [0.0; 16]);
+    }
+
+    #[test]
+    fn live_input_handles_more_source_frames_than_callback_capacity() {
+        // 4,458 source frames must not be copied into a 4,096-frame output scratch buffer.
+        check_live_input(96_000, 44_100, &[2048]);
+    }
+
+    #[test]
+    fn live_input_tracks_stereo_frames_across_rates_and_block_boundaries() {
+        for (input, output) in [(96_000, 48_000), (48_000, 44_100), (44_100, 48_000), (48_000, 48_000)] {
+            check_live_input(input, output, &[256, 1, 127, 480, 64, 1024, 512, 3]);
+        }
+    }
+
+    #[test]
+    fn live_input_keeps_wrapped_stereo_pairs_and_skips_incomplete_writes() {
+        let (mut tx, mut rx) = HeapRb::<f32>::new(9).split();
+        for i in 0..5 {
+            push_stereo(&mut tx, i as f32, -(i as f32));
+        }
+        // A single vacant slot cannot hold frame 4. Consume frame 0, then
+        // write frame 4 across the end of the physical allocation.
+        assert_eq!(rx.occupied_len(), 8);
+        rx.skip(2);
+        push_stereo(&mut tx, 4.0, -4.0);
+        let mut phase = 0;
+        let mut buf = [0.0; 6];
+        assert_eq!(read_live_input(&mut rx, &mut buf, 72_000, 48_000, &mut phase), 3);
+        assert_eq!(buf, [1.0, -1.0, 2.5, -2.5, 4.0, -4.0]);
+        assert!(rx.is_empty());
+    }
+
+    #[test]
+    fn live_input_short_loop_split_does_not_discard_the_next_packet() {
+        let (mut tx, mut rx) = HeapRb::<f32>::new(960).split();
+        for i in 0..480 {
+            push_stereo(&mut tx, i as f32, -(i as f32));
+        }
+        let mut phase = 0;
+        let mut buf = [0.0; 960];
+        assert_eq!(read_live_input(&mut rx, &mut buf[..2], 48_000, 48_000, &mut phase), 1);
+        assert_eq!(read_live_input(&mut rx, &mut buf[2..], 48_000, 48_000, &mut phase), 479);
+        for (i, frame) in buf.chunks_exact(2).enumerate() {
+            assert_eq!(frame, [i as f32, -(i as f32)]);
         }
     }
 

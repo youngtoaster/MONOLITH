@@ -57,24 +57,33 @@ export const ExportBounceModal: React.FC = () => {
   const [format, setFormat] = useState<ExportFormat>('wav-24');
   const [dither, setDither] = useState<DitherMode>('noise-shaped');
   const [exportSr, setExportSr] = useState<44100 | 48000 | 96000>(sampleRate);
-  const [normalizeLoudness, setNormalizeLoudness] = useState(true);
+  // The renderer normalizes each file separately. Never carry the master's
+  // setting over to stems or a quiet part can come back as loud as the lead.
+  const [normalizeByScope, setNormalizeByScope] = useState<Record<ExportScope, boolean>>({
+    master: true,
+    'track-stems': false,
+    'bus-stems': false,
+  });
+  const normalizeLoudness = normalizeByScope[scope];
   const [targetLufs, setTargetLufs] = useState(-14.0);
   const [ceilingDbtp, setCeilingDbtp] = useState(-1.0);
   const [baseName, setBaseName] = useState(projectTitle || 'Monolith_Mix');
   const [outputDir, setOutputDir] = useState('');
   const [bouncing, setBouncing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [doneResult, setDoneResult] = useState<ExportResult | null>(null);
+  const [doneResult, setDoneResult] = useState<(ExportResult & { outputDir: string }) | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setBaseName(projectTitle || 'Monolith_Mix');
     setExportSr(sampleRate);
-    if (!outputDir && workspace?.bounces_dir) {
-      setOutputDir(workspace.bounces_dir);
-    }
     setErrorMsg(null);
-  }, [open, projectTitle, sampleRate, workspace?.bounces_dir, outputDir]);
+  }, [open, projectTitle, sampleRate]);
+
+  useEffect(() => {
+    if (open) setOutputDir(current => current || workspace?.bounces_dir || '');
+    else setNormalizeByScope(prev => ({ master: prev.master, 'track-stems': false, 'bus-stems': false }));
+  }, [open, workspace?.bounces_dir]);
 
   if (!open) return null;
 
@@ -111,8 +120,11 @@ export const ExportBounceModal: React.FC = () => {
         outputDir: dest,
         baseName: baseName.trim() || 'Monolith_Mix',
       });
-      setDoneResult(res);
-      showToast(`Exported ${res.files.length} file(s) (${res.integrated_lufs.toFixed(1)} LUFS)`);
+      setDoneResult({ ...res, outputDir: dest });
+      // The native summary meters describe only the last file written.
+      showToast(res.files.length === 1
+        ? `Exported 1 file (${res.integrated_lufs.toFixed(1)} LUFS)`
+        : `Exported ${res.files.length} files`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -139,6 +151,7 @@ export const ExportBounceModal: React.FC = () => {
         </div>
       )}
 
+        <fieldset disabled={bouncing} className="min-w-0 space-y-5">
           {/* Export Scope */}
           <div>
             <label className="block text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted mb-1.5">
@@ -157,6 +170,7 @@ export const ExportBounceModal: React.FC = () => {
                   <button
                     key={item.id}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => setScope(item.id)}
                     className={`p-2.5 rounded border text-left transition-colors ${
                       active
@@ -230,14 +244,25 @@ export const ExportBounceModal: React.FC = () => {
                 <input
                   type="checkbox"
                   checked={normalizeLoudness}
-                  onChange={(e) => setNormalizeLoudness(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setNormalizeByScope(prev => ({ ...prev, [scope]: checked }));
+                  }}
                   className="accent-[#E59A3C]"
                 />
-                <span className="text-[11px] font-semibold">EBU R128 Loudness Normalize</span>
+                <span className="text-[11px] font-semibold">
+                  {scope === 'master' ? 'EBU R128 Loudness Normalize' : 'Normalize each stem separately'}
+                </span>
               </label>
+              {scope !== 'master' && (
+                <p className={`text-[11px] ${normalizeLoudness ? 'text-[#F2B15B]' : 'text-studio-muted'}`}>
+                  {normalizeLoudness ? 'This can change the balance between stems.' : 'Off preserves the relative levels in your mix.'}
+                </p>
+              )}
               <div className="flex items-center gap-2 font-mono text-[11px]">
                 <input
                   type="number"
+                  aria-label="Target loudness (LUFS)"
                   step={0.5}
                   min={-24}
                   max={-6}
@@ -249,6 +274,7 @@ export const ExportBounceModal: React.FC = () => {
                 <span className="text-[#7C8292]">LUFS</span>
                 <input
                   type="number"
+                  aria-label="True peak ceiling (dBTP)"
                   step={0.1}
                   min={-3}
                   max={0}
@@ -299,6 +325,7 @@ export const ExportBounceModal: React.FC = () => {
               </div>
             </div>
           </div>
+        </fieldset>
 
           {doneResult && (
             <div className="p-3 rounded bg-[#13221C] border border-[#45C486]/40 space-y-2">
@@ -307,9 +334,11 @@ export const ExportBounceModal: React.FC = () => {
                   <CheckCircle2 size={14} />
                   Bounce Complete ({doneResult.files.length} file{doneResult.files.length === 1 ? '' : 's'})
                 </span>
-                <span className="text-[11px] font-mono text-[#D5E6DD]">
-                  {doneResult.integrated_lufs.toFixed(1)} LUFS · {doneResult.true_peak_dbtp.toFixed(1)} dBTP
-                </span>
+                {doneResult.files.length === 1 && (
+                  <span className="text-[11px] font-mono text-[#D5E6DD]">
+                    {doneResult.integrated_lufs.toFixed(1)} LUFS · {doneResult.true_peak_dbtp.toFixed(1)} dBTP
+                  </span>
+                )}
               </div>
               <div className="max-h-24 overflow-y-auto space-y-0.5 text-[10.5px] font-mono text-[#A6BEB2]">
                 {doneResult.files.map((f) => (
@@ -318,10 +347,10 @@ export const ExportBounceModal: React.FC = () => {
                   </div>
                 ))}
               </div>
-              {outputDir && (
+              {doneResult.outputDir && (
                 <button
                   type="button"
-                  onClick={() => void engineBridge.openPathInExplorer(outputDir)}
+                  onClick={() => void engineBridge.openPathInExplorer(doneResult.outputDir)}
                   className="h-7 px-2.5 rounded bg-[#1B332A] hover:bg-[#234337] text-[11px] font-semibold text-[#7CE7B2] flex items-center gap-1.5"
                 >
                   <FolderOpen size={12} />
@@ -335,7 +364,8 @@ export const ExportBounceModal: React.FC = () => {
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="h-9 px-4 rounded-[7px] hw-keycap border border-white/[0.08] text-[#D5DAE4] hover:text-white"
+              disabled={bouncing}
+              className="h-9 px-4 rounded-[7px] hw-keycap border border-white/[0.08] text-[#D5DAE4] hover:text-white disabled:opacity-40"
             >
               Close
             </button>

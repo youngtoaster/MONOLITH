@@ -96,6 +96,40 @@ with sync_playwright() as playwright:
             count_in.press("Escape")
             count_in.select_option("2")
             assert count_in.input_value() == "2"
+            # Keyboard activation belongs to the focused control. The default
+            # armed MIDI track lets us test Record without microphone hardware.
+            transport = page.locator(".monolith-shell")
+            count_in.press("Space")
+            page.keyboard.press("Escape")
+            assert transport.get_attribute("data-transport-state") == "stopped"
+            cycle_button = page.get_by_role("button", name="Loop Cycle", exact=True)
+            original_cycle = cycle_button.get_attribute("aria-pressed")
+            cycle_button.press("Space")
+            assert cycle_button.get_attribute("aria-pressed") != original_cycle
+            cycle_button.press("Enter")
+            assert cycle_button.get_attribute("aria-pressed") == original_cycle
+            arrange.focus()
+            page.keyboard.press("Alt+r")
+            assert transport.get_attribute("data-transport-state") == "stopped"
+            page.keyboard.down("r")
+            assert transport.get_attribute("data-transport-state") == "recording"
+            page.keyboard.down("r")  # OS auto-repeat must not split the take.
+            page.keyboard.up("r")
+            assert transport.get_attribute("data-transport-state") == "recording"
+            page.keyboard.press("Space")
+            assert transport.get_attribute("data-transport-state") == "stopped"
+            page.keyboard.press("Control+Shift+s")
+            save_as = page.get_by_role("dialog", name="Save Project As")
+            project_name = save_as.get_by_label("Project Name")
+            project_name.fill("Keep my mix")
+            page.keyboard.press("Control+s")
+            assert project_name.input_value() == "Keep my mix"
+            cancel = save_as.get_by_role("button", name="Cancel", exact=True)
+            cancel.press("r")
+            assert transport.get_attribute("data-transport-state") == "stopped"
+            cancel.press("Space")
+            save_as.wait_for(state="hidden")
+            assert transport.get_attribute("data-transport-state") == "stopped"
             header = arrange.locator('[data-testid^="track-header-"]').first
             volume = header.get_by_role("slider", name="Track volume", exact=False)
             volume.press("Home")
@@ -103,7 +137,9 @@ with sync_playwright() as playwright:
             assert volume.input_value() == "-71.9"
             header.get_by_role("button", name="Delete track", exact=False).click()
             confirm = page.get_by_role("dialog", name="Delete track?")
-            confirm.get_by_role("button", name="Cancel").click()
+            confirm.get_by_role("button", name="Cancel").press("Space")
+            confirm.wait_for(state="hidden")
+            assert transport.get_attribute("data-transport-state") == "stopped"
             assert header.is_visible()
             cycle = arrange.get_by_test_id("loop-cycle-bar")
             cycle_box = cycle.bounding_box()
@@ -309,7 +345,55 @@ with sync_playwright() as playwright:
             page.wait_for_timeout(350)
             assert rack.evaluate("e=>e.scrollHeight") == height
             rack.get_by_role("button", name="Export mix…").click()
-            page.get_by_role("dialog", name="Offline Mixdown and Stems Bounce").wait_for()
+            export = page.get_by_role("dialog", name="Offline Mixdown and Stems Bounce")
+            export.wait_for()
+            # Keep the real dialog and bridge; replace just the native desktop boundary.
+            page.evaluate("""() => {
+                window.__TAURI_INTERNALS__ = {invoke: async (cmd, args) => {
+                    if (cmd === 'dialog_pick_folder') return 'D:/Bounces';
+                    if (cmd === 'workspace_open_explorer') window.openedFolder = args.path;
+                    if (cmd === 'export_bounce') {
+                        window.bounceRequest = args.request;
+                        return new Promise(resolve => {
+                            window.finishBounce = () => resolve({
+                                files: ['D:/Bounces/lead.wav', 'D:/Bounces/pad.wav'],
+                                integrated_lufs: -32.1, true_peak_dbtp: -22, dither_applied: 'None'
+                            });
+                        });
+                    }
+                }};
+            }""")
+            normalize = export.get_by_role("checkbox")
+            assert normalize.is_checked()
+            export.get_by_role("button", name="Track Stems").click()
+            assert not normalize.is_checked()
+            assert export.get_by_label("Target loudness (LUFS)").is_disabled()
+            prefix = export.get_by_role("textbox", name="File Prefix")
+            prefix.fill("Dry Takes")
+            export.get_by_role("combobox", name="Render Sample Rate").select_option("96000")
+            export.get_by_role("button", name="Browse...").click()
+            export.get_by_role("button", name="Start Bounce").click()
+            request = page.evaluate("window.bounceRequest")
+            assert request["scope"] == "TrackStems" and request["normalize_loudness"] is False
+            assert request["output_dir"] == "D:/Bounces" and request["base_name"] == "Dry Takes"
+            assert request["sample_rate"] == 96000 and request["session"]["tracks"]
+            assert prefix.is_disabled() and export.get_by_role("button", name="Close", exact=True).is_disabled()
+            page.evaluate("window.finishBounce()")
+            export.get_by_text("Bounce Complete (2 files)").wait_for()
+            assert "-32.1 LUFS" not in export.inner_text()
+            export.get_by_placeholder("Select output folder...").fill("E:/Other")
+            export.get_by_role("button", name="Open Output Folder in Explorer").click()
+            assert page.evaluate("window.openedFolder") == "D:/Bounces"
+            normalize.check()
+            export.get_by_role("button", name="Bus Stems").click()
+            assert not normalize.is_checked()
+            export.get_by_role("button", name="Master Stereo").click()
+            assert normalize.is_checked()
+            export.get_by_role("button", name="Track Stems").click()
+            assert normalize.is_checked()
+            export.get_by_role("button", name="Close", exact=True).click()
+            rack.get_by_role("button", name="Export mix…").click()
+            assert not normalize.is_checked()
         if width == 2560:
             headers = arrange.locator('[data-testid^="track-header-"]')
             original_ids = headers.evaluate_all("nodes => nodes.map(n => n.dataset.testid)")

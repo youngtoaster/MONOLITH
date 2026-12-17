@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.3.6
+
+- Fixed a crash and scrambled stereo monitoring or audio recording when the input and output run at different sample rates. Incoming audio now keeps its place across short loop blocks.
+- Reconnected split VST3 processors and native editors. Changes from native knobs are queued so a busy audio block no longer loses the final value.
+- FL Studio imports now match installed VST3 and CLAP effects by component ID before using display names. Reopening Imported Plug-in Assignments can resolve missing effects after a rescan while preserving each slot’s original preset.
+- Holding R no longer repeatedly starts and stops recording. Space and other transport keys no longer override focused dialog controls.
+- Track and bus stems preserve the mix’s relative levels by default. Choosing an export folder no longer resets the filename prefix or sample rate.
+- Windows releases check version alignment, test the installed payload, and include the version’s changelog.
+
 ## 3.3.5
 
 - The startup screen features the MONOLITH × AWAKE holographic disc and black sleeve. The disc slides out and spins under shifting light. Reduced motion shows the artwork at rest.

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { createRoot } from 'react-dom/client';
 import { STOCK_PLUGIN_CATALOG } from '../data/defaultSession';
-import { linkMissingRemakes, importedPluginKey, needsImportedPluginAssignment, replaceLogicAssignments, restoreImportedPluginPresets } from '../engine/logicMapping';
+import { linkMissingImports, importedPluginKey, needsImportedPluginAssignment, replaceLogicAssignments, restoreImportedPluginPresets } from '../engine/logicMapping';
 import { engineBridge } from '../engine/tauriBridge';
 import type { Track, DiscoveredExternalPlugin } from '../types/daw';
 
@@ -17,7 +17,7 @@ const FILTERS = [
 
 function Review({ tracks, library, importing, warnings, finish }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [draft, setDraft] = useState(()=>linkMissingRemakes(tracks));
+  const [draft, setDraft] = useState(() => importing ? tracks : linkMissingImports(tracks, library));
   const [active, setActive] = useState('');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>('all');

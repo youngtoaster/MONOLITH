@@ -56,10 +56,15 @@ export function readFlWrapperPlugin(raw: string) {
   return null;
 }
 
+export type FlPluginIdentity = Pick<NonNullable<ReturnType<typeof readFlWrapperPlugin>>, 'format' | 'uid'>;
+
+export function matchesFlPlugin(plugin: FlPluginIdentity, format: string, uid?: string) {
+  // The scanner prints VST3 bytes as uppercase hex. CLAP IDs are case-sensitive.
+  return plugin.format === format && plugin.uid === (format === 'VST3' ? uid?.toLowerCase() : uid);
+}
+
 export function flWrapperNativeState(plugin: ReturnType<typeof readFlWrapperPlugin>, format: string, uid: string) {
-  if (!plugin?.state?.length || plugin.format !== format) return null;
-  const targetUid = format === 'VST3' ? uid.toLowerCase() : uid;
-  if (plugin.uid !== targetUid) return null;
+  if (!plugin?.state?.length || !matchesFlPlugin(plugin, format, uid)) return null;
   const payload = plugin.state;
   let encoded = '';
   // Each full block has a multiple of three bytes, so only the last can have padding.
