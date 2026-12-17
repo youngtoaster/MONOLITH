@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createInitialRegions, createInitialTracks } from '../data/defaultSession';
 import { useDawStore } from '../store/useDawStore';
@@ -84,4 +85,55 @@ test('an empty recording clip fits inside a fractional gap without covering eith
   assert.equal(gap.midiNotes![0].startBeat, 0.25);
   assert.equal(gap.midiNotes![0].durationBeats, 0.25);
   state().clearToast();
+});
+
+test('desktop Tauri channel records the Rust router packets into the selected clip', async t => {
+  // The native router test serializes these same packets, including the
+  // microsecond timestamp and the nested tagged MidiMessage.
+  const packets = JSON.parse(readFileSync('tests/fixtures/midi-monitor.json', 'utf8'));
+  const callbacks = new Map<number, (data: unknown) => void>();
+  let deliver!: (data: unknown) => void;
+  let index = 0;
+  const send = (message: unknown) => deliver({ index: index++, message });
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { __TAURI_INTERNALS__: {
+      transformCallback(fn: (data: unknown) => void) {
+        const id = callbacks.size + 1;
+        callbacks.set(id, fn);
+        return id;
+      },
+      async invoke(cmd: string, args: { onEvent: { id: number } }) {
+        if (cmd === 'start_midi_monitor_stream') deliver = callbacks.get(args.onEvent.id)!;
+      },
+    } },
+  });
+  t.after(() => {
+    state().stop();
+    state().clearToast();
+    engineBridge.stop();
+    Reflect.deleteProperty(globalThis, 'window');
+  });
+  await engineBridge.start();
+  const regions = createInitialRegions();
+  begin(10, regions);
+  send(packets[0]);
+  assert.equal(state().midiRouting.lastEvent?.timestampMs, 1234);
+  assert.deepEqual(state().midiRouting.activeNotes, [60]);
+  assert.equal(state().regions[0], regions[0]);
+  assert.equal(state().regions[1].midiNotes!.length, regions[1].midiNotes!.length + 1);
+  assert.equal(state().regions[1].midiNotes!.at(-1)?.velocity, 102);
+  send(packets[1]);
+  assert.deepEqual(state().midiRouting.activeNotes, []);
+  send(packets[2]);
+  assert.equal(state().midiRouting.sustainDown, true);
+  send(packets[3]);
+  assert.equal(state().midiRouting.lastEvent?.kind, 'pitch_bend');
+  assert.equal(state().midiRouting.lastEvent?.value, 0);
+  send(packets[4]);
+  assert.equal(state().midiRouting.lastEvent?.kind, 'note_off');
+  const lastEvent = state().midiRouting.lastEvent;
+  send({ ...packets[0], target_track_index: 999 });
+  send({ ...packets[0], message: { kind: 'clock' } });
+  assert.equal(state().midiRouting.lastEvent, lastEvent);
 });

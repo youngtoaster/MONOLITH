@@ -178,3 +178,26 @@ impl MidiRouter {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossbeam_channel::bounded;
+
+    #[test]
+    fn monitor_packets_match_the_renderer_recording_contract() {
+        let (rt, _) = bounded(8);
+        let (ui, monitor) = bounded(8);
+        let router = MidiRouter::new(rt, ui);
+        router.set_active_track(0);
+        let packets = [[0x90, 60, 102], [0x80, 60, 0], [0xb0, 64, 127], [0xe0, 0, 64], [0x90, 60, 0]];
+        for (i, raw) in packets.iter().enumerate() {
+            router.route_raw_bytes(1_234_000 + i as u64 * 1000, 1, "MIDI Controller", raw);
+        }
+        let actual = serde_json::to_value(monitor.try_iter().collect::<Vec<_>>()).unwrap();
+        let expected: serde_json::Value = serde_json::from_str(
+            include_str!("../../../tests/fixtures/midi-monitor.json")
+        ).unwrap();
+        assert_eq!(actual, expected);
+    }
+}

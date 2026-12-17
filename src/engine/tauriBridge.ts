@@ -33,16 +33,16 @@ import { createEmptyTelemetryFrame, decodeTelemetryFrameInto } from '../utils/te
 export type TelemetryListener = (frame: DecodedTelemetryFrame) => void;
 export type MidiMonitorListener = (event: MidiMonitorEvent) => void;
 
+// Match serde's MidiMonitorPacket: the tagged MIDI message is nested and
+// the native clock is in microseconds, not the UI's milliseconds.
 export interface RawMidiMonitorPacket {
-  timestamp_ms: number;
+  timestamp_us: number;
+  port_index: number;
   port_name: string;
   target_track_index: number;
-  kind: 'note_on' | 'note_off' | 'control_change' | 'pitch_bend';
-  channel: number;
-  note: number | null;
-  velocity: number | null;
-  controller: number | null;
-  value: number | null;
+  message: Omit<MidiMonitorEvent, 'timestampMs' | 'portName' | 'targetTrackId'> |
+    { kind: 'poly_aftertouch' | 'program_change' | 'channel_pressure' | 'clock' |
+      'start' | 'continue' | 'stop' | 'active_sensing' };
 }
 
 export interface MidiPortInfoRaw {
@@ -431,20 +431,17 @@ class NativeEngineBridge {
 
         const midiChannel = new Channel<RawMidiMonitorPacket>();
         midiChannel.onmessage = (pkt) => {
-          const trackId =
-            this.stateProvider?.().tracks[pkt.target_track_index]?.id ??
-            this.stateProvider?.().tracks[0]?.id ??
-            'trk_drums';
+          const msg = pkt.message;
+          if (!msg || (msg.kind !== 'note_on' && msg.kind !== 'note_off' &&
+              msg.kind !== 'control_change' && msg.kind !== 'pitch_bend')) return;
+          const track = this.stateProvider?.().tracks[pkt.target_track_index];
+          // Ignore stale routing rather than record onto an unrelated first track.
+          if (!track || track.kind !== 'midi') return;
           const mapped: MidiMonitorEvent = {
-            timestampMs: pkt.timestamp_ms,
+            ...msg,
+            timestampMs: pkt.timestamp_us / 1000,
             portName: pkt.port_name,
-            targetTrackId: trackId,
-            kind: pkt.kind,
-            channel: pkt.channel,
-            note: pkt.note ?? undefined,
-            velocity: pkt.velocity ?? undefined,
-            controller: pkt.controller ?? undefined,
-            value: pkt.value ?? undefined,
+            targetTrackId: track.id,
           };
           for (const ml of this.midiListeners) ml(mapped);
         };

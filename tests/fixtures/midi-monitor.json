@@ -1,0 +1,7 @@
+[
+  {"timestamp_us":1234000,"port_index":1,"port_name":"MIDI Controller","target_track_index":0,"message":{"kind":"note_on","channel":1,"note":60,"velocity":102}},
+  {"timestamp_us":1235000,"port_index":1,"port_name":"MIDI Controller","target_track_index":0,"message":{"kind":"note_off","channel":1,"note":60,"velocity":0}},
+  {"timestamp_us":1236000,"port_index":1,"port_name":"MIDI Controller","target_track_index":0,"message":{"kind":"control_change","channel":1,"controller":64,"value":127}},
+  {"timestamp_us":1237000,"port_index":1,"port_name":"MIDI Controller","target_track_index":0,"message":{"kind":"pitch_bend","channel":1,"value":0}},
+  {"timestamp_us":1238000,"port_index":1,"port_name":"MIDI Controller","target_track_index":0,"message":{"kind":"note_off","channel":1,"note":60,"velocity":0}}
+]

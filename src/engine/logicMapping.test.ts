@@ -29,7 +29,7 @@ test('Logic mixer retains sends, returns, master processing and original state',
   const gain = {...au,Name:'Gain', Manufacturer:'EMAG',GainDb:-6,WavesState:undefined};
   const {ordered} = buildLogicMixer({Name:'Demo',BPM:120,Meter:[4,4],Original:'original',Clips:[],Warnings:[],Tracks:[
     base,{...base,Kind:'aux',Name:'Verb',Input:2,Output:0,Sends:null},
-    {...base,Kind:'output',Name:'Output 1-2',Output:0,Sends:null,FX:[gain]},
+    {...base,Kind:'output',Name:'Output 1-2',Output:-1,Sends:null,FX:[gain]},
     {...base,Kind:'master',Name:'Master',Output:0,Sends:null}]},[mono]);
   const [lead,verb,out,master]=ordered;
   assert.equal(lead.outputBusId,verb.id);
@@ -38,8 +38,45 @@ test('Logic mixer retains sends, returns, master processing and original state',
   assert.equal(lead.sends[0].levelDb,0);
   assert.equal(verb.outputBusId,out.id);
   assert.equal(out.outputBusId,master.id);
+  assert.equal(out.mute,false);
   assert.equal(out.inserts[0].params.gainDb,-6);
   assert.equal(master.logicProjectData,'original');
+});
+
+test('Logic physical output remains audible unless explicitly muted, while No Output still disconnects a source', () => {
+  const base = {Name: '1 · Fresh', Kind: 'audio', Input: -1, Output: 0, Volume: 0, Pan: 0,
+    Mute: false, Solo: false, FX: null, Sends: null, Automation: null};
+  for (const Mute of [false, true]) {
+    const {ordered} = buildLogicMixer({Name: 'Fresh', BPM: 120, Meter: [4, 4], Original: 'source', Clips: [], Warnings: [],
+      Tracks: [base, {...base, Name: 'Aux 1', Kind: 'aux', Output: -1},
+        {...base, Name: 'Muted Vocal', Mute: true},
+        {...base, Name: 'Disconnected Vocal', Output: -1},
+        {...base, Name: 'Output 1-2', Kind: 'output', Output: -1, Mute},
+        {...base, Name: 'Master', Kind: 'master', Output: -1}]}, []);
+    const track = (name:string) => ordered.find(t => t.name === name)!;
+    assert.equal(track(base.Name).outputBusId, track('Output 1-2').id);
+    assert.equal(track(base.Name).mute, false);
+    assert.equal(track('Aux 1').mute, true);
+    assert.equal(track('Muted Vocal').mute, true);
+    assert.equal(track('Disconnected Vocal').mute, true);
+    assert.equal(track('Output 1-2').mute, Mute);
+    assert.equal(track('Output 1-2').outputBusId, track('Master').id);
+    assert.equal(track('Master').mute, false);
+  }
+});
+
+test('imported Logic instrument Klopfgeist starts bypassed without losing its source or normal Tick behavior', () => {
+  const source = {Name: 'Klopfgeist', Role: 'instrument', Manufacturer: 'EMAG', Slot: 0, Subtype: '',
+    Setting: '#default.pst', Raw: 'AAE='};
+  const target = autoLogicTarget(source, []);
+  assert.equal(target, 'stock:click-synth');
+  const automatic = mapLogicInsert(source, target, []);
+  assert.equal(automatic.bypass, true);
+  assert.equal(automatic.logicRecall, 'review');
+  assert.deepEqual(JSON.parse(JSON.stringify(automatic)).logicSource, source);
+  assert.equal(needsImportedPluginAssignment(automatic), false);
+  assert.equal(mapLogicInsert({...source, Role: 'Effect'}, target, []).bypass, false);
+  assert.equal(mapLogicInsert({...source, Name: 'BPM Counter'}, 'stock:bpm-counter', []).bypass, false);
 });
 
 test('one replacement across tracks keeps independent presets and excludes other shell components', () => {

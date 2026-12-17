@@ -95,6 +95,9 @@ export function mapLogicInsert(fx: LogicInsertSource, target: string, library: D
     const insert = createStockPlugin(stock.kind, id);
     const gainRestored = stock.kind === 'gain' && Number.isFinite(fx.GainDb);
     if (gainRestored) insert.params.gainDb = fx.GainDb!;
+    // An instrument-role Logic metronome follows its own project switch. Tick
+    // runs whenever transport rolls, so importing it enabled would print clicks.
+    if (stock.kind === 'click-synth' && fx.Role?.trim().toLowerCase() === 'instrument') insert.bypass = true;
     return { ...insert, logicSource: fx, logicRecall: gainRestored ? 'restored' : 'review' };
   }
   const p = library.find(item => item.id === target);

@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.9
+
+- Fixed the desktop MIDI connection to the piano roll. MIDI note events from the desktop audio engine reach the key display and the armed clip again.
+
+- Logic imports preserve the physical stereo output’s mute setting, so enabling the full mix no longer silences an otherwise audible project. Imported instrument metronomes stay bypassed unless you enable them. Existing MONOLITH sessions keep their saved settings.
+
 ## 3.3.8
 
 - Aux routing: Reordering linked returns no longer changes playback or the exported mix. Feedback loops keep the last valid playback graph and block export until routing is corrected.

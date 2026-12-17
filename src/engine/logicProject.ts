@@ -61,7 +61,9 @@ export function buildLogicMixer(logic: LogicProject, plugins: DiscoveredExternal
   strips.forEach((s,i) => {
     const t = channels[i];
     t.outputBusId = s.Output > 0 ? bus.get(s.Output)!.id : (t !== stereo && s.Kind !== 'output' ? stereo?.id : undefined) ?? 'master';
-    if (s.Output === -1) t.mute = true;
+    // A physical output terminates the route. Its -1 means it has no downstream
+    // strip, not that the hardware output (and everything feeding it) is muted.
+    if (s.Output === -1 && s.Kind !== 'output') t.mute = true;
     t.sends = (s.Sends ?? []).flatMap(send => {
       const dest = bus.get(send.Bus);
       return dest ? [{id:crypto.randomUUID(), targetBusId:dest.id, levelDb:db(send.Level), preFader:send.PreFader, enabled:send.Level>0}] : [];

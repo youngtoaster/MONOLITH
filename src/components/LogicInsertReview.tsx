@@ -140,7 +140,7 @@ function Review({ tracks, library, importing, warnings, finish }: Props) {
           <details><summary>Tracks and original presets</summary>
             {assignments.map(({track, insert, source, status}) => <div key={insert.id} className="assignment-slot">
               {track.name} · {source.Role} {source.Slot} · {source.Setting}
-              <small>{status === 'fixed' ? insert.name : status === 'issues' ? 'Unassigned' : 'Skipped'}{insert.logicRecall === 'restored' && ' · Preset restored'}</small>
+              <small>{status === 'fixed' ? insert.name : status === 'issues' ? 'Unassigned' : 'Skipped'}{insert.logicRecall === 'restored' && ' · Preset restored'}{status === 'fixed' && insert.bypass && ' · Bypassed'}</small>
               {source.WavesState && <button onClick={() => void exportPreset(source.WavesState!)}>Export Waves preset</button>}
             </div>)}
           </details>
