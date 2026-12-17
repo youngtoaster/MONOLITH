@@ -1,3 +1,4 @@
+import { readProjectManifest } from './manifestImport';
 import { importedAudioWindow } from './importedAudioWindow';
 import { logicProgress } from '../components/logicProgress';
 import { autoLogicTarget, mapLogicInsert } from './logicMapping';
@@ -83,11 +84,33 @@ export function buildLogicMixer(logic: LogicProject, plugins: DiscoveredExternal
   return { ordered, warnings };
 }
 
+export function buildLogicRegions(logic: LogicProject, tracks: Track[], assets: Record<string, ImportedAudioAsset>): MonoProjectBundle['regions'] {
+  const tracksByName = new Map<string, Track>();
+  // The reader gives AUX strips decorated display names that can match an
+  // audio name. Preserve the first mixer row, like the former tracks.find.
+  for (const track of tracks) {
+    if (!tracksByName.has(track.name)) tracksByName.set(track.name, track);
+  }
+  const beats = logic.BPM / 60;
+  return logic.Clips.map(clip => {
+    const track = tracksByName.get(clip.Track);
+    const asset = assets[clip.Path];
+    if (!track || !asset) throw new Error(`Could not link Logic clip “${clip.Name}” to its track and audio.`);
+    return { id: crypto.randomUUID(), kind: 'audio', trackId: track.id, name: clip.Name,
+      startBeat: clip.Beat, offsetBeats: clip.OffsetSeconds * beats, durationBeats: clip.Seconds * beats,
+      fadeInBeats: clip.FadeIn * beats, fadeOutBeats: clip.FadeOut * beats, fadeInCurve: 0, fadeOutCurve: 0,
+      crossfadeOutBeats: 0, clipGainDb: clip.Gain, muted: clip.Mute, color: track.color,
+      wavPath: asset.wav_relative_path, peakCachePath: asset.peak_relative_path,
+      ...importedAudioWindow(asset, logic.BPM, clip.OffsetSeconds * beats, clip.Seconds * beats) };
+  });
+}
+
 export async function importLogicProject(path: string, plugins: DiscoveredExternalPlugin[],
+  checkCurrent: () => void,
   openBundle: (dir: string, saved: MonoProjectBundle, revision: string) => Promise<void>) {
   const progress = logicProgress();
   try {
-    const saved = await processLogicProject(path, plugins, progress);
+    const saved = await processLogicProject(path, plugins, progress, checkCurrent);
     if (saved) {
       progress.update('Opening session', `${saved.bundle.tracks.length} tracks · ${saved.bundle.regions.length} regions`);
       await openBundle(saved.dir, saved.bundle, saved.revision);
@@ -97,12 +120,15 @@ export async function importLogicProject(path: string, plugins: DiscoveredExtern
   }
 }
 
-async function processLogicProject(path: string, plugins: DiscoveredExternalPlugin[], progress: ReturnType<typeof logicProgress>) {
+async function processLogicProject(path: string, plugins: DiscoveredExternalPlugin[],
+  progress: ReturnType<typeof logicProgress>, checkCurrent: () => void) {
   progress.update('Finding Logic projects', path);
   const paths = await invoke<string[]>('list_logic_projects', { path });
+  checkCurrent();
   progress.hide();
   const selected = paths.length === 1 ? paths[0] : await chooseLogicProject(paths);
   if (!selected) return null;
+  checkCurrent();
   progress.update('Reading Logic project', selected);
   let logic: LogicProject;
   try {
@@ -112,8 +138,10 @@ async function processLogicProject(path: string, plugins: DiscoveredExternalPlug
     await invoke('show_logic_import_error', { message: selected + '\n\n' + String(error) });
     return null;
   }
+  checkCurrent();
   progress.update('Matching plug-ins', logic.Name);
   await new Promise(resolve => setTimeout(resolve, 16));
+  checkCurrent();
   const { ordered, warnings } = buildLogicMixer(logic, plugins);
   progress.hide();
   if (!logic.Meter?.[0] || !logic.Meter[1]) {
@@ -122,33 +150,33 @@ async function processLogicProject(path: string, plugins: DiscoveredExternalPlug
   }
   const tracks = await reviewLogicInserts(ordered, plugins, true, warnings);
   if (!tracks) return null;
-  progress.update('Creating project', logic.Name);
-  const created = await engineBridge.createProject(null, logic.Name + ' (Logic import)');
-  const bundle: MonoProjectBundle = JSON.parse(created.project_json);
-  bundle.tracks = tracks;
-  const [timeSigNum, timeSigDen] = logic.Meter;
-  Object.assign(bundle.session, { bpm: logic.BPM, loopEnabled: false, timeSigNum, timeSigDen, tempoMap: [{ beat: 0, bpm: logic.BPM, timeSigNum, timeSigDen }] });
-  const assets = new Map<string, ImportedAudioAsset>();
-  const beats = logic.BPM / 60;
-  bundle.regions = [];
-  const files = new Set(logic.Clips.map(clip => clip.Path)).size;
-  for (const clip of logic.Clips) {
-    let asset = assets.get(clip.Path);
-    if (!asset) {
-      progress.update('Importing audio', `${assets.size} of ${files} files complete · ${clip.Name}`, assets.size, files);
-      asset = await engineBridge.importLocalAudio(clip.Path, created.bundle_dir);
-      assets.set(clip.Path, asset);
-    }
-    const track = tracks.find(t => t.name === clip.Track)!;
-    bundle.regions.push({ id: crypto.randomUUID(), kind: 'audio', trackId: track.id, name: clip.Name,
-      startBeat: clip.Beat, offsetBeats: clip.OffsetSeconds * beats, durationBeats: clip.Seconds * beats,
-      fadeInBeats: clip.FadeIn * beats, fadeOutBeats: clip.FadeOut * beats, fadeInCurve: 0, fadeOutCurve: 0,
-      crossfadeOutBeats: 0, clipGainDb: clip.Gain, muted: clip.Mute, color: track.color,
-      wavPath: asset.wav_relative_path, peakCachePath: asset.peak_relative_path,
-      ...importedAudioWindow(asset, logic.BPM, clip.OffsetSeconds * beats, clip.Seconds * beats) });
+  checkCurrent();
+  const title = logic.Name + ' (Logic import)';
+  const sources = [...new Set(logic.Clips.map(clip => clip.Path))];
+  progress.update('Importing audio', title, 0, sources.length);
+  const stage = await engineBridge.stageLogicImport(title, sources, ({completed, total, source}) => {
+    progress.update('Importing audio', `${completed} of ${total} files complete · ${source.split(/[\\/]/).pop()}`, completed, total);
+  });
+  let published = false;
+  try {
+    checkCurrent();
+    const bundle: MonoProjectBundle = JSON.parse(stage.project_json);
+    const assets = Object.values(stage.assets);
+    const [timeSigNum, timeSigDen] = logic.Meter;
+    bundle.tracks = tracks;
+    Object.assign(bundle.session, { bpm: logic.BPM, loopEnabled: false, timeSigNum, timeSigDen, tempoMap: [{ beat: 0, bpm: logic.BPM, timeSigNum, timeSigDen }] });
+    bundle.regions = buildLogicRegions(logic, tracks, stage.assets);
+    bundle.directories = { audio: assets.map(a => a.wav_relative_path), peaks: assets.map(a => a.peak_relative_path) };
+    const raw = JSON.stringify(bundle);
+    readProjectManifest(raw);
+    checkCurrent();
+    progress.update('Saving project', `${sources.length} audio files · ${bundle.regions.length} regions`, sources.length, sources.length);
+    const saved = await engineBridge.publishLogicImport(stage.token, raw);
+    published = true;
+    return { dir: saved.bundle_dir, bundle: readProjectManifest(saved.project_json), revision: saved.manifest_revision };
+  } finally {
+    if (!published) await engineBridge.discardLogicImport(stage.token).catch(error => {
+      console.warn('Could not clear the private Logic import stage', error);
+    });
   }
-  bundle.directories = { audio: [...assets.values()].map(a => a.wav_relative_path), peaks: [...assets.values()].map(a => a.peak_relative_path) };
-  progress.update('Saving project', `${files} audio files · ${bundle.regions.length} regions`, files, files);
-  const saved = await engineBridge.saveProjectBundle(created.bundle_dir, JSON.stringify(bundle), created.manifest_revision);
-  return { dir: created.bundle_dir, bundle, revision: saved.manifest_revision };
 }

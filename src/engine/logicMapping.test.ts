@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { autoLogicTarget, mapLogicInsert, needsImportedPluginAssignment, replaceLogicAssignments, restoreImportedPluginPresets } from './logicMapping';
-import { buildLogicMixer } from './logicProject';
-import type { LogicInsertSource, DiscoveredExternalPlugin } from '../types/daw';
+import { buildLogicMixer, buildLogicRegions } from './logicProject';
+import type { LogicInsertSource, DiscoveredExternalPlugin, ImportedAudioAsset } from '../types/daw';
 
 const au: LogicInsertSource = { Name:'CLA-76 (m)', Manufacturer:'ksWV', Slot:1, Setting:'Vocals',
   Subtype:'76CM', Raw:'QUJD', WavesName:'CLA-76', WavesState:'QUJD' };
@@ -159,4 +159,41 @@ test('Logic and Waves abbreviations resolve to independent MONOLITH instances in
     ['RVox Stereo','vox-level'],['Doubler4 (s)','double-track'],['Aphex Vintage Aural Exciter','air-exciter']]) {
     assert.equal(autoLogicTarget({...au,WavesName},[mono]),'stock:'+kind);
   }
+});
+
+
+test('Logic clips stay on their audio strip when a return has the same display name', () => {
+  // Reader input: unique raw names `Bus 8 · Room` and `Bus 8`. The
+  // latter's arrange name `Room` is appended only in the strip output.
+  const sharedName = 'Bus 8 · Room';
+  const audio = {Name: sharedName, Kind: 'audio', Input: 0, Output: 8, Volume: -6, Pan: 0,
+    Mute: false, Solo: false, FX: null, Sends: null, Automation: null};
+  const project: Parameters<typeof buildLogicMixer>[0] = {
+    Name: 'Shared mixer names', BPM: 120, Meter: [4, 4], Original: 'source', Warnings: [],
+    Tracks: [audio, {...audio, Kind: 'aux', Input: 8, Output: 0, Volume: -3},
+      {...audio, Name: 'Output 1-2', Kind: 'output', Output: -1},
+      {...audio, Name: 'Stereo Out', Kind: 'master', Output: -1}],
+    Clips: [{Name: 'First clip', Track: sharedName, Path: 'A.caf', Beat: 8,
+      OffsetSeconds: .25, Seconds: 1, Gain: -2, FadeIn: 0, FadeOut: 0, Mute: false}],
+  };
+  const asset: ImportedAudioAsset = {
+    title: 'A', wav_relative_path: 'Audio/A.wav', peak_relative_path: 'Peaks/A.json', sample_rate: 48000,
+    bit_depth: 24, duration_seconds: 4, detected_bpm: 120, half_time_bpm: 60, double_time_bpm: 240,
+    confidence: 0, detected_key_root: '', detected_key_scale: '', key_confidence: 0,
+    alt_key_root: '', alt_key_scale: '', integrated_lufs: -24, peaks: [], transients: [],
+  };
+  const {ordered} = buildLogicMixer(project, []);
+  const [source, aux] = ordered.filter(t => t.name === sharedName);
+  assert.equal(source.kind, 'audio');
+  assert.equal(aux.kind, 'aux');
+  assert.notEqual(source.id, aux.id);
+  assert.notEqual(source.index, aux.index);
+  assert.equal(source.outputBusId, aux.id);
+  assert.equal(aux.outputBusId, ordered.find(t => t.name === 'Output 1-2')?.id);
+  const [clip] = buildLogicRegions(project, ordered, {'A.caf': asset});
+  assert.equal(clip.trackId, source.id);
+  assert.equal(clip.startBeat, 8);
+  assert.equal(clip.offsetBeats, .5);
+  assert.equal(clip.durationBeats, 2);
+  assert.equal(clip.wavPath, asset.wav_relative_path);
 });

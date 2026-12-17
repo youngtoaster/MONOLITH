@@ -58,7 +58,8 @@ pub struct ImportedAudioAsset {
     pub transients: Vec<f64>,
 }
 
-/// Decodes WAV, MP3, FLAC, OGG, or AAC/M4A into stereo `f32` PCM and resamples to `target_sr` if non-zero.
+/// Decodes supported audio files (including Logic PCM CAF) into stereo `f32`
+/// PCM and resamples to `target_sr` if non-zero.
 pub fn decode_audio_file(path: &Path, target_sr: u32) -> Result<DecodedAudio, String> {
     let mut decoded = decode_source(path, false)?;
 
@@ -80,11 +81,20 @@ pub(crate) fn check_audio_start(path: &Path) -> Result<(), String> {
 }
 
 fn decode_source(path: &Path, probe: bool) -> Result<DecodedAudio, String> {
-    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) {
-        decode_wav_fast(path, probe).or_else(|_| decode_with_symphonia(path, probe))
-    } else {
-        decode_with_symphonia(path, probe)
+    let has_extension = |name| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(name));
+    if has_extension("wav") {
+        return decode_wav_fast(path, probe).or_else(|_| decode_with_symphonia(path, probe));
     }
+    decode_with_symphonia(path, probe).map_err(|error| {
+        if has_extension("caf") {
+            format!(
+                "Could not decode CAF audio {:?}: {error}. If this file plays in Logic, export it as WAV or AIFF and try again.",
+                path.file_name().unwrap_or(path.as_os_str()),
+            )
+        } else {
+            error
+        }
+    })
 }
 
 fn decode_wav_fast(path: &Path, probe: bool) -> Result<DecodedAudio, String> {
@@ -629,6 +639,95 @@ mod tests {
         assert!(reopened.left[103..=105].iter().any(|&v| v > 0.2));
         assert!(reopened.right[47_947..=47_949].iter().any(|&v| v < -0.2));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // CAF stores its chunk sizes and audio description in big-endian order.
+    fn pcm24_caf(encoding: &[u8; 4], frames: &[(i32, i32)]) -> Vec<u8> {
+        let mut file = b"caff\0\x01\0\0desc".to_vec();
+        file.extend_from_slice(&32_u64.to_be_bytes());
+        file.extend_from_slice(&44_100.0_f64.to_be_bytes());
+        file.extend_from_slice(encoding);
+        for value in [0_u32, 6, 1, 2, 24] {
+            file.extend_from_slice(&value.to_be_bytes());
+        }
+        file.extend_from_slice(b"data");
+        file.extend_from_slice(&(4 + 6 * frames.len() as u64).to_be_bytes());
+        file.extend_from_slice(&[0; 4]); // No audio edits.
+        for &(left, right) in frames {
+            file.extend_from_slice(&left.to_be_bytes()[1..]);
+            file.extend_from_slice(&right.to_be_bytes()[1..]);
+        }
+        file
+    }
+
+    fn caf_fixture_dir(case: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("monolith-caf-{case}-{}-{}",
+            std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap()));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn imports_logic_pcm_caf_into_wav_without_shifting_or_swapping_channels() {
+        let dir = caf_fixture_dir("pcm");
+        let input = dir.join("Stereo Loops.CAF");
+        let mut frames = vec![(0, 0); 4410];
+        frames[96].0 = 1 << 22;
+        frames[4362].1 = -(1 << 21);
+        std::fs::write(&input, pcm24_caf(b"lpcm", &frames)).unwrap();
+        check_audio_start(&input).unwrap();
+        let bundle = dir.join("project.mono");
+        let (asset, cached) = import_audio_to_bundle_with_pcm(&input, &bundle, 48_000).unwrap();
+        assert_eq!((asset.sample_rate, asset.bit_depth), (48_000, 24));
+        assert_eq!(asset.duration_seconds, 0.1);
+        assert_eq!(cached.left.len(), 4800);
+        assert!(asset.wav_relative_path.ends_with(".wav"));
+        assert!(bundle.join(&asset.peak_relative_path).is_file());
+        let wave = decode_audio_file(&bundle.join(&asset.wav_relative_path), 48_000).unwrap();
+        assert_eq!(wave.left.len(), 4800);
+        assert_eq!(wave.right.len(), 4800);
+        for (channel, at, polarity) in [(&wave.left, 96, 1.0), (&wave.right, 4362, -1.0)] {
+            let (peak_at, peak) = channel.iter().enumerate()
+                .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs())).unwrap();
+            let position = (at as f64 * 48_000.0 / 44_100.0).round() as usize;
+            assert!(peak_at.abs_diff(position) <= 1, "expected sample {position}, got {peak_at}");
+            assert!(peak * polarity > 0.15);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn decodes_logic_caf_alac_with_native_cookie_losslessly() {
+        // Original 220 frames of stereo 24-bit 44.1 kHz impulse PCM, encoded
+        // losslessly with an unwrapped 24-byte ALACSpecificConfig in CAF.
+        let dir = caf_fixture_dir("alac");
+        let input = dir.join("stereo.caf");
+        std::fs::write(&input, include_bytes!("../../tests/fixtures/caf-alac-stereo.caf")).unwrap();
+        check_audio_start(&input).unwrap();
+        let audio = decode_audio_file(&input, 44_100).unwrap();
+        assert_eq!(audio.sample_rate, 44_100);
+        assert_eq!(audio.left.len(), 220);
+        assert_eq!(audio.right.len(), 220);
+        assert_eq!(audio.left[44], 0.5);
+        assert_eq!(audio.right[176], -0.25);
+        assert_eq!(audio.left.iter().filter(|&&x| x != 0.0).count(), 1);
+        assert_eq!(audio.right.iter().filter(|&&x| x != 0.0).count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unsupported_or_truncated_caf_fails_with_a_conversion_hint() {
+        let dir = caf_fixture_dir("unsupported");
+        let input = dir.join("loop.caf");
+        let unsupported = pcm24_caf(b"zzzz", &[(0, 0)]);
+        for bytes in [unsupported.as_slice(), b"caff\0\x01\0\0desc"] {
+            std::fs::write(&input, bytes).unwrap();
+            let bundle = dir.join("project.mono");
+            let failure = import_audio_to_bundle(&input, &bundle, 48_000).unwrap_err();
+            assert!(failure.contains("CAF audio") && failure.contains("WAV or AIFF"), "{failure}");
+            assert!(!bundle.exists());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.22
+
+- Logic projects can now import PCM CAF audio and supported Apple Lossless CAF files. For an unsupported CAF variant, re-export that audio as WAV or AIFF and retry.
+- Logic import now publishes a project only once all required audio and the project document are ready. A failed import leaves no partial project or Recents entry.
+- Edits or Saves made while importing stay with the current song. A copy that finishes after those edits remains separate rather than switching you out of the current song.
+
 ## 3.3.21
 
 - Projects, Resume, and opening a linked project file now validate the project before asking whether to replace unsaved work. Invalid or changed files leave the current session, undo history, and Recents intact.

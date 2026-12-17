@@ -46,6 +46,18 @@ export interface RestartBackup {
   revision: string;
 }
 
+interface LogicImportProgress {
+  completed: number;
+  total: number;
+  source: string;
+}
+
+interface StagedLogicImport {
+  token: string;
+  project_json: string;
+  assets: Record<string, ImportedAudioAsset>;
+}
+
 interface SavedProject {
   project_file: string;
   manifest_revision: string;
@@ -1315,6 +1327,20 @@ class NativeEngineBridge {
       deferActivation,
       expectedTemplateRevision,
     });
+  }
+
+  async stageLogicImport(projectName: string, sources: string[], report: (event: LogicImportProgress) => void) {
+    const onProgress = new Channel<LogicImportProgress>();
+    onProgress.onmessage = report;
+    return invoke<StagedLogicImport>('stage_logic_import', { projectName, sources, onProgress });
+  }
+
+  async publishLogicImport(token: string, projectJson: string) {
+    return invoke<DiskProject>('publish_logic_import', { token, projectJson });
+  }
+
+  async discardLogicImport(token: string) {
+    await invoke<void>('discard_logic_import', { token });
   }
 
   async recordCreatedProject(bundleDir: string): Promise<void> {

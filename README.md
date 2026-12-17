@@ -2,7 +2,7 @@
   <img src="./docs/brand/monolith-lockup.png" alt="MONOLITH DAW" width="640" />
 </div>
 
-# MONOLITH DAW `v3.3.21`
+# MONOLITH DAW `v3.3.22`
 
 **MONOLITH** is an offline-first, standalone Windows desktop Digital Audio Workstation built with **Rust** (real-time audio mixing, synthesis, DSP, EBU R128 loudness metering, multi-format decoding & offline bounce), **Tauri v2**, and **React / TypeScript**.
 
@@ -18,7 +18,7 @@ Every transport control, MIDI instrument, WASAPI audio stream, insert processor,
 
 A saved project folder contains a clickable session file named after the project (for example, **tacos.monolith** for **Tacos**) alongside its audio and waveform caches. Keep the folder together when moving a song. Older projects gain the file on their next save.
 
-In **Project → Import Logic Pro project…**, choose **Choose project file (.logicx)…** for a standalone file or **Choose project folder…** for a Windows folder. The folder picker accepts the package itself or a parent containing one or more projects. If several projects are present, choose the song by name. In Explorer, right-click a .logicx folder and choose **Import into MONOLITH** (under **Show more options** on some Windows versions).
+In **Project → Import Logic Pro project…**, choose **Choose project file (.logicx)…** for a standalone file or **Choose project folder…** for a Windows folder. The folder picker accepts the package itself or a parent containing one or more projects. If several projects are present, choose the song by name. In Explorer, right-click a .logicx folder and choose **Import into MONOLITH** (under **Show more options** on some Windows versions). Logic PCM CAF audio is converted to a project WAV during import. If a CAF encoding is unsupported, export that audio as WAV or AIFF in Logic first.
 
 **Review imported plug-in assignments** in File shows all Logic Pro and FL Studio slots, assigned slots, or groups that still need a plug-in. Assign a replacement once to update that source plug-in throughout the project. Every slot retains its own source preset. MONOLITH restores supported Logic Gain and Waves settings and verifies native FL Studio wrapper state when the installed plug-in ID matches. Other source states are retained for manual recall.
 

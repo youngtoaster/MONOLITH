@@ -636,6 +636,7 @@ export const useDawStore = create<DawState>((set, get) => {
   let historyDepth = 0;
   let workspaceRequest = 0;
   let bundleLoads = 0;
+  let logicImportRunning = false;
   let midiScanRevision = 0;
   let openingSession = 0;
   // Unlike audio preparation, this changes only when a session is replaced.
@@ -1542,18 +1543,62 @@ export const useDawStore = create<DawState>((set, get) => {
   openProjectPath: async (path, logicFolder = false) => {
     requireIdleProjectFiles();
     const fl = logicFolder === 'fl' || /\.flp$/i.test(path);
-    if (fl || logicFolder || /\.logicx(?:[\\/]|$)|(?:^|[\\/])ProjectData$/i.test(path)) {
+    const logic = !fl && (logicFolder || /\.logicx(?:[\\/]|$)|(?:^|[\\/])ProjectData$/i.test(path));
+    if (logic) {
+      if (logicImportRunning) throw new Error('A Logic project import is already running.');
+      logicImportRunning = true;
+      const generation = projectGeneration;
+      const source = get().currentBundleDir;
+      const revision = get().currentDocumentRevision;
+      const projects = get().workspace?.projects_root;
+      const changed = trackDocumentEdits();
+      const stale = () => generation !== projectGeneration || source !== get().currentBundleDir || revision !== get().currentDocumentRevision ||
+        projects !== get().workspace?.projects_root || changed() ||
+        get().updatingNow || get().editRecoveryBusy || get().saveModalOpen || !!bundleLoads ||
+        !!recordingBlocker() || !!importBlocker() || !!saveBlocker();
+      const checkCurrent = () => {
+        if (stale()) throw new Error('The session changed. Your latest edits stayed open. Try the Logic import again.');
+      };
+      try {
+        if (get().hasUnsavedChanges && !await engineBridge.confirmProjectSwitch()) return;
+        checkCurrent();
+        if (!get().workspace?.projects_root) {
+          set({ pendingImport: {path, format: true}, workspaceModalOpen: true, workspaceModalMode: 'setup' });
+          return;
+        }
+        const { importLogicProject } = await import('../engine/logicProject');
+        checkCurrent();
+        await importLogicProject(path, get().externalPlugins, checkCurrent, async (dir, bundle, revision) => {
+          // Publishing is atomic and does not activate the destination. A
+          // newer edit during the native commit must never lose its session.
+          if (stale()) {
+            refreshAfterSave();
+            get().showToast('Logic import saved as a separate project. Your current session stayed open.');
+            return;
+          }
+          await get().openProjectBundle(dir, bundle, revision);
+          const accepted = () => projectGeneration === generation + 1 && get().currentBundleDir === dir;
+          if (!accepted()) return;
+          try {
+            await engineBridge.recordOpenedBundle(dir, revision);
+          } catch (error) {
+            if (accepted()) get().showToast('Logic project opened, but Recents could not be updated: ' + String(error));
+          }
+          refreshAfterSave();
+        });
+      } finally {
+        logicImportRunning = false;
+      }
+      return;
+    }
+    if (fl) {
       if (get().hasUnsavedChanges && !await engineBridge.confirmProjectSwitch()) return;
       if (!get().workspace?.projects_root) {
-        set({ pendingImport: {path, format: fl ? 'fl' : true}, workspaceModalOpen: true, workspaceModalMode: 'setup' });
+        set({ pendingImport: {path, format: 'fl'}, workspaceModalOpen: true, workspaceModalMode: 'setup' });
         return;
       }
-      if (fl) {
-        const dir = await (await import('../engine/flProject')).importFlProject(path, get().externalPlugins);
-        if (dir) await get().openProjectBundle(dir);
-      } else {
-        await (await import('../engine/logicProject')).importLogicProject(path, get().externalPlugins, get().openProjectBundle);
-      }
+      const dir = await (await import('../engine/flProject')).importFlProject(path, get().externalPlugins);
+      if (dir) await get().openProjectBundle(dir);
       return;
     }
     // Library, Resume, Open File and shell launch all use the same guarded

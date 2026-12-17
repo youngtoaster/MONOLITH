@@ -7,11 +7,12 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::audio::decode::{compute_peaks_and_transients, write_stereo_wav_24};
+use crate::audio::decode::{compute_peaks_and_transients, import_audio_to_bundle, write_stereo_wav_24, ImportedAudioAsset};
 use crate::audio::engine::AudioDeviceConfig;
 use crate::project::publication::{move_exclusive, BundleStage};
 use crate::project::bundle::{
@@ -787,6 +788,112 @@ pub fn load_selected_project(path: &Path) -> Result<(String, String, String), St
     }
     writer.folder.verify()?;
     Ok(result)
+}
+
+// A Logic import is only a project after every required source has decoded
+// and the accepted manifest links exactly to our private, converted media.
+pub(crate) struct StagedLogicImport {
+    stage: BundleStage,
+    projects: PathBuf,
+    name: String,
+    media: HashMap<String, String>,
+}
+
+pub(crate) fn stage_logic_import(
+    name: &str,
+    sources: &[String],
+    rate: u32,
+    progress: impl FnMut(usize, usize, &str) -> Result<(), String>,
+) -> Result<(StagedLogicImport, String, HashMap<String, ImportedAudioAsset>), String> {
+    let root = load_app_settings().projects_root.ok_or("Choose your Projects folder first.")?;
+    stage_logic_import_in(&Path::new(&root).join("Projects"), name, sources, rate, progress)
+}
+
+fn stage_logic_import_in(
+    projects: &Path,
+    name: &str,
+    sources: &[String],
+    rate: u32,
+    mut progress: impl FnMut(usize, usize, &str) -> Result<(), String>,
+) -> Result<(StagedLogicImport, String, HashMap<String, ImportedAudioAsset>), String> {
+    if !plain_workspace_entry(projects, true) {
+        return Err("Choose your Projects folder first.".into());
+    }
+    let name = name.trim();
+    if name.is_empty() || sources.is_empty() || sources.iter().any(|s| s.is_empty()) {
+        return Err("This Logic project has no audio to import.".into());
+    }
+    let stage = BundleStage::new(projects)?;
+    let mut assets = HashMap::new();
+    let total = sources.iter().collect::<HashSet<_>>().len();
+    for source in sources {
+        if assets.contains_key(source) { continue; }
+        progress(assets.len(), total, source)?;
+        let file = Path::new(source);
+        if !plain_workspace_entry(file, false) {
+            return Err(format!("Logic audio is no longer available: {}", file.display()));
+        }
+        // Drop decoded PCM after writing. The normal background session loader
+        // opens only the published WAVs, not the private folder's soon-old paths.
+        let asset = import_audio_to_bundle(file, stage.path(), rate)?;
+        assets.insert(source.clone(), asset);
+    }
+    let media = assets.values().map(|a| (a.wav_relative_path.clone(), a.peak_relative_path.clone())).collect();
+    Ok((StagedLogicImport { stage, projects: projects.to_owned(), name: name.to_owned(), media },
+        build_empty_studio_json(name), assets))
+}
+
+impl StagedLogicImport {
+    pub(crate) fn token(&self) -> String {
+        self.stage.path().parent().unwrap().file_name().unwrap().to_string_lossy().into_owned()
+    }
+
+    pub(crate) fn publish(self, raw: &str) -> Result<(String, String, String), String> {
+        let root = load_app_settings().projects_root.ok_or("Choose your Projects folder first.")?;
+        self.publish_in(&Path::new(&root).join("Projects"), raw)
+    }
+
+    fn publish_in(self, projects: &Path, raw: &str) -> Result<(String, String, String), String> {
+        if projects != self.projects || !plain_workspace_entry(projects, true) {
+            return Err("The Projects folder changed. Try the Logic import again.".into());
+        }
+        let (dir, saved, receipt) = write_new_bundle(None, projects, &self.name, NewBundle::Project, raw,
+            |doc, destination| {
+                let invalid = "The Logic import no longer matches its staged audio. Import it again.";
+                let listed = |field| -> Result<HashSet<&str>, String> {
+                    doc["directories"][field].as_array().ok_or(invalid)?
+                        .iter().map(|path| path.as_str().ok_or_else(|| invalid.to_owned())).collect()
+                };
+                if listed("audio")? != self.media.keys().map(String::as_str).collect::<HashSet<_>>()
+                    || listed("peaks")? != self.media.values().map(String::as_str).collect::<HashSet<_>>()
+                { return Err(invalid.into()); }
+                let mut used = HashSet::new();
+                for clip in doc["regions"].as_array().ok_or(invalid)? {
+                    let wav = clip["wavPath"].as_str().ok_or(invalid)?;
+                    let peak = self.media.get(wav).ok_or(invalid)?;
+                    if clip["kind"] != "audio" || clip["peakCachePath"].as_str() != Some(peak.as_str()) {
+                        return Err(invalid.into());
+                    }
+                    used.insert(wav);
+                }
+                if used.len() != self.media.len()
+                    || !["audio", "peaks"].iter().all(|part| plain_workspace_entry(&self.stage.path().join(part), true))
+                { return Err(invalid.into()); }
+                for wav in used {
+                    let path = self.stage.path().join(wav);
+                    if !plain_workspace_entry(&path, false) { return Err(invalid.into()); }
+                    crate::audio::decode::check_audio_start(&path)?;
+                }
+                for part in ["audio", "peaks"] {
+                    // Both directories are ours, on the same filesystem. The
+                    // final writer still publishes the completed bundle once.
+                    std::fs::rename(self.stage.path().join(part), destination.join(part))
+                        .map_err(|error| format!("Cannot stage Logic {part}: {error}"))?;
+                }
+                Ok(())
+            })?;
+        Ok((dir.to_string_lossy().into_owned(), saved, receipt))
+    }
 }
 
 // A JSON backup carries relative media names, not the recordings or the
@@ -1895,6 +2002,87 @@ mod tests {
         assert!(!has_project_markers(&song));
         assert!(load_selected_project(&song).is_err());
         assert_eq!(load_selected_project(Path::new(&foreign)).unwrap().1, raw);
+    }
+
+    #[test]
+    fn logic_import_retries_after_unreadable_media_without_leaving_a_blank_project() {
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let projects = root.join("Projects");
+        let (prior, _) = removal_fixture(&projects, "Logic Song.mono");
+        let prior_json = std::fs::read(prior.join("project.json")).unwrap();
+        let prior_take = std::fs::read(prior.join("audio/take.wav")).unwrap();
+        let first = root.join("first.wav");
+        let second = root.join("second.caf");
+        let open = |p: &Path| p.to_string_lossy().into_owned();
+        let sources = [open(&first), open(&second), open(&first)];
+        let source_pcm = vec![0.1; 4000];
+        write_stereo_wav_24(&first, &source_pcm, &source_pcm, 44_100).unwrap();
+        std::fs::write(&second, b"caff\0\x01\0\0desc").unwrap();
+        let original = std::fs::read(&first).unwrap();
+        let mut seen = Vec::new();
+        let failure = stage_logic_import_in(&projects, "Logic Song", &sources, 48_000,
+            |done, total, _| {
+                seen.push((done, total));
+                Ok(())
+            }).err().unwrap();
+        assert!(failure.contains("WAV or AIFF"), "{failure}");
+        assert_eq!(seen, [(0, 2), (1, 2)]);
+        assert_eq!(std::fs::read_dir(&projects).unwrap().count(), 1);
+        assert_eq!(std::fs::read(prior.join("project.json")).unwrap(), prior_json);
+        assert_eq!(std::fs::read(prior.join("audio/take.wav")).unwrap(), prior_take);
+        assert_eq!(std::fs::read(&first).unwrap(), original);
+
+        std::fs::write(&second, include_bytes!("../tests/fixtures/caf-alac-stereo.caf")).unwrap();
+        let (pending, fresh, assets) = stage_logic_import_in(&projects, "Logic Song", &sources, 48_000,
+            |_, _, _| Ok(())).unwrap();
+        assert_eq!(assets.len(), 2, "only stage each distinct source once");
+        assert_eq!(scan_bundle_dir(&projects, false).len(), 1);
+        assert!(pending.stage.path().join(&assets[&sources[0]].wav_relative_path).is_file());
+        let mut doc: serde_json::Value = serde_json::from_str(&fresh).unwrap();
+        let regions: Vec<_> = assets.values().map(|a| json!({
+            "kind": "audio", "wavPath": a.wav_relative_path, "peakCachePath": a.peak_relative_path,
+        })).collect();
+        doc["regions"] = json!(regions);
+        doc["directories"] = json!({
+            "audio": assets.values().map(|a| &a.wav_relative_path).collect::<Vec<_>>(),
+            "peaks": assets.values().map(|a| &a.peak_relative_path).collect::<Vec<_>>(),
+        });
+        let (dest, saved, receipt) = pending.publish_in(&projects, &doc.to_string()).unwrap();
+        let dest = Path::new(&dest);
+        assert_eq!(dest.file_name().unwrap(), "Logic Song 2.mono");
+        assert_eq!(std::fs::read_dir(&projects).unwrap().count(), 2);
+        assert_eq!(load_open_project(dest).unwrap().1, saved);
+        Folder::source(Some(dest), Some(&receipt)).unwrap();
+        assert!(assets.values().all(|a| dest.join(&a.wav_relative_path).is_file()));
+        assert_eq!(std::fs::read(prior.join("project.json")).unwrap(), prior_json);
+    }
+
+    #[test]
+    fn cancel_or_invalid_logic_manifest_drops_only_owned_private_media() {
+        let studio = TemplateStudio::new();
+        let root = &studio.0;
+        let projects = root.join("Projects");
+        let (prior, _) = removal_fixture(&projects, "Prior.mono");
+        let orphan = projects.join(".monolith-stage-some-other-operation");
+        std::fs::create_dir(&orphan).unwrap();
+        let first = root.join("first.caf");
+        let audio = include_bytes!("../tests/fixtures/caf-alac-stereo.caf");
+        std::fs::write(&first, audio).unwrap();
+        let source = first.to_string_lossy().into_owned();
+        let stage = || stage_logic_import_in(&projects, "Test", std::slice::from_ref(&source), 48_000,
+            |_, _, _| Ok(())).unwrap();
+        let (pending, _, _) = stage();
+        let own = pending.stage.path().parent().unwrap().to_owned();
+        drop(pending);
+        assert!(!own.exists());
+        let (pending, empty, _) = stage();
+        let own = pending.stage.path().parent().unwrap().to_owned();
+        assert!(pending.publish_in(&projects, &empty).is_err());
+        assert!(!own.exists());
+        assert_eq!(std::fs::read_dir(&projects).unwrap().count(), 2);
+        assert!(prior.join("project.json").is_file() && orphan.is_dir());
+        assert_eq!(std::fs::read(&first).unwrap(), audio.as_slice());
     }
 
     #[test]

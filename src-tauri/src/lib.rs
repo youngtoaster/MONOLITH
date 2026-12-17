@@ -58,6 +58,7 @@ use youtube::importer::{
 struct AppState {
     // Device changes also rebuild the graph. Serialize these two worker jobs.
     graph_update: tokio::sync::Mutex<()>,
+    logic_imports: Mutex<std::collections::HashMap<String, workspace::StagedLogicImport>>,
     engine: std::sync::Arc<AudioEngineHandle>,
     midi: Mutex<MidiEngineManager>,
     midi_monitor_rx: std::sync::Arc<Mutex<Receiver<MidiMonitorPacket>>>,
@@ -643,6 +644,58 @@ async fn read_logic_project(path: String) -> Result<serde_json::Value, String> {
     serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
 }
 
+#[derive(Clone, Serialize)]
+struct LogicImportProgress {
+    completed: usize,
+    total: usize,
+    source: String,
+}
+
+#[derive(Serialize)]
+struct LogicImportStageResult {
+    token: String,
+    project_json: String,
+    assets: std::collections::HashMap<String, ImportedAudioAsset>,
+}
+
+#[tauri::command]
+async fn stage_logic_import(
+    state: State<'_, AppState>,
+    project_name: String,
+    sources: Vec<String>,
+    on_progress: Channel<LogicImportProgress>,
+) -> Result<LogicImportStageResult, String> {
+    let rate = state.engine.current_sample_rate();
+    let (stage, project_json, assets) = tokio::task::spawn_blocking(move || {
+        workspace::stage_logic_import(&project_name, &sources, rate, |completed, total, source| {
+            on_progress.send(LogicImportProgress { completed, total, source: source.to_owned() })
+                .map_err(|_| "The Logic import window is no longer open.".to_string())
+        })
+    }).await.map_err(|error| error.to_string())??;
+    let token = stage.token();
+    state.logic_imports.lock().map_err(|_| "Unable to track the Logic import.")?
+        .insert(token.clone(), stage);
+    Ok(LogicImportStageResult { token, project_json, assets })
+}
+
+#[tauri::command]
+async fn publish_logic_import(
+    state: State<'_, AppState>,
+    token: String,
+    project_json: String,
+) -> Result<CreatedProjectResult, String> {
+    let stage = state.logic_imports.lock().map_err(|_| "Unable to track the Logic import.")?
+        .remove(&token).ok_or("This Logic import is no longer pending.")?;
+    tokio::task::spawn_blocking(move || CreatedProjectResult::committed(stage.publish(&project_json)?))
+        .await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn discard_logic_import(state: State<'_, AppState>, token: String) -> Result<(), String> {
+    let stage = state.logic_imports.lock().map_err(|_| "Unable to track the Logic import.")?.remove(&token);
+    tokio::task::spawn_blocking(move || drop(stage)).await.map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 async fn scan_plugins(extra_paths: Vec<String>, rescan: Option<bool>) -> Result<(Vec<DiscoveredPlugin>, Vec<String>), String> {
     let mut settings = load_app_settings();
@@ -1124,6 +1177,7 @@ pub fn run() {
         })
         .manage(AppState {
             graph_update: tokio::sync::Mutex::new(()),
+            logic_imports: Mutex::new(std::collections::HashMap::new()),
             engine: std::sync::Arc::new(engine),
             midi: Mutex::new(midi_manager),
             midi_monitor_rx: std::sync::Arc::new(Mutex::new(ui_midi_rx)),
@@ -1160,6 +1214,9 @@ pub fn run() {
             import_youtube_beat,
             read_logic_project,
             list_logic_projects,
+            stage_logic_import,
+            publish_logic_import,
+            discard_logic_import,
             show_project_import_message,
             flstudio::fl_files,
             flstudio::read_fl_project,
