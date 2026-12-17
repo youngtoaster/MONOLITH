@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.3.43
+
+- GlueComp, LevelComp, Noise Gate, and VoxLevel can use an Aux return as a sidechain key. They read the completed Aux input before its own trim, inserts, and fader, in both playback and export. The selectors prevent feedback routes; existing looping detector assignments stay silent without interrupting the mix.
+
 ## 3.3.42
 
 - Splitting a MIDI clip at a fractional beat keeps both halves on the same boundary, without gaps or overlaps. Notes that cross the split keep their combined length, and notes after the split keep their original timing.

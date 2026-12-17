@@ -9,7 +9,7 @@ import { copyMidiContent, splitMidiContent, trimMidiContent } from '../engine/mi
 import { RecordedMidiKeys } from '../engine/midiGates';
 import { loadMidiInputTiming, saveMidiInputTiming, MIDI_TICKS, type MidiInputTiming } from '../engine/midiInputTiming';
 import { MidiTakeHistory } from '../engine/midiTakeHistory';
-import { auxFeedbackTrack, blockedAuxDestinations } from '../engine/auxRouting';
+import { AUX_SIDECHAIN_LOOP, auxFeedbackTrack, auxSidechainFeedbackSources, blockedAuxDestinations, supportsExternalSidechain } from '../engine/auxRouting';
 import { applyTrackPreset, type TrackPreset } from '../engine/trackPresets';
 import { departingPlugins, rememberHistoryDeparture, rememberPresets, restoreDormantPresets } from '../utils/pluginHistory';
 import { isSessionNotebook } from '../utils/sessionNotebook';
@@ -3881,6 +3881,15 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   setPluginSidechain: (trackId, pluginId, sidechainSourceId) => {
+    const { tracks } = get();
+    const insert = tracks.find(t => t.id === trackId)?.inserts.find(i => i.id === pluginId);
+    // Do not offer or mutate a routing assignment the processor cannot read.
+    // Legacy saved IDs are left intact for round trips.
+    if (!insert || !supportsExternalSidechain(insert)) return;
+    if (sidechainSourceId && auxSidechainFeedbackSources(tracks, trackId).has(sidechainSourceId)) {
+      get().showToast(AUX_SIDECHAIN_LOOP);
+      return;
+    }
     monitorInsert(trackId, pluginId);
     withHistory('Set Plugin Sidechain', () => {
       set((s) => ({

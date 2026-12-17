@@ -22,7 +22,7 @@ use storage::{Pcm, RenderTargets, BLOCK, MEMORY_LIMIT};
 
 use super::engine::{
     db_to_lin, fader_norm_to_db, plan_solo, AudioEngineHandle, EngineAutoPoint, MixSessionSyncPayload, SoloRoute,
-    MidiBlock, MidiTimeline, PreparedRegion, PreparedTakeSegment, PreparedTrack, TrackKindRt,
+    mix_steps, AuxKeys, MixStep, MidiBlock, MidiTimeline, PreparedRegion, PreparedTakeSegment, PreparedTrack, TrackKindRt,
 };
 use super::synth::SynthBank;
 use crate::dsp::plugins::{PluginSlotConfig, TrackDspRack};
@@ -185,6 +185,7 @@ pub(super) fn render_job(
     let sr = req.sample_rate.clamp(44_100, 96_000);
     let plan = RenderPlan::new(&session, &req.scope, &req.format, sr)?;
     let aux_order = session.aux_render_order()?;
+    let aux_keys = AuxKeys::plan(&session, &aux_order);
     for track in &mut session.tracks {
         for insert in &mut track.inserts {
             job.check()?;
@@ -195,7 +196,7 @@ pub(super) fn render_job(
     let bundle_dir = session.bundle_dir.as_deref().map(PathBuf::from);
     let out_dir = PathBuf::from(&req.output_dir);
 
-    let tracks: Vec<PreparedTrack> = session
+    let mut tracks: Vec<PreparedTrack> = session
         .tracks
         .iter()
         .map(|t| PreparedTrack {
@@ -219,6 +220,12 @@ pub(super) fn render_job(
             inserts: t.inserts.clone(),
         })
         .collect();
+
+    if let Some(keys) = &aux_keys {
+        for (i, track) in tracks.iter_mut().enumerate() {
+            keys.prepare_inserts(i, &mut track.inserts);
+        }
+    }
 
     let mut regions: Vec<PreparedRegion> = session
         .regions
@@ -295,7 +302,8 @@ pub(super) fn render_job(
 
     let mut outputs = RenderTargets::new(&plan, &req.scope, &tracks, budget.min(MEMORY_LIMIT), temp)?;
     let mut stereo = [0.0_f32; BLOCK * 2];
-    let mut sidechain_keys = vec![vec![0.0; block]; track_count];
+    let key_count = track_count + aux_keys.as_ref().map_or(0, AuxKeys::silence_count);
+    let mut sidechain_keys = vec![vec![0.0; block]; key_count];
     let mut track_work_l = vec![vec![0.0_f32; block]; track_count];
     let mut track_work_r = vec![vec![0.0_f32; block]; track_count];
     let mut master_work_l = vec![0.0_f32; block];
@@ -350,11 +358,63 @@ pub(super) fn render_job(
 
         crate::dsp::plugins::capture_sidechain_keys(&track_work_l, &track_work_r, &mut sidechain_keys, n);
 
-        for t in 0..track_count {
+        for step in mix_steps(aux_keys.as_ref(), &tracks, &aux_order) {
+            let t = match step {
+                MixStep::AuxKey(t) => {
+                    crate::dsp::plugins::capture_sidechain_key(
+                        &track_work_l[t][..n], &track_work_r[t][..n], &mut sidechain_keys[t][..n],
+                    );
+                    continue;
+                }
+                MixStep::Rack(t) => t,
+            };
             let trk = &tracks[t];
-            if trk.kind != TrackKindRt::Audio && trk.kind != TrackKindRt::Midi {
+            if trk.kind == TrackKindRt::Aux {
+                let muted = trk.mute;
+                for i in 0..n { track_work_l[t][i] *= trk.trim_lin; track_work_r[t][i] *= trk.trim_lin; }
+                let _ = track_racks[t].process_block(&mut track_work_l[t][..n], &mut track_work_r[t][..n], Some((beat_start,spb)), &sidechain_keys);
+                let level = if trk.automation_enabled {
+                    eval_auto_db(&trk.automation_points, beat_start).map(db_to_lin).unwrap_or(trk.fader_lin)
+                } else { trk.fader_lin };
+                let fader = if muted { 0.0 } else { level * trk.phase };
+                for send in &trk.sends {
+                    let dst = send.target_bus_index;
+                    if muted || !send.enabled || dst == t || dst >= track_count
+                        || tracks[dst].kind != TrackKindRt::Aux || !solo[t].allows_send(solo[dst]) { continue; }
+                    let gain = db_to_lin(send.level_db) * if send.pre_fader { 1.0 } else { fader };
+                    for i in 0..n {
+                        let left = track_work_l[t][i] * gain;
+                        let right = track_work_r[t][i] * gain;
+                        track_work_l[dst][i] += left;
+                        track_work_r[dst][i] += right;
+                    }
+                }
+                let pan_angle = (trk.pan + 1.0) * std::f32::consts::FRAC_PI_4;
+                let fader = if solo[t].allows_output(trk.output_bus_index, &solo) { fader } else { 0.0 };
+                let pan_l = pan_angle.cos() * fader;
+                let pan_r = pan_angle.sin() * fader;
+                let downstream_aux = trk.output_bus_index.filter(|&dst| {
+                    dst != t && dst < track_count && tracks[dst].kind == TrackKindRt::Aux
+                });
+                for i in 0..n {
+                    let fl = track_work_l[t][i] * pan_l;
+                    let fr = track_work_r[t][i] * pan_r;
+                    if outputs.tracks[t].enabled() {
+                        stereo[i * 2] = fl;
+                        stereo[i * 2 + 1] = fr;
+                    }
+                    if let Some(dst) = downstream_aux {
+                        track_work_l[dst][i] += fl;
+                        track_work_r[dst][i] += fr;
+                    } else {
+                        master_work_l[i] += fl;
+                        master_work_r[i] += fr;
+                    }
+                }
+                outputs.tracks[t].append(&stereo[..n * 2])?;
                 continue;
             }
+
             let muted = trk.mute;
             let pre = trk.trim_lin * trk.phase;
             for i in 0..n {
@@ -417,52 +477,6 @@ pub(super) fn render_job(
                 }
                 master_work_l[i] += fl;
                 master_work_r[i] += fr;
-            }
-            outputs.tracks[t].append(&stereo[..n * 2])?;
-        }
-
-        for &t in &aux_order {
-            let trk = &tracks[t];
-            let muted = trk.mute;
-            for i in 0..n { track_work_l[t][i] *= trk.trim_lin; track_work_r[t][i] *= trk.trim_lin; }
-            let _ = track_racks[t].process_block(&mut track_work_l[t][..n], &mut track_work_r[t][..n], Some((beat_start,spb)), &sidechain_keys);
-            let level = if trk.automation_enabled {
-                eval_auto_db(&trk.automation_points, beat_start).map(db_to_lin).unwrap_or(trk.fader_lin)
-            } else { trk.fader_lin };
-            let fader = if muted { 0.0 } else { level * trk.phase };
-            for send in &trk.sends {
-                let dst = send.target_bus_index;
-                if muted || !send.enabled || dst == t || dst >= track_count
-                    || tracks[dst].kind != TrackKindRt::Aux || !solo[t].allows_send(solo[dst]) { continue; }
-                let gain = db_to_lin(send.level_db) * if send.pre_fader { 1.0 } else { fader };
-                for i in 0..n {
-                    let left = track_work_l[t][i] * gain;
-                    let right = track_work_r[t][i] * gain;
-                    track_work_l[dst][i] += left;
-                    track_work_r[dst][i] += right;
-                }
-            }
-            let pan_angle = (trk.pan + 1.0) * std::f32::consts::FRAC_PI_4;
-            let fader = if solo[t].allows_output(trk.output_bus_index, &solo) { fader } else { 0.0 };
-            let pan_l = pan_angle.cos() * fader;
-            let pan_r = pan_angle.sin() * fader;
-            let downstream_aux = trk.output_bus_index.filter(|&dst| {
-                dst != t && dst < track_count && tracks[dst].kind == TrackKindRt::Aux
-            });
-            for i in 0..n {
-                let fl = track_work_l[t][i] * pan_l;
-                let fr = track_work_r[t][i] * pan_r;
-                if outputs.tracks[t].enabled() {
-                    stereo[i * 2] = fl;
-                    stereo[i * 2 + 1] = fr;
-                }
-                if let Some(dst) = downstream_aux {
-                    track_work_l[dst][i] += fl;
-                    track_work_r[dst][i] += fr;
-                } else {
-                    master_work_l[i] += fl;
-                    master_work_r[i] += fr;
-                }
             }
             outputs.tracks[t].append(&stereo[..n * 2])?;
         }

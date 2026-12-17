@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createInitialTracks } from '../data/defaultSession';
 import { useDawStore } from '../store/useDawStore';
 import { engineBridge } from './tauriBridge';
-import { auxFeedbackTrack, blockedAuxDestinations } from './auxRouting';
+import { auxFeedbackTrack, auxSidechainFeedbackSources, blockedAuxDestinations, supportsExternalSidechain } from './auxRouting';
 
 const state = useDawStore.getState;
 
@@ -87,4 +87,65 @@ test('a legacy feedback project stays editable and can retry after bypassing its
   state().updateTrack('plate', { outputBusId: 'master' });
   state().updateSend('returns', 'send', { enabled: true });
   assert.equal(state().tracks[3].sends[0].enabled, true);
+});
+
+test('Aux key validation follows enabled audio routes and detector dependencies, not unrelated sends', () => {
+  const tracks = mixer();
+  const key = { id: 'duck', name: 'GlueComp', kind: 'glue-comp' as const, vendor: 'MONOLITH',
+    mode: 'Stereo' as const, bypass: false, params: {}, sidechainSourceId: null };
+  const isolated = { ...tracks[4], id: 'key', sends: [] };
+  tracks.splice(5, 0, isolated);
+  tracks[0].inserts = [key];
+  tracks[4].inserts = [{ ...key, id: 'second', sidechainSourceId: 'returns' }];
+  tracks[4].outputBusId = 'key';
+  assert.deepEqual(auxSidechainFeedbackSources(tracks, 'lead'), new Set(['group', 'returns', 'plate', 'key']));
+  tracks[4].inserts[0].bypass = true;
+  assert.deepEqual(auxSidechainFeedbackSources(tracks, 'lead'), new Set(['group', 'returns', 'plate']));
+  tracks[3].sends[0].enabled = false;
+  assert.deepEqual(auxSidechainFeedbackSources(tracks, 'lead'), new Set(['group', 'returns']));
+  assert.deepEqual(auxSidechainFeedbackSources(tracks, tracks[6].id), new Set());
+
+  const snapshot = state().tracks;
+  try {
+    useDawStore.setState({ tracks });
+    state().setPluginSidechain('lead', 'duck', 'returns');
+    assert.equal(state().tracks[0].inserts[0].sidechainSourceId, null);
+    assert.match(state().toastMessage ?? '', /feed its key back/);
+    state().setPluginSidechain('lead', 'duck', 'key');
+    assert.equal(state().tracks[0].inserts[0].sidechainSourceId, 'key');
+  } finally {
+    useDawStore.setState({ tracks: snapshot });
+    state().clearToast();
+  }
+});
+
+test('external sidechain eligibility matches stock DSP and keeps unsupported legacy assignments intact', () => {
+  const tracks = mixer();
+  const proto = { id: 'detector', name: 'Legacy', vendor: 'MONOLITH', mode: 'Stereo' as const,
+    bypass: false, params: {}, sidechainSourceId: 'plate' };
+  const unsupported = ['multiband-comp', 'de-esser', 'gain'] as const;
+  const capable = ['glue-comp', 'level-comp', 'noise-gate', 'vox-level'] as const;
+  const snapshot = state().tracks;
+  try {
+    for (const kind of unsupported) {
+      const insert = { ...proto, kind };
+      assert.equal(supportsExternalSidechain(insert), false);
+      tracks[0].inserts = [insert];
+      useDawStore.setState({ tracks });
+      state().setPluginSidechain('lead', insert.id, 'free');
+      state().setPluginSidechain('lead', insert.id, null);
+      assert.equal(state().exportMonoBundleJson().tracks[0].inserts[0].sidechainSourceId, 'plate');
+    }
+    for (const kind of capable) {
+      const insert = { ...proto, kind, sidechainSourceId: null };
+      assert.equal(supportsExternalSidechain(insert), true);
+      tracks[0].inserts = [insert];
+      useDawStore.setState({ tracks });
+      state().setPluginSidechain('lead', insert.id, 'free');
+      assert.equal(state().tracks[0].inserts[0].sidechainSourceId, 'free');
+    }
+  } finally {
+    useDawStore.setState({ tracks: snapshot });
+    state().clearToast();
+  }
 });

@@ -2,7 +2,7 @@
   <img src="./docs/brand/monolith-lockup.png" alt="MONOLITH DAW" width="640" />
 </div>
 
-# MONOLITH DAW `v3.3.42`
+# MONOLITH DAW `v3.3.43`
 
 **MONOLITH** is an offline-first, standalone Windows desktop Digital Audio Workstation built with **Rust** (real-time audio mixing, synthesis, DSP, EBU R128 loudness metering, multi-format decoding & offline bounce), **Tauri v2**, and **React / TypeScript**.
 
@@ -53,7 +53,7 @@ All starter projects, `.mono` saving (`Ctrl+S` — prompts you to name the proje
 ---
 
 ### 3. Native Rust DSP Suite (Per-Track & Master Bus)
-All 11 built-in inserts process real-time audio and offline exports in 32-bit float with M/S, Stereo, and Dual-Mono support and external sidechaining:
+Built-in inserts process real-time audio and offline exports in 32-bit float, with M/S, Stereo, and Dual-Mono modes on supported processors:
 1. **Sculpt EQ** — 8-band parametric EQ (HP/LP/Low-Shelf/High-Shelf/Bell) with interactive drag handles & Q scroll wheel.
 2. **LinearEQ** — High-precision phase-clean 8-band mastering EQ.
 3. **GlueComp** — Bus VCA/RMS compressor with sidechain key input, knee, attack/release, makeup, and real gain-reduction metering.
@@ -65,6 +65,8 @@ All 11 built-in inserts process real-time audio and offline exports in 32-bit fl
 9. **StereoField** — M/S stereo width controller + LF Mono-Maker high-pass filter on the Side channel.
 10. **Clamp Limiter** — Lookahead brickwall peak ceiling limiter (`-3.0 dBTP` to `0.0 dBTP`).
 11. **VocalTune** — Chromatic / scale-snapped pitch detector and formant-preserving pitch shifter.
+
+**Sidechain keys:** GlueComp, LevelComp, Noise Gate, and VoxLevel can use an audio channel, instrument channel, or Aux as an external detector. An Aux key listens to the sum reaching that bus before its own trim, inserts, and fader. The same tap is used during playback and export, regardless of mixer order. Sends and Solo still control what reaches the bus. If a combination of routes would feed a processor back into its own Aux key, MONOLITH leaves that detector silent and preserves the audio routes. Choose a different key or adjust the sends or outputs to break the loop.
 
 Plus an **EBU R128 (`ebur128`)** metering core powering 60fps real-time binary telemetry (`1,248`-byte frames): Momentary/Short-Term/Integrated LUFS, LRA, True Peak `dBTP`, Phase Correlation, 32-point Stereo Goniometer, and 64-bin `rustfft` Spectrum Analyzer.
 

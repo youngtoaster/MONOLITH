@@ -172,6 +172,11 @@ with sync_playwright() as playwright:
             expect(editor.locator("[data-factory-display]")).to_have_attribute("data-factory-display", variant)
             expect(editor.locator(".factory-face-code")).to_contain_text("Monolith DSP")
             expect(editor.get_by_label("Track output peaks", exact=True)).to_be_visible()
+            sidechain = editor.get_by_role("combobox", name=re.compile(r"^External sidechain key for "))
+            if kind in {"glue-comp", "level-comp", "noise-gate", "vox-level"}:
+                expect(sidechain).to_be_visible()
+            else:
+                expect(sidechain).to_have_count(0)
             inspect_viewport(editor, label)
             if width == 640:
                 page.set_viewport_size({"width":390, "height":480})

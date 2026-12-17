@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, Copy, ExternalLink, Plus, Power, Trash2 } from 'lucide-react';
 import { STOCK_PLUGIN_CATALOG, SYNTH_PATCH_CATALOG } from '../data/defaultSession';
-import { blockedAuxDestinations } from '../engine/auxRouting';
+import { AUX_SIDECHAIN_LOOP, auxSidechainFeedbackSources, blockedAuxDestinations, supportsExternalSidechain } from '../engine/auxRouting';
 import { engineBridge } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import type { SynthPatch, Track } from '../types/daw';
@@ -66,9 +66,10 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
   const sidechainCandidates = tracks.filter(
     (t) => t.id !== track.id && (t.kind === 'audio' || t.kind === 'midi' || t.kind === 'aux'),
   );
-  const primaryDyn = track.inserts.find(
-    (p) => p.kind === 'glue-comp' || p.kind === 'multiband-comp' || p.kind === 'de-esser',
-  );
+  const primaryDyn = track.inserts.find(supportsExternalSidechain);
+  const feedbackKeys = React.useMemo(() => primaryDyn
+    ? auxSidechainFeedbackSources(tracks, track.id)
+    : new Set<string>(), [primaryDyn, tracks, track.id]);
 
   return (
     <div
@@ -388,6 +389,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
           <select
             aria-label={`Sidechain source for ${primaryDyn.name}`}
             value={primaryDyn.sidechainSourceId ?? ''}
+            title={feedbackKeys.has(primaryDyn.sidechainSourceId ?? '') ? AUX_SIDECHAIN_LOOP : 'Pre-insert sidechain key'}
             onChange={(e) =>
               setPluginSidechain(track.id, primaryDyn.id, e.target.value || null)
             }
@@ -395,8 +397,8 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
           >
             <option value="">Internal</option>
             {sidechainCandidates.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
+              <option key={c.id} value={c.id} disabled={feedbackKeys.has(c.id)}>
+                {c.name}{feedbackKeys.has(c.id) ? ' (routing loop)' : ''}
               </option>
             ))}
           </select>

@@ -3,6 +3,8 @@
 //! `ebur128` loudness metering, multi-track clip/automation/MIDI playback, and
 //! per-track native Rust DSP chains.
 
+mod aux_keys;
+pub(super) use aux_keys::{mix_steps, AuxKeys, MixStep};
 mod cache;
 mod midi_timeline;
 mod live_midi;
@@ -344,6 +346,7 @@ pub struct PreparedGraph {
     // departing graph so processor and hosted-worker teardown is off the callback.
     retired_rack_slots: Vec<Vec<PluginSlotRuntime>>,
     pub aux_order: Vec<usize>,
+    aux_keys: Option<AuxKeys>,
     pub regions: Vec<PreparedRegion>,
     midi_timeline: MidiTimeline,
     live_midi: LiveMidiTracks,
@@ -697,6 +700,7 @@ impl RtProcessor {
             loop_end_beat: 32.0,
             tracks: Vec::new(),
             aux_order: Vec::new(),
+            aux_keys: None,
             regions: Vec::new(),
             midi_timeline: MidiTimeline::default(),
             live_midi: LiveMidiTracks::default(),
@@ -746,7 +750,7 @@ impl RtProcessor {
             synth: SynthBank::new(),
             sustain_down: false,
             pitch_bend_semitones: 0.0,
-            sidechain_keys: (0..MAX_MIX_TRACKS).map(|_| vec![0.0; max_block]).collect(),
+            sidechain_keys: (0..=MAX_MIX_TRACKS).map(|_| vec![0.0; max_block]).collect(),
             track_bufs_l: (0..MAX_MIX_TRACKS).map(|_| vec![0.0; max_block]).collect(),
             track_bufs_r: (0..MAX_MIX_TRACKS).map(|_| vec![0.0; max_block]).collect(),
             solo_routes: [SoloRoute::default(); MAX_MIX_TRACKS],
@@ -1207,6 +1211,11 @@ impl RtProcessor {
 
         crate::dsp::plugins::capture_sidechain_keys(&self.track_bufs_l[..track_count], &self.track_bufs_r[..track_count], &mut self.sidechain_keys[..track_count], n);
 
+        let key_count = track_count + self.graph.aux_keys.as_ref().map_or(0, AuxKeys::silence_count);
+        if key_count > track_count {
+            self.sidechain_keys[track_count][..n].fill(0.0);
+        }
+
         // 5. Rebuild once after a graph swap or a batch of mute/solo commands.
         let solo = &mut self.solo_routes[..track_count];
         if self.solo_planned_for != Some(track_count) {
@@ -1214,12 +1223,80 @@ impl RtProcessor {
             self.solo_planned_for = Some(track_count);
         }
 
-        // 6. Process Audio/MIDI tracks -> DSP rack -> Sends -> Output Bus / Master
-        for t in 0..track_count {
+        // 6–7. Process racks and completed Aux inputs in dependency order.
+        for step in mix_steps(self.graph.aux_keys.as_ref(), &self.graph.tracks[..track_count], &self.graph.aux_order) {
+            let t = match step {
+                MixStep::AuxKey(t) => {
+                    crate::dsp::plugins::capture_sidechain_key(
+                        &self.track_bufs_l[t][..n], &self.track_bufs_r[t][..n], &mut self.sidechain_keys[t][..n],
+                    );
+                    continue;
+                }
+                MixStep::Rack(t) if t < track_count => t,
+                _ => continue,
+            };
             let trk = &self.graph.tracks[t];
-            if trk.kind != TrackKindRt::Audio && trk.kind != TrackKindRt::Midi {
+            if trk.kind == TrackKindRt::Aux {
+                let muted = trk.mute;
+                for i in 0..n { self.track_bufs_l[t][i] *= trk.trim_lin; self.track_bufs_r[t][i] *= trk.trim_lin; }
+                let gr_db = self.racks[t].process_block(
+                    &mut self.track_bufs_l[t][..n],
+                    &mut self.track_bufs_r[t][..n],
+                    active_roll.then_some((beat_start,samples_per_beat)),
+                    &self.sidechain_keys[..key_count],
+                );
+                self.track_gr[t] = gr_db;
+
+                let level = if trk.automation_enabled {
+                    eval_automation_db(&trk.automation_points, beat_start).map(db_to_lin).unwrap_or(trk.fader_lin)
+                } else { trk.fader_lin };
+                let fader = if muted { 0.0 } else { level * trk.phase };
+                for send in &trk.sends {
+                    let dst = send.target_bus_index;
+                    if muted || !send.enabled || dst == t || dst >= track_count
+                        || self.graph.tracks[dst].kind != TrackKindRt::Aux || !solo[t].allows_send(solo[dst]) { continue; }
+                    let gain = db_to_lin(send.level_db) * if send.pre_fader { 1.0 } else { fader };
+                    for i in 0..n {
+                        let left = self.track_bufs_l[t][i] * gain;
+                        let right = self.track_bufs_r[t][i] * gain;
+                        self.track_bufs_l[dst][i] += left;
+                        self.track_bufs_r[dst][i] += right;
+                    }
+                }
+                let pan_angle = (trk.pan + 1.0) * std::f32::consts::FRAC_PI_4;
+                let fader = if solo[t].allows_output(trk.output_bus_index, solo) { fader } else { 0.0 };
+                let pan_l = pan_angle.cos() * fader;
+                let pan_r = pan_angle.sin() * fader;
+                let downstream_aux = trk.output_bus_index.filter(|&dst| {
+                    dst != t && dst < track_count && self.graph.tracks[dst].kind == TrackKindRt::Aux
+                });
+
+                let mut pk_l = 0.0_f32;
+                let mut pk_r = 0.0_f32;
+                let mut sq_l = 0.0_f32;
+                let mut sq_r = 0.0_f32;
+                for i in 0..n {
+                    let fl = self.track_bufs_l[t][i] * pan_l;
+                    let fr = self.track_bufs_r[t][i] * pan_r;
+                    pk_l = pk_l.max(fl.abs());
+                    pk_r = pk_r.max(fr.abs());
+                    sq_l += fl * fl;
+                    sq_r += fr * fr;
+                    if let Some(dst) = downstream_aux {
+                        self.track_bufs_l[dst][i] += fl;
+                        self.track_bufs_r[dst][i] += fr;
+                    } else {
+                        self.master_l[i] += fl;
+                        self.master_r[i] += fr;
+                    }
+                }
+                self.track_peak_l[t] = lin_to_db(pk_l);
+                self.track_peak_r[t] = lin_to_db(pk_r);
+                self.track_rms_l[t] = lin_to_db((sq_l / n.max(1) as f32).sqrt());
+                self.track_rms_r[t] = lin_to_db((sq_r / n.max(1) as f32).sqrt());
                 continue;
             }
+
             let muted = trk.mute;
 
             // Apply input trim & polarity
@@ -1234,7 +1311,7 @@ impl RtProcessor {
                 &mut self.track_bufs_l[t][..n],
                 &mut self.track_bufs_r[t][..n],
                 active_roll.then_some((beat_start,samples_per_beat)),
-                &self.sidechain_keys[..track_count],
+                &self.sidechain_keys[..key_count],
             );
             self.track_gr[t] = gr_db;
 
@@ -1318,69 +1395,6 @@ impl RtProcessor {
             self.track_rms_r[t] = lin_to_db((sq_r / n.max(1) as f32).sqrt());
         }
 
-        // 7. Process Aux Buses -> DSP rack -> Aux/Master Bus
-        for &t in &self.graph.aux_order {
-            if t >= track_count { continue; }
-            let trk = &self.graph.tracks[t];
-            let muted = trk.mute;
-            for i in 0..n { self.track_bufs_l[t][i] *= trk.trim_lin; self.track_bufs_r[t][i] *= trk.trim_lin; }
-            let gr_db = self.racks[t].process_block(
-                &mut self.track_bufs_l[t][..n],
-                &mut self.track_bufs_r[t][..n],
-                active_roll.then_some((beat_start,samples_per_beat)),
-                &self.sidechain_keys[..track_count],
-            );
-            self.track_gr[t] = gr_db;
-
-            let level = if trk.automation_enabled {
-                eval_automation_db(&trk.automation_points, beat_start).map(db_to_lin).unwrap_or(trk.fader_lin)
-            } else { trk.fader_lin };
-            let fader = if muted { 0.0 } else { level * trk.phase };
-            for send in &trk.sends {
-                let dst = send.target_bus_index;
-                if muted || !send.enabled || dst == t || dst >= track_count
-                    || self.graph.tracks[dst].kind != TrackKindRt::Aux || !solo[t].allows_send(solo[dst]) { continue; }
-                let gain = db_to_lin(send.level_db) * if send.pre_fader { 1.0 } else { fader };
-                for i in 0..n {
-                    let left = self.track_bufs_l[t][i] * gain;
-                    let right = self.track_bufs_r[t][i] * gain;
-                    self.track_bufs_l[dst][i] += left;
-                    self.track_bufs_r[dst][i] += right;
-                }
-            }
-            let pan_angle = (trk.pan + 1.0) * std::f32::consts::FRAC_PI_4;
-            let fader = if solo[t].allows_output(trk.output_bus_index, solo) { fader } else { 0.0 };
-            let pan_l = pan_angle.cos() * fader;
-            let pan_r = pan_angle.sin() * fader;
-            let downstream_aux = trk.output_bus_index.filter(|&dst| {
-                dst != t && dst < track_count && self.graph.tracks[dst].kind == TrackKindRt::Aux
-            });
-
-            let mut pk_l = 0.0_f32;
-            let mut pk_r = 0.0_f32;
-            let mut sq_l = 0.0_f32;
-            let mut sq_r = 0.0_f32;
-            for i in 0..n {
-                let fl = self.track_bufs_l[t][i] * pan_l;
-                let fr = self.track_bufs_r[t][i] * pan_r;
-                pk_l = pk_l.max(fl.abs());
-                pk_r = pk_r.max(fr.abs());
-                sq_l += fl * fl;
-                sq_r += fr * fr;
-                if let Some(dst) = downstream_aux {
-                    self.track_bufs_l[dst][i] += fl;
-                    self.track_bufs_r[dst][i] += fr;
-                } else {
-                    self.master_l[i] += fl;
-                    self.master_r[i] += fr;
-                }
-            }
-            self.track_peak_l[t] = lin_to_db(pk_l);
-            self.track_peak_r[t] = lin_to_db(pk_r);
-            self.track_rms_l[t] = lin_to_db((sq_l / n.max(1) as f32).sqrt());
-            self.track_rms_r[t] = lin_to_db((sq_r / n.max(1) as f32).sqrt());
-        }
-
         // 8. Metronome click synthesis (count-in OR active playback with metronome enabled)
         // Keep A's metronome in the fade instead of cutting it off abruptly.
         if (counting_in || (active_roll && self.metronome))
@@ -1426,7 +1440,7 @@ impl RtProcessor {
                 &mut self.master_l[..n],
                 &mut self.master_r[..n],
                 active_roll.then_some((beat_start,samples_per_beat)),
-                &self.sidechain_keys[..track_count],
+                &self.sidechain_keys[..key_count],
             );
             self.track_gr[m_idx] = gr;
             gr
@@ -2331,11 +2345,12 @@ impl AudioEngineHandle {
             return Err(format!("Session exceeds the {MAX_MIX_TRACKS} channel playback limit, including buses and master."));
         }
         let aux_order = payload.aux_render_order()?;
+        let aux_keys = AuxKeys::plan(&payload, &aux_order);
         let _preloads = self.audio_cache.begin_session();
         let target_sr = self.current_sample_rate();
         let bundle_dir = payload.bundle_dir.as_deref().map(PathBuf::from);
 
-        let tracks: Vec<PreparedTrack> = payload
+        let mut tracks: Vec<PreparedTrack> = payload
             .tracks
             .iter()
             .map(|t| PreparedTrack {
@@ -2365,6 +2380,12 @@ impl AudioEngineHandle {
                 inserts: t.inserts.clone(),
             })
             .collect();
+
+        if let Some(keys) = &aux_keys {
+            for (i, track) in tracks.iter_mut().enumerate() {
+                keys.prepare_inserts(i, &mut track.inserts);
+            }
+        }
 
         let live_midi = LiveMidiTracks::new(&payload.midi_track_keys, &tracks)?;
 
@@ -2471,6 +2492,7 @@ impl AudioEngineHandle {
             loop_end_beat: payload.loop_end_beat,
             tracks,
             aux_order,
+            aux_keys,
             midi_timeline: MidiTimeline::prepare(&mut regions),
             live_midi,
             regions,
@@ -2712,6 +2734,7 @@ mod tests {
                 loop_start_beat: 0.0,
                 loop_end_beat: 4.0,
                 aux_order: vec![],
+                aux_keys: None,
                 tracks,
                 regions: vec![],
                 midi_timeline: MidiTimeline::default(),
@@ -2942,6 +2965,7 @@ mod tests {
             loop_start_beat: 0.0,
             loop_end_beat: 16.0,
             aux_order: vec![1, 2],
+            aux_keys: None,
             midi_timeline: MidiTimeline::default(),
             live_midi: LiveMidiTracks::default(),
             tracks: vec![
@@ -3160,6 +3184,7 @@ mod tests {
             loop_start_beat: 0.0,
             loop_end_beat: 16.0,
             aux_order: vec![],
+            aux_keys: None,
             tracks: vec![
                 PreparedTrack {
                     kind: TrackKindRt::Audio,

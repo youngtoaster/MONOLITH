@@ -1534,7 +1534,13 @@ impl PluginSlotRuntime {
 /// or opposite-polarity stereo key must still trigger the compressor.
 pub fn capture_sidechain_keys(left: &[Vec<f32>], right: &[Vec<f32>], keys: &mut [Vec<f32>], frames: usize) {
     for ((l, r), key) in left.iter().zip(right).zip(keys) {
-        for i in 0..frames { key[i] = if l[i].abs() >= r[i].abs() { l[i] } else { r[i] }; }
+        capture_sidechain_key(&l[..frames], &r[..frames], &mut key[..frames]);
+    }
+}
+
+pub fn capture_sidechain_key(left: &[f32], right: &[f32], key: &mut [f32]) {
+    for ((&l, &r), key) in left.iter().zip(right).zip(key) {
+        *key = if l.abs() >= r.abs() { l } else { r };
     }
 }
 

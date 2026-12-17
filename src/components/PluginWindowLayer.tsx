@@ -7,6 +7,7 @@ import { EffectLibrary } from './EffectLibrary';
 import React, { useEffect, useRef, useState } from 'react';
 import { Power, X } from 'lucide-react';
 import { engineBridge } from '../engine/tauriBridge';
+import { AUX_SIDECHAIN_LOOP, auxSidechainFeedbackSources, supportsExternalSidechain } from '../engine/auxRouting';
 import { useDawStore } from '../store/useDawStore';
 import type { EqBand, PluginInstance, ProcessingMode } from '../types/daw';
 import {
@@ -276,6 +277,9 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
   const slotNumber = (track?.inserts.findIndex(p => p.id === plugin.id) ?? -1) + 1;
   const clean = useDawStore(s => s.cleanLogicPlayback);
   const scSources = tracks.filter((t) => t.id !== trackId && (t.kind === 'audio' || t.kind === 'midi' || t.kind === 'aux'));
+  const feedbackKeys = React.useMemo(() => supportsExternalSidechain(plugin)
+    ? auxSidechainFeedbackSources(tracks, trackId)
+    : new Set<string>(), [plugin.kind, tracks, trackId]);
 
   const num = (key: string, fallback: number) =>
     typeof plugin.params[key] === 'number' ? (plugin.params[key] as number) : fallback;
@@ -982,20 +986,20 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
           </div>
 
           {/* External Sidechain Key Selector */}
-          <select
+          {supportsExternalSidechain(plugin) && <select
             aria-label={`External sidechain key for ${plugin.name}`}
             value={plugin.sidechainSourceId ?? ''}
             onChange={(e) => setPluginSidechain(trackId, plugin.id, e.target.value || null)}
-            title="External Sidechain Key Input"
+            title={feedbackKeys.has(plugin.sidechainSourceId ?? '') ? AUX_SIDECHAIN_LOOP : 'Pre-insert sidechain key'}
             className="h-6 bg-studio-base border border-white/[0.08] rounded-[4px] text-[9.5px] text-[#C8CDD6] px-1.5 max-w-[112px] outline-none"
           >
             <option value="">SC: Internal</option>
             {scSources.map((src) => (
-              <option key={src.id} value={src.id}>
-                SC: {src.name}
+              <option key={src.id} value={src.id} disabled={feedbackKeys.has(src.id)}>
+                SC: {src.name}{feedbackKeys.has(src.id) ? ' (routing loop)' : ''}
               </option>
             ))}
-          </select>
+          </select>}
 
           <button
             type="button"

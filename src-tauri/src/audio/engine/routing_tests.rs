@@ -945,3 +945,4 @@ mod bounded_export;
 mod export_cancel;
 
 mod recording_devices;
+mod aux_sidechain;
