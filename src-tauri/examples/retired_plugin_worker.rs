@@ -71,7 +71,7 @@ mod native {
         MixSessionSyncPayload {
             logic_monitor: false, bundle_dir: Some(path.into()), bpm: 120., time_sig_num: 4,
             loop_enabled: false, loop_start_beat: 0., loop_end_beat: 4., metronome_enabled: None,
-            tracks, regions: vec![], reference: None,
+            midi_track_keys: vec![], tracks, regions: vec![], reference: None,
         }
     }
 

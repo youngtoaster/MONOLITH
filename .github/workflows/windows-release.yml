@@ -6,6 +6,7 @@ on:
     paths:
       - tools/logic-reader/**
       - src-tauri/Cargo.toml
+      - src-tauri/examples/**
       - .github/workflows/windows-release.yml
   workflow_dispatch:
 
@@ -47,6 +48,8 @@ jobs:
           npm run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo check --locked --manifest-path src-tauri/Cargo.toml --examples
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run tauri -- build --no-bundle
       - name: Verify isolated plug-in crash and stereo processing
