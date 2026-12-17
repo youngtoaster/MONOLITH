@@ -240,6 +240,13 @@ with sync_playwright() as playwright:
             for section in ("MIDI", "Updates", "Appearance"):
                 appearance.get_by_role("navigation").get_by_role("button", name=section, exact=True).click()
                 assert appearance.get_by_role("heading", name=section, exact=True).is_visible()
+                if section == "MIDI":
+                    timing = appearance.get_by_role("combobox", name="MIDI input quantize")
+                    assert timing.input_value() == "1/16"
+                    timing.select_option("played")
+                    assert appearance.get_by_text("Keep the timing of your performance.", exact=False).is_visible()
+                    assert page.evaluate("localStorage.getItem('monolith.midi.inputTiming.v1')") == "played"
+                    timing.select_option("1/16")
                 if section == "Updates":
                     assert appearance.get_by_role("switch", name="Check on startup").is_visible()
                     assert appearance.get_by_role("button", name="Check for updates").is_visible()
@@ -526,6 +533,16 @@ with sync_playwright() as playwright:
     assert virtual_events() == pair
     key.press("Enter")
     assert virtual_events() == pair
+    # A filter change can prevent the original hardware note-off reaching
+    # the editor, so close the old gate and use the new channel immediately.
+    page.evaluate("p => mockRecorder.midi(p)", packets[0])
+    page.locator('[data-pitch="60"][aria-pressed=true]').wait_for()
+    channel = page.get_by_label("MIDI Input Channel Filter")
+    channel.select_option("7")
+    assert key.get_attribute("aria-pressed") == "false"
+    key.press("Enter")
+    assert virtual_events() == [[150, 60, 102], [134, 60, 0]]
+    channel.select_option("0")
     assert page.locator(".monolith-shell").get_attribute("data-transport-state") == "stopped"
     page.locator(".studio-arrange").focus()
     before = options.all_text_contents()
@@ -562,6 +579,68 @@ with sync_playwright() as playwright:
     assert options.all_text_contents() == before
     page.keyboard.press("Control+y")
     assert options.all_text_contents() == recorded
+    page.close()
+    # Two simulated vocal passes. A single gesture must create one edit,
+    # redraw the chosen audio and keep both lanes available after a split.
+    page = browser.new_page(viewport={"width": 1440, "height": 900}, reduced_motion="reduce")
+    page.add_init_script(path="tests/layout/recording-ipc.js")
+    page.goto(f"http://127.0.0.1:{server.server_port}/")
+    page.locator(".launch-stage").wait_for(state="detached")
+    page.get_by_role("dialog", name="MONOLITH Projects & Templates").get_by_role("button", name="Close modal").click()
+    run_command("Prepare vocal recording")
+    arrange = page.locator(".studio-arrange")
+    page.evaluate("mockRecorder.beats = 16")
+    for pass_number in (1, 2):
+        arrange.focus()
+        page.keyboard.press("r")
+        page.locator('[data-transport-state="recording"]').wait_for()
+        page.keyboard.press("Space")
+        page.wait_for_function("typeof mockRecorder.finish === 'function'")
+        page.evaluate("mockRecorder.finish(true)")
+        page.wait_for_function("i => mockRecorder.session.regions.some(r => r.wav_path === 'audio/rec0'+i+'.wav')", arg=pass_number)
+    page.get_by_role("tab", name="Waveform", exact=True).click()
+    lane = page.get_by_role("button", name="Swipe comp on Take 1")
+    lane.scroll_into_view_if_needed()
+    page.evaluate("mockRecorder.reads = []")
+    def check_comp(start, end):
+        page.wait_for_function("""([a,b]) => {
+          const selected = mockRecorder.session.regions.find(r => r.kind === 'audio').take_segments;
+          const chosen = selected.filter(s => s.wav_path === 'audio/rec01.wav');
+          return chosen.length === 1 && chosen[0].start_beat === a && chosen[0].end_beat === b;
+        }""", arg=[start, end])
+        page.keyboard.press("Control+z")
+        page.wait_for_function("""() => {
+          const s = mockRecorder.session.regions.find(r => r.kind === 'audio').take_segments;
+          return s.length === 1 && s[0].wav_path === 'audio/rec02.wav';
+        }""")
+    box = lane.bounding_box()
+    def x(beat):
+        return box["x"] + beat / 16 * box["width"]
+    y = box["y"] + box["height"] / 2
+    page.mouse.click(x(5.5), y)
+    page.wait_for_function("mockRecorder.reads.some(r => r.wavPath === 'audio/rec01.wav')")
+    check_comp(4, 8)
+    for start, end, fine in [(11.8, 5.3, False), (5.3, 11.8, False), (9.3, 9.4, True)]:
+        if fine:
+            page.keyboard.down("Shift")
+        page.mouse.move(x(start), y)
+        page.mouse.down()
+        page.mouse.move(x(end), y, steps=4)
+        page.mouse.up()
+        if fine:
+            page.keyboard.up("Shift")
+        check_comp(*((9.25, 9.5) if fine else (5, 12)))
+    lane.press("Enter")
+    check_comp(0, 4)
+    page.get_by_role("button", name="Cycle take for phrase 1", exact=True).click()
+    arrange.focus()
+    page.keyboard.press("Control+Shift+t")
+    page.wait_for_function("""() => {
+      const clips = mockRecorder.session.regions.filter(r => r.kind === 'audio');
+      return clips.length === 2 && clips[1].offset_beats === 8 &&
+        clips.every(r => r.take_segments.length === 1 && r.take_segments[0].wav_path === 'audio/rec01.wav');
+    }""")
+    assert page.get_by_role("button", name="Swipe comp on").count() == 2
     page.close()
     # Simulate desktop close events while a WAV is still being finalized.
     for success in (True, False):
@@ -611,5 +690,35 @@ with sync_playwright() as playwright:
             page.evaluate("mockRecorder.close()")
         page.wait_for_function("mockRecorder.destroyed === 1")
         page.close()
+    # Ctrl+S while a WAV is still decoding should save one complete group.
+    page = browser.new_page(viewport={"width": 640, "height": 480}, reduced_motion="reduce")
+    page.add_init_script(path="tests/layout/recording-ipc.js")
+    page.goto(f"http://127.0.0.1:{server.server_port}/")
+    page.locator(".launch-stage").wait_for(state="detached")
+    library = page.get_by_role("dialog", name="MONOLITH Projects & Templates")
+    library.get_by_role("button", name="Close modal").click()
+    page.evaluate("mockRecorder.files = ['Lead.wav', 'Double.wav', 'Extra.wav']")
+    page.locator(".studio-arrange").focus()
+    page.keyboard.press("Control+i")
+    bar = page.get_by_role("complementary", name="Audio import")
+    bar.get_by_text("Double.wav").wait_for()
+    assert bar.get_by_role("progressbar").get_attribute("aria-valuenow") == "1"
+    assert bar.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    page.keyboard.press("Control+s")
+    page.keyboard.press("Control+o")
+    page.evaluate("mockRecorder.close()")
+    bar.get_by_text("Save queued").wait_for()
+    assert page.evaluate("!mockRecorder.destroyed && !mockRecorder.saves.length")
+    assert not page.get_by_role("dialog").count()
+    bar.get_by_role("button", name="Finish after this file").click()
+    page.evaluate("mockRecorder.finishFile()")
+    bar.wait_for(state="hidden")
+    naming = page.get_by_role("dialog", name="Name & Save Project")
+    naming.get_by_label("Project Name").fill("Doubles")
+    naming.get_by_role("button", name="Save Project", exact=True).click()
+    naming.wait_for(state="hidden")
+    assert page.evaluate("mockRecorder.saves.length") == 1
+    assert page.evaluate("mockRecorder.saves[0].manifest.directories.audio") == ["audio/Lead.wav", "audio/Double.wav"]
+    page.close()
     browser.close()
 server.shutdown()

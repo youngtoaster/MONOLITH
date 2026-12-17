@@ -1,3 +1,4 @@
+import { visibleTransients } from '../engine/importedAudioWindow';
 import { FadeEditor } from './FadeEditor';
 import { drawFadeEdges } from '../utils/waveformRenderer';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -122,7 +123,7 @@ const RegionWaveformCanvas: React.FC<RegionCanvasProps> = ({
       // Transient markers appear crisply when zoomed in horizontally/vertically
       if (wfMetrics.showTransientTicks && region.transients && region.transients.length > 0) {
         ctx.fillStyle = 'rgba(242, 177, 91, 0.75)';
-        for (const trBeat of region.transients) {
+        for (const trBeat of visibleTransients(region)) {
           const tx = (trBeat / Math.max(0.1, region.durationBeats)) * w;
           if (tx > 2 && tx < w - 2) {
             ctx.fillRect(tx - 0.5, 0, 1, 5);

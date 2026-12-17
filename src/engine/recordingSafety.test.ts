@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createInitialTracks } from '../data/defaultSession';
 import { recordingBusy, useDawStore } from '../store/useDawStore';
 import type { RecordedTakeResult, WorkspaceStatus } from '../types/daw';
-import { engineBridge } from './tauriBridge';
+import { buildSyncPayload, engineBridge } from './tauriBridge';
 
 const state = useDawStore.getState;
 const turn = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -189,3 +189,38 @@ for (const [reason, result] of [
     assert.ok(state().recordingFailure?.message);
   });
 }
+
+test('record over a split comp without skipping the first bars of the new pass', async t => {
+  const { finish, track } = await record(t);
+  const durationBeats = take.duration_seconds * state().bpm / 60;
+  const prior = {
+    id: 'old', name: 'Prior take', color: '#38b2c4', recordedAt: '15:30',
+    wavPath: 'audio/old.wav', peakCachePath: 'peaks/old.peak', peaks: [0.1, 0.3],
+    transients: [1], sourceLeadBeats: 2.25,
+  };
+  useDawStore.setState({ regions: [{
+    id: 'clip', trackId: track.id, kind: 'audio', name: 'Hook', startBeat: 6, durationBeats, offsetBeats: 3.25,
+    clipGainDb: 0, fadeInBeats: 0, fadeOutBeats: 0, fadeInCurve: 0, fadeOutCurve: 0, crossfadeOutBeats: 0,
+    color: '#38b2c4', muted: false, wavPath: prior.wavPath, peaks: prior.peaks,
+    takeFolder: { expanded: true, activeCompName: 'Comp A', takes: [prior],
+      segments: [{ id: 'seg', startBeat: 0, endBeat: durationBeats, takeId: prior.id }] },
+  }] });
+  state().togglePlay();
+  finish(take);
+  await turn();
+  const sync = () => buildSyncPayload({ ...state(), bundleDir: source, playheadBeats: 6 }).regions[0];
+  const clip = state().regions[0];
+  assert.equal(state().regions.length, 1);
+  assert.equal(clip.takeFolder?.takes.length, 2);
+  assert.equal(sync().offset_beats, 0);
+  assert.equal(sync().take_segments[0].wav_path, take.wav_relative_path);
+  assert.equal(sync().take_segments[0].source_lead_beats ?? 0, 0);
+  state().setCompSegmentTake(clip.id, clip.takeFolder!.segments[0].id, prior.id);
+  assert.equal(sync().take_segments[0].wav_path, prior.wavPath);
+  assert.equal(sync().take_segments[0].source_lead_beats, 5.5);
+  const bundle = state().exportMonoBundleJson();
+  assert.deepEqual(new Set(bundle.directories.audio), new Set([prior.wavPath, take.wav_relative_path]));
+  assert.deepEqual(new Set(bundle.directories.peaks), new Set([prior.peakCachePath, take.peak_relative_path]));
+  assert.ok(state().importMonoBundleJson(JSON.stringify(bundle)).ok);
+  assert.equal(sync().take_segments[0].source_lead_beats, 5.5);
+});

@@ -12,7 +12,7 @@ use std::process::Command;
 
 use super::engine::{
     db_to_lin, fader_norm_to_db, AudioEngineHandle, EngineAutoPoint, MixSessionSyncPayload,
-    PreparedRegion, PreparedTakeSegment, PreparedTrack, TrackKindRt,
+    MidiBlock, MidiTimeline, PreparedRegion, PreparedTakeSegment, PreparedTrack, TrackKindRt,
 };
 use super::synth::SynthBank;
 use crate::dsp::plugins::TrackDspRack;
@@ -168,7 +168,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
         })
         .collect();
 
-    let regions: Vec<PreparedRegion> = session
+    let mut regions: Vec<PreparedRegion> = session
         .regions
         .iter()
         .map(|r| {
@@ -180,6 +180,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
                 .take_segments
                 .iter()
                 .map(|seg| PreparedTakeSegment {
+                    source_lead_beats: seg.source_lead_beats.max(0.0),
                     start_beat: seg.start_beat,
                     end_beat: seg.end_beat,
                     audio: seg
@@ -277,7 +278,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
     let mut master_work_r = vec![0.0_f32; block];
 
     let spb = sr as f64 * 60.0 / bpm;
-    let mut prev_beat = 0.0_f64;
+    let midi = MidiTimeline::prepare(&mut regions);
 
     let mut frame_pos = 0usize;
     while frame_pos < total_frames {
@@ -307,64 +308,18 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
                     continue;
                 }
                 let rel_beat = b - region.start_beat;
-                if !region.active_gates.is_empty()
-                    && !region
-                        .active_gates
-                        .iter()
-                        .any(|&(gs, ge)| rel_beat >= gs && rel_beat <= ge)
-                {
-                    continue;
-                }
-                let buf_opt = if !region.take_segments.is_empty() {
-                    region
-                        .take_segments
-                        .iter()
-                        .find(|seg| rel_beat >= seg.start_beat && rel_beat < seg.end_beat)
-                        .and_then(|seg| seg.audio.as_ref())
-                        .or(region.audio.as_ref())
-                } else {
-                    region.audio.as_ref()
-                };
-                let Some(buf) = buf_opt else { continue };
-                let (sl,sr_s) = region.audio_sample(buf, rel_beat, bpm);
+                let Some((sl, sr_s)) = region.audio_sample(rel_beat, bpm) else { continue };
                 track_work_l[t_idx][i] += sl;
                 track_work_r[t_idx][i] += sr_s;
             }
         }
 
-        for region in &regions {
-            if region.muted || !region.is_midi || region.track_index >= track_count {
-                continue;
-            }
-            let t_idx = region.track_index;
-            let patch = tracks[t_idx].synth_patch;
-            for note in &region.midi_notes {
-                let on_b = region.start_beat + note.start_beat;
-                let off_b = (on_b + note.duration_beats).min(region.start_beat + region.duration_beats);
-                if on_b >= prev_beat && on_b < beat_end && on_b < region.start_beat + region.duration_beats {
-                    synth.note_on(t_idx, note.pitch, note.velocity, patch);
-                }
-                if off_b >= prev_beat && off_b < beat_end {
-                    synth.note_off(t_idx, note.pitch, false);
-                }
-            }
-        }
-        prev_beat = beat_end;
-
-        for v in &mut synth.voices {
-            if !v.active || v.track_index >= track_count {
-                continue;
-            }
-            let t_idx = v.track_index;
-            for i in 0..n {
-                if !v.active {
-                    break;
-                }
-                let (vl, vr) = SynthBank::render_voice_sample(v, sr as f32, 0.0);
-                track_work_l[t_idx][i] += vl;
-                track_work_r[t_idx][i] += vr;
-            }
-        }
+        midi.render(MidiBlock {
+            synth: &mut synth, tracks: &tracks,
+            left: &mut track_work_l, right: &mut track_work_r,
+            first_frame: frame_pos as u64, frames: n, samples_per_beat: spb,
+            sample_rate: sr as f32, pitch_bend: 0.0, rolling: true,
+        });
 
         crate::dsp::plugins::capture_sidechain_keys(&track_work_l, &track_work_r, &mut sidechain_keys, n);
 

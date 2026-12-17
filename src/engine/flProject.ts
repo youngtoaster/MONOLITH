@@ -1,3 +1,4 @@
+import { importedAudioWindow } from './importedAudioWindow';
 import { invoke } from '@tauri-apps/api/core';
 import { createInitialTracks, TRACK_COLOR_PALETTE } from '../data/defaultSession';
 import { autoLogicTarget, mapLogicInsert } from './logicMapping';
@@ -146,7 +147,8 @@ export async function importFlProject(path: string, library: DiscoveredExternalP
       catch(error){ errors.set(source,String(error)); }
     }
     const asset=assets.get(source);
-    if(asset) Object.assign(clip,{wavPath:asset.wav_relative_path,peakCachePath:asset.peak_relative_path,peaks:asset.peaks,transients:asset.transients});
+    if(asset) Object.assign(clip,{wavPath:asset.wav_relative_path,peakCachePath:asset.peak_relative_path,
+      ...importedAudioWindow(asset,song.bpm,clip.offsetBeats,clip.durationBeats)});
     else {clip.muted=true;clip.name='Unreadable · '+clip.name;}
   }
   bundle.directories={audio:[...assets.values()].map(a=>a.wav_relative_path),peaks:[...assets.values()].map(a=>a.peak_relative_path)};

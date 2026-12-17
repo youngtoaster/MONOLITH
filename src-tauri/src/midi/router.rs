@@ -164,7 +164,8 @@ impl MidiRouter {
     /// instrument track to eliminate any hung notes on disconnect or panic.
     pub fn send_all_notes_off(&self) {
         let target_track_index = self.active_track_index.load(Ordering::Acquire);
-        for cc in [(64_u8, 0_u8), (123_u8, 0_u8)] {
+        // Prioritize All Notes Off when the callback queue is almost full.
+        for cc in [(123_u8, 0_u8), (64_u8, 0_u8)] {
             let _ = self.rt_midi_tx.try_send(RoutedMidiEvent {
                 timestamp_us: 0,
                 port_index: usize::MAX,

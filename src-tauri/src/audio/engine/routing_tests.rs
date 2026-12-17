@@ -280,3 +280,275 @@ fn a_busy_reaper_defers_swap_and_confirmation_instead_of_freeing_pcm_on_the_call
     drop(retired.try_recv().unwrap());
     assert!(old.upgrade().is_none());
 }
+
+fn midi_session(dir: &Path, patch: SynthPatch, notes: &[(u8, u32, u32)]) -> MixSessionSyncPayload {
+    let mut project = session(dir, false, false);
+    let mut instrument = channel(0, "midi", "keys", None);
+    instrument.synth_patch = patch;
+    project.tracks = vec![instrument, channel(1, "master", "master", None)];
+    let clip = &mut project.regions[0];
+    clip.kind = "midi".into();
+    clip.wav_path = None;
+    clip.start_beat = 128.0 / 24_000.0;
+    clip.midi_notes = notes.iter().map(|&(pitch, start, duration)| EngineMidiNote {
+        pitch, start_beat: start as f64 / 24_000.0,
+        duration_beats: duration as f64 / 24_000.0, velocity: 110,
+    }).collect();
+    project
+}
+
+fn monitor_midi(project: &MixSessionSyncPayload, frames: usize, block: usize) -> Vec<f32> {
+    let (engine, mut rt) = test_engine();
+    engine.sync_session(project.clone()).unwrap();
+    engine.send(EngineCommand::Play);
+    let mut output = vec![0.0; frames * 2];
+    for chunk in output.chunks_mut(2 * block) {
+        rt.process_interleaved(chunk, 2, true);
+    }
+    output
+}
+
+#[test]
+fn midi_attack_hits_the_requested_frame_in_monitor_and_bounce() {
+    let dir = temp_path("midi-attack");
+    let project = midi_session(&dir, SynthPatch::StudioKit, &[(38, 649, 45), (36, 145, 8), (42, 384, 101)]);
+    let (engine, _) = test_engine();
+    let printed = render_and_export(&engine, bounce(project.clone())).unwrap();
+    let file = decode_audio_file(Path::new(&printed.files[0]), SR).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let offline: Vec<f32> = file.left.iter().zip(&file.right)
+        .take(2048).flat_map(|(&l, &r)| [l, r]).collect();
+    let onset = |samples: &[f32]| samples.chunks_exact(2).position(|f| f[0] != 0.0).unwrap();
+    let monitors: Vec<_> = [64, 257, 512].map(|block| monitor_midi(&project, 2048, block)).into();
+    let onsets = [onset(&offline), onset(&monitors[0]), onset(&monitors[1]), onset(&monitors[2])];
+    assert_eq!(onsets, [273; 4], "onsets [bounce, 64, 257, 512]");
+    for monitor in &monitors {
+        assert!(monitor == &offline, "drum hits differ between monitor and bounce");
+    }
+}
+
+#[test]
+fn midi_short_gates_and_retriggers_are_not_quantized_to_callback_size() {
+    let dir = temp_path("midi-release");
+    let project = midi_session(&dir, SynthPatch::GlassKeys, &[(60, 210, 126), (60, 146, 64), (67, 21, 93)]);
+    let reference = monitor_midi(&project, 1024, 1);
+    let whole = monitor_midi(&project, 1024, 512);
+    let peak = |samples: &[f32]| samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!(peak(&whole) > 0.008, "short notes never attacked: peak {} vs sample reference {}", peak(&whole), peak(&reference));
+    assert!(whole == reference, "gates differ from one-frame scheduling");
+}
+
+#[test]
+fn midi_print_and_monitor_stay_aligned_at_noninteger_tempo_and_multiple_rates() {
+    for rate in [44_100, 96_000] {
+        let dir = temp_path("midi-rate");
+        let mut project = midi_session(&dir, SynthPatch::StudioKit, &[(36, 145, 100), (42, 311, 351)]);
+        project.bpm = 137.5;
+        let (engine, mut rt) = test_engine();
+        rt.set_sample_rate(rate);
+        engine.sync_session(project.clone()).unwrap();
+        engine.send(EngineCommand::Play);
+        let mut output = vec![0.0; 4096];
+        for chunk in output.chunks_mut(2 * 193) {
+            rt.process_interleaved(chunk, 2, true);
+        }
+        let mut request = bounce(project);
+        request.sample_rate = rate;
+        let printed = render_and_export(&engine, request).unwrap();
+        let file = decode_audio_file(Path::new(&printed.files[0]), rate).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        let first = (273.0 / 24_000.0 * rate as f64 * 60.0 / 137.5).round() as usize;
+        assert_eq!(file.left.iter().position(|&s| s != 0.0), Some(first));
+        assert!(output.chunks_exact(2).enumerate().all(|(i, f)|
+            f[0] == file.left[i] && f[1] == file.right[i]), "monitor and bounce differ at {rate}");
+    }
+}
+
+#[test]
+fn midi_timeline_release_does_not_cut_live_input_of_the_same_pitch() {
+    let project = midi_session(&temp_path("midi-live"), SynthPatch::GlassKeys, &[(60, 0, 64)]);
+    let (engine, mut rt) = test_engine();
+    engine.sync_session(project).unwrap();
+    engine.send(EngineCommand::Play);
+    let send_key = |message| engine.midi_tx.try_send(RoutedMidiEvent {
+        timestamp_us: 0, port_index: 0, target_track_index: 0, message,
+    }).unwrap();
+    send_key(MidiMessage::NoteOn { channel: 1, note: 60, velocity: 88 });
+    rt.process_interleaved(&mut [0.0; 512], 2, true);
+    let voices = &rt.synth.voices;
+    assert!(voices.iter().any(|v| v.active && v.timeline.is_none() && !v.releasing));
+    assert!(voices.iter().any(|v| v.active && v.timeline.is_some() && v.releasing));
+    send_key(MidiMessage::NoteOff { channel: 1, note: 60, velocity: 0 });
+    rt.process_interleaved(&mut [0.0; 128], 2, true);
+    assert!(rt.synth.voices.iter().all(|v| !v.active || v.releasing));
+}
+
+#[test]
+fn midi_graph_edits_cannot_leave_held_voices_or_ignore_new_note_lengths() {
+    let mut project = midi_session(&temp_path("midi-edit"), SynthPatch::GlassKeys,
+        &[(60, 0, 2400), (64, 0, 2400), (67, 0, 2400)]);
+    let (engine, mut rt) = test_engine();
+    engine.sync_session(project.clone()).unwrap();
+    engine.send(EngineCommand::Play);
+    rt.process_interleaved(&mut [0.0; 512], 2, true);
+    let sustaining = |rt: &RtProcessor| rt.synth.voices.iter()
+        .filter(|v| v.active && !v.releasing).map(|v| v.note).collect::<Vec<_>>();
+    assert_eq!(sustaining(&rt), vec![60, 64, 67]);
+    project.regions[0].midi_notes.remove(0);
+    project.regions[0].midi_notes[0].duration_beats = 192.0 / 24_000.0;
+    engine.sync_session(project).unwrap();
+    rt.process_interleaved(&mut [0.0; 128], 2, true); // frames [256,320)
+    assert_eq!(sustaining(&rt), vec![64, 67]);
+    rt.process_interleaved(&mut [0.0; 2], 2, true);
+    assert_eq!(sustaining(&rt), vec![67]);
+}
+
+#[test]
+fn midi_start_and_seek_chase_only_sustaining_melodic_notes() {
+    let project = midi_session(&temp_path("midi-chase"), SynthPatch::GlassKeys,
+        &[(60, 0, 12000), (64, 1000, 9000), (67, 1500, 240), (72, 11000, 500)]);
+    let (engine, mut rt) = test_engine();
+    engine.sync_session(project).unwrap();
+    engine.send(EngineCommand::SeekBeats(0.25));
+    let mut block = [0.0; 512];
+    rt.process_interleaved(&mut block, 2, true);
+    assert!(block.iter().all(|&s| s == 0.0), "seeking while stopped must not play");
+    engine.send(EngineCommand::Play);
+    rt.process_interleaved(&mut block, 2, true);
+    let active = |rt: &RtProcessor| rt.synth.voices.iter()
+        .filter(|v| v.active && !v.releasing).map(|v| (v.note, v.age_samples)).collect::<Vec<_>>();
+    assert_eq!(active(&rt), vec![(60, 6000 - 128 + 256), (64, 6000 - 1128 + 256)]);
+    assert!(block.iter().any(|s| s.abs() > 0.01));
+    engine.send(EngineCommand::Play);
+    rt.process_interleaved(&mut block, 2, true);
+    assert_eq!(active(&rt)[0].1, 6000 - 128 + 512, "Play while rolling must not retrigger");
+    engine.send(EngineCommand::SeekBeats(0.4375));
+    rt.process_interleaved(&mut block, 2, true);
+    assert_eq!(active(&rt), vec![(60, 10500 - 128 + 256)]);
+    engine.send(EngineCommand::SeekBeats(0.6));
+    rt.process_interleaved(&mut block, 2, true);
+    assert!(active(&rt).is_empty());
+}
+
+#[test]
+fn midi_jump_must_not_strike_a_drum_or_resurrect_a_superseded_note() {
+    for patch in [SynthPatch::StudioKit, SynthPatch::Sub808] {
+        let notes: &[(u8, u32, u32)] = if patch == SynthPatch::StudioKit {
+            &[(36, 0, 10000)]
+        } else {
+            &[(36, 0, 10000), (36, 100, 100)]
+        };
+        let project = midi_session(&temp_path("midi-retrigger"), patch, notes);
+        let (engine, mut rt) = test_engine();
+        engine.sync_session(project).unwrap();
+        engine.send(EngineCommand::SeekBeats(0.25));
+        engine.send(EngineCommand::Play);
+        let mut block = [0.0; 512];
+        rt.process_interleaved(&mut block, 2, true);
+        assert!(block.iter().all(|&s| s == 0.0));
+    }
+}
+
+#[test]
+fn midi_loop_wrap_recovers_the_chord_and_keeps_a_controller_key_held() {
+    let mut project = midi_session(&temp_path("midi-wrap"), SynthPatch::AnalogPad,
+        &[(60, 0, 10000), (64, 0, 10000)]);
+    project.loop_enabled = true;
+    project.loop_start_beat = 0.125;
+    project.loop_end_beat = 0.25;
+    let (engine, mut rt) = test_engine();
+    engine.sync_session(project).unwrap();
+    engine.send(EngineCommand::SeekBeats(0.24));
+    engine.send(EngineCommand::Play);
+    engine.midi_tx.try_send(RoutedMidiEvent {
+        timestamp_us: 0, port_index: 0, target_track_index: 0,
+        message: MidiMessage::NoteOn { channel: 1, note: 67, velocity: 110 },
+    }).unwrap();
+    rt.process_interleaved(&mut [0.0; 1024], 2, true);
+    let held = |pitch| rt.synth.voices.iter()
+        .find(|v| v.active && !v.releasing && v.note == pitch).map(|v| v.age_samples);
+    assert_eq!(held(67), Some(512));
+    assert_eq!(held(60), Some(rt.playhead_samples as u32 - 128));
+    assert_eq!(held(64), held(60));
+}
+
+#[test]
+fn midi_input_route_changes_release_old_controller_keys_without_cutting_the_song() {
+    use crate::midi::{io::MidiEngineManager, router::MidiRouter};
+    let project = midi_session(&temp_path("midi-route"), SynthPatch::AnalogPad, &[(60, 0, 10000)]);
+    let (engine, mut rt) = test_engine();
+    let (ui, _packets) = bounded(16);
+    let input = MidiEngineManager::new(MidiRouter::new(engine.midi_tx.clone(), ui));
+    engine.sync_session(project).unwrap();
+    engine.send(EngineCommand::Play);
+    input.router().route_raw_bytes(10, 1, "Keys", &[0x91, 67, 100]);
+    rt.process_interleaved(&mut [0.0; 512], 2, true);
+    let active = |rt: &RtProcessor, key: u8| rt.synth.voices.iter()
+        .any(|v| v.active && !v.releasing && v.note == key);
+    assert!(active(&rt, 60) && active(&rt, 67));
+    let mut route = input.router().snapshot_config();
+    route.channel_filter = 7;
+    input.update_routing(route.clone());
+    input.router().route_raw_bytes(11, 1, "Keys", &[0x81, 67, 0]); // old channel is now filtered
+    rt.process_interleaved(&mut [0.0; 128], 2, true);
+    assert!(!active(&rt, 67), "channel change left the prior key sounding");
+    assert!(active(&rt, 60), "route cleanup interrupted the timeline");
+
+    input.router().route_raw_bytes(12, 1, "Keys", &[0x96, 71, 100]);
+    route.velocity_bias = -12;
+    input.update_routing(route.clone());
+    rt.process_interleaved(&mut [0.0; 128], 2, true);
+    assert!(active(&rt, 71), "a velocity change should not alter existing voices");
+    route.transpose_semitones = 3;
+    input.update_routing(route.clone());
+    input.router().route_raw_bytes(13, 1, "Keys", &[0x86, 71, 0]);
+    rt.process_interleaved(&mut [0.0; 128], 2, true);
+    assert!(active(&rt, 60) && !active(&rt, 71));
+
+    input.inject_virtual_bytes(&[0x96, 60, 92]).unwrap();
+    rt.process_interleaved(&mut [0.0; 128], 2, true);
+    assert!(rt.synth.voices.iter().any(|v|
+        v.active && v.note == 63 && (v.velocity - 80.0 / 127.0).abs() < 1e-6));
+    route.midi_thru = false;
+    input.update_routing(route);
+    rt.process_interleaved(&mut [0.0; 128], 2, true);
+    assert!(active(&rt, 60) && !active(&rt, 63));
+}
+
+#[test]
+fn comping_a_new_pass_over_a_split_clip_keeps_each_source_in_time() {
+    let dir = temp_path("comp-offset");
+    let (engine, mut rt) = test_engine();
+    let mut project = session(&dir, false, false);
+    let spb = SR as f64 * 60.0 / project.bpm;
+    let clip = &mut project.regions[0];
+    // An older take had 256 frames trimmed off before the new pass. Both
+    // then had another 128 frames removed together. Switch at frame 128.
+    clip.offset_beats = 128.0 / spb;
+    clip.take_segments = serde_json::from_value(serde_json::json!([
+        {"start_beat": 0, "end_beat": 128.0 / spb, "wav_path": "old.wav", "source_lead_beats": 256.0 / spb},
+        {"start_beat": 128.0 / spb, "end_beat": 0.5, "wav_path": "voice.wav"}
+    ])).unwrap();
+    for (file, start, value) in [("old.wav", 384, 0.25), ("voice.wav", 256, -0.5)] {
+        let mut pcm = vec![0.0; 1024];
+        pcm[start..start + 128].fill(value);
+        engine.cache_decoded_audio(&dir, file, DecodedAudio {
+            sample_rate: SR, left: pcm.clone(), right: pcm,
+            duration_seconds: 1024.0 / SR as f64,
+        });
+    }
+    engine.sync_session(project.clone()).unwrap();
+    engine.send(EngineCommand::Play);
+    let mut monitor = [0.0_f32; 512];
+    rt.process_interleaved(&mut monitor, 2, true);
+    let render = render_and_export(&engine, bounce(project)).unwrap();
+    let printed = decode_audio_file(Path::new(&render.files[0]), SR).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let gain = std::f32::consts::FRAC_1_SQRT_2.powi(3) * db_to_lin(-18.0);
+    for i in 0..256 {
+        let expected = if i < 128 { 0.25 } else { -0.5 } * gain;
+        assert!((monitor[i * 2] - expected).abs() < 1e-6, "frame {i}: {} expected {expected}", monitor[i * 2]);
+        assert_eq!(monitor[i * 2], printed.left[i]);
+        assert_eq!(monitor[i * 2 + 1], printed.right[i]);
+    }
+}

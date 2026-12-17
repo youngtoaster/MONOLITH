@@ -1,4 +1,5 @@
 import { MULTIPLAYER_ENABLED } from '../utils/features';
+import { MIDI_INPUT_TIMINGS, type MidiInputTiming } from '../engine/midiInputTiming';
 import React, { useEffect, useState } from 'react';
 import {
   Check,
@@ -408,6 +409,9 @@ export const AudioSettingsModal: React.FC = () => {
   const toggleMidi = useDawStore((s) => s.toggleMidiInputPort);
   const midiPortBusy = useDawStore(s => s.midiPortBusy);
   const midiPortError = useDawStore(s => s.midiPortError);
+  const midiInputTiming = useDawStore(s => s.midiInputTiming);
+  const setMidiInputTiming = useDawStore(s => s.setMidiInputTiming);
+  const recording = useDawStore(s => s.isRecording);
   const refreshHardware = useDawStore((s) => s.refreshHardwareInventory);
   const themeMode = useDawStore((s) => s.themeMode);
   const studioTheme = useDawStore((s) => s.studioTheme);
@@ -647,6 +651,26 @@ export const AudioSettingsModal: React.FC = () => {
 
       </>}
       {page === 'MIDI' && <>
+          <div className="space-y-1.5">
+            <label className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-studio-ink">
+              MIDI input quantize
+              <select
+                value={midiInputTiming}
+                onChange={e => setMidiInputTiming(e.target.value as MidiInputTiming)}
+                disabled={recording}
+                aria-describedby="midi-input-timing-help"
+                className="hw-well h-8 min-w-36 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink disabled:opacity-50"
+              >
+                {Object.entries(MIDI_INPUT_TIMINGS).map(([key, { label }]) =>
+                  <option key={key} value={key}>{label}</option>)}
+              </select>
+            </label>
+            <p id="midi-input-timing-help" className="text-[11.5px] text-studio-muted">
+              {recording ? 'Stop recording to change input timing.' : midiInputTiming === 'played'
+                ? 'Keep the timing of your performance. Existing notes stay unchanged.'
+                : 'Snap new notes to the grid. Quick repeats stay separate. Existing notes stay unchanged.'}
+            </p>
+          </div>
           {/* Hardware MIDI Inputs */}
           <div className="pt-2 border-t border-studio-line space-y-2">
             <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">

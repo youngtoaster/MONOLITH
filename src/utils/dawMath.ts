@@ -502,13 +502,15 @@ export function buildMonoProjectBundle(params: {
   const safeSlug = params.title.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'untitled_session';
   const audioFiles = Array.from(
     new Set([
-      ...params.regions.map((r) => r.wavPath).filter((p): p is string => Boolean(p)),
+      ...params.regions.flatMap(r => [r.wavPath, ...(r.takeFolder?.takes.map(t => t.wavPath) ?? [])])
+        .filter((p): p is string => Boolean(p)),
       ...params.sourceBeats.map((b) => b.wavRelativePath),
       ...(params.referenceTrack.loaded ? [params.referenceTrack.filePath] : []),
     ]),
   );
   const peakFiles = Array.from(
-    new Set(params.regions.map((r) => r.peakCachePath).filter((p): p is string => Boolean(p))),
+    new Set(params.regions.flatMap(r => [r.peakCachePath, ...(r.takeFolder?.takes.map(t => t.peakCachePath) ?? [])])
+      .filter((p): p is string => Boolean(p))),
   );
 
   return {

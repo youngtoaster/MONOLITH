@@ -27,6 +27,8 @@ pub struct SynthVoice {
     pub active: bool,
     pub releasing: bool,
     pub sustained: bool,
+    /// Timeline start/release in beats. None belongs to the live MIDI input.
+    pub(super) timeline: Option<(f64, f64)>,
     pub track_index: usize,
     pub note: u8,
     pub velocity: f32,
@@ -85,15 +87,25 @@ impl SynthBank {
     }
 
     pub fn note_on(&mut self, track_index: usize, note: u8, velocity: u8, patch: SynthPatch) {
+        self.start_voice(track_index, note, velocity, patch, None);
+    }
+
+    pub(super) fn start_voice(
+        &mut self, track_index: usize, note: u8, velocity: u8, patch: SynthPatch,
+        timeline: Option<(f64, f64)>,
+    ) -> &mut SynthVoice {
         let mut target_slot = 0usize;
         let mut min_env = f32::MAX;
         for (idx, v) in self.voices.iter().enumerate() {
-            if !v.active || (v.note == note && v.track_index == track_index) {
+            if v.active && v.note == note && v.track_index == track_index &&
+                v.timeline.is_some() == timeline.is_some()
+            {
                 target_slot = idx;
                 break;
             }
-            if v.env < min_env {
-                min_env = v.env;
+            let level = if v.active { v.env } else { -1.0 };
+            if level < min_env {
+                min_env = level;
                 target_slot = idx;
             }
         }
@@ -101,6 +113,7 @@ impl SynthBank {
             active: true,
             releasing: false,
             sustained: false,
+            timeline,
             track_index,
             note,
             velocity: (velocity as f32 / 127.0).clamp(0.05, 1.0),
@@ -112,11 +125,21 @@ impl SynthBank {
             filter_z: 0.0,
             rng_state: 0x9E37_79B9 ^ ((note as u32) << 8) ^ (track_index as u32),
         };
+        &mut self.voices[target_slot]
+    }
+
+    // Repositioning the timeline is not a key-up from the performer.
+    pub(super) fn clear_timeline(&mut self) {
+        for voice in &mut self.voices {
+            if voice.timeline.is_some() {
+                *voice = SynthVoice::default();
+            }
+        }
     }
 
     pub fn note_off(&mut self, track_index: usize, note: u8, sustain_down: bool) {
         for v in &mut self.voices {
-            if v.active && v.note == note && v.track_index == track_index {
+            if v.active && v.timeline.is_none() && v.note == note && v.track_index == track_index {
                 if sustain_down {
                     v.sustained = true;
                 } else {
@@ -131,6 +154,14 @@ impl SynthBank {
             if v.active && v.sustained {
                 v.sustained = false;
                 v.releasing = true;
+            }
+        }
+    }
+
+    pub(super) fn clear_input(&mut self, track: usize) {
+        for voice in &mut self.voices {
+            if voice.timeline.is_none() && voice.track_index == track {
+                *voice = SynthVoice::default();
             }
         }
     }

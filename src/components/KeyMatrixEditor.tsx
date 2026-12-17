@@ -158,9 +158,9 @@ export const KeyMatrixEditor: React.FC = () => {
     if (![...held.values()].includes(pitch)) triggerVirtualMidiNote(pitch, 0, false);
   };
   useEffect(() => {
-    // Native routing already sends All Notes Off to the former instrument.
+    // Native routing already sends All Notes Off to the former input route.
     keyOwners.current.clear();
-  }, [midiRouting.activeTrackId]);
+  }, [midiRouting.activeTrackId, midiRouting.channelFilter, midiRouting.transposeSemitones, midiRouting.midiThru]);
   useEffect(() => {
     if (!hasKeyboard) return;
     const held = keyOwners.current;
@@ -798,6 +798,7 @@ export const KeyMatrixEditor: React.FC = () => {
                   type="button"
                   aria-label={`Audition piano key ${name}`}
                   data-pitch={pitch}
+                  aria-pressed={isLivePressed}
                   tabIndex={pitch === frame.focusPitch ? 0 : -1}
                   onPointerDown={(e) => {
                     if (e.button !== 0) return;

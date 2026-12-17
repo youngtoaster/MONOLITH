@@ -1,3 +1,4 @@
+import { StemImportBar } from './components/StemImportBar';
 import { SessionAudioStatus } from './components/SessionAudioStatus';
 import { MULTIPLAYER_ENABLED } from './utils/features';
 import React, { useEffect } from 'react';
@@ -215,6 +216,7 @@ export function App() {
       {/* 1. Top Control Bar & Hardware LCD Display */}
       <div className="studio-console" inert={modalOpen}>
       <TopControlBar />
+      <StemImportBar />
 
       {/* 1b. Active Live Multiplayer Session Ribbon (in-flow, zero panel overlap) */}
       {MULTIPLAYER_ENABLED && <MultiplayerPresenceBar />}

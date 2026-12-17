@@ -234,3 +234,26 @@ test('switching to a second armed instrument protects both recording destination
   state().deleteTrack('trk_808');
   assert.ok(!state().tracks.some(t => t.id === 'trk_808'));
 });
+
+test('input filter, transpose and thru changes finalize held MIDI keys but velocity tweaks do not', t => {
+  begin(t);
+  note(1);
+  state().updateMidiRouting({ velocityBias: -5 });
+  assert.deepEqual(state().midiRouting.activeNotes, [60]);
+  state().seekToBeat(2.25);
+  state().updateMidiRouting({ channelFilter: 3 });
+  assert.deepEqual(state().midiRouting.activeNotes, []);
+  assert.equal(state().regions[0].midiNotes!.at(-1)?.durationBeats, 1.25);
+  note(3);
+  state().seekToBeat(4);
+  state().updateMidiRouting({ transposeSemitones: 5 });
+  assert.deepEqual(state().midiRouting.activeNotes, []);
+  assert.equal(state().regions[0].midiNotes!.at(-1)?.durationBeats, 1);
+  note(5);
+  state().seekToBeat(6.5);
+  state().updateMidiRouting({ midiThru: false });
+  assert.deepEqual(state().midiRouting.activeNotes, []);
+  assert.equal(state().regions[0].midiNotes!.at(-1)?.durationBeats, 1.5);
+  state().stop();
+  assert.deepEqual(state().regions[0].midiNotes!.slice(-3).map(n => n.durationBeats), [1.25, 1, 1.5]);
+});

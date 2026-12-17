@@ -146,3 +146,85 @@ test('channel All Notes Off flushes that performance without muting another inpu
   event('note_off', 1200, 62, 2);
   assert.deepEqual(durations(), [1, 2]);
 });
+
+test('drum rolls arriving in a single transport frame survive input quantize, undo, and reopen', t => {
+  begin(t, 1);
+  for (const ms of [1000, 1025, 1050]) {
+    event('note_on', ms, 60);
+    event('note_off', ms + 3, 60);
+  }
+  state().togglePlay();
+  const notes = state().regions[0].midiNotes!;
+  assert.deepEqual(notes.map(n => n.startBeat), [1, 1.05, 1.1]);
+  assert.ok(notes[0].durationBeats <= notes[1].startBeat - notes[0].startBeat);
+  assert.ok(notes[1].durationBeats <= notes[2].startBeat - notes[1].startBeat);
+  state().undo();
+  assert.equal(state().regions[0].midiNotes!.length, 0);
+  state().redo();
+  assert.ok(state().importMonoBundleJson(JSON.stringify(state().exportMonoBundleJson())).ok);
+  assert.deepEqual(buildSyncPayload(snapshot()).regions[0].midi_notes.map(n => n.start_beat), [1, 1.05, 1.1]);
+});
+
+test('as-played timing preserves short staccato gates and separate clocks for controllers', t => {
+  begin(t, 1.135);
+  state().stop();
+  state().setMidiInputTiming('played');
+  state().toggleRecord();
+  state().setMidiInputTiming('1/4'); // locked during a take
+  assert.equal(state().midiInputTiming, 'played');
+  event('note_on', 1000, 60);
+  event('note_off', 1004, 60);
+  event('note_on', 1025, 62);
+  event('note_on', 1035, 64, 1, 1);
+  event('note_on', 1045, 65, 2);
+  state().stop();
+  const onsets = state().regions[0].midiNotes!.map(n => n.startBeat);
+  assert.deepEqual(onsets, [1090, 1138, 1090, 1090].map(tick => tick / 960));
+  assert.equal(durations()[0], 8 / 960);
+  assert.equal(JSON.stringify(state().exportMonoBundleJson()).includes('midiInputTiming'), false);
+  state().undo();
+  assert.equal(state().midiInputTiming, 'played');
+});
+
+test('every recording grid lands before the clip end and never before a fractional loop start', t => {
+  for (const [timing, expected] of [
+    ['1/32', 7.875], ['1/16T', 47 / 6], ['1/16', 7.75], ['1/8T', 23 / 3], ['1/8', 7.5], ['1/4', 7],
+  ] as const) {
+    begin(t, 7.99);
+    state().stop();
+    state().setMidiInputTiming(timing);
+    state().toggleRecord();
+    event('note_on', 1000, 60);
+    event('note_off', 2000, 60);
+    state().stop();
+    const note = state().regions[0].midiNotes![0];
+    assert.equal(note.startBeat, expected, timing);
+    assert.equal(note.startBeat + note.durationBeats, 8);
+  }
+  begin(t, 1.05, true);
+  useDawStore.setState({ loopStartBeat: 1.04, loopEndBeat: 1.06 });
+  event('note_on', 1000, 62);
+  event('note_off', 2000, 62);
+  const pickup = state().regions[0].midiNotes![0];
+  assert.equal(pickup.startBeat, 1.05);
+  assert.equal(pickup.startBeat + pickup.durationBeats, 1.06);
+});
+
+test('explicit seeks and controller clock restarts never shift a later overdub', t => {
+  begin(t, 1.24);
+  event('note_on', 1000, 60);
+  state().seekToBeat(1.24);
+  event('note_on', 1020, 60);
+  event('note_on', 5, 60);
+  state().stop();
+  assert.deepEqual(state().regions[0].midiNotes!.map(n => n.startBeat), [1.25, 1.25, 1.25]);
+});
+
+test('a repeated hit snapped ahead of both attacks moves back to its own performed tick', t => {
+  begin(t, 1.15);
+  event('note_on', 100, 60);
+  event('note_on', 125, 60);
+  event('note_off', 200, 60);
+  state().stop();
+  assert.deepEqual(state().regions[0].midiNotes!.map(n => n.startBeat), [1.15, 1.2]);
+});

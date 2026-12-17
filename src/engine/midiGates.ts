@@ -1,4 +1,5 @@
 import type { MidiMonitorEvent, TimelineRegion } from '../types/daw';
+import { MidiInputClock, MIDI_TICKS, midiSource } from './midiInputTiming';
 
 interface HeldKey {
   source: string;
@@ -9,13 +10,13 @@ interface HeldKey {
   bpm: number;
   loopEnd: number;
   released: boolean;
+  minimumGate: number;
 }
-
-const sourceOf = (event: MidiMonitorEvent) => JSON.stringify([event.portIndex ?? event.portName, event.channel]);
 
 // A MIDI input's clock is relative to that port, not the UI's animation frames.
 // Keep the temporary key state out of project files and undo snapshots.
 export class RecordedMidiKeys {
+  readonly clock = new MidiInputClock();
   private held = new Map<string, HeldKey>();
   private pressed = new Map<string, number>();
   private pedals = new Set<string>();
@@ -24,13 +25,13 @@ export class RecordedMidiKeys {
   get activeNotes() { return [...new Set(this.pressed.values())]; }
   get sustainDown() { return this.pedals.size > 0; }
 
-  press(event: MidiMonitorEvent, regionId: string, noteId: string, beat: number, bpm: number, loopEnd: number) {
+  press(event: MidiMonitorEvent, regionId: string, noteId: string, beat: number, bpm: number, loopEnd: number, minimumGate = 1 / 16) {
     if (event.note === undefined) return;
     this.filtered = undefined;
-    const source = sourceOf(event);
+    const source = midiSource(event);
     this.held.set(`${source}:${event.note}`, {
       source, regionId, noteId,
-      pressedMs: event.timestampMs, beat, bpm, loopEnd, released: false,
+      pressedMs: event.timestampMs, beat, bpm, loopEnd, minimumGate, released: false,
     });
   }
 
@@ -57,10 +58,11 @@ export class RecordedMidiKeys {
     if (!event) {
       ended.push(...this.held.values());
       this.held.clear();
+      this.clock.reset();
       this.pressed.clear();
       this.pedals.clear();
     } else {
-      const source = sourceOf(event);
+      const source = midiSource(event);
       if (event.kind === 'control_change') {
         const allOff = event.controller === 120 || event.controller === 123;
         if (!allOff && event.controller !== 64) return regions;
@@ -107,7 +109,7 @@ export class RecordedMidiKeys {
         const elapsed = event && event.timestampMs > key.pressedMs
           ? (event.timestampMs - key.pressedMs) * key.bpm / 60_000
           : beat < key.beat && Number.isFinite(key.loopEnd) ? remaining : beat - key.beat;
-        const durationBeats = Math.min(remaining, Math.max(1 / 16, Math.round(elapsed * 960) / 960));
+        const durationBeats = Math.min(remaining, Math.max(key.minimumGate, Math.round(elapsed * MIDI_TICKS) / MIDI_TICKS));
         return { ...note, durationBeats };
       });
       return { ...region, midiNotes };

@@ -1,3 +1,4 @@
+import { importedAudioWindow } from './importedAudioWindow';
 import { logicProgress } from '../components/logicProgress';
 import { autoLogicTarget, mapLogicInsert } from './logicMapping';
 import { reviewLogicInserts } from '../components/LogicInsertReview';
@@ -143,7 +144,8 @@ async function processLogicProject(path: string, plugins: DiscoveredExternalPlug
       startBeat: clip.Beat, offsetBeats: clip.OffsetSeconds * beats, durationBeats: clip.Seconds * beats,
       fadeInBeats: clip.FadeIn * beats, fadeOutBeats: clip.FadeOut * beats, fadeInCurve: 0, fadeOutCurve: 0,
       crossfadeOutBeats: 0, clipGainDb: clip.Gain, muted: clip.Mute, color: track.color,
-      wavPath: asset.wav_relative_path, peakCachePath: asset.peak_relative_path, peaks: asset.peaks, transients: asset.transients });
+      wavPath: asset.wav_relative_path, peakCachePath: asset.peak_relative_path,
+      ...importedAudioWindow(asset, logic.BPM, clip.OffsetSeconds * beats, clip.Seconds * beats) });
   }
   bundle.directories = { audio: [...assets.values()].map(a => a.wav_relative_path), peaks: [...assets.values()].map(a => a.peak_relative_path) };
   progress.update('Saving project', `${files} audio files · ${bundle.regions.length} regions`, files, files);

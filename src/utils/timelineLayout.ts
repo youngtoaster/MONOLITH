@@ -44,8 +44,8 @@ export function findNonOverlappingStartBeat(
       // Fits cleanly before this span
       return candidate;
     }
-    // Collides with this span — push immediately after it
-    candidate = Math.round(spanEnd * 100) / 100;
+    // A WAV can end between grid divisions. Rounding it down overlaps the next take.
+    candidate = spanEnd;
   }
 
   return candidate;

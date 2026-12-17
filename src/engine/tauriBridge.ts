@@ -1,4 +1,6 @@
+import { placeWaveform } from './importedAudioWindow';
 import { invoke, Channel } from '@tauri-apps/api/core';
+import { readCompWaveform } from './vocalComp';
 import {
   AppUpdateInfo,
   AppUpdatePreferences,
@@ -138,6 +140,7 @@ export interface MixSessionSyncPayload {
     wav_path: string | null;
     active_gates: Array<[number, number]>;
     take_segments: Array<{
+      source_lead_beats?: number;
       start_beat: number;
       end_beat: number;
       wav_path: string | null;
@@ -285,18 +288,16 @@ export function buildSyncPayload(state: SessionEngineSnapshot): MixSessionSyncPa
   const regions = state.regions
     .filter((r) => trackIndexById.has(r.trackId))
     .map((r) => {
-      const takeMap = new Map<string, string | null>();
-      if (r.takeFolder) {
-        for (const tk of r.takeFolder.takes) {
-          takeMap.set(tk.id, tk.wavPath ?? null);
-        }
-      }
-      const takeSegments =
-        r.takeFolder?.segments.map((seg) => ({
+      const takeMap = new Map(r.takeFolder?.takes.map(take => [take.id, take]));
+      const takeSegments = r.takeFolder?.segments.map(seg => {
+        const take = takeMap.get(seg.takeId);
+        return {
           start_beat: seg.startBeat,
           end_beat: seg.endBeat,
-          wav_path: takeMap.get(seg.takeId) ?? r.wavPath ?? null,
-        })) ?? [];
+          wav_path: take?.wavPath ?? r.wavPath ?? null,
+          ...(take?.sourceLeadBeats ? { source_lead_beats: take.sourceLeadBeats } : {}),
+        };
+      }) ?? [];
 
       return {
         id: r.id,
@@ -310,7 +311,7 @@ export function buildSyncPayload(state: SessionEngineSnapshot): MixSessionSyncPa
           in_rate: r.fadeInRate ?? 1, out_rate: r.fadeOutRate ?? 1, in_pitch:r.fadeInPitch ?? 0, out_pitch:r.fadeOutPitch ?? 0},
         fade_in_beats: r.fadeInBeats,
         fade_out_beats: r.fadeOutBeats,
-        muted: r.muted,
+        muted: r.muted || !!(r.trimmedAudio?.activeGates?.length && !r.activeGates?.length),
         wav_path: r.wavPath ?? null,
         active_gates: r.activeGates ?? [],
         take_segments: takeSegments,
@@ -904,6 +905,10 @@ class NativeEngineBridge {
     return invoke<YouTubeVideoInfo>('fetch_youtube_info', { url: rawUrl });
   }
 
+  async showImportMessage(message: string): Promise<void> {
+    return invoke<void>('show_project_import_message', { message });
+  }
+
   async importLocalAudio(sourcePath: string, bundleDir: string): Promise<ImportedAudioAsset> {
     if (!isTauriRuntime()) {
       throw new Error('Local audio decoding requires the Monolith Desktop app.');
@@ -1067,24 +1072,33 @@ class NativeEngineBridge {
     const endR = Math.max(startR + 0.002, Math.min(1, sliceEndRatio));
     const baseOffset = region.offsetBeats ?? 0;
     const subOffsetBeats = baseOffset + startR * region.durationBeats;
-    const subDurationBeats = Math.max(0.02, (endR - startR) * region.durationBeats);
+    const subDurationBeats = (endR - startR) * region.durationBeats;
+    const secondsPerBeat = 60 / Math.max(30, sessionBpm);
+    const pastEnd = region.sourceDurationSeconds !== undefined &&
+      subOffsetBeats * secondsPerBeat >= region.sourceDurationSeconds;
 
-    if (isTauriRuntime() && region.wavPath) {
-      try {
-        return await invoke<RegionWaveformDetail>('get_region_waveform', {
-          wavPath: region.wavPath,
-          bundleDir,
-          offsetBeats: subOffsetBeats,
-          durationBeats: subDurationBeats,
-          sessionBpm,
-          buckets,
+    if (isTauriRuntime()) {
+      const read = (wavPath: string, offsetBeats: number, durationBeats: number, buckets: number) =>
+        invoke<RegionWaveformDetail>('get_region_waveform', {
+          wavPath, bundleDir, offsetBeats, durationBeats, sessionBpm, buckets,
         });
+      try {
+        if (region.takeFolder?.segments.length) {
+          return await readCompWaveform(region, sessionBpm, startR, endR, buckets, read);
+        }
+        if (region.wavPath && !pastEnd) {
+          // Native hosts require a minimum request length even at high zoom.
+          const requested = Math.max(0.02, subDurationBeats);
+          const detail = await read(region.wavPath, subOffsetBeats, requested, buckets);
+          return placeWaveform(detail, subDurationBeats * secondsPerBeat, requested * secondsPerBeat,
+            subOffsetBeats * secondsPerBeat, region.sourceDurationSeconds);
+        }
       } catch {
-        // Fallback below if clip file is unavailable on disk
+        // Use the selected comp preview below, never an unrelated backing take.
       }
     }
 
-    const src = region.peaks && region.peaks.length > 0 ? region.peaks : [0.02];
+    const src = region.peaks?.length ? region.peaks : [0.02];
     const minPeaks: number[] = [];
     const maxPeaks: number[] = [];
     const rmsPeaks: number[] = [];
@@ -1095,7 +1109,9 @@ class NativeEngineBridge {
       const i0 = Math.floor(pos);
       const i1 = Math.min(src.length - 1, i0 + 1);
       const frac = pos - i0;
-      const amp = Math.max(0, Math.min(1, src[i0] * (1 - frac) + src[i1] * frac));
+      const silent = region.sourceDurationSeconds !== undefined &&
+        (baseOffset + r * region.durationBeats) * secondsPerBeat >= region.sourceDurationSeconds;
+      const amp = silent ? 0 : Math.max(0, Math.min(1, src[i0] * (1 - frac) + src[i1] * frac));
       maxPeaks.push(amp);
       minPeaks.push(-amp);
       rmsPeaks.push(amp * 0.58);
@@ -1104,8 +1120,8 @@ class NativeEngineBridge {
       minPeaks,
       maxPeaks,
       rmsPeaks,
-      sampleRate: 48000,
-      durationSeconds: (subDurationBeats * 60) / Math.max(30, sessionBpm),
+      sampleRate: 0, // project peaks, not a PCM measurement
+      durationSeconds: subDurationBeats * secondsPerBeat,
     };
   }
 

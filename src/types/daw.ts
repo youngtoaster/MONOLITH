@@ -124,6 +124,8 @@ export interface VocalTake {
   recordedAt: string;
   color: string;
   wavPath?: string;
+  peakCachePath?: string;
+  sourceLeadBeats?: number; // head of a prior take before a new pass was recorded
   peaks: number[]; // normalized 0..1 amplitude envelope for crisp rendering
   transients: number[]; // relative beats
 }
@@ -140,6 +142,18 @@ export interface TakeFolder {
   activeCompName: string;
   takes: VocalTake[];
   segments: CompSegment[];
+}
+
+// Kept only while a region is trimmed. The engine receives the visible
+// window, never this full source or an accumulating chain of prior edits.
+export interface AudioTrimSource {
+  windowStartBeat: number;
+  durationBeats: number;
+  offsetBeats: number;
+  peaks?: number[];
+  transients?: number[];
+  activeGates?: Array<[number, number]>;
+  takeFolder?: TakeFolder;
 }
 
 export interface TimelineRegion {
@@ -172,10 +186,12 @@ export interface TimelineRegion {
   detectedKeyScale?: 'Major' | 'Minor';
   keyConfidence?: number;
   sourceBeatId?: string;
+  sourceDurationSeconds?: number; // full WAV, before the imported placement offset and trim
   peaks?: number[]; // normalized envelope values
   transients?: number[]; // relative beats inside region
   takeFolder?: TakeFolder;
   midiNotes?: MidiNote[];
+  trimmedAudio?: AudioTrimSource;
   trimmedMidiNotes?: Array<{ index: number; note: MidiNote }>; // fully hidden by a trim
   stripSilenceThresholdDb?: number;
   activeGates?: Array<[number, number]>;

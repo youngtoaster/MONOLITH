@@ -34,6 +34,11 @@ export function ProjectCloseGuard() {
         state.showToast('Stop recording and let the take finish saving before closing.');
         return;
       }
+      if (state.stemImports.length) {
+        event.preventDefault();
+        state.showToast('Let the audio import finish before closing.');
+        return;
+      }
       if (busy.current || state.saveModalOpen || state.hasUnsavedChanges) {
         event.preventDefault();
         if (!busy.current && !state.saveModalOpen && !dialog.current?.open) {
@@ -51,7 +56,7 @@ export function ProjectCloseGuard() {
   const report = (err: unknown) => { setError(String(err)); useDawStore.getState().showToast(String(err)); };
   const finishSave = async () => {
     const state = useDawStore.getState();
-    if (state.isRecording || recordingBusy() || state.recordingFailure) return;
+    if (state.isRecording || recordingBusy() || state.recordingFailure || state.stemImports.length) return;
     if (state.hasUnsavedChanges) {
       useDawStore.getState().showToast('The project changed while saving. Save again before closing.');
       return;

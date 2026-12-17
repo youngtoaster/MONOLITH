@@ -98,6 +98,7 @@ test('desktop Tauri channel records the Rust router packets into the selected cl
   const callbacks = new Map<number, (data: unknown) => void>();
   let deliver!: (data: unknown) => void;
   let route: unknown;
+  const virtual: number[][] = [];
   let index = 0;
   const send = (message: unknown) => deliver({ index: index++, message });
   Object.defineProperty(globalThis, 'window', {
@@ -108,8 +109,9 @@ test('desktop Tauri channel records the Rust router packets into the selected cl
         callbacks.set(id, fn);
         return id;
       },
-      async invoke(cmd: string, args: { onEvent: { id: number }; config: unknown }) {
+      async invoke(cmd: string, args: { onEvent: { id: number }; config: unknown; bytes: number[] }) {
         if (cmd === 'set_midi_routing') route = args.config;
+        if (cmd === 'send_virtual_midi') virtual.push(args.bytes);
         if (cmd === 'start_midi_monitor_stream') deliver = callbacks.get(args.onEvent.id)!;
       },
     } },
@@ -147,6 +149,13 @@ test('desktop Tauri channel records the Rust router packets into the selected cl
   send({ ...packets[0], target_track_index: 999 });
   send({ ...packets[0], message: { kind: 'clock' } });
   assert.equal(state().midiRouting.lastEvent, lastEvent);
+
+  // Native inject_virtual_bytes runs the same transpose and velocity curve
+  // as a hardware packet. Its input must be the raw virtual key, not shaped twice.
+  state().updateMidiRouting({ channelFilter: 7, transposeSemitones: 3, velocityBias: -12 });
+  state().triggerVirtualMidiNote(60, 92, true);
+  state().triggerVirtualMidiNote(60, 0, false);
+  assert.deepEqual(virtual, [[0x96, 60, 92], [0x86, 60, 0]]);
 });
 
 test('record follows the manually routed instrument when several MIDI tracks are armed', () => {

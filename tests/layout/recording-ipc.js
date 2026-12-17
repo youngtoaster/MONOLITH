@@ -5,9 +5,10 @@
   const listeners = new Map();
   let seq = 0;
   const source = 'Studio/Projects/Untitled Session.mono';
-  const audio = 'audio/rec01.wav';
+  let take = 0;
+  let audio;
   const mock = window.mockRecorder = {
-    saves: [], destroyed: 0, virtual: [],
+    saves: [], destroyed: 0, virtual: [], reads: [],
     async close() {
       const event = 'tauri://close-requested';
       const id = listeners.get(event);
@@ -43,13 +44,35 @@
         case 'scan_plugins': return [[], []];
         case 'get_yt_tool_status': return { yt_dlp_found: false, ffmpeg_found: false, bin_dir: '' };
         case 'workspace_create_project': return { bundle_dir: source, project_json: '{}' };
-        case 'start_recording_take': return audio;
+        case 'dialog_pick_audio_files': return mock.files ?? [];
+        case 'import_local_audio': {
+          const title = args.sourcePath;
+          if (title === 'Double.wav') await new Promise(resolve => { mock.finishFile = resolve; });
+          return {
+            title, wav_relative_path: 'audio/' + title, peak_relative_path: 'peaks/' + title + '.peak',
+            duration_seconds: 2, detected_bpm: 120, peaks: [0.1, 0.5, 0.7, 0.2], transients: [0.25, 0.75],
+          };
+        }
+        case 'get_region_waveform': {
+          mock.reads.push(args);
+          const peak = args.wavPath === 'audio/rec01.wav' ? 0.3 : 0.6;
+          return {
+            minPeaks: Array(args.buckets).fill(-peak), maxPeaks: Array(args.buckets).fill(peak),
+            rmsPeaks: Array(args.buckets).fill(peak / 2), sampleRate: 48000,
+            durationSeconds: args.durationBeats * 60 / args.sessionBpm,
+          };
+        }
+        case 'start_recording_take':
+          mock.finish = null;
+          audio = 'audio/rec' + String(++take).padStart(2, '0') + '.wav';
+          return audio;
         case 'stop_recording_take': return new Promise((resolve, reject) => {
           mock.finish = success => {
             if (!success) return reject('Disk full');
             resolve({
-              wav_relative_path: audio, peak_relative_path: 'peaks/rec01.peak',
-              duration_seconds: 4, peaks: [0.1, 0.2], transients: [0.5],
+              wav_relative_path: audio, peak_relative_path: audio.replace('audio/', 'peaks/').replace('.wav', '.peak'),
+              duration_seconds: mock.beats ? mock.beats * 60 / mock.session.bpm : 4,
+              peaks: Array.from({ length: 32 }, (_, i) => (i % 4 + take) / 10), transients: [0.5],
             });
           };
         });

@@ -1,11 +1,13 @@
+import { visibleTransients } from '../engine/importedAudioWindow';
 import { drawFadeEdges } from '../utils/waveformRenderer';
 import React, { useEffect, useRef, useState } from 'react';
-import { Activity, Layers, RotateCcw, Scissors, SlidersHorizontal, ZoomIn, ZoomOut } from 'lucide-react';
+import { Activity, RotateCcw, Scissors, SlidersHorizontal, ZoomIn, ZoomOut } from 'lucide-react';
+import { VocalCompLanes } from './VocalCompLanes';
 import { engineBridge } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import type { RegionWaveformDetail } from '../types/daw';
 import { clamp, computeStripSilenceSegments, formatDb } from '../utils/dawMath';
-import { buildWaveformSvgPath, drawWaveformEnvelope } from '../utils/waveformRenderer';
+import { drawWaveformEnvelope } from '../utils/waveformRenderer';
 
 export const WaveformEditor: React.FC = () => {
   const regions = useDawStore((s) => s.regions);
@@ -15,8 +17,6 @@ export const WaveformEditor: React.FC = () => {
   const selectRegion = useDawStore((s) => s.selectRegion);
   const updateRegion = useDawStore((s) => s.updateRegion);
   const applyStripSilence = useDawStore((s) => s.applyStripSilence);
-  const swipeCompRange = useDawStore((s) => s.swipeCompRange);
-  const setCompSegmentTake = useDawStore((s) => s.setCompSegmentTake);
   const openFindBpmForRegion = useDawStore((s) => s.openFindBpmForRegion);
 
   const audioRegions = regions.filter((r) => r.kind === 'audio');
@@ -35,7 +35,6 @@ export const WaveformEditor: React.FC = () => {
   const [livePlayheadBeat, setLivePlayheadBeat] = useState(() =>
     engineBridge.getLatestFrame().playheadBeats
   );
-  const swipeRef = useRef<{ takeId: string; startBeat: number } | null>(null);
   const mainCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const viewSpan = 1 / clamp(waveZoom, 1, 32);
@@ -72,6 +71,7 @@ export const WaveformEditor: React.FC = () => {
       return;
     }
     let cancelled = false;
+    setWaveDetail(null);
     const timer = window.setTimeout(() => {
       void engineBridge
         .getRegionWaveform(region, bpm, currentBundleDir, 1800, viewStart, viewEnd)
@@ -90,6 +90,9 @@ export const WaveformEditor: React.FC = () => {
   }, [
     region?.id,
     region?.wavPath,
+    region?.takeFolder,
+    region?.activeGates,
+    region?.peaks,
     region?.offsetBeats,
     region?.durationBeats,
     bpm,
@@ -186,7 +189,7 @@ export const WaveformEditor: React.FC = () => {
       segmentColorAtBeat: region.takeFolder
         ? (beatPos) => {
             const seg = region.takeFolder!.segments.find(
-              (s) => beatPos >= s.startBeat && beatPos <= s.endBeat
+              (s) => beatPos >= s.startBeat && beatPos < s.endBeat
             );
             return region.takeFolder!.takes.find((t) => t.id === seg?.takeId)?.color ?? region.color;
           }
@@ -197,8 +200,7 @@ export const WaveformEditor: React.FC = () => {
     if (showTransients && region.transients) {
       ctx.strokeStyle = 'rgba(241, 242, 244, 0.28)';
       ctx.lineWidth = 1;
-      for (const tb of region.transients) {
-        const beatPos = tb <= 1 && beats > 1.5 ? tb * beats : tb;
+      for (const beatPos of visibleTransients(region)) {
         if (beatPos < beatMin || beatPos > beatMax) continue;
         const tx = ((beatPos - beatMin) / Math.max(0.001, beatMax - beatMin)) * w;
         ctx.beginPath();
@@ -387,7 +389,7 @@ export const WaveformEditor: React.FC = () => {
               </span>
               {waveDetail && (
                 <span className="font-mono text-[9.5px] text-[#38B2C4] shrink-0">
-                  {Math.round(waveDetail.sampleRate / 1000)}kHz Signed PCM
+                  {waveDetail.sampleRate > 0 ? `${waveDetail.sampleRate / 1000} kHz signed PCM` : 'Peak preview'}
                 </span>
               )}
             </div>
@@ -484,125 +486,7 @@ export const WaveformEditor: React.FC = () => {
           </div>
         </div>
 
-        {/* Take Folders (Swipe-to-Comp) */}
-        {region.takeFolder && (
-          <div
-            className="border border-white/[0.07] rounded-[6px] overflow-hidden bg-studio-surface flex flex-col"
-            data-testid="take-folder-comp"
-          >
-            <div className="h-[24px] px-3 bg-[#15171C] border-b border-white/[0.06] flex items-center justify-between text-[10px]">
-              <div className="flex items-center gap-1.5 text-[#F2B15B] font-medium">
-                <Layers className="w-3 h-3" />
-                <span>Take Folder — Quick Swipe Comping ({region.takeFolder.takes.length} Takes)</span>
-              </div>
-              <span className="text-[9.5px] text-studio-muted">
-                Click or drag across any take lane to assign that phrase to the composite
-              </span>
-            </div>
-
-            {/* Segment quick selector strip */}
-            <div className="grid grid-cols-4 border-b border-white/[0.06] bg-[#0D0E11] text-[9px] font-mono">
-              {region.takeFolder.segments.slice(0, 4).map((seg, i) => {
-                const tk = region.takeFolder!.takes.find((t) => t.id === seg.takeId);
-                return (
-                  <div
-                    key={seg.id}
-                    className="px-2.5 py-1 border-r last:border-r-0 border-white/[0.06] flex items-center justify-between"
-                  >
-                    <span className="text-studio-muted">
-                      Bar {Math.floor(seg.startBeat / 4) + 1}–{Math.ceil(seg.endBeat / 4)}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={`Cycle take for phrase ${i + 1}`}
-                      onClick={() => {
-                        const takes = region.takeFolder!.takes;
-                        const curIdx = takes.findIndex((t) => t.id === seg.takeId);
-                        const nextTake = takes[(curIdx + 1) % takes.length];
-                        setCompSegmentTake(region.id, seg.id, nextTake.id);
-                      }}
-                      className="text-studio-ink hover:text-[#F2B15B] truncate ml-1 transition-colors"
-                    >
-                      {tk?.name.split('—')[0].trim()}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Individual Swipeable Take Lanes */}
-            <div className="divide-y divide-white/[0.05]">
-              {region.takeFolder.takes.map((take) => {
-                const activeSegs = region.takeFolder!.segments.filter((s) => s.takeId === take.id);
-                return (
-                  <div key={take.id} className="flex h-[28px] items-stretch">
-                    <div className="w-[164px] shrink-0 px-2.5 bg-studio-surface border-r border-white/[0.06] flex items-center justify-between gap-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className="w-1.5 h-3.5 rounded-full shrink-0"
-                          style={{ backgroundColor: take.color }}
-                        />
-                        <span className="text-[9.5px] text-[#E5E7EE] truncate">{take.name}</span>
-                      </div>
-                      <span className="font-mono text-[8.5px] text-[#696E7B] shrink-0">
-                        {take.recordedAt}
-                      </span>
-                    </div>
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`Swipe comp on ${take.name}`}
-                      onPointerDown={(e) => {
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        const beat = Math.floor(((e.clientX - rect.left) / rect.width) * region.durationBeats);
-                        swipeRef.current = { takeId: take.id, startBeat: beat };
-                        e.currentTarget.setPointerCapture(e.pointerId);
-                      }}
-                      onPointerUp={(e) => {
-                        if (!swipeRef.current) return;
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        const endBeat = Math.ceil(((e.clientX - rect.left) / rect.width) * region.durationBeats);
-                        const lo = Math.min(swipeRef.current.startBeat, endBeat);
-                        const hi = Math.max(lo + 4, Math.max(swipeRef.current.startBeat, endBeat));
-                        swipeCompRange(region.id, take.id, lo, Math.min(region.durationBeats, hi));
-                        swipeRef.current = null;
-                      }}
-                      onClick={(e) => {
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        const beat = ((e.clientX - rect.left) / rect.width) * region.durationBeats;
-                        const blockStart = Math.floor(beat / 4) * 4;
-                        swipeCompRange(region.id, take.id, blockStart, Math.min(region.durationBeats, blockStart + 4));
-                      }}
-                      className="flex-1 relative bg-studio-base cursor-crosshair overflow-hidden"
-                    >
-                      <svg viewBox="0 0 220 32" preserveAspectRatio="none" className="w-full h-full opacity-55">
-                        <path
-                          d={buildWaveformSvgPath(take.peaks, 220, 32)}
-                          fill={take.color}
-                          fillOpacity={0.38}
-                          stroke={take.color}
-                          strokeWidth={0.65}
-                        />
-                      </svg>
-                      {activeSegs.map((seg) => (
-                        <div
-                          key={seg.id}
-                          style={{
-                            left: `${(seg.startBeat / region.durationBeats) * 100}%`,
-                            width: `${((seg.endBeat - seg.startBeat) / region.durationBeats) * 100}%`,
-                            backgroundColor: `${take.color}32`,
-                            borderColor: take.color,
-                          }}
-                          className="absolute top-0 bottom-0 border-x border-y pointer-events-none"
-                        />
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
+        {region.takeFolder && <VocalCompLanes key={region.id} region={region} />}
       </div>
     </div>
   );

@@ -141,11 +141,16 @@ impl MidiEngineManager {
         self.router.send_all_notes_off();
     }
 
-    /// Updates active instrument track routing atomically; emits All Notes Off on
-    /// the previous track when switching targets to avoid stuck notes.
+    /// A changed filter, transpose or thru setting can reject or retarget
+    /// the matching key-up just as a track switch can. Reset the old route
+    /// first. A velocity-only tweak does not affect key identity.
     pub fn update_routing(&self, config: MidiRoutingConfig) {
-        let prev_track = self.router.active_track();
-        if prev_track != config.active_track_index {
+        let prev = self.router.snapshot_config();
+        if prev.active_track_index != config.active_track_index
+            || prev.channel_filter != config.channel_filter.min(16)
+            || prev.transpose_semitones != config.transpose_semitones.clamp(-24, 24)
+            || prev.midi_thru != config.midi_thru
+        {
             self.router.send_all_notes_off();
         }
         self.router.set_active_track(config.active_track_index);

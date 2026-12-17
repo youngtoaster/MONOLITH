@@ -1,5 +1,9 @@
+import { placeStemBatch } from '../engine/stemImport';
+import { paintCompRange, switchCompTake } from '../engine/vocalComp';
+import { audioTrimBounds, audioWindow, trimAudioContent, updateTrimmedGates } from '../engine/audioClipEdits';
 import { copyMidiContent, splitMidiContent, trimMidiContent } from '../engine/midiClipEdits';
 import { RecordedMidiKeys } from '../engine/midiGates';
+import { loadMidiInputTiming, saveMidiInputTiming, MIDI_TICKS, type MidiInputTiming } from '../engine/midiInputTiming';
 import { MidiTakeHistory } from '../engine/midiTakeHistory';
 import { auxFeedbackTrack, blockedAuxDestinations } from '../engine/auxRouting';
 import { applyTrackPreset, type TrackPreset } from '../engine/trackPresets';
@@ -28,6 +32,7 @@ import type {
   DiscoveredExternalPlugin,
   EditorTab,
   EqBand,
+  ImportedAudioAsset,
   ImporterToolStatus,
   MidiMonitorEvent,
   MidiNote,
@@ -116,6 +121,15 @@ interface RegionClipboard {
   bundle: string | null;
 }
 
+interface StemImportProgress {
+  id: string;
+  filename: string;
+  done: number;
+  total: number;
+  finishing: boolean;
+  phase: 'preparing' | 'reading' | 'placing' | 'review';
+}
+
 interface DawState {
   regionClipboard: RegionClipboard | null;
   copySelectedRegions: () => void;
@@ -146,6 +160,8 @@ interface DawState {
   metronomeEnabled: boolean;
   countInEnabled: boolean;
   countInBars: number;
+  midiInputTiming: MidiInputTiming;
+  setMidiInputTiming: (timing: MidiInputTiming) => void;
   setCountInBars: (bars: number) => void;
   lowLatencyMode: boolean;
   monoCheck: boolean;
@@ -230,6 +246,9 @@ interface DawState {
   dismissRecordingFailure: () => void;
   bpmModal: BpmAnalysisModalState;
   toastMessage: string | null;
+  stemImports: StemImportProgress[];
+  stemSaveQueued: boolean;
+  finishStemBatch: (id: string) => void;
   sessionAudio: { phase: 'preparing' | 'checking' | 'error'; started: number; error?: string } | null;
   prepareSessionAudio: () => Promise<void>;
   cleanLogicPlayback: boolean;
@@ -529,16 +548,25 @@ function recordMidiAtBeat(
     const loopEnd = state.loopEnabled && beat >= state.loopStartBeat && beat < state.loopEndBeat
       ? state.loopEndBeat : Infinity;
     const end = Math.min(region.durationBeats, loopEnd - region.startBeat);
-    const lastGridStep = Math.ceil(end * 4) - 1;
-    const startBeat = Math.min(lastGridStep, Math.round((beat - region.startBeat) * 4)) / 4;
+    const from = Number.isFinite(loopEnd) ? Math.max(0, state.loopStartBeat - region.startBeat) : 0;
+    const id = `mn_live_${crypto.randomUUID()}`;
+    const { startBeat, aligned, collision } = input.keys.clock.capture(input.event, region.id, id,
+      beat - region.startBeat, from, end, state.bpm, state.midiInputTiming);
     const captured = {
-      id: `mn_live_${crypto.randomUUID()}`, startBeat, pitch: input.event.note,
+      id, startBeat, pitch: input.event.note,
       velocity: clamp(input.event.velocity ?? 100, 1, 127),
       durationBeats: Math.min(0.5, end - startBeat),
     };
     take.addNote(region.id, captured.id);
-    input.keys.press(input.event, region.id, captured.id, beat, state.bpm, loopEnd);
-    result = { ...region, midiNotes: [...(region.midiNotes ?? []), captured] };
+    input.keys.press(input.event, region.id, captured.id, region.startBeat + aligned, state.bpm, loopEnd,
+      state.midiInputTiming === 'played' ? 1 / MIDI_TICKS : 1 / 16);
+    const previous = region.midiNotes ?? [];
+    const notes = collision ? previous.map(note => {
+      if (note.id !== collision.noteId || note.pitch !== captured.pitch || note.startBeat !== collision.startBeat) return note;
+      return { ...note, startBeat: collision.performed,
+        durationBeats: Math.min(note.durationBeats, startBeat - collision.performed) };
+    }) : previous;
+    result = { ...region, midiNotes: [...notes, captured] };
   }
 
   if (existing) {
@@ -581,6 +609,9 @@ export const useDawStore = create<DawState>((set, get) => {
   let workspaceRequest = 0;
   let midiScanRevision = 0;
   let openingSession = 0;
+  // Unlike audio preparation, this changes only when a session is replaced.
+  let projectGeneration = 0;
+  let scratchCreation: { generation: number; pending: Promise<string | null> } | null = null;
   // Space stops playback immediately, but the WAV and its timeline region are
   // not safe to snapshot until the native recorder has drained and decoded it.
   let finalizingTake: Promise<boolean> | null = null;
@@ -589,9 +620,40 @@ export const useDawStore = create<DawState>((set, get) => {
     if (get().isRecording || recordingBusy()) return 'Stop recording and let the take finish before continuing.';
     return null;
   };
-  const requireIdleRecorder = () => {
-    const reason = recordingBlocker();
+  const importBlocker = () => get().stemImports.length
+    ? 'Let the audio import finish before changing project files.' : null;
+  const requireIdleProjectFiles = () => {
+    const reason = recordingBlocker() ?? importBlocker();
     if (reason) throw new Error(reason);
+  };
+
+  // A manual Save pressed mid-batch must include all successful files.
+  // Coalesce repeat presses and never replay them against another document.
+  let queuedStemSave: { generation: number; pending: Promise<boolean> } | null = null;
+  const saveAfterImports = () => {
+    const generation = projectGeneration;
+    if (queuedStemSave?.generation === generation) return queuedStemSave.pending;
+    const finished = new Promise<void>(resolve => {
+      const unsubscribe = useDawStore.subscribe(s => {
+        if (s.stemImports.length && generation === projectGeneration) return;
+        unsubscribe();
+        resolve();
+      });
+    });
+    const pending = finished.then(async () => {
+      if (queuedStemSave?.generation === generation) queuedStemSave = null;
+      if (generation !== projectGeneration) return false;
+      set({ stemSaveQueued: false });
+      try {
+        return await get().saveCurrentProject();
+      } catch (error) {
+        if (generation === projectGeneration) get().showToast('Save failed: ' + String(error));
+        return false;
+      }
+    });
+    queuedStemSave = { generation, pending };
+    set({ stemSaveQueued: true });
+    return pending;
   };
 
   const monitorInsert = (trackId: string, pluginId: string) => {
@@ -669,6 +731,14 @@ export const useDawStore = create<DawState>((set, get) => {
         recordSnapshotTransition(label, before, opts);
       }
     }
+  };
+
+  const editComp = (id: string, label: string, edit: (region: TimelineRegion) => TimelineRegion) => {
+    const region = get().regions.find(r => r.id === id && r.kind === 'audio');
+    if (!region?.takeFolder) return;
+    const result = edit(region);
+    if (result === region) return;
+    withHistory(label, () => set(s => ({ regions: s.regions.map(r => r === region ? result : r) })));
   };
 
   const editMidiTiming = (
@@ -881,6 +951,7 @@ export const useDawStore = create<DawState>((set, get) => {
   metronomeEnabled: false,
   countInEnabled: true,
   countInBars: 1,
+  midiInputTiming: loadMidiInputTiming(),
   lowLatencyMode: false,
   monoCheck: false,
   snap: '1/4',
@@ -986,6 +1057,11 @@ export const useDawStore = create<DawState>((set, get) => {
     altKeyScale: 'Major',
   },
   toastMessage: null,
+  stemImports: [],
+  stemSaveQueued: false,
+  finishStemBatch: id => set(s => ({
+    stemImports: s.stemImports.map(job => job.id === id ? { ...job, finishing: true } : job),
+  })),
   sessionAudio: null,
   cleanLogicPlayback: false,
   monitoredInserts: new Set<string>(),
@@ -1135,7 +1211,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   createProjectFromTemplate: async (templateBundleDir, projectName) => {
-    requireIdleRecorder();
+    requireIdleProjectFiles();
     const created = await engineBridge.createProject(templateBundleDir, projectName);
     const parsed = get().importMonoBundleJson(created.project_json);
     if (!parsed.ok) {
@@ -1161,7 +1237,7 @@ export const useDawStore = create<DawState>((set, get) => {
 
   pendingImport: null,
   openProjectPath: async (path, logicFolder = false) => {
-    requireIdleRecorder();
+    requireIdleProjectFiles();
     if (get().hasUnsavedChanges && !await engineBridge.confirmProjectSwitch()) return;
     const fl = logicFolder === 'fl' || /\.flp$/i.test(path);
     if (fl || logicFolder || /\.logicx(?:[\\/]|$)|(?:^|[\\/])ProjectData$/i.test(path)) {
@@ -1181,7 +1257,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   openProjectBundle: async (bundleDir, saved) => {
-    requireIdleRecorder();
+    requireIdleProjectFiles();
     // A successful Logic save already registered the bundle and its audio cache.
     const raw = saved ?? await engineBridge.loadProjectBundle(bundleDir);
     if (/\.monolith$|[\\/]project\.json$/i.test(bundleDir)) {
@@ -1250,26 +1326,40 @@ export const useDawStore = create<DawState>((set, get) => {
   ensureWorkingBundleDir: async () => {
     const existing = get().currentBundleDir;
     if (existing) return existing;
-    const ws = get().workspace ?? (await engineBridge.getWorkspaceStatus());
-    if (!ws.projects_root) {
-      set({ workspaceModalOpen: true, workspaceModalMode: 'setup' });
-      return null;
+    const generation = projectGeneration;
+    if (scratchCreation?.generation === generation) return scratchCreation.pending;
+    const pending = (async () => {
+      const ws = get().workspace ?? (await engineBridge.getWorkspaceStatus());
+      if (generation !== projectGeneration) return null;
+      if (!ws.projects_root) {
+        set({ workspaceModalOpen: true, workspaceModalMode: 'setup' });
+        return null;
+      }
+      const rawTitle = get().projectTitle.trim();
+      const scratchName =
+        rawTitle && rawTitle !== 'Empty Studio Session' ? rawTitle : 'Untitled Session';
+      const created = await engineBridge.createProject(null, scratchName);
+      if (generation !== projectGeneration) return null;
+      if (get().currentBundleDir) return get().currentBundleDir;
+      set({
+        currentBundleDir: created.bundle_dir,
+        scratchBundleDir: created.bundle_dir,
+        projectNamedByUser: false,
+      });
+      await get().refreshWorkspaceStatus();
+      return generation === projectGeneration ? created.bundle_dir : null;
+    })();
+    scratchCreation = { generation, pending };
+    try {
+      return await pending;
+    } finally {
+      if (scratchCreation?.pending === pending) scratchCreation = null;
     }
-    const rawTitle = get().projectTitle.trim();
-    const scratchName =
-      rawTitle && rawTitle !== 'Empty Studio Session' ? rawTitle : 'Untitled Session';
-    const created = await engineBridge.createProject(null, scratchName);
-    set({
-      currentBundleDir: created.bundle_dir,
-      scratchBundleDir: created.bundle_dir,
-      projectNamedByUser: false,
-    });
-    await get().refreshWorkspaceStatus();
-    return created.bundle_dir;
   },
 
   saveCurrentProject: async (silent = false) => {
     if (finalizingTake && !(await finalizingTake)) return false;
+    if (get().stemImports.length) return silent ? false : saveAfterImports();
     const blocked = recordingBlocker();
     if (blocked) {
       if (!silent) get().showToast(blocked);
@@ -1321,7 +1411,7 @@ export const useDawStore = create<DawState>((set, get) => {
       void finalizingTake.then(ok => { if (ok) get().openSaveModal(mode); });
       return;
     }
-    const blocked = recordingBlocker();
+    const blocked = recordingBlocker() ?? importBlocker();
     if (blocked) return get().showToast(blocked);
     set({ saveModalOpen: true, saveModalMode: mode });
   },
@@ -1330,7 +1420,7 @@ export const useDawStore = create<DawState>((set, get) => {
 
   confirmSaveProject: async ({ mode, projectName, targetParentDir, overwrite = false }) => {
     if (finalizingTake) await finalizingTake;
-    requireIdleRecorder();
+    requireIdleProjectFiles();
     const cleanName = projectName.trim();
     if (!cleanName) {
       throw new Error('Enter a project name.');
@@ -1398,7 +1488,7 @@ export const useDawStore = create<DawState>((set, get) => {
 
   saveProjectAsTemplate: async (templateName) => {
     if (finalizingTake) await finalizingTake;
-    requireIdleRecorder();
+    requireIdleProjectFiles();
     const cleanName = templateName.trim();
     if (!cleanName) throw new Error('Enter a template name.');
     const bundleJson = JSON.stringify(get().exportMonoBundleJson(), null, 2);
@@ -1408,9 +1498,10 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   deleteWorkspaceBundle: async (bundleDir) => {
-    requireIdleRecorder();
+    requireIdleProjectFiles();
     await engineBridge.deleteWorkspaceBundle(bundleDir);
     if (get().currentBundleDir === bundleDir) {
+      ++projectGeneration;
       set({ currentBundleDir: null, hasUnsavedChanges: true });
     }
     await get().refreshWorkspaceStatus();
@@ -1418,7 +1509,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   setWorkspaceModalOpen: (open, mode) => {
-    const blocked = open && recordingBlocker();
+    const blocked = open && (recordingBlocker() ?? importBlocker());
     if (blocked) return get().showToast(blocked);
     set((s) => ({
       workspaceModalOpen: open,
@@ -1478,166 +1569,100 @@ export const useDawStore = create<DawState>((set, get) => {
       return;
     }
 
-    const pickedPaths = explicitPaths?.length
-      ? explicitPaths
-      : await engineBridge.pickAudioFiles('Import Audio Clips / Vocal Stems / Beats');
-    if (!pickedPaths || pickedPaths.length === 0) return;
-
+    if (get().updatingNow || get().saveModalOpen) return;
+    const generation = projectGeneration;
+    const id = crypto.randomUUID();
+    const progress = (patch: Partial<StemImportProgress>) => set(s => ({
+      stemImports: s.stemImports.map(job => job.id === id ? { ...job, ...patch } : job),
+    }));
+    const selected = get().selectedTrackId;
+    const originalDir = get().currentBundleDir;
     try {
+      const paths = explicitPaths?.length ? explicitPaths
+        : await engineBridge.pickAudioFiles('Import Audio Clips / Vocal Stems / Beats');
+      if (!paths?.length || projectGeneration !== generation || get().updatingNow || get().saveModalOpen ||
+          (originalDir && originalDir !== get().currentBundleDir)) return;
+      set(s => ({ stemImports: [...s.stemImports, {
+        id, filename: '', done: 0, total: paths.length, finishing: false, phase: 'preparing',
+      }] }));
       const bundleDir = await get().ensureWorkingBundleDir();
+      if (generation !== projectGeneration) return;
       if (!bundleDir) {
         get().showToast('Set your Projects Folder first so imported audio stays organized.');
         return;
       }
 
-      const preferredStart = Math.max(0, startBeat);
-      const beforeImport = historySnapshot();
-      let importedCount = 0;
-      let lastTitle = '';
-      let lastBpm = get().bpm;
-
-      for (let i = 0; i < pickedPaths.length; i++) {
-        const filePath = pickedPaths[i];
-        const asset = await engineBridge.importLocalAudio(filePath, bundleDir);
-        const state = get();
-        const beatDuration = Math.max(1, (asset.duration_seconds * state.bpm) / 60);
-
-        const hasOverlapOn = (tid: string, atBeat: number) =>
-          state.regions.some(
-            (r) =>
-              r.trackId === tid &&
-              atBeat < r.startBeat + r.durationBeats - 0.01 &&
-              atBeat + beatDuration > r.startBeat + 0.01,
-          );
-
-        const explicitTrack =
-          i === 0 && trackId
-            ? state.tracks.find((t) => t.id === trackId && t.kind === 'audio')
-            : null;
-        const selectedAudio =
-          !trackId && i === 0
-            ? state.tracks.find((t) => t.id === state.selectedTrackId && t.kind === 'audio')
-            : null;
-        const emptyAudio = state.tracks.find(
-          (t) =>
-            t.kind === 'audio' &&
-            !state.regions.some((r) => r.trackId === t.id),
-        );
-
-        let destTrack = explicitTrack ?? null;
-        if (!destTrack && selectedAudio && !hasOverlapOn(selectedAudio.id, preferredStart)) {
-          destTrack = selectedAudio;
-        } else if (!destTrack && i === 0 && emptyAudio) {
-          destTrack = emptyAudio;
+      const current = () => generation === projectGeneration && get().currentBundleDir === bundleDir;
+      const assets: ImportedAudioAsset[] = [];
+      const skipped: string[] = [];
+      let done = 0;
+      for (const path of paths) {
+        if (!current()) return;
+        const filename = path.split(/[\\/]/).pop() || 'Audio file';
+        progress({ done, filename, phase: 'reading' });
+        try {
+          const asset = await engineBridge.importLocalAudio(path, bundleDir);
+          if (!asset?.wav_relative_path || !Number.isFinite(asset.duration_seconds) || asset.duration_seconds <= 0) {
+            throw new Error('No playable audio.');
+          }
+          assets.push(asset);
+        } catch (err) {
+          skipped.push(filename + ': ' + (err instanceof Error ? err.message : String(err)));
         }
-
-        if (!destTrack) {
-          const newTrackId = `trk_audio_${Date.now().toString(36)}_${i}`;
-          const newTrack: Track = {
-            id: newTrackId,
-            index: state.tracks.length,
-            name: asset.title.slice(0, 24),
-            kind: 'audio',
-            color: TRACK_COLOR_PALETTE[(state.tracks.length + i) % TRACK_COLOR_PALETTE.length],
-            inputSource: 'Imported Stem',
-            outputBusId: 'master',
-            trimDb: 0,
-            faderDb: -1.5,
-            pan: 0,
-            mute: false,
-            solo: false,
-            soloSafe: false,
-            recordArm: false,
-            inputMonitor: false,
-            phaseInvert: false,
-            groupId: null,
-            synthPatch: 'analog-pad',
-            automationMode: 'Read',
-            automationLanes: [],
-            showAutomation: false,
-            inserts: [createStockPlugin('sculpt-eq')],
-            sends: [],
-            heightPx: 92,
-          };
-          set((s) => {
-            const master = s.tracks.find((t) => t.kind === 'master');
-            const others = s.tracks.filter((t) => t.kind !== 'master');
-            const rebuilt = [...others, newTrack, ...(master ? [master] : [])].map((t, idx) => ({
-              ...t,
-              index: idx,
-            }));
-            return { tracks: rebuilt };
-          });
-          destTrack = newTrack;
-        }
-
-        const existingOnTrack = get().regions.filter((r) => r.trackId === destTrack!.id);
-        const safeStart = findNonOverlappingStartBeat(
-          existingOnTrack,
-          beatDuration,
-          preferredStart,
-        );
-        const idSuffix = `${Date.now().toString(36)}_${i}`;
-        const keyScale: 'Major' | 'Minor' =
-          asset.detected_key_scale === 'Major' ? 'Major' : 'Minor';
-        const newRegion: TimelineRegion = {
-          id: `reg_imp_${idSuffix}`,
-          trackId: destTrack.id,
-          name: asset.title,
-          kind: 'audio',
-          startBeat: safeStart,
-          durationBeats: beatDuration,
-          offsetBeats: 0,
-          clipGainDb: 0,
-          fadeInBeats: 0,
-          fadeOutBeats: 0,
-          fadeInCurve: 0,
-          fadeOutCurve: 0,
-          crossfadeOutBeats: 0,
-          color: destTrack.color,
-          muted: false,
-          wavPath: asset.wav_relative_path,
-          peakCachePath: asset.peak_relative_path,
-          detectedBpm: asset.detected_bpm,
-          detectedKeyRoot: asset.detected_key_root || 'C',
-          detectedKeyScale: keyScale,
-          keyConfidence: asset.key_confidence ?? 0,
-          peaks: asset.peaks,
-          transients: asset.transients,
-        };
-
-        set((s) => ({
-          regions: [...s.regions, newRegion],
-          selectedTrackId: destTrack!.id,
-          selectedTrackIds: [destTrack!.id],
-          selectedRegionId: newRegion.id,
-          selectedRegionIds: [newRegion.id],
-          totalBars: Math.max(s.totalBars, Math.ceil((safeStart + beatDuration) / s.timeSigNum) + 2),
-          hasUnsavedChanges: true,
-        }));
-        importedCount++;
-        lastTitle = `${asset.title} · ${asset.detected_key_root || 'C'} ${keyScale}`;
-        lastBpm = asset.detected_bpm;
+        done++;
+        // A working native decoder cannot be cancelled safely mid-WAV.
+        if (get().stemImports.find(job => job.id === id)?.finishing) break;
       }
+      if (!current()) return;
+      progress({ done, phase: 'placing' });
 
-      if (importedCount > 0) {
-        recordSnapshotTransition(
-          importedCount === 1
-            ? `Import Audio "${lastTitle.split(' · ')[0]}"`
-            : `Import ${importedCount} Audio Stems`,
-          beforeImport,
-        );
+      let summary = 'No audio imported';
+      if (assets.length) {
+        // A drag's history snapshot must not absorb the asynchronous import.
+        while (get().commandHistory.activeTransaction) {
+          await new Promise<void>(resolve => {
+            const unsubscribe = useDawStore.subscribe(s => {
+              if (s.commandHistory.activeTransaction && current()) return;
+              unsubscribe();
+              resolve();
+            });
+          });
+          if (!current()) return;
+        }
+        const state = get();
+        const patch = placeStemBatch(state, assets, Math.max(0, startBeat), selected, trackId);
+        const clip = patch.regions[patch.regions.length - 1];
+        const label = assets.length === 1 ? 'Import Audio "' + clip.name + '"' : 'Import ' + assets.length + ' Audio Stems';
+        withHistory(label, () => set(patch));
         scheduleEngineSync(true);
-        get().showToast(
-          importedCount === 1
-            ? `Imported "${lastTitle}" (${lastBpm.toFixed(1)} BPM)`
-            : `Imported ${importedCount} audio stems at Bar ${Math.floor(preferredStart / get().timeSigNum) + 1}`,
-        );
+        const bpm = clip.detectedBpm;
+        const tempo = bpm && Number.isFinite(bpm) ? ' (' + bpm.toFixed(1) + ' BPM)' : '';
+        summary = assets.length === 1
+          ? 'Imported "' + clip.name + ' · ' + clip.detectedKeyRoot + ' ' + clip.detectedKeyScale + '"' + tempo
+          : 'Imported ' + assets.length + ' audio stems at Bar ' + (Math.floor(clip.startBeat / state.timeSigNum) + 1);
+      }
+      if (done < paths.length) summary = 'Imported ' + assets.length + ' of ' + paths.length + ' files';
+      if (skipped.length) {
+        progress({ phase: 'review' });
+        summary = 'Imported ' + assets.length + ' · ' + skipped.length + ' skipped' +
+          (done < paths.length ? ' · ' + (paths.length - done) + ' not started' : '');
+        get().showToast(summary);
+        try {
+          await engineBridge.showImportMessage(summary + '\n\n' + skipped.join('\n'));
+        } catch {
+          if (current()) get().showToast(summary + ': ' + skipped[0]);
+        }
+      } else {
+        get().showToast(summary);
       }
     } catch (err) {
-      get().showToast(
-        `Audio import failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      if (generation === projectGeneration) {
+        get().showToast('Audio import failed: ' + (err instanceof Error ? err.message : String(err)));
+      }
+    } finally {
+      if (get().stemImports.some(job => job.id === id)) {
+        set(s => ({ stemImports: s.stemImports.filter(job => job.id !== id) }));
+      }
     }
   },
 
@@ -1756,6 +1781,7 @@ export const useDawStore = create<DawState>((set, get) => {
             recordedAt: stamp,
             color: TRACK_COLOR_PALETTE[takeNum % TRACK_COLOR_PALETTE.length],
             wavPath: rec.wav_relative_path,
+            peakCachePath: rec.peak_relative_path,
             peaks: rec.peaks,
             transients: rec.transients.map((t) => Math.round(t * durBeats * 100) / 100),
           };
@@ -1766,6 +1792,10 @@ export const useDawStore = create<DawState>((set, get) => {
                 ? {
                     ...r,
                     durationBeats: endBeat,
+                    // The new file starts here. Keep the old source head
+                    // only on existing lanes, not on the newly recorded WAV.
+                    offsetBeats: 0,
+                    trimmedAudio: undefined,
                     wavPath: rec.wav_relative_path,
                     peakCachePath: rec.peak_relative_path,
                     peaks: rec.peaks,
@@ -1774,7 +1804,10 @@ export const useDawStore = create<DawState>((set, get) => {
                     takeFolder: {
                       ...r.takeFolder,
                       expanded: true,
-                      takes: [...r.takeFolder.takes, newTake],
+                      takes: [...r.takeFolder.takes.map(take => ({
+                        ...take, wavPath: take.wavPath ?? r.wavPath,
+                        sourceLeadBeats: (take.sourceLeadBeats ?? 0) + r.offsetBeats,
+                      })), newTake],
                       segments: [
                         {
                           id: `seg_${idSuffix}`,
@@ -1825,6 +1858,7 @@ export const useDawStore = create<DawState>((set, get) => {
                   recordedAt: stamp,
                   color: TRACK_COLOR_PALETTE[0],
                   wavPath: rec.wav_relative_path,
+                  peakCachePath: rec.peak_relative_path,
                   peaks: rec.peaks,
                   transients: mappedTransients,
                 },
@@ -1872,6 +1906,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   rewind: () => {
+    midiKeys.clock.reset();
     engineBridge.setPlayheadBeats(0);
     engineBridge.sendTransport('rewind');
   },
@@ -1965,6 +2000,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   seekToBeat: (beat) => {
+    midiKeys.clock.reset();
     engineBridge.setPlayheadBeats(clamp(beat, 0, get().totalBars * get().timeSigNum));
   },
 
@@ -2079,6 +2115,12 @@ export const useDawStore = create<DawState>((set, get) => {
     const next = !get().metronomeEnabled;
     set({ metronomeEnabled: next });
     engineBridge.sendTransport('metronome', next ? 1 : 0);
+  },
+
+  setMidiInputTiming: timing => {
+    if (get().isRecording || timing === get().midiInputTiming) return;
+    saveMidiInputTiming(timing);
+    set({ midiInputTiming: timing });
   },
 
   setCountInBars: bars => set(s => ({ countInEnabled: bars > 0, countInBars: [1,2,4].includes(bars) ? bars : s.countInBars })),
@@ -3332,8 +3374,11 @@ export const useDawStore = create<DawState>((set, get) => {
     const target = state.regions.find((r) => r.id === regionId);
     if (!target || recordingIntoClip(regionId)) return;
     const siblings = state.regions.filter((r) => r.trackId === target.trackId);
-    const resolved = resolveNonOverlappingTrim(target, edge, desiredBeat, siblings, 0.5);
+    if (!Number.isFinite(desiredBeat)) return;
+    const bounds = resolveNonOverlappingTrim(target, edge, desiredBeat, siblings, Math.min(0.5, target.durationBeats));
+    const resolved = audioTrimBounds(target, edge, bounds, siblings);
     const shift = resolved.startBeat - target.startBeat;
+    if (Math.abs(shift) < 1e-9 && Math.abs(resolved.durationBeats - target.durationBeats) < 1e-9) return;
     const neededBars = Math.max(
       state.totalBars,
       Math.ceil((resolved.startBeat + resolved.durationBeats + 2) / state.timeSigNum),
@@ -3350,6 +3395,7 @@ export const useDawStore = create<DawState>((set, get) => {
                   durationBeats: resolved.durationBeats,
                   ...trimMidiContent(r, shift, resolved.durationBeats),
                   offsetBeats: edge === 'left' ? Math.max(0, Math.round((r.offsetBeats + shift) * 100) / 100) : r.offsetBeats,
+                  ...trimAudioContent(r, shift, resolved.durationBeats),
                 }
               : r,
           ),
@@ -3369,12 +3415,11 @@ export const useDawStore = create<DawState>((set, get) => {
       get().showToast('Region is too short to split');
       return;
     }
-    const rel = Math.round((effectiveSplit - target.startBeat) * 100) / 100;
-    const rightDuration = Math.round((target.durationBeats - rel) * 100) / 100;
+    const span = effectiveSplit - target.startBeat;
+    const rel = target.kind === 'audio' ? span : Math.round(span * 100) / 100;
+    const remaining = target.durationBeats - rel;
+    const rightDuration = target.kind === 'audio' ? remaining : Math.round(remaining * 100) / 100;
     const midi = splitMidiContent(target, rel, rightDuration);
-    const splitFrac = rel / target.durationBeats;
-    const leftPeaks = target.peaks ? target.peaks.slice(0, Math.max(4, Math.floor(target.peaks.length * splitFrac))) : undefined;
-    const rightPeaks = target.peaks ? target.peaks.slice(Math.floor(target.peaks.length * splitFrac)) : undefined;
 
     const left: TimelineRegion = {
       ...target,
@@ -3382,8 +3427,7 @@ export const useDawStore = create<DawState>((set, get) => {
       fadeInBeats: Math.min(target.fadeInBeats,rel),
       fadeOutBeats: 0,
       crossfadeOutBeats: 0,
-      peaks: leftPeaks,
-      takeFolder: undefined,
+      ...audioWindow(target, 0, rel),
       ...midi.left,
     };
 
@@ -3394,11 +3438,10 @@ export const useDawStore = create<DawState>((set, get) => {
       name: `${target.name} (2)`,
       startBeat: effectiveSplit,
       durationBeats: rightDuration,
-      offsetBeats: Math.round((target.offsetBeats + rel) * 100) / 100,
+      offsetBeats: target.kind === 'audio' ? target.offsetBeats + rel : Math.round((target.offsetBeats + rel) * 100) / 100,
       fadeOutBeats: Math.min(target.fadeOutBeats,target.durationBeats-rel),
       fadeInBeats: 0,
-      peaks: rightPeaks,
-      takeFolder: undefined,
+      ...audioWindow(target, rel, target.durationBeats),
       ...midi.right,
     };
 
@@ -3699,7 +3742,8 @@ export const useDawStore = create<DawState>((set, get) => {
       set((s) => ({
         regions: s.regions.map((item) =>
           item.id === regionId
-            ? { ...item, stripSilenceThresholdDb: thresholdDb, peaks: cleanedPeaks, activeGates: gates }
+            ? { ...item, stripSilenceThresholdDb: thresholdDb, peaks: cleanedPeaks, activeGates: gates,
+                trimmedAudio: updateTrimmedGates(item, gates, threshLin) }
             : item,
         ),
         hasUnsavedChanges: true,
@@ -3709,56 +3753,11 @@ export const useDawStore = create<DawState>((set, get) => {
     get().showToast(`Strip Silence isolated ${phrases.length} vocal phrases (${thresholdDb} dB gate)`);
   },
 
-  setCompSegmentTake: (regionId, segmentId, takeId) => {
-    withHistory('Switch Vocal Comp Take', () => {
-      set((s) => ({
-        regions: s.regions.map((r) => {
-          if (r.id !== regionId || !r.takeFolder) return r;
-          const segments = r.takeFolder.segments.map((seg) =>
-            seg.id === segmentId ? { ...seg, takeId } : seg,
-          );
-          const compositePeaks = buildCompositePeaks(r.durationBeats, r.takeFolder.takes, segments);
-          return {
-            ...r,
-            peaks: compositePeaks,
-            takeFolder: { ...r.takeFolder, segments },
-          };
-        }),
-      }));
-    });
-  },
+  setCompSegmentTake: (regionId, segmentId, takeId) =>
+    editComp(regionId, 'Switch Vocal Comp Take', r => switchCompTake(r, segmentId, takeId)),
 
-  swipeCompRange: (regionId, takeId, startBeat, endBeat) => {
-    const lo = Math.max(0, Math.min(startBeat, endBeat));
-    const hi = Math.max(lo + 0.5, Math.max(startBeat, endBeat));
-    withHistory('Swipe Vocal Comp Range', () => {
-      set((s) => ({
-        regions: s.regions.map((r) => {
-          if (r.id !== regionId || !r.takeFolder) return r;
-          const clampedHi = Math.min(r.durationBeats, hi);
-          const nextSegs = r.takeFolder.segments.flatMap((seg) => {
-            if (seg.endBeat <= lo || seg.startBeat >= clampedHi) return [seg];
-            const out = [];
-            if (seg.startBeat < lo) {
-              out.push({ ...seg, id: `${seg.id}_l`, endBeat: lo });
-            }
-            if (seg.endBeat > clampedHi) {
-              out.push({ ...seg, id: `${seg.id}_r`, startBeat: clampedHi });
-            }
-            return out;
-          });
-          nextSegs.push({ id: `cs_${Date.now()}`, startBeat: lo, endBeat: clampedHi, takeId });
-          nextSegs.sort((a, b) => a.startBeat - b.startBeat);
-          const compositePeaks = buildCompositePeaks(r.durationBeats, r.takeFolder.takes, nextSegs);
-          return {
-            ...r,
-            peaks: compositePeaks,
-            takeFolder: { ...r.takeFolder, segments: nextSegs },
-          };
-        }),
-      }));
-    });
-  },
+  swipeCompRange: (regionId, takeId, startBeat, endBeat) =>
+    editComp(regionId, 'Swipe Vocal Comp Range', r => paintCompRange(r, takeId, startBeat, endBeat)),
 
   toggleTakeFolderExpanded: (regionId) => {
     set((s) => ({
@@ -3895,11 +3894,16 @@ export const useDawStore = create<DawState>((set, get) => {
 
   updateMidiRouting: (patch) => {
     const state = get();
-    // Native routing sends All Notes Off when switching instruments. Close
-    // the matching recorded gates even if their note-offs will never arrive.
-    const off = patch.activeTrackId && patch.activeTrackId !== state.midiRouting.activeTrackId
-      ? allMidiNotesOff(state) : null;
-    const next = { ...(off?.midiRouting ?? state.midiRouting), ...patch };
+    // Keep recorded gates in sync with the native router when the old key-up
+    // would be filtered out, transposed to another pitch or no longer routed.
+    const previous = state.midiRouting;
+    const requested = { ...previous, ...patch };
+    const changed = requested.activeTrackId !== previous.activeTrackId ||
+      requested.channelFilter !== previous.channelFilter ||
+      requested.transposeSemitones !== previous.transposeSemitones ||
+      requested.midiThru !== previous.midiThru;
+    const off = changed ? allMidiNotesOff(state) : null;
+    const next = off ? { ...off.midiRouting, ...patch, lastEvent: null } : requested;
     const targetTrack =
       state.tracks.find((t) => t.id === next.activeTrackId) ??
       state.tracks.find((t) => t.kind === 'midi');
@@ -3922,8 +3926,11 @@ export const useDawStore = create<DawState>((set, get) => {
       state.tracks.find((t) => t.kind === 'midi');
     if (!targetTrack) return;
     const ch = state.midiRouting.channelFilter > 0 ? state.midiRouting.channelFilter - 1 : 0;
-    const transposed = clamp(pitch + state.midiRouting.transposeSemitones, 0, 127);
-    const shapedVel = clamp(velocity + state.midiRouting.velocityBias, 1, 127);
+    // Desktop virtual keys travel through the same native transform as
+    // controllers. Only the browser preview needs a local transform.
+    const native = isTauriRuntime();
+    const transposed = clamp(pitch + (native ? 0 : state.midiRouting.transposeSemitones), 0, 127);
+    const shapedVel = clamp(velocity + (native ? 0 : state.midiRouting.velocityBias), 1, 127);
     const bytes = isNoteOn ? [0x90 | ch, transposed, shapedVel] : [0x80 | ch, transposed, 0];
     void engineBridge.sendVirtualMidi(bytes, targetTrack.index);
   },
@@ -4282,6 +4289,7 @@ export const useDawStore = create<DawState>((set, get) => {
     }
     // A late completion must never announce readiness for a different project.
     ++openingSession;
+    ++projectGeneration;
     get().clearToast();
     // Older builds restarted the stock ID counter each launch. Repair collisions
     // before any editor or native slot can accidentally share an instance.
@@ -4297,6 +4305,8 @@ export const useDawStore = create<DawState>((set, get) => {
     const firstMidi = b.tracks.find((t) => t.kind === 'midi');
     set((s) => ({
       sessionAudio: null,
+      stemImports: [],
+      stemSaveQueued: false,
       monitoredInserts: new Set<string>(),
       openPluginWindows: [],
       cleanLogicPlayback: b.tracks.some(track => track.logicProjectData != null),
@@ -4423,6 +4433,7 @@ export const useDawStore = create<DawState>((set, get) => {
       const revision = projectRevision;
       const assertSafeToRestart = () => {
         const state = get();
+        if (state.stemImports.length) throw new Error('Let the audio import finish before updating.');
         if (state.isRecording || recordingBusy()) {
           throw new Error('Stop recording and let the take finish saving before updating.');
         }
@@ -4514,19 +4525,3 @@ export const useDawStore = create<DawState>((set, get) => {
   },
   };
 });
-
-function buildCompositePeaks(
-  durationBeats: number,
-  takes: Array<{ id: string; peaks: number[] }>,
-  segments: Array<{ startBeat: number; endBeat: number; takeId: string }>,
-): number[] {
-  const count = takes[0]?.peaks.length ?? 220;
-  const out = new Array<number>(count).fill(0.02);
-  for (let i = 0; i < count; i++) {
-    const beat = (i / count) * durationBeats;
-    const seg = segments.find((sg) => beat >= sg.startBeat && beat <= sg.endBeat) ?? segments[0];
-    const take = takes.find((tk) => tk.id === seg?.takeId) ?? takes[0];
-    if (take) out[i] = take.peaks[i] ?? 0.02;
-  }
-  return out;
-}

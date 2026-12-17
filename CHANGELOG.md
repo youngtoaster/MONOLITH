@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.3.11
+
+- MIDI notes play at their intended sample in both live playback and bounce, even when the audio buffer size changes.
+- Starting or seeking into a chord restores held notes without replaying earlier drum hits. Held controller notes survive loop wraps.
+- Changing controller routing releases old live keys without cutting unrelated timeline notes. Virtual keys apply transpose and velocity shaping only once.
+- MIDI input timing now offers As played and straight or triplet grids. The default stays at sixteenth notes.
+- Splitting a vocal take folder keeps both halves editable, with the chosen takes and source timing intact.
+- Comping swipes work in either direction and take one undo. Waveforms preview the actual chosen takes.
+- Extending a trimmed comp restores the untouched portions of the original take choices.
+- Logic and FL Studio previews show the source window that actually plays, with transient markers at the right beats.
+- Multi-stem import keeps playable files aligned when one file fails. Undo preserves edits made while decoding, and late imports cannot land in another project.
+- Stem import shows the current file and progress. Finish after this file keeps completed stems, and saving waits for the batch to finish.
+
 ## 3.3.10
 
 - Starting MIDI recording uses the armed instrument and preserves manual routing, channel, and MIDI thru settings.

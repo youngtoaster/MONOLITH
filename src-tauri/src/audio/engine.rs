@@ -4,6 +4,8 @@
 //! per-track native Rust DSP chains.
 
 mod cache;
+mod midi_timeline;
+pub(super) use midi_timeline::{MidiBlock, MidiTimeline};
 use cache::DecodedAudioCache;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -108,6 +110,10 @@ pub struct EngineTrackSpec {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EngineCompSegment {
+    // Additional source material before this take's local beat zero. Older
+    // sessions use the region's shared offset for every lane.
+    #[serde(default)]
+    pub source_lead_beats: f64,
     pub start_beat: f64,
     pub end_beat: f64,
     pub wav_path: Option<String>,
@@ -257,6 +263,7 @@ impl MixSessionSyncPayload {
 
 #[derive(Clone)]
 pub struct PreparedTakeSegment {
+    pub source_lead_beats: f64,
     pub start_beat: f64,
     pub end_beat: f64,
     pub audio: Option<Arc<DecodedAudio>>,
@@ -322,6 +329,7 @@ pub struct PreparedGraph {
     pub tracks: Vec<PreparedTrack>,
     pub aux_order: Vec<usize>,
     pub regions: Vec<PreparedRegion>,
+    midi_timeline: MidiTimeline,
     pub ref_audio: Option<Arc<DecodedAudio>>,
     pub ref_active_b: bool,
     pub ref_match_lin: f32,
@@ -451,11 +459,22 @@ fn sample_audio_at(buf: &DecodedAudio, idx_f: f64) -> (f32, f32) {
 }
 
 impl PreparedRegion {
-    pub fn audio_sample(&self, buf: &DecodedAudio, beat: f64, bpm: f64) -> (f32, f32) {
+    // Monitor and bounce must select exactly the same take, gate and source
+    // frame. Segment coordinates are local to the clip, not to the WAV.
+    pub fn audio_sample(&self, beat: f64, bpm: f64) -> Option<(f32, f32)> {
+        if !self.active_gates.is_empty()
+            && !self.active_gates.iter().any(|&(start, end)| beat >= start && beat <= end)
+        {
+            return None;
+        }
+        let (buf, lead) = self.take_segments.iter()
+            .find(|seg| beat >= seg.start_beat && beat < seg.end_beat)
+            .and_then(|seg| seg.audio.as_ref().map(|audio| (audio, seg.source_lead_beats)))
+            .or_else(|| self.audio.as_ref().map(|audio| (audio, 0.0)))?;
         let shape = self.fade_shape;
         let (source, fade) = shape.sample(beat, self.duration_beats, self.fade_in_beats, self.fade_out_beats);
         let spb = buf.sample_rate as f64 * 60.0 / bpm;
-        let origin = self.offset_beats * spb;
+        let origin = (self.offset_beats + lead) * spb;
         let pos = origin + source * spb;
         let weight = |distance: f64, length: f64| if length > distance && length > 0.0 {
             1.0 - distance / length
@@ -478,7 +497,7 @@ impl PreparedRegion {
             (al*w + bl*(1.0-w), ar*w + br*(1.0-w))
         };
         let gain = self.clip_gain_lin * fade;
-        (l*gain, r*gain)
+        Some((l * gain, r * gain))
     }
 }
 
@@ -577,7 +596,7 @@ pub struct RtProcessor {
     ref_match_lin: f32,
     direct_monitoring: bool,
     playhead_samples: u64,
-    last_beat: f64,
+    chase_midi: bool,
 
     monitor_gain: f32,
     graph: PreparedGraph,
@@ -644,6 +663,7 @@ impl RtProcessor {
             tracks: Vec::new(),
             aux_order: Vec::new(),
             regions: Vec::new(),
+            midi_timeline: MidiTimeline::default(),
             ref_audio: None,
             ref_active_b: false,
             ref_match_lin: 1.0,
@@ -678,7 +698,7 @@ impl RtProcessor {
             ref_match_lin: 1.0,
             direct_monitoring: true,
             playhead_samples: 0,
-            last_beat: 0.0,
+            chase_midi: false,
             monitor_gain: 1.0,
             graph: default_graph,
             racks,
@@ -748,8 +768,8 @@ impl RtProcessor {
     fn apply_command(&mut self, cmd: EngineCommand, emit_sound: bool) {
         match cmd {
             EngineCommand::Play => {
+                self.chase_midi |= !self.playing;
                 self.playing = true;
-                self.last_beat = (self.playhead_samples as f64 / self.sample_rate) * self.bpm / 60.0;
             }
             EngineCommand::Stop => {
                 self.playing = false;
@@ -762,10 +782,12 @@ impl RtProcessor {
             }
             EngineCommand::Rewind => {
                 self.playhead_samples = 0;
-                self.last_beat = 0.0;
-                self.synth.all_notes_off();
+                self.synth.clear_timeline();
+                self.chase_midi = false;
             }
             EngineCommand::StartRecording { tx, count_in_beats } => {
+                self.chase_midi |= !self.playing || count_in_beats > 0.1;
+                if count_in_beats > 0.1 { self.synth.clear_timeline(); }
                 if let Ok(mut guard) = self.input_rx.try_lock() {
                     if let Some(ref mut rx) = *guard {
                         rx.clear();
@@ -798,8 +820,8 @@ impl RtProcessor {
             EngineCommand::SeekBeats(beats) => {
                 let secs = beats.max(0.0) * 60.0 / self.bpm;
                 self.playhead_samples = (secs * self.sample_rate) as u64;
-                self.last_beat = beats.max(0.0);
-                self.synth.all_notes_off();
+                self.synth.clear_timeline();
+                self.chase_midi = true;
             }
             EngineCommand::SetBpm(bpm) => {
                 let current_beats = (self.playhead_samples as f64 / self.sample_rate) * self.bpm / 60.0;
@@ -884,6 +906,7 @@ impl RtProcessor {
                         rack.set_low_latency(self.low_latency);
                     }
                 }
+                next_graph.midi_timeline.reconcile(&mut self.synth);
                 let old = std::mem::replace(&mut self.graph, next_graph);
                 let _ = self.reaper_tx.try_send(old);
             }
@@ -988,7 +1011,10 @@ impl RtProcessor {
                             self.synth.release_sustained();
                         }
                     } else if controller == 120 || controller == 123 {
-                        self.synth.all_notes_off();
+                        // A controller reset should not silence the arrangement.
+                        self.sustain_down = false;
+                        self.pitch_bend_semitones = 0.0;
+                        self.synth.clear_input(track_idx);
                     }
                 }
                 MidiMessage::PitchBend { value, .. } => {
@@ -1032,74 +1058,31 @@ impl RtProcessor {
                     }
                     let rel_beat = b - region.start_beat;
 
-                    // Honor Strip Silence gates if present
-                    if !region.active_gates.is_empty()
-                        && !region
-                            .active_gates
-                            .iter()
-                            .any(|&(gs, ge)| rel_beat >= gs && rel_beat <= ge)
-                    {
-                        continue;
-                    }
-
-                    // Select Take Folder segment buffer if present, else primary audio
-                    let buf_opt = if !region.take_segments.is_empty() {
-                        region
-                            .take_segments
-                            .iter()
-                            .find(|seg| rel_beat >= seg.start_beat && rel_beat < seg.end_beat)
-                            .and_then(|seg| seg.audio.as_ref())
-                            .or(region.audio.as_ref())
-                    } else {
-                        region.audio.as_ref()
-                    };
-
-                    let Some(buf) = buf_opt else { continue };
-                    let (sl, sr_s) = region.audio_sample(buf, rel_beat, self.bpm);
+                    let Some((sl, sr_s)) = region.audio_sample(rel_beat, self.bpm) else { continue };
                     self.track_bufs_l[t_idx][i] += sl;
                     self.track_bufs_r[t_idx][i] += sr_s;
                 }
             }
-
-            // 2. Schedule timeline MIDI notes whose note-on / note-off crossed this block
-            let prev_b = self.last_beat;
-            for region in &self.graph.regions {
-                if region.muted || !region.is_midi || region.track_index >= track_count {
-                    continue;
-                }
-                let t_idx = region.track_index;
-                let patch = self.graph.tracks[t_idx].synth_patch;
-                for note in &region.midi_notes {
-                    let abs_on = region.start_beat + note.start_beat;
-                    let abs_off = (abs_on + note.duration_beats).min(region.start_beat + region.duration_beats);
-                    if abs_on >= prev_b && abs_on < beat_end && abs_on < region.start_beat + region.duration_beats {
-                        self.synth.note_on(t_idx, note.pitch, note.velocity, patch);
-                    }
-                    if abs_off >= prev_b && abs_off < beat_end {
-                        self.synth.note_off(t_idx, note.pitch, false);
-                    }
-                }
-            }
-            self.last_beat = beat_end;
         }
 
-        // 3. Render live + timeline MIDI synth voices into target tracks
-        let pb = self.pitch_bend_semitones;
-        let sr_f = self.sample_rate as f32;
-        for v in &mut self.synth.voices {
-            if !v.active || v.track_index >= track_count {
-                continue;
-            }
-            let t_idx = v.track_index;
-            for i in 0..n {
-                if !v.active {
-                    break;
-                }
-                let (vl, vr) = SynthBank::render_voice_sample(v, sr_f, pb);
-                self.track_bufs_l[t_idx][i] += vl;
-                self.track_bufs_r[t_idx][i] += vr;
-            }
+        // 2–3. Render MIDI with exact note boundaries, including live keys
+        // while stopped. The same clock drives offline master and stem export.
+        if self.chase_midi && active_roll && n > 0 {
+            self.graph.midi_timeline.chase(
+                &mut self.synth, &self.graph.tracks[..track_count],
+                self.playhead_samples, samples_per_beat,
+            );
+            self.chase_midi = false;
         }
+        self.graph.midi_timeline.render(MidiBlock {
+            synth: &mut self.synth,
+            tracks: &self.graph.tracks[..track_count],
+            left: &mut self.track_bufs_l,
+            right: &mut self.track_bufs_r,
+            first_frame: self.playhead_samples, frames: n, samples_per_beat,
+            sample_rate: self.sample_rate as f32, pitch_bend: self.pitch_bend_semitones,
+            rolling: active_roll,
+        });
 
         // 4. Direct input monitoring on armed audio tracks with Input Monitor enabled
         if self.direct_monitoring && input_len_frames > 0 {
@@ -1451,8 +1434,8 @@ impl RtProcessor {
                     && self.playhead_samples >= end_samples
                 {
                     self.playhead_samples = start_samples;
-                    self.last_beat = self.loop_start;
-                    self.synth.all_notes_off();
+                    self.synth.clear_timeline();
+                    self.chase_midi = true;
                 }
             }
         }
@@ -2203,7 +2186,7 @@ impl AudioEngineHandle {
             }
         }
 
-        let regions: Vec<PreparedRegion> = payload
+        let mut regions: Vec<PreparedRegion> = payload
             .regions
             .iter()
             .map(|r| {
@@ -2215,6 +2198,7 @@ impl AudioEngineHandle {
                     .take_segments
                     .iter()
                     .map(|seg| PreparedTakeSegment {
+                        source_lead_beats: seg.source_lead_beats.max(0.0),
                         start_beat: seg.start_beat,
                         end_beat: seg.end_beat,
                         audio: seg
@@ -2271,6 +2255,7 @@ impl AudioEngineHandle {
             loop_end_beat: payload.loop_end_beat,
             tracks,
             aux_order,
+            midi_timeline: MidiTimeline::prepare(&mut regions),
             regions,
             ref_audio,
             ref_active_b,
@@ -2585,6 +2570,7 @@ mod tests {
             loop_start_beat: 0.0,
             loop_end_beat: 16.0,
             aux_order: vec![1, 2],
+            midi_timeline: MidiTimeline::default(),
             tracks: vec![
                 PreparedTrack {
                     kind: TrackKindRt::Audio,
@@ -2787,7 +2773,8 @@ mod tests {
         let mut rt = RtProcessor::new(sr, 1024, cmd_rx, midi_rx, telemetry_tx, input_rx, reaper_tx);
 
         // Explicitly pass output_bus_index: Some(2) pointing to the Master track slot (legacy/external callers)
-        let graph = PreparedGraph {
+        let mut graph = PreparedGraph {
+            midi_timeline: MidiTimeline::default(),
             logic_monitor: false,
             bpm: 120.0,
             time_sig_num: 4,
@@ -2903,6 +2890,7 @@ mod tests {
             ref_match_lin: 1.0,
         };
 
+        graph.midi_timeline = MidiTimeline::prepare(&mut graph.regions);
         let status = Arc::new(AtomicU32::new(0));
         cmd_tx.try_send(EngineCommand::ConfirmSession(status.clone())).ok().unwrap();
         rt.process_interleaved(&mut [0.0; 4], 2, false);
