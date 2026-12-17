@@ -1192,6 +1192,7 @@ pub struct ExternalSlotProcessor {
     dry_r: Vec<f32>,
     bpm: f64,
     offline: bool,
+    offline_error: Option<String>,
 }
 
 impl ExternalSlotProcessor {
@@ -1206,6 +1207,7 @@ impl ExternalSlotProcessor {
             dry_r: vec![0.0; 1024],
             bpm: bpm.clamp(30.0, 300.0),
             offline,
+            offline_error: None,
         };
         proc.ensure_instance(sr, cfg);
         proc
@@ -1221,9 +1223,14 @@ impl ExternalSlotProcessor {
         self.uid = spec.uid.clone();
         self.path = spec.path.clone();
         self.instance = if self.offline {
-            HostedExternalPlugin::instantiate(spec.clone(), sr as f64, true)
-                .ok()
-                .map(Arc::new)
+            self.offline_error = None;
+            match HostedExternalPlugin::instantiate(spec.clone(), sr as f64, true) {
+                Ok(instance) => Some(Arc::new(instance)),
+                Err(error) => {
+                    self.offline_error = Some(error);
+                    None
+                }
+            }
         } else {
             get_live_slot_instance(&cfg.id).filter(|instance| instance.spec.same_plugin(spec))
         };
@@ -1262,7 +1269,12 @@ impl ExternalSlotProcessor {
         }
 
         if self.offline {
-            inst.process_audio_blocking(&mut l[..n], &mut r[..n], self.bpm);
+            if !inst.process_audio_blocking(&mut l[..n], &mut r[..n], self.bpm) {
+                self.offline_error = Some("The effect stopped responding or rejected an audio block.".into());
+                l[..n].copy_from_slice(&self.dry_l[..n]);
+                r[..n].copy_from_slice(&self.dry_r[..n]);
+                return;
+            }
         } else {
             inst.process_audio_rt(&mut l[..n], &mut r[..n], self.bpm);
         }
@@ -1572,10 +1584,11 @@ impl TrackDspRack {
         }
     }
 
-    pub fn unavailable_external_insert(&self) -> Option<&str> {
+    pub fn unavailable_external_insert(&self) -> Option<(&str, Option<&str>)> {
         self.slots.iter().find_map(|slot| match &slot.engine {
-            PluginEngine::External(external) if !slot.bypass && external.instance.is_none() => {
-                Some(slot.id.as_str())
+            PluginEngine::External(external)
+                if !slot.bypass && (external.instance.is_none() || external.offline_error.is_some()) => {
+                Some((slot.id.as_str(), external.offline_error.as_deref()))
             }
             _ => None,
         })

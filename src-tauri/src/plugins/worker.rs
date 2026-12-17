@@ -10,6 +10,7 @@ const BLOCK: usize = 4096;
 const AUDIO: u8 = 1;
 const CONTROL: u8 = 2;
 const READY: u8 = 0xa6;
+const AUDIO_REJECTED: u8 = 0xa7;
 const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -124,10 +125,10 @@ impl Worker {
     pub(super) fn checked_state(&mut self) -> Result<String, String> { self.control(Control::State) }
     pub(super) fn restore(&mut self, s: &str) -> bool { self.control(Control::Restore(s.into())).unwrap_or(false) }
 
-    pub(super) fn process(&mut self, l: &mut [f32], r: &mut [f32], bpm: f64) {
+    pub(super) fn process(&mut self, l: &mut [f32], r: &mut [f32], bpm: f64) -> bool {
         for (l, r) in l.chunks_mut(BLOCK).zip(r.chunks_mut(BLOCK)) {
             let n = l.len().min(r.len());
-            if self.exchange(if self.offline { 15000 } else { 250 }, |w| {
+            let rendered = self.exchange(if self.offline { 15000 } else { 250 }, |w| {
                 w.input.write_all(&[AUDIO])?;
                 w.input.write_all(&(n as u32).to_le_bytes())?;
                 w.input.write_all(&bpm.to_le_bytes())?;
@@ -136,14 +137,17 @@ impl Worker {
                 w.input.flush()?;
                 let mut tag = [0];
                 w.output.read_exact(&mut tag)?;
+                if tag == [AUDIO_REJECTED] { return Ok(false); }
                 if tag != [READY] { return Err(io::Error::other("Invalid audio response")); }
                 w.output.read_exact(samples_mut(&mut w.left[..n]))?;
                 w.output.read_exact(samples_mut(&mut w.right[..n]))?;
-                Ok(())
-            }).is_err() { break; }
+                Ok(true)
+            }).unwrap_or(false);
+            if !rendered { return false; }
             l[..n].copy_from_slice(&self.left[..n]);
             r[..n].copy_from_slice(&self.right[..n]);
         }
+        true
     }
 }
 
@@ -171,7 +175,14 @@ pub fn run() -> io::Result<()> {
                 if n > BLOCK { return Err(io::Error::other("Invalid audio block")); }
                 input.read_exact(samples_mut(&mut left[..n]))?;
                 input.read_exact(samples_mut(&mut right[..n]))?;
-                plugin.process_audio_blocking(&mut left[..n], &mut right[..n], f64::from_le_bytes(tempo));
+                let rendered = plugin.process_audio_blocking(&mut left[..n], &mut right[..n], f64::from_le_bytes(tempo));
+                if offline && !rendered {
+                    // No samples follow this tag. Live sessions keep the dry
+                    // block and retry pending edits on the next callback.
+                    output.write_all(&[AUDIO_REJECTED])?;
+                    output.flush()?;
+                    continue;
+                }
                 output.write_all(&[READY])?;
                 output.write_all(samples(&left[..n]))?;
                 output.write_all(samples(&right[..n]))?;

@@ -15,7 +15,8 @@ use super::engine::{
     MidiBlock, MidiTimeline, PreparedRegion, PreparedTakeSegment, PreparedTrack, TrackKindRt,
 };
 use super::synth::SynthBank;
-use crate::dsp::plugins::TrackDspRack;
+use crate::dsp::plugins::{PluginSlotConfig, TrackDspRack};
+use crate::plugins::instance::{checked_live_snapshot, ExternalPluginSpec};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ExportScope {
@@ -114,6 +115,49 @@ fn sanitize_filename(name: &str) -> String {
     }
 }
 
+/// Only touch the export plan. The renderer may still hold the original
+/// project values even after Save captured newer settings from a live host.
+fn prepare_export_inserts(
+    inserts: &mut [PluginSlotConfig],
+    mut capture: impl FnMut(&str, ExternalPluginSpec, bool) -> Result<Option<ExternalPluginSpec>, String>,
+) -> Result<(), String> {
+    for insert in inserts {
+        if insert.bypass {
+            // Don't launch an offline worker for a bypassed effect.
+            insert.external = None;
+            continue;
+        }
+        let Some(spec) = &mut insert.external else { continue };
+        // None means no live instance (e.g. Clean mode's dormant preset).
+        // A failed read from an existing host is never a safe fallback.
+        if let Some(live) = capture(&insert.id, spec.clone(), false)
+            .map_err(|why| format!("Cannot verify '{}' for export: {why}", spec.name))?
+        {
+            *spec = live;
+        }
+    }
+    Ok(())
+}
+
+fn verify_export_racks(
+    track_racks: &[TrackDspRack],
+    tracks: &[PreparedTrack],
+    sr: u32,
+    action: &str,
+) -> Result<(), String> {
+    for (rack, track) in track_racks.iter().zip(tracks) {
+        if let Some((id, reason)) = rack.unavailable_external_insert() {
+            let name = track.inserts.iter()
+                .find(|insert| insert.id == id)
+                .and_then(|insert| insert.external.as_ref())
+                .map_or(id, |spec| spec.name.as_str());
+            let detail = reason.map_or_else(String::new, |why| format!(" {why}"));
+            return Err(format!("Could not {action} '{name}' for export at {sr} Hz.{detail} Check the insert or bypass it before exporting."));
+        }
+    }
+    Ok(())
+}
+
 pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Result<ExportResult, String> {
     let mut session = req
         .session
@@ -123,19 +167,12 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
 
     let aux_order = session.aux_render_order()?;
     for track in &mut session.tracks {
-        for insert in &mut track.inserts {
-            if !insert.bypass {
-                if let Some(spec) = &mut insert.external {
-                    crate::plugins::instance::refresh_offline_spec(&insert.id, spec);
-                }
-            }
-        }
+        prepare_export_inserts(&mut track.inserts, checked_live_snapshot)?;
     }
 
     let sr = req.sample_rate.clamp(44_100, 96_000);
     let bundle_dir = session.bundle_dir.as_deref().map(PathBuf::from);
     let out_dir = PathBuf::from(&req.output_dir);
-    std::fs::create_dir_all(&out_dir).map_err(|e| format!("Cannot create export dir: {e}"))?;
 
     let tracks: Vec<PreparedTrack> = session
         .tracks
@@ -245,15 +282,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
         })
         .collect();
 
-    for (rack, track) in track_racks.iter().zip(&tracks) {
-        if let Some(id) = rack.unavailable_external_insert() {
-            let name = track.inserts.iter()
-                .find(|insert| insert.id == id)
-                .and_then(|insert| insert.external.as_ref())
-                .map_or(id, |spec| spec.name.as_str());
-            return Err(format!("Could not load '{name}' for export at {sr} Hz. Check the insert or bypass it before exporting."));
-        }
-    }
+    verify_export_racks(&track_racks, &tracks, sr, "load")?;
 
     let mut synth = SynthBank::new();
     let any_solo = tracks
@@ -449,8 +478,12 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
             master_pcm[(frame_pos + i) * 2 + 1] = master_work_r[i];
         }
 
+        // Verify every rack before publishing even the first stem.
+        verify_export_racks(&track_racks, &tracks, sr, "render")?;
         frame_pos += n;
     }
+
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("Cannot create export dir: {e}"))?;
 
     let safe_base = sanitize_filename(&req.base_name);
     let ext = match req.format {
@@ -693,6 +726,42 @@ fn write_wav_pcm(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_presets_require_a_verified_host_or_a_dormant_copy() {
+        let slot: PluginSlotConfig = serde_json::from_value(serde_json::json!({
+            "id": "mix:lead", "kind": "external", "mode": "Stereo", "bypass": false,
+            "params": {}, "eq_bands": [], "external": {
+                "uid": "fixture", "name": "Lead Gain", "format": "Clap", "path": "fixture.clap",
+                "state_chunk_b64": "b2xk", "param_overrides": {"7": 0.75}
+            }
+        })).unwrap();
+        let mut plan = vec![slot.clone(), slot.clone(), slot.clone()];
+        plan[1].id = "mix:dormant".into();
+        plan[2].id = "mix:bypassed".into();
+        plan[2].bypass = true;
+        prepare_export_inserts(&mut plan, |id, mut spec, close| {
+            assert!(!close, "export must leave editors open");
+            match id {
+                "mix:lead" => {
+                    spec.state_chunk_b64 = "bmV3".into();
+                    spec.param_overrides.insert(7, 0.3125);
+                    Ok(Some(spec))
+                }
+                "mix:dormant" => Ok(None),
+                _ => panic!("bypassed inserts should not be probed"),
+            }
+        }).unwrap();
+        let live = plan[0].external.as_ref().unwrap();
+        assert_eq!(live.state_chunk_b64, "bmV3");
+        assert_eq!(live.param_overrides[&7], 0.3125);
+        assert_eq!(plan[1].external, slot.external);
+        assert!(plan[2].external.is_none() && plan[2].bypass);
+        let err = prepare_export_inserts(&mut plan, |_, _, _| Err("worker stopped".into()))
+            .unwrap_err();
+        assert!(err.contains("Lead Gain") && err.contains("worker stopped"));
+        assert_eq!(slot.external.unwrap().state_chunk_b64, "b2xk");
+    }
 
     #[test]
     fn write_wav24_and_flac_and_normalize_lufs() {

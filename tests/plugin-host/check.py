@@ -25,7 +25,7 @@ def reply(worker, expected_error=None):
 
 
 @contextmanager
-def start(uid, offline=False, **options):
+def start(uid, offline=False, expected_error=None, **options):
     with subprocess.Popen([sys.argv[1], "--host-plugin"], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE) as worker:
         timeout = Timer(30, worker.kill)
@@ -36,7 +36,7 @@ def start(uid, offline=False, **options):
             worker.stdin.write(frame([spec, 48000.0, offline]))
             worker.stdin.flush()
             if uid != "crash":
-                assert reply(worker) is None
+                assert reply(worker, expected_error) is None
             yield worker
             if uid != "crash":
                 worker.stdin.close()
@@ -82,6 +82,13 @@ with start("dropout") as recovering:
     check_audio(recovering, 1.0)  # bypass exactly the rejected block
     check_audio(recovering, 0.5)
 
+# An offline renderer must not accept the live fallback as rendered PCM.
+with start("dropout", offline=True) as exporting:
+    exporting.stdin.write(struct.pack("<BId4f", 1, 2, 120.0, 1, -1, 0.5, -0.5))
+    exporting.stdin.flush()
+    assert exporting.stdout.read(1) == b"\xa7"
+    check_audio(exporting, 0.5)  # No partial frame contaminates the next reply.
+
 capture = {"CapturePreset": False}
 with start("bad-save") as broken:
     assert control(broken, "State") == ""  # compatibility with the old best-effort command
@@ -116,6 +123,19 @@ with start("gain") as edited:
 
 with start("gain", offline=True, state_chunk_b64=saved) as bounce:
     check_audio(bounce, 0.75)
+
+# A fresh offline instance must apply the requested preset, not merely
+# launch. Invalid bytes and a native rejection are distinct failures.
+for bad, reason in (("bad!", "preset is invalid"), ("AA==", "rejected its saved preset")):
+    with start("gain", offline=True, state_chunk_b64=bad, expected_error=reason):
+        pass
+    with start("gain", state_chunk_b64=bad) as live:
+        check_audio(live, 0.5)  # Keep damaged sessions openable for repair.
+legacy = base64.b64encode(b"MONOLITH_STATE::placeholder").decode()
+with start("gain", offline=True, state_chunk_b64=legacy) as old:
+    check_audio(old, 0.5)
+with start("no-state", offline=True, param_overrides={"7": 0.3125}) as controls:
+    check_audio(controls, 0.625)
 
 with start("process-only") as deferred:
     control(deferred, {"SetParameter": [7, 0.625]})

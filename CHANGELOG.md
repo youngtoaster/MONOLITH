@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.31
+
+- Audio export now checks the current state of running third-party effects before beginning a bounce. If a previously active effect cannot be read, MONOLITH stops instead of silently bouncing with older settings. Existing exported files stay unchanged.
+- Bypassed third-party effects export dry without starting an offline plug-in worker. Exporting a mix from Clean Playback still uses the captured effects if you choose to include them.
+- If an offline plug-in rejects its saved state, stops responding, or fails while processing a block, the bounce now stops before publishing the master or any stems. Existing outputs are left unchanged. Live playback's recovery behavior is unchanged.
+
 ## 3.3.30
 
 - Undoing Skip or a replacement in imported plug-in assignments now restores each effect's own live settings. Grouped changes keep settings separate for each track and leave already-correct assignments untouched.

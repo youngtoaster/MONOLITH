@@ -261,16 +261,35 @@ fn acquire_module(path: &Path, format: &PluginFormat) -> Result<Arc<LoadedModule
 }
 
 fn decode_valid_state_chunk(b64: &str) -> Option<Vec<u8>> {
+    decode_preset(b64).ok().flatten()
+}
+
+fn decode_preset(b64: &str) -> Result<Option<Vec<u8>>, base64::DecodeError> {
     let trimmed = b64.trim();
     if trimmed.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let bytes = B64.decode(trimmed).ok()?;
+    let bytes = B64.decode(trimmed)?;
     // Ignore legacy placeholder tags saved by pre-2.7 versions.
-    if bytes.starts_with(b"MONOLITH_STATE::") {
-        return None;
+    Ok((!bytes.starts_with(b"MONOLITH_STATE::")).then_some(bytes))
+}
+
+/// Live sessions may still open a damaged project for repair. An offline
+/// instance must not silently substitute factory defaults in the mix.
+fn restore_initial_preset(
+    spec: &ExternalPluginSpec,
+    offline: bool,
+    apply: impl FnOnce(&[u8]) -> bool,
+) -> Result<bool, String> {
+    let bytes = match decode_preset(&spec.state_chunk_b64) {
+        Ok(Some(bytes)) => bytes,
+        Err(_) if offline => return Err("The saved plug-in preset is invalid.".into()),
+        _ => return Ok(false),
+    };
+    if !apply(&bytes) && offline {
+        return Err("The plug-in rejected its saved preset.".into());
     }
-    Some(bytes)
+    Ok(true)
 }
 
 // =========================================================================
@@ -575,9 +594,7 @@ impl Vst3Runtime {
                 _restart_flags: restart_flags,
             };
 
-            if let Some(bytes) = decode_valid_state_chunk(&spec.state_chunk_b64) {
-                me.set_state_bytes(&bytes);
-            } else {
+            if !restore_initial_preset(spec, offline, |bytes| me.set_state_bytes(bytes))? {
                 me.sync_component_to_controller();
             }
 
@@ -689,23 +706,22 @@ impl Vst3Runtime {
         }
     }
 
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], bpm: f64) {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], bpm: f64) -> bool {
         let total = l.len().min(r.len());
-        if total == 0 {
-            return;
-        }
+        let mut complete = true;
         let mut offset = 0usize;
         while offset < total {
             let n = (total - offset).min(MAX_BLOCK_FRAMES);
-            self.process_chunk(&mut l[offset..offset + n], &mut r[offset..offset + n], bpm);
+            complete &= self.process_chunk(&mut l[offset..offset + n], &mut r[offset..offset + n], bpm);
             offset += n;
         }
+        complete
     }
 
-    fn process_chunk(&mut self, l: &mut [f32], r: &mut [f32], bpm: f64) {
+    fn process_chunk(&mut self, l: &mut [f32], r: &mut [f32], bpm: f64) -> bool {
         let n = l.len().min(r.len());
         if n == 0 || n > MAX_BLOCK_FRAMES {
-            return;
+            return false;
         }
         for (buffer, &(left, right)) in self.in_scratch.iter_mut().zip(&self.input_mix) {
             for i in 0..n { buffer[i] = left * l[i] + right * r[i]; }
@@ -793,6 +809,7 @@ impl Vst3Runtime {
                     }
                 }
             }
+            res == K_RESULT_OK
         }
     }
 }
@@ -924,7 +941,7 @@ impl Drop for ClapRuntime {
 
 #[cfg(target_os = "windows")]
 impl ClapRuntime {
-    fn create(spec: &ExternalPluginSpec, sample_rate: f64) -> Result<Self, String> {
+    fn create(spec: &ExternalPluginSpec, sample_rate: f64, offline: bool) -> Result<Self, String> {
         let module = acquire_module(Path::new(&spec.path), &PluginFormat::Clap)?;
         let host = Box::new(make_clap_host());
         let c_uid = CString::new(spec.uid.as_bytes()).unwrap_or_default();
@@ -988,9 +1005,7 @@ impl ClapRuntime {
                 param_ranges: ranges,
             };
 
-            if let Some(bytes) = decode_valid_state_chunk(&spec.state_chunk_b64) {
-                me.set_state_bytes(&bytes);
-            }
+            restore_initial_preset(spec, offline, |bytes| me.set_state_bytes(bytes))?;
             for (&pid, &norm) in &spec.param_overrides {
                 me.set_parameter(pid, norm);
             }
@@ -1165,23 +1180,22 @@ impl ClapRuntime {
         });
     }
 
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], bpm: f64) {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], bpm: f64) -> bool {
         let total = l.len().min(r.len());
-        if total == 0 {
-            return;
-        }
+        let mut complete = true;
         let mut offset = 0usize;
         while offset < total {
             let n = (total - offset).min(MAX_BLOCK_FRAMES);
-            self.process_chunk(&mut l[offset..offset + n], &mut r[offset..offset + n], bpm);
+            complete &= self.process_chunk(&mut l[offset..offset + n], &mut r[offset..offset + n], bpm);
             offset += n;
         }
+        complete
     }
 
-    fn process_chunk(&mut self, l: &mut [f32], r: &mut [f32], bpm: f64) {
+    fn process_chunk(&mut self, l: &mut [f32], r: &mut [f32], bpm: f64) -> bool {
         let n = l.len().min(r.len());
         if n == 0 || n > MAX_BLOCK_FRAMES {
-            return;
+            return false;
         }
         self.in_scratch[0][..n].copy_from_slice(&l[..n]);
         self.in_scratch[1][..n].copy_from_slice(&r[..n]);
@@ -1255,12 +1269,14 @@ impl ClapRuntime {
                 // Keep the original stereo block and retry pending edits next time.
                 if !matches!(status, CLAP_PROCESS_CONTINUE | CLAP_PROCESS_CONTINUE_IF_NOT_QUIET
                     | CLAP_PROCESS_TAIL | CLAP_PROCESS_SLEEP) {
-                    return;
+                    return false;
                 }
                 self.pending_edits.events.clear();
                 l[..n].copy_from_slice(&self.out_scratch[0][..n]);
                 r[..n].copy_from_slice(&self.out_scratch[1][..n]);
+                return true;
             }
+            false
         }
     }
 }
@@ -1326,7 +1342,7 @@ impl HostedExternalPlugin {
                     offline,
                 )?),
                 PluginFormat::Clap => {
-                    RuntimeBackend::Clap(ClapRuntime::create(&spec, sample_rate)?)
+                    RuntimeBackend::Clap(ClapRuntime::create(&spec, sample_rate, offline)?)
                 }
             };
             Ok(Self {
@@ -1343,31 +1359,26 @@ impl HostedExternalPlugin {
 
     pub fn process_audio_rt(&self, l: &mut [f32], r: &mut [f32], bpm: f64) {
         if let Ok(mut guard) = self.backend.try_lock() {
-            match &mut *guard {
-                #[cfg(target_os = "windows")]
-                RuntimeBackend::Worker(w) => w.process(l, r, bpm),
-            #[cfg(target_os = "windows")]
-            RuntimeBackend::Vst3(v) => v.process(l, r, bpm),
-                #[cfg(target_os = "windows")]
-                RuntimeBackend::Clap(c) => c.process(l, r, bpm),
-                #[cfg(not(target_os = "windows"))]
-                RuntimeBackend::Unsupported => {}
-            }
+            // Live playback keeps its existing dry fallback for a failed block.
+            let _ = Self::process_locked(&mut guard, l, r, bpm);
         }
     }
 
-    pub fn process_audio_blocking(&self, l: &mut [f32], r: &mut [f32], bpm: f64) {
-        if let Ok(mut guard) = self.backend.lock() {
-            match &mut *guard {
-                #[cfg(target_os = "windows")]
-                RuntimeBackend::Worker(w) => w.process(l, r, bpm),
+    pub fn process_audio_blocking(&self, l: &mut [f32], r: &mut [f32], bpm: f64) -> bool {
+        let Ok(mut guard) = self.backend.lock() else { return false };
+        Self::process_locked(&mut guard, l, r, bpm)
+    }
+
+    fn process_locked(backend: &mut RuntimeBackend, l: &mut [f32], r: &mut [f32], bpm: f64) -> bool {
+        match backend {
+            #[cfg(target_os = "windows")]
+            RuntimeBackend::Worker(w) => w.process(l, r, bpm),
             #[cfg(target_os = "windows")]
             RuntimeBackend::Vst3(v) => v.process(l, r, bpm),
-                #[cfg(target_os = "windows")]
-                RuntimeBackend::Clap(c) => c.process(l, r, bpm),
-                #[cfg(not(target_os = "windows"))]
-                RuntimeBackend::Unsupported => {}
-            }
+            #[cfg(target_os = "windows")]
+            RuntimeBackend::Clap(c) => c.process(l, r, bpm),
+            #[cfg(not(target_os = "windows"))]
+            RuntimeBackend::Unsupported => false,
         }
     }
 
@@ -1683,8 +1694,7 @@ pub fn set_slot_parameter(slot_id: &str, param_id: u32, normalized: f64) -> Resu
     Ok(())
 }
 
-// Going dry removes these workers from the graph. Unlike a normal offline
-// fallback, never substitute an old preset if the current worker fails.
+// Going dry removes these workers, so finish editing before the final read.
 pub fn capture_logic_plugin(
     slot_id: &str,
     spec: ExternalPluginSpec,
@@ -1692,9 +1702,8 @@ pub fn capture_logic_plugin(
     checked_live_snapshot(slot_id, spec, true)
 }
 
-// Unlike the best-effort offline render path, a project write must never
-// substitute the original preset after losing a worker. Never instantiate a
-// plug-in on Save: a genuinely missing slot keeps its on-disk preset untouched.
+// Saves and offline exports must distinguish a dormant insert from a failed
+// live read. Never instantiate a worker just to check its state.
 pub fn checked_live_snapshot(
     slot_id: &str,
     spec: ExternalPluginSpec,
@@ -1752,13 +1761,6 @@ fn verified_preset(
     spec.state_chunk_b64 = state;
     spec.param_overrides = values;
     Ok(spec)
-}
-
-/// Copy live state into a fresh offline instance without reapplying stale project values.
-pub fn refresh_offline_spec(slot_id: &str, spec: &mut ExternalPluginSpec) {
-    if let Some(inst) = get_live_slot_instance(slot_id) {
-        inst.snapshot_into(spec);
-    }
 }
 
 pub fn get_slot_state_b64(slot_id: &str) -> Result<String, String> {
