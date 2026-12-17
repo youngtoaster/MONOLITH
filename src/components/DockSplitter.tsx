@@ -7,18 +7,28 @@ const bound = (n: number, min: number, max: number) => Math.min(max, Math.max(mi
 export function useDockHeight(ref: RefObject<HTMLElement | null>, requested: number, docked = true) {
   const [available, setAvailable] = useState(() => window.innerHeight);
   useLayoutEffect(() => {
-    const dock = ref.current;
-    const main = dock?.parentElement?.querySelector('.studio-workspace');
-    if (!docked || !dock || !main) return;
-    const measure = () => {
-      const sum = dock.getBoundingClientRect().height + main.getBoundingClientRect().height;
-      if (sum > 0) setAvailable(Math.floor(sum));
+    if (!docked) return;
+    let observer: ResizeObserver | undefined;
+    const connect = () => {
+      const dock = ref.current;
+      const main = dock?.closest('.studio-console')?.querySelector('.studio-workspace');
+      if (!dock || !main) return;
+      const measure = () => {
+        const sum = dock.getBoundingClientRect().height + main.getBoundingClientRect().height;
+        if (sum > 0) setAvailable(Math.floor(sum));
+      };
+      observer = new ResizeObserver(measure);
+      observer.observe(main);
+      observer.observe(dock);
+      measure();
     };
-    const observer = new ResizeObserver(measure);
-    observer.observe(main);
-    observer.observe(dock);
-    measure();
-    return () => observer.disconnect();
+    connect();
+    // The persistent editor portal is attached by the parent layout effect.
+    const frame = observer ? 0 : requestAnimationFrame(connect);
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      observer?.disconnect();
+    };
   }, [ref, docked]);
 
   const max = Math.max(45, available - Math.min(MIN_MAIN, Math.floor(available / 2)));

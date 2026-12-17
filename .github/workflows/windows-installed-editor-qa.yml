@@ -1,0 +1,163 @@
+name: Windows installed editor QA (manual, no publish)
+
+on:
+  push:
+    branches: [qa/installed-dock-webview2]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    if: ${{ github.ref == 'refs/heads/qa/installed-dock-webview2' }}
+    runs-on: windows-latest
+    timeout-minutes: 55
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Verify release versions and extract changelog
+        run: python scripts/check-release.py "$env:RUNNER_TEMP/release-notes.md"
+      - name: Check frontend
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+      - name: Test native engine and build desktop executable
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo check --locked --manifest-path src-tauri/Cargo.toml --examples
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run tauri -- build --no-bundle
+      - name: Verify isolated plug-in crash and stereo processing
+        shell: pwsh
+        run: |
+          rustc --edition 2021 --crate-type cdylib tests/plugin-host/fixture.rs -o "$env:RUNNER_TEMP/fixture.clap"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/plugin-host/check.py "$env:CARGO_TARGET_DIR/release/monolith-daw.exe" "$env:RUNNER_TEMP/fixture.clap"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo run --locked --manifest-path src-tauri/Cargo.toml --example retired_plugin_worker -- "$env:RUNNER_TEMP/fixture.clap"
+      - name: Check command search, editors and responsive workspace in Edge
+        run: |
+          python -m pip install playwright==1.56.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/workspace.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/piano-audition.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/dock-resize.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/detached-workspace.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/factory-editors.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/audio-device-guard.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Build and check Logic project reader
+        shell: pwsh
+        run: |
+          git clone https://github.com/loov/logicx "$env:RUNNER_TEMP/logicx"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cd "$env:RUNNER_TEMP/logicx"
+          git checkout --detach 145fdc705605d388fe3713ae5f13411c55264779
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          mkdir cmd/monolith-reader
+          Copy-Item "$env:GITHUB_WORKSPACE/tools/logic-reader/main.go" cmd/monolith-reader/
+          Copy-Item "$env:GITHUB_WORKSPACE/tools/logic-reader/region_file.go" .
+          git apply "$env:GITHUB_WORKSPACE/tools/logic-reader/legacy-strips.patch"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go mod vendor
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -mod=vendor -o "$env:CARGO_TARGET_DIR/release/monolith-logic-reader.exe" ./cmd/monolith-reader
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          tar -czf "$env:CARGO_TARGET_DIR/release/logic-reader-source.tar.gz" --exclude=.git --exclude=testdata .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $fixture = 'cmd/logicx-from-audio/template.logicx'
+          New-Item -ItemType Directory -Force "$fixture/Media/Audio Files" | Out-Null
+          New-Item -ItemType File -Force "$fixture/Media/Audio Files/Audio.wav" | Out-Null
+          $manifest = & "$env:CARGO_TARGET_DIR/release/monolith-logic-reader.exe" $fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $clip = ($manifest | ConvertFrom-Json).Clips[0]
+          if ($clip.Name -ne 'Audio' -or $clip.Beat -ne 0) { throw "Incorrect Logic fixture placement: $($clip | ConvertTo-Json -Compress)" }
+          $flat = Join-Path $env:RUNNER_TEMP "standalone-song"
+          New-Item -ItemType Directory -Force "$flat/Audio Files" | Out-Null
+          Copy-Item "$fixture/Alternatives/000/ProjectData" "$flat/Song.logicx"
+          Copy-Item "$fixture/Alternatives/000/MetaData.plist" $flat
+          Copy-Item "$fixture/Media/Audio Files/Audio.wav" "$flat/Audio Files/"
+          $flatManifest = & "$env:CARGO_TARGET_DIR/release/monolith-logic-reader.exe" "$flat/Song.logicx"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $flatClip = ($flatManifest | ConvertFrom-Json).Clips[0]
+          if ($flatClip.Beat -ne $clip.Beat -or !(Test-Path $flatClip.Path)) { throw "Standalone project media or position was lost" }
+          # Wrap the working fixture in a single-entry AppleSingle data fork.
+          python -c "from pathlib import Path; import struct,sys; p=Path(sys.argv[1]); b=p.read_bytes(); p.write_bytes(struct.pack('>II16xHIII',0x51600,0x20000,1,1,38,len(b))+b)" "$flat/Song.logicx"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wrapped = & "$env:CARGO_TARGET_DIR/release/monolith-logic-reader.exe" "$flat/Song.logicx"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (($wrapped | ConvertFrom-Json).Clips[0].Path -ne $flatClip.Path) { throw "AppleSingle lost its audio placement" }
+      - name: Package Windows installer
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $compiler)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $compiler "/DMyAppReleaseDir=$env:CARGO_TARGET_DIR\release" src-tauri/installer/monolith.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = "release/Monolith-Setup-$version.exe"
+          if (!(Test-Path $installer)) { throw "Missing installer $installer" }
+          "MONOLITH_VERSION=$version" >> $env:GITHUB_ENV
+          "MONOLITH_INSTALLER=$installer" >> $env:GITHUB_ENV
+      - name: Verify installed payload and run the installed plug-in host
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'MONOLITH install smoke'
+          $argsLine = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS `"/DIR=$dest`""
+          $setup = Start-Process -FilePath $env:MONOLITH_INSTALLER -ArgumentList $argsLine -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)" }
+          $payload = @{
+            'monolith-daw.exe' = 'Monolith.exe'
+            'monolith-logic-reader.exe' = 'monolith-logic-reader.exe'
+            'logic-reader-source.tar.gz' = 'licenses/logic-reader-source.tar.gz'
+          }
+          foreach ($file in $payload.Keys) {
+            $built = Get-FileHash -LiteralPath "$env:CARGO_TARGET_DIR/release/$file"
+            $installed = Get-FileHash -LiteralPath (Join-Path $dest $payload[$file])
+            if ($installed.Hash -ne $built.Hash) { throw "Installed payload differs: $file" }
+          }
+          python tests/plugin-host/check.py "$dest/Monolith.exe" "$env:RUNNER_TEMP/fixture.clap"
+      - name: Verify detach using the installed native WebView2 runtime
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $app = Join-Path $env:RUNNER_TEMP 'MONOLITH install smoke\Monolith.exe'
+          $logs = Join-Path $env:RUNNER_TEMP 'MONOLITH installed editor logs'
+          Write-Host ("Installer source " + (git rev-parse HEAD))
+          Get-FileHash -LiteralPath $env:MONOLITH_INSTALLER | Format-List
+          python tests/windows/installed-editor-popup.py "$app" "$logs"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload installed test diagnostics (not the installer)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: monolith-installed-editor-diagnostics
+          path: ${{ runner.temp }}/MONOLITH installed editor logs
+          if-no-files-found: ignore

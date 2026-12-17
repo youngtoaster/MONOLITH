@@ -1,3 +1,5 @@
+import { createPortal } from 'react-dom';
+import { useDetachedWorkspace } from './components/useDetachedWorkspace';
 import { EDIT_RECOVERY_INTERVAL_MS } from './engine/editRecovery';
 import { ProjectSaveNotice } from './components/ProjectSaveNotice';
 import { StemImportBar } from './components/StemImportBar';
@@ -55,6 +57,23 @@ export function App() {
   const toastAction = useDawStore(s => s.toastAction);
   const clearToast = useDawStore((s) => s.clearToast);
 
+  const { container, dock, detachedWindow, opening, detach, redock } = useDetachedWorkspace(() =>
+    useDawStore.getState().showToast('The editor window could not open. Your editors are still docked.'));
+  useEffect(() => {
+    const syncModal = () => {
+      const blocked = modalOpen || !!(detachedWindow && document.querySelector(modalSelector));
+      if (blocked && !container.inert && detachedWindow) window.focus();
+      container.inert = blocked;
+    };
+    syncModal();
+    if (!detachedWindow) return;
+    // Native dirty-close guards can open their dialog directly, without a
+    // store update. Keep the other window from editing behind that prompt.
+    const observer = new MutationObserver(syncModal);
+    observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open', 'aria-modal'] });
+    return () => observer.disconnect();
+  }, [container, modalOpen, detachedWindow]);
+
   useEffect(() => {
     applyThemeToDocument(themeMode, studioTheme);
   }, [themeMode, studioTheme]);
@@ -95,8 +114,8 @@ export function App() {
       if ((event.code !== 'Space' && event.key !== ' ') || event.isComposing ||
           event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
       if (event.defaultPrevented || document.querySelector(modalSelector)) return;
-      const target = event.target;
-      if (target instanceof HTMLElement && (target.isContentEditable ||
+      const target = event.target as HTMLElement | null;
+      if (target?.closest && (target.isContentEditable ||
           target.closest('textarea, select, input:not([type=range]), [role=textbox], [data-factory-editor]') ||
           target.closest(activationSelector))) return;
       event.preventDefault();
@@ -104,13 +123,14 @@ export function App() {
       if (!event.repeat) useDawStore.getState().togglePlay();
     };
     const releasePointerFocus = (event: MouseEvent) => {
-      if (event.detail === 0 || !(event.target instanceof Element)) return;
-      const control = event.target.closest<HTMLElement>('button, input[type=range], [role=slider], [role=tab]');
-      if (!control || control.hasAttribute('aria-haspopup') || control !== document.activeElement || control.closest('dialog, [aria-modal=true], [role=menu], [data-factory-editor]')) return;
+      const target = event.target as Element | null;
+      if (event.detail === 0 || !target?.closest) return;
+      const control = target.closest<HTMLElement>('button, input[type=range], [role=slider], [role=tab]');
+      if (!control || control.hasAttribute('aria-haspopup') || control !== control.ownerDocument.activeElement || control.closest('dialog, [aria-modal=true], [role=menu], [data-factory-editor]')) return;
       // Return pointer clicks to their own editor. A selected piano note
       // must not turn into a whole-clip deletion after clicking Quantize.
       const scope = control.closest<HTMLElement>('[data-shortcut-scope]') ??
-        document.querySelector<HTMLElement>('.studio-arrange');
+        control.ownerDocument.querySelector<HTMLElement>('.studio-arrange');
       if (scope?.getClientRects().length) scope.focus({ preventScroll: true });
       else control.blur();
     };
@@ -213,12 +233,19 @@ export function App() {
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keydown', onTransportKey, true);
     document.addEventListener('click', releasePointerFocus);
+    detachedWindow?.addEventListener('keydown', onKeyDown);
+    detachedWindow?.addEventListener('keydown', onTransportKey, true);
+    detachedWindow?.document.addEventListener('click', releasePointerFocus);
+    const childDocument = detachedWindow?.document;
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keydown', onTransportKey, true);
       document.removeEventListener('click', releasePointerFocus);
+      detachedWindow?.removeEventListener('keydown', onKeyDown);
+      detachedWindow?.removeEventListener('keydown', onTransportKey, true);
+      childDocument?.removeEventListener('click', releasePointerFocus);
     };
-  }, []);
+  }, [detachedWindow]);
 
   return (
     <div
@@ -247,7 +274,13 @@ export function App() {
       </main>
 
       {/* 4. Bottom Dockable Multi-Editor Drawer (The Desk / Waveform / KeyMatrix / Master Rack) */}
-      <BottomDrawer />
+      <div ref={dock} style={{ display: 'contents' }} />
+      {detachedWindow && <div className="studio-editor-tabs studio-panel-bar flex h-[38px] shrink-0 items-center gap-3 px-3">
+        <button type="button" onClick={() => detachedWindow.focus()}>Focus editor window</button>
+        <button type="button" onClick={redock}>Dock editors</button>
+      </div>}
+      {createPortal(<BottomDrawer detached={!!detachedWindow} openingWindow={opening}
+        onWindowToggle={detachedWindow ? redock : detach} />, container)}
       </div>
 
       {/* Floating Native DSP Plugin Suite & 3rd-Party VST3/CLAP Windows */}

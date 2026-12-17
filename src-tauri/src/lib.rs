@@ -1301,9 +1301,50 @@ pub fn run() {
 
     tauri::Builder::default()
         .setup(|app| {
+            use tauri::webview::{NewWindowResponse, WebviewWindowBuilder};
+            use tauri::{Manager, WebviewUrl};
+            const EDITOR_POPUP: &str = "about:blank#monolith-editor-workspace";
+            const EDITOR_LABEL: &str = "editor-workspace";
+            let main_config = app.config().app.windows.iter().find(|window| window.label == "main")
+                .ok_or("Missing main window configuration")?;
+            let handle = app.handle().clone();
+            WebviewWindowBuilder::from_config(app, main_config)?
+                .on_new_window(move |url, features| {
+                    if url.as_str() != EDITOR_POPUP || handle.get_webview_window(EDITOR_LABEL).is_some() {
+                        return NewWindowResponse::Deny;
+                    }
+                    let Ok(blank) = "about:blank".parse() else { return NewWindowResponse::Deny; };
+                    // Keep WebView2's opener environment. The blank child has
+                    // no app entrypoint or Tauri IPC capability of its own.
+                    let child = WebviewWindowBuilder::new(&handle, EDITOR_LABEL, WebviewUrl::External(blank))
+                        .window_features(features)
+                        .title("MONOLITH · Editors")
+                        .inner_size(1100.0, 690.0)
+                        .min_inner_size(440.0, 320.0)
+                        .resizable(true)
+                        .on_navigation(|url| matches!(url.as_str(), "about:blank" | EDITOR_POPUP))
+                        .on_new_window(|_, _| NewWindowResponse::Deny)
+                        .build();
+                    match child {
+                        Ok(window) => NewWindowResponse::Create { window },
+                        Err(err) => {
+                            eprintln!("Could not create editor window: {err}");
+                            NewWindowResponse::Deny
+                        }
+                    }
+                })
+                .build()?;
             #[cfg(windows)]
             window_placement::install(app);
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            use tauri::Manager;
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Some(editors) = window.get_webview_window("editor-workspace") {
+                    let _ = editors.destroy();
+                }
+            }
         })
         .manage(AppState {
             graph_update: tokio::sync::Mutex::new(()),

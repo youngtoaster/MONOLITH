@@ -53,8 +53,8 @@ export const MasterRackView: React.FC = () => {
     const gCtx = gonioCanvas.getContext('2d');
     if (!sCtx || !gCtx) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const resize = () => {
+      const dpr = Math.min(specCanvas.ownerDocument.defaultView?.devicePixelRatio || 1, 2);
       const sw = specCanvas.clientWidth || 380;
       const sh = specCanvas.clientHeight || 168;
       specCanvas.width = Math.round(sw * dpr);
