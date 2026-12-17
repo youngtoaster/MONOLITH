@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.37
+
+- Muting a VCA group now silences its pre-fader sends during playback and export, even when Solo is off. Turning down the VCA fader without muting still preserves pre-fader sends.
+- The first click on an empty piano-roll cell now adds a note after Shift, Ctrl, or Command selection of an existing note.
+
 ## 3.3.36
 
 - Saving a project or preset and exporting audio no longer silently use default values when a running third-party plug-in fails to report a writable control. MONOLITH stops the affected operation and leaves the last saved project and earlier bounces untouched.

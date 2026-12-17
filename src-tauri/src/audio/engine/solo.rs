@@ -10,7 +10,7 @@ pub(crate) struct SoloRoute {
     needs_input: bool,
     /// Optional sends still respect Solo-Safe, even on a required output bus.
     accepts_sends: bool,
-    /// During a solo, a muted group must not be reopened via a pre-fader tap.
+    /// A muted group must not be reopened via a pre-fader tap.
     blocked: bool,
 }
 
@@ -40,21 +40,22 @@ fn sends(track: &PreparedTrack) -> impl Iterator<Item = usize> + '_ {
 /// recursion, locking or per-sample graph walks on the audio thread.
 pub(crate) fn plan_solo(tracks: &[PreparedTrack], aux_order: &[usize], routes: &mut [SoloRoute]) {
     debug_assert_eq!(routes.len(), tracks.len());
-    if !tracks
+    let has_solo = tracks
         .iter()
-        .any(|t| t.solo && t.kind != TrackKindRt::Master)
-    {
-        routes.fill(SoloRoute {
-            open: true,
-            accepts_sends: true,
-            ..SoloRoute::default()
-        });
-        return;
-    }
-
+        .any(|t| t.solo && t.kind != TrackKindRt::Master);
     let active_vca = tracks
         .iter()
         .any(|t| t.kind == TrackKindRt::Vca && (t.solo || t.mute));
+    let normal = SoloRoute {
+        open: true,
+        accepts_sends: true,
+        ..SoloRoute::default()
+    };
+    if !has_solo && !active_vca {
+        routes.fill(normal);
+        return;
+    }
+
     for (track, route) in tracks.iter().zip(routes.iter_mut()) {
         let mut selected = track.solo;
         let mut blocked = track.mute;
@@ -71,6 +72,13 @@ pub(crate) fn plan_solo(tracks: &[PreparedTrack], aux_order: &[usize], routes: &
                 blocked |= vca.mute;
             }
         }
+        if !has_solo {
+            // Keep ordinary routing, but group mute must block the member's
+            // pre-fader as well as post-fader paths, even with Solo off.
+            // Muted destinations still receive input for their DSP state.
+            *route = SoloRoute { blocked, ..normal };
+            continue;
+        }
         let aux = track.kind == TrackKindRt::Aux;
         *route = SoloRoute {
             open: !blocked && (selected || (!aux && track.solo_safe)),
@@ -78,6 +86,10 @@ pub(crate) fn plan_solo(tracks: &[PreparedTrack], aux_order: &[usize], routes: &
             accepts_sends: !blocked && track.solo_safe,
             blocked,
         };
+    }
+
+    if !has_solo {
+        return;
     }
 
     // A source or return needs the whole compulsory path to Stereo Out, not

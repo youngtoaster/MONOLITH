@@ -470,6 +470,25 @@ with sync_playwright() as playwright:
     for region_id, count in (("reg_808_1", 6), ("reg_pad_1", 12), ("reg_drums_1", 24)):
         roll.select_option(region_id)
         assert_notes_framed(count)
+    # A Shift-click selection must not swallow the next empty-grid click.
+    grid = page.get_by_test_id("keymatrix-grid")
+    page.get_by_role("button", name="MIDI note C2 beat 3.5 velocity 96", exact=True).click(modifiers=["Shift"])
+    blank = grid.evaluate('''g => {
+        const r = g.getBoundingClientRect(), v = g.parentElement.parentElement.getBoundingClientRect();
+        for (let y = Math.max(v.top, r.top) + 12; y < Math.min(v.bottom, r.bottom) - 10; y += 7)
+            for (let x = Math.max(v.left, r.left) + 50; x < Math.min(v.right, r.right) - 16; x += 29) {
+                const el = document.elementFromPoint(x, y);
+                if (el && g.contains(el) && !el.closest('[aria-label^="MIDI note "]')) return [x, y];
+            }
+        throw Error("No blank cell in MIDI grid");
+    }''')
+    grid_notes = grid.locator('[aria-label^="MIDI note "]')
+    page.mouse.click(*blank)
+    assert grid_notes.count() == 25
+    page.keyboard.press("Control+z")
+    assert grid_notes.count() == 24
+    page.wait_for_function("mockRecorder.virtual.some(bytes => (bytes[0] & 240) === 128)")
+    page.evaluate("mockRecorder.virtual.splice(0)")
     # Quantize one kick, then the whole clip. The last pickup must not
     # disappear at beat 8, and a coarse grid must not merge repeated hats.
     division = page.get_by_label("MIDI grid division")

@@ -987,7 +987,8 @@ export const KeyMatrixEditor: React.FC = () => {
                         ? selectedNoteIds.filter((id) => id !== note.id)
                         : [...selectedNoteIds, note.id];
                       setSelectedNoteIds(next);
-                      suppressGridClickRef.current = true;
+                      // The note's click handler stops propagation; there is
+                      // no grid click to suppress for a selection toggle.
                       return;
                     }
 

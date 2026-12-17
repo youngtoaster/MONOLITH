@@ -351,3 +351,36 @@ fn vca_mute_blocks_member_feeds_but_moving_the_fader_preserves_pre_fader_sends()
     check(&engine, &mut rt, &mix, 0.25 * P, 0.5 * P);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn vca_mute_holds_across_solo_changes_and_preserves_unmuted_prefader_audio() {
+    let dir = temp_path("vca-mute-no-solo");
+    let (engine, mut rt) = harness(&dir);
+    let mut mix = pair(&dir);
+    mix.tracks[0].sends = vec![send(3, true)];
+    mix.tracks[1].sends = vec![send(3, true)];
+    mix.tracks[5].fader_db = -72.0;
+    let wet = db_to_lin(-6.0) * P;
+    let quiet_l = 0.25 * (wet + db_to_lin(-72.0) * P);
+    let unaffected_r = 0.5 * (wet + P);
+    engine.sync_session(mix.clone()).unwrap();
+    check(&engine, &mut rt, &mix, quiet_l, unaffected_r);
+
+    // Only explicit mute, not the fader, should silence the member's pre-fader send.
+    mix.tracks[5].mute = true;
+    push_channel(&engine, &mix.tracks[5]);
+    check(&engine, &mut rt, &mix, 0.0, unaffected_r);
+
+    // Switching Solo on and back off must never reopen a muted group feed.
+    mix.tracks[3].solo = true;
+    push_channel(&engine, &mix.tracks[3]);
+    check(&engine, &mut rt, &mix, 0.0, 0.5 * wet);
+    mix.tracks[3].solo = false;
+    push_channel(&engine, &mix.tracks[3]);
+    check(&engine, &mut rt, &mix, 0.0, unaffected_r);
+
+    mix.tracks[5].mute = false;
+    push_channel(&engine, &mix.tracks[5]);
+    check(&engine, &mut rt, &mix, quiet_l, unaffected_r);
+    std::fs::remove_dir_all(dir).unwrap();
+}
