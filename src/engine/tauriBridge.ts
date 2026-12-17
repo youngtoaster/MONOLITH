@@ -939,7 +939,7 @@ class NativeEngineBridge {
 
   // Stage all already-live inserts first. A failure or superseding project
   // leaves both the previous cache and the currently audible graph untouched.
-  async captureRetiringPlugins(tracks: Track[]) {
+  async captureRetiringPlugins(tracks: Track[], signal?: AbortSignal) {
     const session = this.pluginSession;
     const pending = new Map<string, LogicPreset>();
     const captured = new Map<string, PluginInstance>();
@@ -949,7 +949,7 @@ class NativeEngineBridge {
     try {
       await Promise.allSettled(this.openingEditors);
       for (const track of tracks) for (const insert of track.inserts) {
-        if (session !== this.pluginSession) return;
+        if (signal?.aborted || session !== this.pluginSession) return;
         if (insert.kind !== 'external' || !insert.externalPath ||
             insert.logicRecall === 'skipped' || insert.logicRecall === 'unmatched') continue;
         const recalled = this.recallLogicInsert(insert);
@@ -959,7 +959,7 @@ class NativeEngineBridge {
           const saved = await this.keepHostsUntil(invoke<typeof spec | null>('capture_logic_plugin', {
             slotId: this.hostSlot(insert.id), spec,
           }));
-          if (session !== this.pluginSession) return;
+          if (signal?.aborted || session !== this.pluginSession) return;
           const watch = this.watchedEditors.get(insert.id);
           const watched = watch && watch.path === insert.externalPath && watch.uid === insert.externalUid;
           const known = this.capturedHosts.get(insert.id);
@@ -995,7 +995,7 @@ class NativeEngineBridge {
       return {
         edited,
         acceptRemoval: () => {
-          if (session !== this.pluginSession) return;
+          if (signal?.aborted || session !== this.pluginSession) return;
           // No host or editor reference is part of the undo snapshot.
           for (const id of captured.keys()) {
             this.logicPresets.delete(id);
@@ -1005,7 +1005,7 @@ class NativeEngineBridge {
           return captured;
         },
         accept: () => {
-          if (session !== this.pluginSession) return;
+          if (signal?.aborted || session !== this.pluginSession) return;
           this.logicPresets = pending;
           // These editors were closed and checked before releasing the
           // workers. Reopening one starts a new watch on the recalled host.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.29
+
+- Applying a track preset now preserves the current track's third-party plug-in settings for Undo. Newer settings on either side survive when you Undo or Redo the change.
+- If the outgoing plug-ins cannot confirm their settings, MONOLITH leaves the current track in place. Canceling a pending Apply does not change the track, project files, or Undo history.
+
 ## 3.3.28
 
 - Undoing the removal of a third-party effect or deletion of its track restores the effect's most recent settings, including changes that had not been saved. Redo and Undo preserve newer changes too.

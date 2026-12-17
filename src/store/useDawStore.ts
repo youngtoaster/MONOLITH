@@ -411,7 +411,7 @@ interface DawState {
   moveTimelineTrack: (id: string, targetId: string, after: boolean) => void;
   addTrack: (kind: Exclude<TrackKind, 'master'>) => void;
   deleteTrack: (trackId: string) => void | Promise<void>;
-  loadTrackPreset: (id: string, preset: TrackPreset) => string[];
+  loadTrackPreset: (id: string, preset: TrackPreset, signal?: AbortSignal) => Promise<string[]>;
   colorTrack: (id: string, color: string) => void;
   crossfadeClips: (from: string, to: string, beats: number, equalPower: boolean | 'sCurve') => void;
   updateTrack: (trackId: string, patch: Partial<Track>) => void;
@@ -938,16 +938,19 @@ export const useDawStore = create<DawState>((set, get) => {
     leaving: Track[],
     commit: (presets: Map<string, PluginInstance>) => void,
     kept = 'Insert kept',
+    dialog?: { signal?: AbortSignal; onError: (message: string) => void },
   ) => {
     const start = get();
     const generation = projectGeneration;
     const changed = trackDocumentEdits();
-    const current = () => projectGeneration === generation && start.currentBundleDir === get().currentBundleDir;
+    const current = () => !dialog?.signal?.aborted && projectGeneration === generation &&
+      start.currentBundleDir === get().currentBundleDir;
+    const report = dialog?.onError ?? start.showToast;
     const busy = () => get().commandHistory.activeTransaction || historyDepth || bundleLoads ||
       get().logicPlaybackBusy || get().editRecoveryBusy || get().updatingNow || foreignImportRunning() ||
       get().sessionAudio?.phase === 'preparing' || recordingBlocker() || importBlocker();
     if (retiringGeneration === generation || busy() || start.savingProject) {
-      return start.showToast('Wait for the current project operation to finish, then retry this edit.');
+      return report('Wait for the current project operation to finish, then retry this edit.');
     }
     retiringGeneration = generation;
     return sequenceCapture(async () => {
@@ -959,14 +962,14 @@ export const useDawStore = create<DawState>((set, get) => {
         return true;
       };
       if (!check()) return;
-      const staged = await engineBridge.captureRetiringPlugins(leaving);
+      const staged = await engineBridge.captureRetiringPlugins(leaving, dialog?.signal);
       if (!staged || !check()) return;
       const captured = staged.acceptRemoval();
       if (captured) commit(captured);
     }).catch(error => {
       if (!current()) return;
       const details = error instanceof Error ? error.message : String(error);
-      get().showToast(kept + '. Could not prepare Undo: ' +
+      report(kept + '. Could not prepare Undo: ' +
         details.replace(' Remove and reinsert this effect to retry.', ''));
     }).finally(() => {
       if (retiringGeneration === generation) retiringGeneration = undefined;
@@ -3309,13 +3312,32 @@ export const useDawStore = create<DawState>((set, get) => {
     });
   },
 
-  loadTrackPreset: (id,preset) => {
-    const s=get();
-    const result=applyTrackPreset(preset,s.tracks,id,s.externalPlugins);
-    withHistory('Apply track preset '+preset.name,()=>set({
-      tracks:result.tracks,
-      openPluginWindows:s.openPluginWindows.filter(w=>w.trackId!==id),
+  loadTrackPreset: async (id, preset, signal) => {
+    const canceled = 'Apply canceled. The current track was not changed.';
+    if (signal?.aborted) throw new Error(canceled);
+    const start = get();
+    const result = applyTrackPreset(preset, start.tracks, id, start.externalPlugins);
+    const label = 'Apply track preset ' + preset.name;
+    const apply = () => set(s => ({
+      tracks: result.tracks,
+      openPluginWindows: s.openPluginWindows.filter(w => w.trackId !== id),
     }));
+    const leaving = isTauriRuntime() ? departingPlugins(start.tracks, result.tracks) : [];
+    if (!leaving.length) {
+      withHistory(label, apply);
+    } else {
+      // The incoming preset is a fresh chain. Undo needs the exact sound
+      // of the outgoing chain, not the last document snapshot of it.
+      let refused = 'The session changed. Check the destination and try again.';
+      await retireForHistory(leaving, presets => {
+        const before = rememberPresets(historySnapshot(), presets);
+        apply();
+        recordSnapshotTransition(label, before);
+        void scheduleEngineSync(true);
+        refused = '';
+      }, 'Track kept', { signal, onError: message => { refused = message; } });
+      if (refused) throw new Error(signal?.aborted ? canceled : refused);
+    }
     return result.notes;
   },
   colorTrack: (id,color) => withHistory('Change track color', () => set(s => ({
