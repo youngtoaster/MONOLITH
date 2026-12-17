@@ -6,6 +6,8 @@
 mod cache;
 mod midi_timeline;
 mod reference_monitor;
+mod solo;
+pub(super) use solo::{plan_solo, SoloRoute};
 use reference_monitor::ReferenceMonitor;
 pub(super) use midi_timeline::{MidiBlock, MidiTimeline};
 use cache::DecodedAudioCache;
@@ -619,6 +621,8 @@ pub struct RtProcessor {
     sidechain_keys: Vec<Vec<f32>>,
     track_bufs_l: Vec<Vec<f32>>,
     track_bufs_r: Vec<Vec<f32>>,
+    solo_routes: [SoloRoute; MAX_MIX_TRACKS],
+    solo_planned_for: Option<usize>,
     track_gr: [f32; MAX_MIX_TRACKS],
     track_peak_l: [f32; MAX_MIX_TRACKS],
     track_peak_r: [f32; MAX_MIX_TRACKS],
@@ -728,6 +732,8 @@ impl RtProcessor {
             sidechain_keys: (0..MAX_MIX_TRACKS).map(|_| vec![0.0; max_block]).collect(),
             track_bufs_l: (0..MAX_MIX_TRACKS).map(|_| vec![0.0; max_block]).collect(),
             track_bufs_r: (0..MAX_MIX_TRACKS).map(|_| vec![0.0; max_block]).collect(),
+            solo_routes: [SoloRoute::default(); MAX_MIX_TRACKS],
+            solo_planned_for: None,
             track_gr: [0.0; MAX_MIX_TRACKS],
             track_peak_l: [-96.0; MAX_MIX_TRACKS],
             track_peak_r: [-96.0; MAX_MIX_TRACKS],
@@ -912,6 +918,9 @@ impl RtProcessor {
                     trk.trim_lin = db_to_lin(trim_db);
                     trk.fader_lin = db_to_lin(fader_db);
                     trk.pan = pan.clamp(-1.0, 1.0);
+                    if trk.mute != mute || trk.solo != solo {
+                        self.solo_planned_for = None;
+                    }
                     trk.mute = mute;
                     trk.solo = solo;
                     trk.phase = if phase_invert { -1.0 } else { 1.0 };
@@ -935,6 +944,7 @@ impl RtProcessor {
                 status.store(if emit_sound { 1 } else { 2 }, Ordering::Release);
             }
             EngineCommand::SwapGraph(next_graph) => {
+                self.solo_planned_for = None;
                 self.bpm = next_graph.bpm.clamp(30.0, 300.0);
                 self.time_sig_num = next_graph.time_sig_num.max(1);
                 self.loop_enabled = next_graph.loop_enabled;
@@ -1161,10 +1171,12 @@ impl RtProcessor {
 
         crate::dsp::plugins::capture_sidechain_keys(&self.track_bufs_l[..track_count], &self.track_bufs_r[..track_count], &mut self.sidechain_keys[..track_count], n);
 
-        // 5. Compute VCA group offsets and Solo state
-        let any_solo = self.graph.tracks[..track_count]
-            .iter()
-            .any(|t| t.solo && t.kind != TrackKindRt::Master);
+        // 5. Rebuild once after a graph swap or a batch of mute/solo commands.
+        let solo = &mut self.solo_routes[..track_count];
+        if self.solo_planned_for != Some(track_count) {
+            plan_solo(&self.graph.tracks[..track_count], &self.graph.aux_order, solo);
+            self.solo_planned_for = Some(track_count);
+        }
 
         // 6. Process Audio/MIDI tracks -> DSP rack -> Sends -> Output Bus / Master
         for t in 0..track_count {
@@ -1172,7 +1184,7 @@ impl RtProcessor {
             if trk.kind != TrackKindRt::Audio && trk.kind != TrackKindRt::Midi {
                 continue;
             }
-            let muted = trk.mute || (any_solo && !trk.solo && !trk.solo_safe);
+            let muted = trk.mute;
 
             // Apply input trim & polarity
             let pre_gain = trk.trim_lin * trk.phase;
@@ -1217,7 +1229,8 @@ impl RtProcessor {
 
             // Pre-fader & Post-fader Sends into Aux buses
             for snd in &trk.sends {
-                if !snd.enabled || muted || snd.target_bus_index >= track_count || snd.target_bus_index == t {
+                if !snd.enabled || muted || snd.target_bus_index >= track_count || snd.target_bus_index == t
+                    || !solo[t].allows_send(solo[snd.target_bus_index]) {
                     continue;
                 }
                 let s_lin = db_to_lin(snd.level_db) * if snd.pre_fader { 1.0 } else { post_fader_gain };
@@ -1230,6 +1243,7 @@ impl RtProcessor {
                 }
             }
 
+            let post_fader_gain = if solo[t].allows_output(trk.output_bus_index, solo) { post_fader_gain } else { 0.0 };
             // Apply fader + pan & measure post-fader track meter
             let mut pk_l = 0.0_f32;
             let mut pk_r = 0.0_f32;
@@ -1272,7 +1286,7 @@ impl RtProcessor {
         for &t in &self.graph.aux_order {
             if t >= track_count { continue; }
             let trk = &self.graph.tracks[t];
-            let muted = trk.mute || (any_solo && !trk.solo && !trk.solo_safe);
+            let muted = trk.mute;
             for i in 0..n { self.track_bufs_l[t][i] *= trk.trim_lin; self.track_bufs_r[t][i] *= trk.trim_lin; }
             let gr_db = self.racks[t].process_block(
                 &mut self.track_bufs_l[t][..n],
@@ -1288,7 +1302,8 @@ impl RtProcessor {
             let fader = if muted { 0.0 } else { level * trk.phase };
             for send in &trk.sends {
                 let dst = send.target_bus_index;
-                if muted || !send.enabled || dst == t || dst >= track_count || self.graph.tracks[dst].kind != TrackKindRt::Aux { continue; }
+                if muted || !send.enabled || dst == t || dst >= track_count
+                    || self.graph.tracks[dst].kind != TrackKindRt::Aux || !solo[t].allows_send(solo[dst]) { continue; }
                 let gain = db_to_lin(send.level_db) * if send.pre_fader { 1.0 } else { fader };
                 for i in 0..n {
                     let left = self.track_bufs_l[t][i] * gain;
@@ -1298,6 +1313,7 @@ impl RtProcessor {
                 }
             }
             let pan_angle = (trk.pan + 1.0) * std::f32::consts::FRAC_PI_4;
+            let fader = if solo[t].allows_output(trk.output_bus_index, solo) { fader } else { 0.0 };
             let pan_l = pan_angle.cos() * fader;
             let pan_r = pan_angle.sin() * fader;
             let downstream_aux = trk.output_bus_index.filter(|&dst| {

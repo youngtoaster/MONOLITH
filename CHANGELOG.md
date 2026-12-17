@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.33
+
+- Soloing an Aux return or VCA group now plays the intended tracks instead of silencing the mix. Nested buses and required output routes stay active in both playback and audio exports.
+- Soloing a send return keeps its wet feed without printing unrelated dry audio. Sidechain keys can still drive an effect without becoming audible, and turning a VCA down does not mute its pre-fader sends.
+- Ordinary playback without Solos is unchanged. This update does not change the Logic Clean Playback policy or timeline dimming.
+
 ## 3.3.32
 
 - Export no longer replaces existing recordings or earlier bounces. A repeated master gets a numbered filename in the selected folder.

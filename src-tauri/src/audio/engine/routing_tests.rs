@@ -867,3 +867,5 @@ fn delayed_reference_controls_are_bound_to_the_accepted_project_and_wav() {
     rt.process_interleaved(&mut rendered, 2, true);
     assert!((rendered[0] - 0.2).abs() < 1e-6);
 }
+
+mod solo;

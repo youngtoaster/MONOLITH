@@ -15,7 +15,7 @@ mod destination;
 use destination::ExportBatch;
 
 use super::engine::{
-    db_to_lin, fader_norm_to_db, AudioEngineHandle, EngineAutoPoint, MixSessionSyncPayload,
+    db_to_lin, fader_norm_to_db, plan_solo, AudioEngineHandle, EngineAutoPoint, MixSessionSyncPayload, SoloRoute,
     MidiBlock, MidiTimeline, PreparedRegion, PreparedTakeSegment, PreparedTrack, TrackKindRt,
 };
 use super::synth::SynthBank;
@@ -272,9 +272,8 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
     verify_export_racks(&track_racks, &tracks, sr, "load")?;
 
     let mut synth = SynthBank::new();
-    let any_solo = tracks
-        .iter()
-        .any(|t| t.solo && t.kind != TrackKindRt::Master);
+    let mut solo = vec![SoloRoute::default(); track_count];
+    plan_solo(&tracks, &aux_order, &mut solo);
 
     // Pre-allocate stereo render targets per track/bus/master
     let mut track_rendered: Vec<Vec<f32>> = tracks.iter().map(|track| {
@@ -344,7 +343,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
             if trk.kind != TrackKindRt::Audio && trk.kind != TrackKindRt::Midi {
                 continue;
             }
-            let muted = trk.mute || (any_solo && !trk.solo && !trk.solo_safe);
+            let muted = trk.mute;
             let pre = trk.trim_lin * trk.phase;
             for i in 0..n {
                 track_work_l[t][i] *= pre;
@@ -375,7 +374,8 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
             let pan_r = pan_angle.sin();
 
             for snd in &trk.sends {
-                if !snd.enabled || muted || snd.target_bus_index >= track_count || snd.target_bus_index == t {
+                if !snd.enabled || muted || snd.target_bus_index >= track_count || snd.target_bus_index == t
+                    || !solo[t].allows_send(solo[snd.target_bus_index]) {
                     continue;
                 }
                 let s_lin = db_to_lin(snd.level_db) * if snd.pre_fader { 1.0 } else { post_gain };
@@ -388,6 +388,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
                 }
             }
 
+            let post_gain = if solo[t].allows_output(trk.output_bus_index, &solo) { post_gain } else { 0.0 };
             for i in 0..n {
                 let fl = track_work_l[t][i] * post_gain * pan_l;
                 let fr = track_work_r[t][i] * post_gain * pan_r;
@@ -409,7 +410,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
 
         for &t in &aux_order {
             let trk = &tracks[t];
-            let muted = trk.mute || (any_solo && !trk.solo && !trk.solo_safe);
+            let muted = trk.mute;
             for i in 0..n { track_work_l[t][i] *= trk.trim_lin; track_work_r[t][i] *= trk.trim_lin; }
             let _ = track_racks[t].process_block(&mut track_work_l[t][..n], &mut track_work_r[t][..n], Some((beat_start,spb)), &sidechain_keys);
             let level = if trk.automation_enabled {
@@ -418,7 +419,8 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
             let fader = if muted { 0.0 } else { level * trk.phase };
             for send in &trk.sends {
                 let dst = send.target_bus_index;
-                if muted || !send.enabled || dst == t || dst >= track_count || tracks[dst].kind != TrackKindRt::Aux { continue; }
+                if muted || !send.enabled || dst == t || dst >= track_count
+                    || tracks[dst].kind != TrackKindRt::Aux || !solo[t].allows_send(solo[dst]) { continue; }
                 let gain = db_to_lin(send.level_db) * if send.pre_fader { 1.0 } else { fader };
                 for i in 0..n {
                     let left = track_work_l[t][i] * gain;
@@ -428,6 +430,7 @@ pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Resu
                 }
             }
             let pan_angle = (trk.pan + 1.0) * std::f32::consts::FRAC_PI_4;
+            let fader = if solo[t].allows_output(trk.output_bus_index, &solo) { fader } else { 0.0 };
             let pan_l = pan_angle.cos() * fader;
             let pan_r = pan_angle.sin() * fader;
             let downstream_aux = trk.output_bus_index.filter(|&dst| {
