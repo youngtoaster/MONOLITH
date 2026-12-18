@@ -24,6 +24,8 @@ const module = { exports: {} };
 const resolve = (name) => {
   if (name === '../store/useDawStore') return { useDawStore: selector => selector(fixture) };
   if (name === './studio-session-panel.css') return {};
+  if (name === './StudioWavShare') return { StudioWavShare: () => null };
+  if (name === '../utils/features') return { STUDIO_WAV_ENABLED: false };
   return require(name);
 };
 vm.compileFunction(transformed.code, ['require', 'module', 'exports'], {

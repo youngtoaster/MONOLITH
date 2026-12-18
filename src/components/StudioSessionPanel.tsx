@@ -1,3 +1,6 @@
+import { StudioWavShare } from './StudioWavShare';
+import { STUDIO_WAV_ENABLED } from '../utils/features';
+import { isTauri } from '@tauri-apps/api/core';
 import { useRef, useState, type FormEvent } from 'react';
 import { Clipboard, Eye, Link2, LogOut, Radio, Users, Plus } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
@@ -49,6 +52,14 @@ export function StudioSessionPanel({ initialInvite }: { initialInvite?: string }
   const createSession = useDawStore(s => s.createMultiplayerSession);
   const joinSession = useDawStore(s => s.joinMultiplayerSession);
   const leaveSession = useDawStore(s => s.leaveMultiplayerSession);
+  const peerWavOffer = useDawStore(s => s.collabWavOffer);
+  const wavProgress = useDawStore(s => s.collabWavProgress);
+  const offerWav = useDawStore(s => s.offerCollabWav);
+  const answerWav = useDawStore(s => s.answerCollabWav);
+  const cancelWav = useDawStore(s => s.cancelCollabWav);
+  const dismissWav = useDawStore(s => s.dismissCollabWav);
+  const selectedAudio = useDawStore(s => s.regions?.find(r => r.id === s.selectedRegionId && r.kind === 'audio'));
+  const [wavRecipient, setWavRecipient] = useState('');
   const [nameDraft, setNameDraft] = useState<string | null>(null);
   const [inviteDraft, setInviteDraft] = useState<string | null>(null);
   const [action, setAction] = useState<'create' | 'join' | null>(null);
@@ -63,6 +74,11 @@ export function StudioSessionPanel({ initialInvite }: { initialInvite?: string }
   const slots = Array.from({ length: capacity }, (_, index) => sortedPeers[index]);
   const occupied = slots.filter(Boolean).length;
   const errorText = error || localError;
+  const waveEnabled = STUDIO_WAV_ENABLED && typeof window !== 'undefined' && isTauri() && active;
+  const wavHost = peers.some(p => p.id === selfId && p.isHost);
+  const recipients = peers.filter(p => p.id !== selfId && p.assetProtocol === 2);
+  const recipient = recipients.find(p => p.id === wavRecipient) ?? recipients[0];
+  const from = peers.find(p => p.id === peerWavOffer?.ref.peerId);
   const visibleCopy = copyResult && (copyResult.value === inviteUrl || copyResult.value === roomCode);
 
   function commitName() {
@@ -213,6 +229,37 @@ export function StudioSessionPanel({ initialInvite }: { initialInvite?: string }
               <Eye aria-hidden="true" size={15} />Show collaborator cursors
             </label>
           </section>
+          {waveEnabled && wavHost && selectedAudio && recipients.length > 1 && (
+            <label className="studio-session-field">
+              <span>Share WAV with</span>
+              <select value={recipient?.id ?? ''} onChange={event => setWavRecipient(event.target.value)}>
+                {recipients.map(peer => <option key={peer.id} value={peer.id}>{peer.name}</option>)}
+              </select>
+            </label>
+          )}
+          {waveEnabled && <StudioWavShare
+            enabled
+            role={wavHost ? 'host' : 'guest'}
+            selected={wavHost && recipient && selectedAudio && status === 'connected' ? {
+              label: selectedAudio.name,
+              recipientName: recipient.name,
+              offer: () => {
+                void offerWav(recipient.id, selectedAudio.id).then(ok => {
+                  if (!ok) setLocalError('Select the single managed audio clip you started this studio with.');
+                });
+              },
+            } : undefined}
+            incoming={from && peerWavOffer?.phase === 'offered' ? {
+              senderName: from.name,
+              clipName: peerWavOffer.clipName,
+              byteLength: peerWavOffer.descriptor.byteLength,
+              accept: () => {
+                if (!answerWav(peerWavOffer.ref, 'accept')) setLocalError('Wait for the direct audio link, then try accepting again.');
+              },
+              decline: () => { answerWav(peerWavOffer.ref, 'decline'); },
+            } : undefined}
+            transfer={wavProgress ? { ...wavProgress, cancel: cancelWav, dismiss: dismissWav } : undefined}
+          />}
           <button type="button" data-testid="leave-session-btn" className="studio-session-leave"
             onClick={() => {
               setCopyResult(null);

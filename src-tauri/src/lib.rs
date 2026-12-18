@@ -5,7 +5,8 @@ mod flstudio;
 pub mod plugins;
 pub mod project;
 pub mod updater;
-pub mod workspace;
+pub mod studio_media_ipc;
+mod workspace;
 pub mod youtube;
 #[cfg(windows)]
 mod window_placement;
@@ -1423,6 +1424,11 @@ pub fn run() {
                 }
             }
         })
+        .manage({
+            let media = studio_media_ipc::StudioMedia::default();
+            media.watch_expiry();
+            media
+        })
         .manage(AppState {
             graph_update: tokio::sync::Mutex::new(()),
             exports: ExportJobs::default(),
@@ -1455,6 +1461,12 @@ pub fn run() {
             midi_panic,
             find_region_bpm,
             get_region_waveform,
+            studio_media_ipc::studio_wav_prepare,
+            studio_media_ipc::studio_wav_read,
+            studio_media_ipc::studio_wav_reserve,
+            studio_media_ipc::studio_wav_write,
+            studio_media_ipc::studio_wav_finish,
+            studio_media_ipc::studio_wav_retire,
             import_local_audio,
             analyze_reference_audio,
             get_yt_tool_status,

@@ -2,11 +2,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { DawHistorySnapshot } from './src/utils/commandHistory.ts';
 import { inspectPortableStudioDraft } from './src/utils/studioSessionDraft.ts';
+import { inspectSharedWavDraft, type SharedWavDraft } from './src/utils/studioSharedWav.ts';
+import type { StudioWavOfferRef } from './src/utils/studioSharedWavOffer.ts';
 import {
   PEER_COLOR_PALETTE,
   applySnapshotDelta,
@@ -31,6 +34,10 @@ const MAX_RESUMABLE_PEERS = 48;
 const RESUME_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32}$/;
 const MAX_ROOMS = 200;
 const MAX_PEERS_PER_ROOM = 6;
+const ASSET_PROTOCOL_VERSION = 2 as const;
+const ASSET_OFFER_TTL_MS = 120_000;
+const MAX_ASSET_OFFERS_PER_ROOM = 256;
+const isAssetOfferId = (x: unknown): x is string => typeof x === 'string' && x.length === 32 && !/[^0-9a-f]/.test(x);
 const ROOM_IDLE_TTL_MS = 30 * 60 * 1000;
 const MAX_WS_PAYLOAD_BYTES = 2 * 1024 * 1024;
 const ROOM_CODE_PATTERN = /^MONO-[A-F0-9]{24}$/;
@@ -113,8 +120,18 @@ function sanitizeRelaySignal(value: unknown): RelaySignal | null {
 }
 
 
+type StudioPeer = CollabPeer & { assetProtocol?: typeof ASSET_PROTOCOL_VERSION };
+type AssetAnswer = 'accept' | 'decline';
+interface OutstandingAssetOffer {
+  ref: StudioWavOfferRef;
+  expiresAt: number;
+  hostSocket: WebSocket;
+  guestSocket: WebSocket;
+  guestId: string;
+}
+
 interface ConnectedPeer {
-  info: CollabPeer;
+  info: StudioPeer;
   ws: WebSocket;
   relayWindow: number;
   relayCount: number;
@@ -125,16 +142,38 @@ interface ConnectedPeer {
 
 interface CollabRoom {
   code: string;
+  epoch: string;
   createdAt: number;
   lastActivityAt: number;
   version: number;
   snapshot: DawHistorySnapshot | null;
   peers: Map<string, ConnectedPeer>;
   acceptedOperations: Map<string, { version: number; hash: string }>;
+  assetOffers: Map<string, OutstandingAssetOffer>;
+  spentAssetOfferIds: Set<string>;
   resumed: Map<string, { info: CollabPeer; expiresAt: number }>;
 }
 
 const rooms = new Map<string, CollabRoom>();
+
+function pruneAssetOffers(room: CollabRoom, now: number, closing?: WebSocket): void {
+  for (const [id, offer] of room.assetOffers) {
+    const host = room.peers.get(offer.ref.peerId);
+    const guest = room.peers.get(offer.guestId);
+    if (offer.expiresAt <= now || offer.ref.roomCode !== room.code || offer.ref.roomEpoch !== room.epoch ||
+        offer.ref.revision !== room.version || offer.hostSocket === closing || offer.guestSocket === closing ||
+        host?.ws !== offer.hostSocket || guest?.ws !== offer.guestSocket || !host.info.isHost ||
+        host.info.assetProtocol !== ASSET_PROTOCOL_VERSION || guest.info.assetProtocol !== ASSET_PROTOCOL_VERSION) {
+      room.assetOffers.delete(id);
+    }
+  }
+}
+function exactAssetRef(value: unknown, ref: StudioWavOfferRef): boolean {
+  const input = objectValue(value);
+  return !!input && Object.keys(input).length === 5 && input.roomCode === ref.roomCode &&
+    input.roomEpoch === ref.roomEpoch && input.revision === ref.revision && input.peerId === ref.peerId &&
+    input.offerId === ref.offerId;
+}
 
 function generateRoomCode(): string {
   const token = crypto.randomBytes(12).toString('hex').toUpperCase();
@@ -154,7 +193,9 @@ function pickPeerColor(room: CollabRoom): string {
 }
 
 type ServerExtension =
-  | (Extract<ServerToClientMessage, { type: 'room:init' }> & { iceServers: RTCIceServer[]; resumeToken: string })
+  | (Extract<ServerToClientMessage, { type: 'room:init' }> & { iceServers: RTCIceServer[]; resumeToken: string; roomEpoch: string })
+  | { type: 'asset:offer'; fromPeerId: string; grant: { ref: StudioWavOfferRef; expiresAt: number; draft: SharedWavDraft } }
+  | { type: 'asset:answer'; fromPeerId: string; ref: StudioWavOfferRef; decision: AssetAnswer }
   | { type: 'state:ack'; version: number; operationId?: string }
   | { type: 'cursor:moved'; peerId: string; name: string; color: string; cursor: CollabCursorPayload | null; selectedTrackId?: string | null; sequence: number }
   | { type: 'rtc:signal'; fromPeerId: string; signal: RelaySignal }
@@ -257,12 +298,15 @@ async function startServer(): Promise<void> {
     const now = Date.now();
     const room: CollabRoom = {
       code,
+      epoch: crypto.randomBytes(16).toString('hex'),
       createdAt: now,
       lastActivityAt: now,
       version: 1,
       snapshot,
       peers: new Map(),
       acceptedOperations: new Map(),
+      assetOffers: new Map(),
+      spentAssetOfferIds: new Set(),
       resumed: new Map(),
     };
     rooms.set(code, room);
@@ -329,11 +373,13 @@ async function startServer(): Promise<void> {
       if (resume !== undefined && (typeof resume !== 'string' || !RESUME_TOKEN_PATTERN.test(resume))) {
         ws.close(1008, 'Invalid resume token'); return;
       }
-      joinRoom(ws, hello.roomCode.trim(), sanitizeDisplayName(hello.displayName, 'Studio Guest'), resume);
+      const assetProtocol = hello.assetProtocol === ASSET_PROTOCOL_VERSION ? ASSET_PROTOCOL_VERSION : undefined;
+      joinRoom(ws, hello.roomCode.trim(), sanitizeDisplayName(hello.displayName, 'Studio Guest'), resume, assetProtocol);
     });
   });
 
-  function joinRoom(ws: WebSocket, roomCode: string, displayName: string, resume?: string): void {
+  function joinRoom(ws: WebSocket, roomCode: string, displayName: string, resume?: string,
+    assetProtocol?: typeof ASSET_PROTOCOL_VERSION): void {
     if (!ROOM_CODE_PATTERN.test(roomCode)) {
       sendJson(ws, { type: 'error', message: 'Invalid session code.' });
       ws.close(1008, 'Invalid session code');
@@ -369,18 +415,20 @@ async function startServer(): Promise<void> {
     const peerId = resumedInfo?.id ?? ('peer_' + crypto.randomBytes(6).toString('hex'));
     const resumeToken = resume ?? crypto.randomBytes(24).toString('base64url');
     if (activeResume) {
+      pruneAssetOffers(room, now, activeResume.ws);
       room.peers.delete(peerId);
       broadcast(room, { type: 'peer:left', peerId, peers: getRoomPeerList(room) });
       activeResume.ws.close(4000, 'Connection replaced');
     }
     if (offlineResume && resume) room.resumed.delete(resume);
     const colorOccupied = [...room.peers.values()].some(peer => peer.info.color === resumedInfo?.color);
-    const peerInfo: CollabPeer = {
+    const peerInfo: StudioPeer = {
       id: peerId,
       name: displayName,
       color: resumedInfo && !colorOccupied ? resumedInfo.color : pickPeerColor(room),
       isHost: activeResume?.info.isHost || room.peers.size === 0,
       joinedAt: resumedInfo?.joinedAt ?? now,
+      ...(assetProtocol === ASSET_PROTOCOL_VERSION ? { assetProtocol } : {}),
       cursor: null,
       selectedTrackId: null,
       lastActiveAt: now,
@@ -399,6 +447,7 @@ async function startServer(): Promise<void> {
     sendJson(ws, {
       type: 'room:init',
       roomCode: room.code,
+      roomEpoch: room.epoch,
       peerId,
       version: room.version,
       peers: getRoomPeerList(room),
@@ -418,7 +467,8 @@ async function startServer(): Promise<void> {
       peerId,
     );
 
-    ws.on('message', (rawData) => {
+    ws.on('message', (rawData, isBinary) => {
+      if (isBinary) return; // Audio bytes never traverse signaling.
       const currentRoom = rooms.get(roomCode);
       const self = currentRoom?.peers.get(peerId);
       if (!currentRoom || self?.ws !== ws) return;
@@ -426,6 +476,8 @@ async function startServer(): Promise<void> {
       let msg: Exclude<ClientToServerMessage, {type: 'cursor:move'}> |
         { type: 'rtc:signal'; targetPeerId?: unknown; signal?: unknown } |
         { type: 'state:sync-request' } |
+        { type: 'asset:offer'; targetPeerId?: unknown; offerId?: unknown; draft?: unknown } |
+        { type: 'asset:answer'; ref?: unknown; decision?: unknown } |
         { type: 'cursor:move'; cursor?: unknown; selectedTrackId?: unknown; sequence?: unknown; excludePeerIds?: unknown };
       try {
         const text = typeof rawData === 'string' ? rawData : rawData.toString('utf8');
@@ -439,6 +491,47 @@ async function startServer(): Promise<void> {
       self.info.lastActiveAt = currentRoom.lastActivityAt;
 
       switch (msg.type) {
+        case 'asset:offer': {
+          if (!self.info.isHost || self.info.assetProtocol !== ASSET_PROTOCOL_VERSION ||
+              typeof msg.targetPeerId !== 'string' || msg.targetPeerId === peerId ||
+              !isAssetOfferId(msg.offerId) ||
+              Object.keys(msg).length !== 4) return;
+          const target = currentRoom.peers.get(msg.targetPeerId);
+          if (!target || target.info.assetProtocol !== ASSET_PROTOCOL_VERSION ||
+              target.ws.readyState !== WebSocket.OPEN || target.ws.bufferedAmount > MAX_SOCKET_BACKLOG_BYTES) return;
+          const now = Date.now();
+          pruneAssetOffers(currentRoom, now);
+          if (currentRoom.spentAssetOfferIds.has(msg.offerId) ||
+              currentRoom.spentAssetOfferIds.size >= MAX_ASSET_OFFERS_PER_ROOM ||
+              [...currentRoom.assetOffers.values()].some(offer => offer.guestId === msg.targetPeerId)) return;
+          const draft = inspectSharedWavDraft(msg.draft);
+          if (!draft || !isDeepStrictEqual(draft.snapshot, currentRoom.snapshot)) return;
+          const ref: StudioWavOfferRef = {
+            roomCode: currentRoom.code, roomEpoch: currentRoom.epoch, revision: currentRoom.version,
+            peerId, offerId: msg.offerId,
+          };
+          const expiresAt = now + ASSET_OFFER_TTL_MS;
+          currentRoom.spentAssetOfferIds.add(ref.offerId);
+          // Retain metadata-only authorization, not the draft, paths or audio.
+          currentRoom.assetOffers.set(ref.offerId, {
+            ref, expiresAt, hostSocket: ws, guestSocket: target.ws, guestId: target.info.id,
+          });
+          sendJson(target.ws, { type: 'asset:offer', fromPeerId: peerId, grant: { ref, expiresAt, draft } });
+          break;
+        }
+        case 'asset:answer': {
+          if (self.info.assetProtocol !== ASSET_PROTOCOL_VERSION ||
+              (msg.decision !== 'accept' && msg.decision !== 'decline') || Object.keys(msg).length !== 3) return;
+          const given = objectValue(msg.ref);
+          if (!given || !isAssetOfferId(given.offerId)) return;
+          pruneAssetOffers(currentRoom, Date.now());
+          const offer = currentRoom.assetOffers.get(given.offerId);
+          if (!offer || offer.guestId !== peerId || offer.guestSocket !== ws ||
+              !exactAssetRef(msg.ref, offer.ref)) return;
+          currentRoom.assetOffers.delete(offer.ref.offerId);
+          sendJson(offer.hostSocket, { type: 'asset:answer', fromPeerId: peerId, ref: offer.ref, decision: msg.decision });
+          break;
+        }
         case 'rtc:signal': {
           const now = Date.now();
           if (now - self.relayWindow >= 10_000) { self.relayWindow = now; self.relayCount = 0; }
@@ -539,6 +632,7 @@ async function startServer(): Promise<void> {
           }
           currentRoom.snapshot = portable;
           currentRoom.version += 1;
+          currentRoom.assetOffers.clear();
           if (operationId) {
             currentRoom.acceptedOperations.set(operationId, { version: currentRoom.version, hash });
             if (currentRoom.acceptedOperations.size > 512) {
@@ -581,6 +675,7 @@ async function startServer(): Promise<void> {
         currentRoom.resumed.set(self.resumeToken, { info: self.info, expiresAt: resumeNow + RESUME_TTL_MS });
       }
       const wasHost = self.info.isHost;
+      pruneAssetOffers(currentRoom, Date.now(), ws);
       currentRoom.peers.delete(peerId);
       const nextHost = currentRoom.peers.values().next().value;
       if (wasHost && nextHost) nextHost.info.isHost = true;
@@ -617,6 +712,7 @@ async function startServer(): Promise<void> {
 
   const heartbeat = setInterval(() => {
     for (const room of rooms.values()) {
+      pruneAssetOffers(room, Date.now());
       for (const peer of room.peers.values()) {
         if (!peer.alive) { peer.ws.terminate(); continue; }
         if (peer.ws.readyState !== WebSocket.OPEN) continue;

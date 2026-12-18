@@ -46,6 +46,7 @@ async ({code, side}) => {
     bytes[at]=sample; bytes[at+1]=sample>>8; bytes[at+2]=sample>>16;
   }
   t.hash = await t.digest(bytes);
+  t.offerId = '0123456789abcdef0123456789abcdee';
   t.stageName = 'asset-stage';
   t.finalName = 'accepted-audio';
   t.fs = await navigator.storage.getDirectory();
@@ -79,9 +80,9 @@ async ({code, side}) => {
       maxMessageSize: () => t.pc.sctp?.maxMessageSize,
       beginReceive: async (offer, signal) => {
         t.assert(side==='receiver' && !signal.aborted,'wrong direction');
-        t.assert(JSON.stringify(Object.keys(offer).sort())==='["byteLength","sha256"]',
+        t.assert(JSON.stringify(Object.keys(offer).sort())==='["byteLength","offerId","sha256"]',
           'path was provided to the sink');
-        t.assert(offer.sha256===t.hash && offer.byteLength===bytes.byteLength,'offer not authorized');
+        t.assert(offer.offerId===t.offerId && offer.sha256===t.hash && offer.byteLength===bytes.byteLength,'offer not authorized');
         const handle = await t.fs.getFileHandle(t.stageName,{create:true});
         return {
           write: async (offset, data, writeSignal) => {
@@ -133,7 +134,7 @@ async ({code, side}) => {
     if(corrupt)data[512]^=1;
     t.result=null;
     // Deliberately supply sender-path-looking metadata; never part of the wire offer.
-    const offer={sha256:t.hash,byteLength:data.byteLength,path:'PRIVATE/SenderOnly.wav'};
+    const offer={offerId:t.offerId,sha256:t.hash,byteLength:data.byteLength,path:'PRIVATE/SenderOnly.wav'};
     void t.api.send(offer,{
       read: async (offset,length,signal) => {
         signal.throwIfAborted(); return data.slice(offset,offset+length);
@@ -215,7 +216,7 @@ def main():
             receiver.wait_for_function("t.receipts.length===1", timeout=12000)
             assert sender.evaluate("t.result==='done' && t.closed===1")
             assert sender.evaluate("t.acks.every((x,i,a)=>i===0||x>a[i-1]) && t.acks.at(-1)===t.bytes.length")
-            assert receiver.evaluate("t.binaries.every(n=>n<=16384) && t.offerWire.length===1 && Object.keys(t.offerWire[0]).sort().join(',')==='byteLength,id,sha256,type'")
+            assert receiver.evaluate("t.binaries.every(n=>n<=16384) && t.offerWire.length===1 && Object.keys(t.offerWire[0]).sort().join(',')==='byteLength,id,offerId,sha256,type' && t.offerWire[0].offerId===t.offerId && t.offerWire[0].offerId!==t.offerWire[0].id")
             assert receiver.evaluate("async () => JSON.stringify([...new Uint8Array(await t.read(t.finalName))])===JSON.stringify([...t.bytes])")
             assert receiver.evaluate("async () => !await t.exists(t.stageName)")
             proof = receiver.evaluate("t.receipts[0]")

@@ -5,7 +5,7 @@ const code = process.argv[2] ? fs.readFileSync(process.argv[2], 'utf8') : fs.rea
 const api = new Function(stripTypeScriptTypes(code).replace(/^export /gm, '') +
   '\nreturn { CollabAssetChannel, ASSET_FRAME_BYTES };')();
 const { CollabAssetChannel, ASSET_FRAME_BYTES } = api;
-const offer = { sha256: 'a'.repeat(64), byteLength: 195_000 };
+const offer = { offerId: '1'.repeat(32), sha256: 'a'.repeat(64), byteLength: 195_000 };
 const data = Uint8Array.from({ length: offer.byteLength }, (_, i) => i & 255);
 const later = () => new Promise(resolve => setImmediate(resolve));
 const eventual = async p => {
@@ -86,6 +86,10 @@ const frames = endpoint => endpoint.sent.filter(x => x instanceof ArrayBuffer);
   await later(); assert.equal(frames(normal.left).length, 8, 'Do not outrun eight writes');
   unblock(); await ok;
   assert.equal(normal.results.receipts.length, 1);
+  const wireOffer = controls(normal.left).find(x => x.type === 'offer');
+  assert.deepEqual(Object.keys(wireOffer).sort(), ['byteLength', 'id', 'offerId', 'sha256', 'type']);
+  assert.equal(wireOffer.offerId, offer.offerId);
+  assert.notEqual(wireOffer.id, wireOffer.offerId);
   assert.equal(normal.results.closes, 1);
   assert.equal(normal.results.retire, 0);
   assert.ok(frames(normal.left).every(x => x.byteLength <= ASSET_FRAME_BYTES));
@@ -130,6 +134,24 @@ const frames = endpoint => endpoint.sent.filter(x => x instanceof ArrayBuffer);
   await eventual(() => expired.results.retire === 1);
   assert.equal(expired.results.finish, 0);
   expired.close();
+
+  for (const change of [
+    x => { delete x.offerId; },
+    x => { x.offerId = x.id; },
+    x => { x.offerId = 'F'.repeat(32); },
+    x => { x.path = 'audio/forbidden.wav'; },
+  ]) {
+    const invalid = setup({ timeoutMs: 25, authorize: () => assert.fail('malformed offer was authorized') });
+    invalid.left.mutate = raw => {
+      if (typeof raw !== 'string') return raw;
+      const msg = JSON.parse(raw);
+      if (msg.type === 'offer') change(msg);
+      return JSON.stringify(msg);
+    };
+    await assert.rejects(invalid.send.send(offer, invalid.source), /timed out/);
+    assert.deepEqual(invalid.right.sent, []);
+    invalid.close();
+  }
 
   const badChannel = new Endpoint();
   badChannel.ordered = false;

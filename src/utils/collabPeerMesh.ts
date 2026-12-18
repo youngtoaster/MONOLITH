@@ -10,11 +10,20 @@ export interface MeshCursor {
   sequence: number;
 }
 
+export interface CollabAssetConnection {
+  /** Authenticated room peer owning this negotiated RTCPeerConnection. */
+  peerId: string;
+  channel: RTCDataChannel;
+  maxMessageSize: () => number | undefined;
+}
+
 interface MeshOptions {
   peerId: string;
   iceServers: RTCIceServer[];
   sendSignal: (targetPeerId: string, signal: CollabRtcSignal) => void;
   onCursor: (peerId: string, update: MeshCursor) => void;
+  /** Opt in locally; the remote peer must also be declared capable by the room roster. */
+  onAssetChannel?: (connection: CollabAssetConnection) => (() => void) | void;
   createConnection?: (config: RTCConfiguration) => RTCPeerConnection;
 }
 
@@ -23,6 +32,13 @@ interface PeerLink {
   pc: RTCPeerConnection;
   startsOffer: boolean;
   channel: RTCDataChannel | null;
+  assetAuthorized: boolean;
+  assetOffered: boolean;
+  asset?: {
+    channel: RTCDataChannel;
+    closed: () => void;
+    dispose?: () => void;
+  };
   queue: Promise<void>;
   pendingSignals: number;
   pendingCandidates: Array<RTCIceCandidateInit | null>;
@@ -32,6 +48,7 @@ interface PeerLink {
 }
 
 const CHANNEL_LABEL = 'monolith-presence-v1';
+export const COLLAB_ASSET_CHANNEL_LABEL = 'monolith-assets-v2';
 const MAX_REMOTE_PEERS = 5;
 const MAX_BUFFERED_PRESENCE = 8 * 1024;
 const MAX_PRESENCE_LENGTH = 2048;
@@ -66,14 +83,22 @@ export class CollabPeerMesh {
 
   constructor(options: MeshOptions) { this.options = options; }
 
-  updatePeers(ids: readonly string[]): void {
+  /** Pass asset-capable IDs from the authenticated roster on every update.
+   * Capability is latched at pair creation; loss revokes the lane immediately.
+   * Late opt-in requires a fresh authenticated connection, not renegotiation. */
+  updatePeers(ids: readonly string[], assetPeerIds: readonly string[] = []): void {
     if (this.closed) return;
     const members = new Set([...new Set(ids.filter(id => id !== this.options.peerId))].slice(0, MAX_REMOTE_PEERS));
+    const assetMembers = new Set(this.options.onAssetChannel && assetPeerIds.includes(this.options.peerId) ? assetPeerIds : []);
     for (const [id, link] of this.links) {
       if (!members.has(id)) this.closeLink(link);
+      else if (link.assetAuthorized && !assetMembers.has(id)) {
+        link.assetAuthorized = false;
+        this.releaseAsset(link);
+      }
     }
     for (const id of members) {
-      if (!this.links.has(id)) this.openLink(id);
+      if (!this.links.has(id)) this.openLink(id, assetMembers.has(id));
     }
   }
 
@@ -143,12 +168,12 @@ export class CollabPeerMesh {
     return !this.closed && this.links.get(link.id) === link && link.pc.signalingState !== 'closed';
   }
 
-  private openLink(id: string): void {
+  private openLink(id: string, assetAuthorized: boolean): void {
     try {
       const make = this.options.createConnection ?? (config => new RTCPeerConnection(config));
       const pc = make({ iceServers: this.options.iceServers });
       const link: PeerLink = {
-        id, pc, startsOffer: this.options.peerId < id, channel: null,
+        id, pc, startsOffer: this.options.peerId < id, channel: null, assetAuthorized, assetOffered: false,
         queue: Promise.resolve(), pendingSignals: 0, pendingCandidates: [], lastSequence: 0,
         receiveWindowAt: 0, receivedInWindow: 0,
       };
@@ -158,15 +183,25 @@ export class CollabPeerMesh {
           this.options.sendSignal(id, { candidate: event.candidate.toJSON() });
         }
       };
-      pc.ondatachannel = event => {
-        if (!this.active(link) || link.startsOffer || link.channel || event.channel.label !== CHANNEL_LABEL) {
-          event.channel.close();
+      pc.ondatachannel = ({ channel }) => {
+        if (!this.active(link) || link.startsOffer) {
+          channel.close();
           return;
         }
-        this.bindChannel(link, event.channel);
+        if (channel.label === CHANNEL_LABEL && !link.channel) this.bindChannel(link, channel);
+        else if (channel.label === COLLAB_ASSET_CHANNEL_LABEL) this.bindAsset(link, channel);
+        else channel.close();
       };
       if (link.startsOffer) {
         this.bindChannel(link, pc.createDataChannel(CHANNEL_LABEL, { ordered: false, maxRetransmits: 0 }));
+        if (link.assetAuthorized) {
+          try {
+            this.bindAsset(link, pc.createDataChannel(COLLAB_ASSET_CHANNEL_LABEL, { ordered: true }));
+          } catch {
+            // A failed optional asset lane does not stop presence negotiation.
+            this.releaseAsset(link);
+          }
+        }
         this.enqueue(link, async () => {
           if (!this.active(link)) return;
           await pc.setLocalDescription(await pc.createOffer());
@@ -221,10 +256,50 @@ export class CollabPeerMesh {
     };
   }
 
+  private bindAsset(link: PeerLink, channel: RTCDataChannel): void {
+    const handler = this.options.onAssetChannel;
+    if (!handler || !this.active(link) || !link.assetAuthorized || link.assetOffered ||
+        (channel.readyState !== 'connecting' && channel.readyState !== 'open') || !channel.ordered || channel.maxRetransmits !== null || channel.maxPacketLifeTime !== null) {
+      channel.close();
+      return;
+    }
+    link.assetOffered = true;
+    const closed = (): void => {
+      if (link.asset?.channel === channel) this.releaseAsset(link);
+    };
+    const asset: NonNullable<PeerLink['asset']> = { channel, closed };
+    link.asset = asset;
+    try {
+      channel.addEventListener('close', closed);
+      channel.addEventListener('error', closed);
+      const dispose = handler({ peerId: link.id, channel, maxMessageSize: () => link.pc.sctp?.maxMessageSize });
+      if (typeof dispose === 'function') {
+        if (link.asset === asset) asset.dispose = dispose;
+        else try { dispose(); } catch { /* optional handler */ }
+      }
+    } catch {
+      if (link.asset === asset) this.releaseAsset(link);
+    }
+  }
+
+  private releaseAsset(link: PeerLink): void {
+    const asset = link.asset;
+    if (!asset) return;
+    link.asset = undefined;
+    const { channel, closed, dispose } = asset;
+    try {
+      channel.removeEventListener('close', closed);
+      channel.removeEventListener('error', closed);
+    } catch { /* optional lane cleanup */ }
+    try { dispose?.(); } catch { /* keep other lanes alive */ }
+    try { channel.close(); } catch { /* keep other lanes alive */ }
+  }
+
   private closeLink(link: PeerLink): void {
     this.links.delete(link.id);
     link.pc.onicecandidate = null;
     link.pc.ondatachannel = null;
+    this.releaseAsset(link);
     if (link.channel) {
       link.channel.onmessage = null;
       link.channel.close();

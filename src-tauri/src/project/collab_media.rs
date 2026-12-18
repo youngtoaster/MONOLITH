@@ -411,6 +411,37 @@ mod tests {
         assert_eq!(fs::read(fx.root.join("audio/original.wav")).unwrap(), extended);
     }
 
+    #[test] fn native_capabilities_are_distinct_one_use_and_expire_cleanly() {
+        use crate::project::studio_wav_leases::StudioWavLeases;
+        use std::time::{Duration, Instant};
+        let fx = Fixture::new();
+        let (bytes, proof) = material();
+        let mut leases = StudioWavLeases::default();
+        fs::write(fx.root.join("audio/source.wav"), &bytes).unwrap();
+        let send = leases.prepare(&fx.root, &fx.receipt, "audio/source.wav").unwrap();
+        let receive = leases.reserve(&fx.root, &fx.receipt, proof.clone()).unwrap();
+        assert_eq!(send.token.len(), 32);
+        assert_eq!(receive.len(), 32);
+        assert_ne!(send.token, receive);
+        assert!(leases.reserve(&fx.root, &fx.receipt, proof.clone()).is_err());
+        assert!(leases.prepare(&fx.root, &fx.receipt, "audio/source.wav").is_err());
+        assert_eq!(leases.read(&send.token, 0, bytes.len()).unwrap(), bytes);
+        assert!(leases.write(&send.token, 0, &bytes).is_err());
+        assert!(leases.finish(&send.token).is_err());
+        leases.write(&receive, 0, &bytes).unwrap();
+        assert_eq!(leases.finish(&receive).unwrap().proof, proof);
+        assert!(leases.finish(&receive).is_err());
+        let subsequent = leases.reserve(&fx.root, &fx.receipt, proof.clone()).unwrap();
+        assert_ne!(subsequent, receive);
+        assert_eq!(fx.parts(), 1);
+        leases.retire(&receive);
+        assert_eq!(fx.parts(), 1);
+        leases.reap(Instant::now() + Duration::from_secs(61));
+        assert_eq!(fx.parts(), 0);
+        assert!(leases.read(&send.token, 0, 32).is_err());
+        assert_eq!(fs::read(fx.root.join(proof.relative())).unwrap(), bytes);
+    }
+
     #[test] fn stale_receipt_and_cancel_do_not_touch_another_file() {
         let fx = Fixture::new();
         let other = Fixture::new();

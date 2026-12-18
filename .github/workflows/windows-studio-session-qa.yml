@@ -39,6 +39,14 @@ jobs:
           node tests/collab/peer-mesh-test.cjs src/utils/collabPeerMesh.ts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/collab/asset-channel-test.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/collab/asset-mesh-test.cjs src/utils/collabPeerMesh.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/collab/studio-audio-signaling.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/layout/studio-session-ssr.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/layout/studio-wav-share-ssr.mjs
       - name: Set up Edge test driver
         id: edge_driver
         run: python -m pip install playwright==1.56.0

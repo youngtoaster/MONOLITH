@@ -1,3 +1,6 @@
+import { STUDIO_WAV_ENABLED } from '../utils/features';
+import type { StudioAudioProgress } from '../engine/studioAudioExchange';
+import type { StudioWavOfferRef, StudioWavOfferView } from '../utils/studioSharedWavOffer';
 import { studioJoinBlocker } from '../utils/studioSessionDraft';
 import { loadRiffPreference, saveRiffPreference } from '../utils/riffPreference';
 import { manifestUsesMedia, readProjectManifest, sameBundlePath } from '../engine/manifestImport';
@@ -298,6 +301,12 @@ interface DawState {
   collabStatus: CollabConnectionStatus;
   collabRoomCode: string | null;
   collabInviteUrl: string | null;
+  collabWavOffer: StudioWavOfferView | null;
+  collabWavProgress: StudioAudioProgress | undefined;
+  offerCollabWav: (targetPeerId: string, regionId: string) => Promise<boolean>;
+  answerCollabWav: (ref: StudioWavOfferRef, decision: 'accept' | 'decline') => boolean;
+  cancelCollabWav: () => void;
+  dismissCollabWav: () => void;
   collabSelfPeerId: string | null;
   collabDisplayName: string;
   collabPeers: CollabPeer[];
@@ -1059,6 +1068,13 @@ export const useDawStore = create<DawState>((set, get) => {
 
   let collabDocumentGeneration: number | null = null;
   let collabMode: 'host' | 'guest' | null = null;
+  // Audio lives only in the explicitly staged local draft. The regular edit
+  // transport never carries its path, peaks, or source metadata.
+  let collabLocalWavId: string | null = null;
+  const collabSnapshot = (): DawHistorySnapshot => {
+    const snapshot = captureSnapshot();
+    return collabLocalWavId ? { ...snapshot, regions: snapshot.regions.filter(r => r.id !== collabLocalWavId) } : snapshot;
+  };
   const restoreLocalStudioHardware = (snapshot: DawHistorySnapshot): DawHistorySnapshot => {
     const local = new Map(get().tracks.map(t => [t.id, t]));
     return { ...snapshot, tracks: snapshot.tracks.map(track => {
@@ -1069,16 +1085,43 @@ export const useDawStore = create<DawState>((set, get) => {
   };
 
   collabClient.bind({
-    getLocalSnapshot: captureSnapshot,
+    getLocalSnapshot: collabSnapshot,
+    openLocalWavDraft: async (grant) => {
+      const generation = projectGeneration;
+      const current = () => !grant.signal.aborted && collabMode === 'guest' &&
+        collabDocumentGeneration === generation && generation === projectGeneration &&
+        get().collabRoomCode === grant.ref.roomCode && get().collabStatus === 'connected' &&
+        !recordingBlocker() && !saveBlocker() && !importBlocker() && !get().commandHistory.activeTransaction;
+      if (!current() || collabLocalWavId) throw new Error('This Studio Session is not ready to receive a WAV.');
+      const dir = await get().ensureWorkingBundleDir();
+      const receipt = get().currentDocumentRevision;
+      if (!dir || !receipt || !current()) throw new Error('Could not reserve the current draft for this WAV.');
+      const stillCurrent = () => current() && get().currentBundleDir === dir && get().currentDocumentRevision === receipt;
+      return { dir, receipt, stillCurrent };
+    },
+    onPlayableWav: (region, ref, local) => {
+      const state = get();
+      // The authority guards the exact revision; also require the same
+      // active local project and do not apply the host's surrounding snapshot.
+      if (!local.stillCurrent() || collabLocalWavId || state.collabRoomCode !== ref.roomCode ||
+          collabDocumentGeneration !== projectGeneration || state.regions.some(r => r.id === region.id) ||
+          !state.tracks.some(t => t.id === region.trackId && t.kind === 'audio')) return false;
+      collabLocalWavId = region.id;
+      set({ regions: [...state.regions, region], hasUnsavedChanges: true });
+      void get().prepareSessionAudio();
+      return true;
+    },
+    onStudioAudio: (incoming, progress) => set({ collabWavOffer: incoming, collabWavProgress: progress }),
     onStatusChange: (status, error) => {
       if (status === 'disconnected') {
         collabDocumentGeneration = null;
         collabMode = null;
+        collabLocalWavId = null;
       }
       set({
         collabStatus: status, collabError: error ?? null,
         ...(status === 'disconnected' ? {
-          collabPeers: [], collabSelfPeerId: null, collabRoomCode: null, collabInviteUrl: null, collabLastActivity: null,
+          collabPeers: [], collabSelfPeerId: null, collabRoomCode: null, collabInviteUrl: null, collabLastActivity: null, collabWavOffer: null, collabWavProgress: undefined,
         } : {}),
       });
     },
@@ -1126,7 +1169,15 @@ export const useDawStore = create<DawState>((set, get) => {
         set({ collabError: 'A local edit or project switch was busy. Your draft stayed open; rejoin when ready.' });
         return;
       }
-      applySnapshotStateAndSyncEngine(restoreLocalStudioHardware(snapshot), {
+      const localWave = collabLocalWavId && get().regions.find(r => r.id === collabLocalWavId);
+      if (localWave && (!snapshot.tracks.some(t => t.id === localWave.trackId && t.kind === 'audio') ||
+          snapshot.regions.some(r => r.id === localWave.id))) {
+        collabClient.leaveSession();
+        set({ collabError: 'A shared edit changed the audio track. Your verified WAV stayed in your local draft.' });
+        return;
+      }
+      applySnapshotStateAndSyncEngine(restoreLocalStudioHardware(localWave
+        ? { ...snapshot, regions: [...snapshot.regions, localWave] } : snapshot), {
         collabLastActivity: { senderName, label, at: Date.now() },
         ...syncHistoryFlags(createHistoryState()),
         hasUnsavedChanges: true,
@@ -1305,6 +1356,8 @@ export const useDawStore = create<DawState>((set, get) => {
   collabStatus: 'disconnected',
   collabRoomCode: null,
   collabInviteUrl: null,
+  collabWavOffer: null,
+  collabWavProgress: undefined,
   collabSelfPeerId: null,
   collabDisplayName: 'Producer',
   collabPeers: [],
@@ -2990,14 +3043,20 @@ export const useDawStore = create<DawState>((set, get) => {
       !importBlocker() && !saveBlocker() && !get().commandHistory.activeTransaction;
     if (get().collabStatus !== 'disconnected') throw new Error('Leave the current session first.');
     collabMode = 'host';
+    const local = get();
+    const waves = local.regions.filter(r => r.kind === 'audio');
+    collabLocalWavId = STUDIO_WAV_ENABLED && isTauriRuntime() && waves.length === 1 &&
+      waves[0].wavPath && waves[0].id === local.selectedRegionId && local.currentBundleDir && local.currentDocumentRevision
+      ? waves[0].id : null;
     set({ collabDisplayName: name, collabError: null, collabStatus: 'connecting' });
     try {
       if (!get().bootReady || !canStart()) throw new Error('Wait for the studio to finish its current work.');
-      const res = await collabClient.createSession(name, captureSnapshot(), canStart);
+      const res = await collabClient.createSession(name, collabSnapshot(), canStart);
       get().showToast('Studio Session created. Copy an invite to share it.');
       return res;
     } catch (err) {
       collabMode = null;
+      collabLocalWavId = null;
       set({ collabStatus: 'disconnected', collabError: err instanceof Error ? err.message : String(err) });
       throw err;
     }
@@ -3033,6 +3092,27 @@ export const useDawStore = create<DawState>((set, get) => {
       throw err;
     }
   },
+
+  offerCollabWav: async (targetPeerId, regionId) => {
+    const s = get();
+    const generation = projectGeneration;
+    const target = s.collabPeers.find(p => p.id === targetPeerId && !p.isHost && p.assetProtocol === 2);
+    if (!STUDIO_WAV_ENABLED || !target || collabMode !== 'host' ||
+        s.collabStatus !== 'connected' || regionId !== collabLocalWavId || !s.currentBundleDir || !s.currentDocumentRevision ||
+        recordingBlocker() || importBlocker() || saveBlocker()) return false;
+    const dir = s.currentBundleDir;
+    const receipt = s.currentDocumentRevision;
+    const room = s.collabRoomCode;
+    const changed = trackDocumentEdits();
+    const stillCurrent = () => !changed() && collabMode === 'host' && get().collabRoomCode === room &&
+      generation === projectGeneration && get().currentBundleDir === dir && get().currentDocumentRevision === receipt &&
+      !recordingBlocker() && !importBlocker() && !saveBlocker();
+    return collabClient.studioOfferAudio(target.id, { dir, receipt, stillCurrent }, captureSnapshot(), regionId);
+  },
+
+  answerCollabWav: (ref, decision) => collabClient.studioAnswerAudio(ref, decision),
+  cancelCollabWav: () => collabClient.studioCancelAudio(),
+  dismissCollabWav: () => set({ collabWavProgress: undefined }),
 
   leaveMultiplayerSession: () => {
     collabClient.leaveSession();

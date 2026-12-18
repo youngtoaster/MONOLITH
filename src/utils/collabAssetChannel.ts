@@ -9,6 +9,8 @@ const HASH = /^[a-f0-9]{64}$/;
 const ID = /^[a-f0-9]{32}$/;
 
 export interface CollabAssetOffer {
+  /** Room-authoritative offer identifier, never the per-transfer frame id. */
+  offerId: string;
   sha256: string;
   byteLength: number;
 }
@@ -70,7 +72,8 @@ interface Download<Receipt> extends State {
 }
 
 function validOffer(offer: CollabAssetOffer): boolean {
-  return typeof offer.sha256 === 'string' && HASH.test(offer.sha256) &&
+  return typeof offer.offerId === 'string' && ID.test(offer.offerId) &&
+    typeof offer.sha256 === 'string' && HASH.test(offer.sha256) &&
     Number.isSafeInteger(offer.byteLength) && offer.byteLength > 44 && offer.byteLength <= MAX_COLLAB_ASSET_BYTES;
 }
 
@@ -82,7 +85,8 @@ function parseControl(data: string): Control | null {
     const id = value.id;
     switch (value.type) {
       case 'offer':
-        return validOffer(value) ? { type: 'offer', id, sha256: value.sha256, byteLength: value.byteLength } : null;
+        return Object.keys(value).length === 5 && validOffer(value) && value.offerId !== id
+          ? { type: 'offer', id, offerId: value.offerId, sha256: value.sha256, byteLength: value.byteLength } : null;
       case 'ack':
         return Number.isSafeInteger(value.offset) ? { type: 'ack', id, offset: value.offset } : null;
       case 'accept': case 'finish': case 'done': case 'abort':
@@ -139,12 +143,13 @@ export class CollabAssetChannel<Receipt> {
       let id: string;
       try {
         id = hex(crypto.getRandomValues(new Uint8Array(16)));
+        if (id === offer.offerId) throw new Error('Unexpected identifier collision.');
       } catch {
         action(() => source.close());
         reject(new Error('Cannot create an audio transfer identifier.'));
         return;
       }
-      const safeOffer = { sha256: offer.sha256, byteLength: offer.byteLength };
+      const safeOffer = { offerId: offer.offerId, sha256: offer.sha256, byteLength: offer.byteLength };
       const state: Upload = {
         id, offer: safeOffer, abort: new AbortController(), role: 'send', phase: 'offer', source,
         sent: 0, acked: 0, waiting: [], pumping: false, resolve, reject,
@@ -259,7 +264,7 @@ export class CollabAssetChannel<Receipt> {
   }
 
   private receive(offer: Control & { type: 'offer' }): void {
-    const safeOffer = { sha256: offer.sha256, byteLength: offer.byteLength };
+    const safeOffer = { offerId: offer.offerId, sha256: offer.sha256, byteLength: offer.byteLength };
     const state: Download<Receipt> = {
       id: offer.id, offer: safeOffer, abort: new AbortController(), role: 'receive', phase: 'authorize',
       queued: 0, written: 0, chunks: [], draining: false,

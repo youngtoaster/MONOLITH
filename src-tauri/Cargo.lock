@@ -2308,6 +2308,7 @@ dependencies = [
  "crossbeam-channel",
  "ebur128",
  "flacenc",
+ "getrandom 0.4.3",
  "hound",
  "libc",
  "lofty",

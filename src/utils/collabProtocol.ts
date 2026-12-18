@@ -1,3 +1,5 @@
+import type { SharedWavDraft } from './studioSharedWav';
+import type { StudioWavOfferRef } from './studioSharedWavOffer';
 import type { CollabRtcSignal } from './collabPeerMesh';
 import { isSessionNotebook } from './sessionNotebook';
 import type { DawHistorySnapshot } from './commandHistory';
@@ -35,6 +37,7 @@ export interface CollabPeer {
   color: string;
   isHost: boolean;
   joinedAt: number;
+  assetProtocol?: 2;
   cursor: CollabCursorPayload | null;
   selectedTrackId?: string | null;
   lastActiveAt: number;
@@ -43,7 +46,9 @@ export interface CollabPeer {
 export type CollabSnapshotDelta = Partial<DawHistorySnapshot>;
 
 export type ClientToServerMessage =
-  | { type: 'room:join'; roomCode: string; displayName: string; resumeToken?: string }
+  | { type: 'asset:offer'; targetPeerId: string; offerId: string; draft: SharedWavDraft }
+  | { type: 'asset:answer'; ref: StudioWavOfferRef; decision: 'accept' | 'decline' }
+  | { type: 'room:join'; roomCode: string; displayName: string; resumeToken?: string; assetProtocol?: 2 }
   | { type: 'state:sync-request' }
   | { type: 'rtc:signal'; targetPeerId: string; signal: CollabRtcSignal }
   | {
@@ -70,10 +75,13 @@ export type ClientToServerMessage =
     };
 
 export type ServerToClientMessage =
+  | { type: 'asset:offer'; fromPeerId: string; grant: { ref: StudioWavOfferRef; expiresAt: number; draft: SharedWavDraft } }
+  | { type: 'asset:answer'; fromPeerId: string; ref: StudioWavOfferRef; decision: 'accept' | 'decline' }
   | { type: 'state:resync'; version: number; snapshot: DawHistorySnapshot | null; operationId?: string; reason: 'version-conflict' | 'requested' }
   | { type: 'rtc:signal'; fromPeerId: string; signal: CollabRtcSignal }
   | {
       type: 'room:init';
+      roomEpoch?: string;
       iceServers?: RTCIceServer[];
       resumeToken?: string;
       roomCode: string;

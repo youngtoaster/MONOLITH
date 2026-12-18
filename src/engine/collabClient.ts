@@ -1,5 +1,10 @@
 import { CollabPeerMesh } from '../utils/collabPeerMesh';
-import { STUDIO_SESSION_ORIGIN } from '../utils/features';
+import { STUDIO_SESSION_ORIGIN, STUDIO_WAV_ENABLED } from '../utils/features';
+import { isTauri } from '@tauri-apps/api/core';
+import { StudioAudioExchange, type StudioAudioProgress } from './studioAudioExchange';
+import type { LocalStudioWavDraft } from './studioWavBridge';
+import type { StudioWavOfferRef, StudioWavOfferView, StudioWavStageGrant } from '../utils/studioSharedWavOffer';
+import type { TimelineRegion } from '../types/daw';
 import { studioInvitationUrl, studioSocketUrl } from '../utils/studioSessionOrigin';
 import { inspectPortableStudioDraft, makePortableStudioDraft } from '../utils/studioSessionDraft';
 import { rebaseConcurrentSnapshot } from '../utils/collabReplica';
@@ -20,6 +25,9 @@ interface ClientCallbacks {
   onPeersChange: (peers: CollabPeer[]) => void;
   onPeerUpdated?: (peer: CollabPeer) => void;
   onCursorMoved: (payload: Cursor) => void;
+  openLocalWavDraft?: (grant: StudioWavStageGrant) => Promise<LocalStudioWavDraft>;
+  onPlayableWav?: (region: TimelineRegion, ref: StudioWavOfferRef, local: LocalStudioWavDraft) => boolean;
+  onStudioAudio?: (incoming: StudioWavOfferView | null, progress?: StudioAudioProgress) => void;
   onRemoteStateUpdated: (payload: { senderName: string; label: string; snapshot: DawHistorySnapshot }) => void;
 }
 
@@ -48,6 +56,8 @@ export class RealtimeCollabClient {
   private readonly seenCursor = new Map<string, number>();
   private readonly members = new Map<string, CollabPeer>();
   private mesh: CollabPeerMesh | null = null;
+  private exchange: StudioAudioExchange | null = null;
+  private roomEpoch: string | null = null;
   private selfPeerId: string | null = null;
   private starting = false;
   private connected = false;
@@ -60,7 +70,25 @@ export class RealtimeCollabClient {
 
   constructor(private readonly origin: URL | null = STUDIO_SESSION_ORIGIN) {}
 
-  bind(callbacks: ClientCallbacks): void { this.callbacks = callbacks; }
+  bind(callbacks: ClientCallbacks): void {
+    this.callbacks = callbacks;
+    if (STUDIO_WAV_ENABLED && isTauri() && callbacks.openLocalWavDraft && callbacks.onPlayableWav) {
+      this.exchange = new StudioAudioExchange({
+        openReceivingDraft: callbacks.openLocalWavDraft,
+        onPlayableRegion: callbacks.onPlayableWav,
+        onState: (incoming, progress) => callbacks.onStudioAudio?.(incoming, progress),
+        sendOffer: (targetPeerId, offerId, draft) => this.send({type:'asset:offer',targetPeerId,offerId,draft}),
+        sendAnswer: (ref, decision) => this.send({type:'asset:answer',ref,decision}),
+      });
+    }
+  }
+  studioOfferAudio(target: string, draft: LocalStudioWavDraft, snapshot: DawHistorySnapshot, regionId: string) {
+    return this.exchange?.offer(target, draft, snapshot, regionId) ?? Promise.resolve(false);
+  }
+  studioAnswerAudio(ref: StudioWavOfferRef, decision: 'accept' | 'decline') {
+    return this.exchange?.decide(ref, decision) ?? false;
+  }
+  studioCancelAudio() { this.exchange?.cancel(); }
   isRemoteApplying(): boolean { return this.applying; }
   isConnected(): boolean { return this.connected; }
   getRoomCode(): string | null { return this.code; }
@@ -120,7 +148,8 @@ export class RealtimeCollabClient {
         if (this.confirmed) ws.close();
         else this.finish('Connection timed out. Try the invitation again.');
       }, 12000);
-      ws.onopen = () => this.send({ type: 'room:join', roomCode: code, displayName: this.name, resumeToken: this.resumeToken });
+      ws.onopen = () => this.send({ type: 'room:join', roomCode: code, displayName: this.name, resumeToken: this.resumeToken,
+        assetProtocol: this.exchange ? 2 : undefined });
       ws.onmessage = (event) => {
         if (this.ws !== ws || typeof event.data !== 'string' || event.data.length > MAX_FRAME) return;
         let msg: ServerToClientMessage;
@@ -172,7 +201,8 @@ export class RealtimeCollabClient {
           case 'peer:left':
             if (Array.isArray(msg.peers) && msg.peers.length <= 6) {
               if (msg.type === 'peer:joined') {
-                this.mesh?.updatePeers(Array.from(this.members.keys()).filter(id => id !== msg.peer.id));
+                this.mesh?.updatePeers(Array.from(this.members.keys()).filter(id => id !== msg.peer.id),
+                  Array.from(this.members.values()).filter(p => p.assetProtocol === 2 && p.id !== msg.peer.id).map(p => p.id));
                 this.seenCursor.delete(msg.peer.id);
               }
               this.updatePresenceMembers(msg.peers);
@@ -186,6 +216,12 @@ export class RealtimeCollabClient {
             }
             break;
           case 'rtc:signal': this.mesh?.receiveSignal(msg.fromPeerId, msg.signal); break;
+          case 'asset:offer': this.exchange?.receiveOffer(msg.fromPeerId, msg.grant); break;
+          case 'asset:answer':
+            if (msg.ref && (msg.decision === 'accept' || msg.decision === 'decline')) {
+              void this.exchange?.receiveAnswer(msg.fromPeerId, msg.ref, msg.decision);
+            }
+            break;
           case 'cursor:moved': this.acceptCursor(msg.peerId, msg.cursor, msg.selectedTrackId, msg.sequence); break;
           case 'state:ack': {
             if (!this.inFlight || this.inFlight.operationId !== msg.operationId || !this.confirmed ||
@@ -195,6 +231,7 @@ export class RealtimeCollabClient {
             if (msg.version === this.revision + 1) {
               this.confirmed = applySnapshotDelta(this.confirmed, pending.delta);
               this.revision = msg.version;
+              this.updateAudioBinding();
               this.flush();
             } else this.requestSync();
             break;
@@ -261,6 +298,7 @@ export class RealtimeCollabClient {
     const projected = rebase.safeDelta ? applySnapshotDelta(next, rebase.safeDelta) : next;
     this.confirmed = next;
     this.revision = version;
+    this.updateAudioBinding();
     this.applying = true;
     try { this.callbacks?.onRemoteStateUpdated({ snapshot: projected, senderName, label }); }
     finally { this.applying = false; }
@@ -304,10 +342,12 @@ export class RealtimeCollabClient {
   private openPresenceMesh(init: Init) {
     this.closePresenceMesh();
     this.selfPeerId = init.peerId;
+    this.roomEpoch = typeof init.roomEpoch === 'string' && /^[a-f0-9]{32}$/.test(init.roomEpoch) ? init.roomEpoch : null;
     this.mesh = new CollabPeerMesh({
       peerId: init.peerId,
       iceServers: Array.isArray(init.iceServers) ? init.iceServers.slice(0, 8) : [],
       sendSignal: (targetPeerId, signal) => { this.send({ type: 'rtc:signal', targetPeerId, signal }); },
+      onAssetChannel: this.exchange && this.roomEpoch ? link => this.exchange?.attach(link) : undefined,
       onCursor: (peerId, message) => this.acceptCursor(peerId, message.cursor, message.selectedTrackId, message.sequence),
     });
     this.updatePresenceMembers(init.peers);
@@ -321,10 +361,22 @@ export class RealtimeCollabClient {
     for (const id of this.seenCursor.keys()) {
       if (!this.members.has(id)) this.seenCursor.delete(id);
     }
-    this.mesh?.updatePeers(Array.from(this.members.keys()));
+    this.updateAudioBinding();
+    const audioPeers = this.exchange ? Array.from(this.members.values()).filter(p => p.assetProtocol === 2).map(p => p.id) : [];
+    this.mesh?.updatePeers(Array.from(this.members.keys()), audioPeers);
+  }
+
+  private updateAudioBinding() {
+    const self = this.selfPeerId ? this.members.get(this.selfPeerId) : undefined;
+    this.exchange?.update(this.connected && self?.assetProtocol === 2 && this.roomEpoch && this.code && this.selfPeerId
+      ? { roomCode: this.code, roomEpoch: this.roomEpoch, revision: this.revision,
+        localPeerId: this.selfPeerId, peerIds: Array.from(this.members.keys()) }
+      : null);
   }
 
   private closePresenceMesh() {
+    this.exchange?.update(null);
+    this.roomEpoch = null;
     this.mesh?.close();
     this.mesh = null;
     this.selfPeerId = null;
