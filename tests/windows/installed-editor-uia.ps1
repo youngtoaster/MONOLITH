@@ -137,19 +137,24 @@ function Editor-Window {
   }
 }
 function Open-Editor {
-  $button = Wait-For { if (!(Dismiss-BlockingDialog)) { Find-Control $main 'Pop out editors' } } 12 'RUNTIME NOT VERIFIED: WebView2 did not expose Pop out editors to UI Automation'
-  Trace 'Requesting editor via UIA'
-  Activate $main $button
-  try { return (Wait-For { Editor-Window } 8 'No adopted, visible HWND after UIA Invoke') } catch {
-    # Some providers' Invoke does not grant popup activation. Try a real,
-    # focused Enter only when this app's HWND and control own foreground.
-    $existing = Editor-Window
-    if ($existing) { return $existing }
+  # A focused Enter gives WebView2 real user activation. UIA Invoke
+  # can fail before opening the window or fail to grant activation.
+  $null = Wait-For {
+    if (Dismiss-BlockingDialog) { return }
     $button = Find-Control $main 'Pop out editors'
-    if (!$button) { throw 'RUNTIME NOT VERIFIED: editor activation failed and its button disappeared.' }
-    Activate $main $button -Keyboard
-    return (Wait-For { Editor-Window } 8 'Installed app did not create a distinct native editor HWND')
-  }
+    if (!$button) { return }
+    try {
+      Trace 'Requesting editor via scoped keyboard activation'
+      Activate $main $button -Keyboard
+      return $true
+    } catch {
+      if ($_.FullyQualifiedErrorId -ne 'ElementNotAvailableException' -and
+          $_.Exception -isnot [System.Windows.Automation.ElementNotAvailableException] -and
+          $_.Exception.InnerException -isnot [System.Windows.Automation.ElementNotAvailableException]) { throw }
+      Trace 'Pop out editors accessibility node expired before activation; reacquiring.'
+    }
+  } 12 'RUNTIME NOT VERIFIED: WebView2 did not expose a live Pop out editors control'
+  return (Wait-For { Editor-Window } 8 'Installed app did not create a distinct native editor HWND')
 }
 try {
   $settings = New-Object Diagnostics.ProcessStartInfo($exe)

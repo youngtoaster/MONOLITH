@@ -8,6 +8,7 @@ on:
       - src-tauri/Cargo.toml
       - src-tauri/examples/**
       - tests/layout/factory-editors.py
+      - tests/windows/installed-editor-uia.ps1
       - .github/workflows/windows-release.yml
   workflow_dispatch:
 
