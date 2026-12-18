@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Two real installed Windows/WebView2 MONOLITH instances, one synthetic WAV."""
 import argparse
+import ctypes
+from ctypes import wintypes
 import hashlib
 import json
 import math
@@ -47,7 +49,8 @@ def port():
 
 
 def http_get(url):
-    with urllib.request.urlopen(url, timeout=0.5) as response:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(url, timeout=0.5) as response:
         return response.read()
 
 
@@ -120,17 +123,41 @@ def fixture(base):
     return launch, canonical
 
 
+def owned_windows(pid):
+    """Non-invasive diagnostics: report a count, never UI text or command lines."""
+    owns = []
+    prototype = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    def inspect(hwnd, _):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(hwnd):
+            owns.append(hwnd)
+        return True
+    user32.EnumWindows(prototype(inspect), 0)
+    return len(owns)
+
+
 def start_desktop(exe, base, driver, launch=None):
     debug = port()
     env = dict(os.environ, APPDATA=str(base / "roaming"), LOCALAPPDATA=str(base / "local"),
                WEBVIEW2_USER_DATA_FOLDER=str(base / "webview"),
-               WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-address=127.0.0.1 --remote-debugging-port={debug}")
+               MONOLITH_QA_WEBVIEW2_PORT=str(debug))
+    env.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
     env.pop("WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER", None)
     cmd = [str(exe)] + ([str(launch)] if launch else [])
     app = subprocess.Popen(cmd, cwd=exe.parent, env=env)
     try:
         endpoint = f"http://127.0.0.1:{debug}"
-        wait_for(lambda: http_get(endpoint + "/json/version"), seconds=35)
+        def discover():
+            if app.poll() is not None:
+                raise RuntimeError(f"Test installation exited before webview discovery: {app.returncode}")
+            descriptor = json.loads(http_get(endpoint + "/json/version"))
+            return isinstance(descriptor.get("webSocketDebuggerUrl"), str)
+        try:
+            wait_for(discover, seconds=40)
+        except RuntimeError as error:
+            raise RuntimeError(f"No owned QA WebView2 inspector; visible app windows={owned_windows(app.pid)}, process alive={app.poll() is None}") from error
         browser = driver.chromium.connect_over_cdp(endpoint, timeout=12000)
         page = wait_for(lambda: next((candidate for ctx in browser.contexts for candidate in ctx.pages
             if "tauri.localhost" in candidate.url or candidate.url.startswith("tauri://")), None))

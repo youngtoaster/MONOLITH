@@ -45,7 +45,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build -- --mode studio-installed-qa
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --locked --release --manifest-path src-tauri/Cargo.toml
+          cargo build --locked --release --manifest-path src-tauri/Cargo.toml --features tauri/devtools
       - name: Build required Logic reader installer payload
         shell: pwsh
         run: |
