@@ -10,6 +10,8 @@ const toNative = (origin: string, key = code) =>
 test('desktop invite prefills a validated invite on only the configured HTTPS server', () => {
   assert.equal(readStudioDesktopInvitation(toNative(configured.origin), configured),
     `https://studio.example.invalid/studio-join.html#session=${code}`);
+  assert.equal(readStudioDesktopInvitation(toNative(configured.origin).replace('join#', 'join/#'), configured),
+    `https://studio.example.invalid/studio-join.html#session=${code}`);
   assert.equal(readStudioDesktopInvitation(toNative(configured.origin), null), null);
   assert.equal(readStudioDesktopInvitation(toNative('http://localhost:3000'), new URL('http://localhost:3000')), null);
   for (const received of [
@@ -25,7 +27,10 @@ test('desktop invite prefills a validated invite on only the configured HTTPS se
     toNative(configured.origin) + '&extra=a',
     toNative(configured.origin).replace('join#', 'join#' + 'x'.repeat(2048)),
     toNative(configured.origin).replace('join#', 'join?#'),
-    toNative(configured.origin).replace('join#', 'join/#'),
+    toNative(configured.origin).replace('join#', 'join//#'),
+    toNative(configured.origin).replace('join#', 'join/extra#'),
+    toNative(configured.origin).replace('join#', 'join/?#'),
+    toNative('https://other.example.invalid').replace('join#', 'join/#'),
     toNative(configured.origin).replace('join#', 'elsewhere#'),
     '/tmp/project.monolith',
   ]) assert.equal(readStudioDesktopInvitation(received, configured), null, received);

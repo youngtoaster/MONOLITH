@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 button = page.get_by_role("link", name="Open MONOLITH")
                 expect(button).to_be_visible()
                 native = urlsplit(button.get_attribute("href"))
-                assert (native.scheme, native.netloc, native.path, native.query) == ("monolith-studio", "join", "", "")
+                assert (native.scheme, native.netloc, native.path, native.query) == ("monolith-studio", "join", "/", "")
                 assert parse_qs(native.fragment) == {"session": [CODE], "origin": [origin]}
                 page.get_by_role("button", name="Copy invite").click()
                 expect(page.locator("#copy-status")).to_contain_text("Invite copied")

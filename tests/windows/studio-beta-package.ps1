@@ -91,6 +91,15 @@ function Record-SyntheticArgv([int]$processId, [string]$expectedUri) {
 }
 
 function Dismiss-KnownDialog($Root) {
+  # The invitation-specific action only surfaces for a validated startup URI.
+  $review = Named-Control $Root 'Review Studio Invite'
+  if ($review) {
+    $invoke = $null
+    if ($review.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
+      $invoke.Invoke()
+      return 'Review Studio Invite'
+    }
+  }
   foreach ($dialog in @(
     @{Name='MONOLITH Workspace Setup'; Action='Skip Setup'},
     @{Name='MONOLITH Projects & Templates'; Action='Close modal'}

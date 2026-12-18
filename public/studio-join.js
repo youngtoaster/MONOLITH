@@ -13,7 +13,7 @@
   invite.hash = new URLSearchParams({session: codes[0]}).toString();
   input.value = invite.href;
   if (location.protocol === 'https:') {
-    const launch = new URL('monolith-studio://join');
+    const launch = new URL('monolith-studio://join/');
     launch.hash = new URLSearchParams({origin: location.origin, session: codes[0]}).toString();
     link.href = launch.href;
     status.textContent = 'Open the app to review this invitation. You won’t join until you confirm.';

@@ -1,13 +1,17 @@
 import { isValidRoomCode } from './collabProtocol';
 import { STUDIO_INVITATION_PATH, studioInvitationUrl } from './studioSessionOrigin';
 
-export const STUDIO_LAUNCH_PREFIX = 'monolith-studio://join#';
+const STUDIO_LAUNCH_PREFIXES = ['monolith-studio://join/#', 'monolith-studio://join#'] as const;
 
 /** This opens a confirmation form only. The link may not change the trusted endpoint. */
 export function readStudioDesktopInvitation(value: unknown, origin: URL | null): string | null {
   if (!origin || origin.protocol !== 'https:' || typeof value !== 'string' ||
-      value.length > 2048 || !value.startsWith(STUDIO_LAUNCH_PREFIX)) return null;
-  const query = new URLSearchParams(value.slice(STUDIO_LAUNCH_PREFIX.length));
+      value.length > 2048) return null;
+  // Windows ShellExecute canonicalizes an empty path to '/'. Allow exactly
+  // that path and the older no-path form, not arbitrary launch destinations.
+  const prefix = STUDIO_LAUNCH_PREFIXES.find(candidate => value.startsWith(candidate));
+  if (!prefix) return null;
+  const query = new URLSearchParams(value.slice(prefix.length));
   const entries = [...query.entries()];
   const sources = query.getAll('origin');
   const codes = query.getAll('session');

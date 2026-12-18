@@ -309,7 +309,7 @@ export function App() {
       {MULTIPLAYER_ENABLED && <MultiplayerOverlay blocked={modalOpen} />}
 
       {/* Modals */}
-      <WorkspaceSetupModal />
+      <WorkspaceSetupModal studioInvitePending={bootReady && !!desktopInvite && !handledStudioInvite.current} />
       <ProjectCloseGuard />
       <YouTubeImportModal />
       <FindBpmModal />
