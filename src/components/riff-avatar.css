@@ -69,7 +69,7 @@
 }
 .riff-avatar-choice {
   position: fixed;
-  z-index: 16;
+  z-index: 49;
   inset-block-start: clamp(90px, 25vh, 132px);
   inset-inline-end: 12px;
   box-sizing: border-box;
@@ -87,7 +87,7 @@
   pointer-events: none;
 }
 .riff-avatar-choice button { pointer-events: auto; }
-.studio-console:has(.studio-drawer[data-expanded=true]) .riff-avatar-choice { display: none; }
+body:has(.studio-console .studio-drawer[data-expanded=true]) .riff-avatar-choice { display: none; }
 @keyframes riff-breathe { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
 @keyframes riff-listen { 0%, 100% { transform: rotate(-2deg); } 48% { transform: rotate(3deg); } }
 @keyframes riff-shimmer { 0%, 100% { transform: rotate(-13deg); opacity: .6; } 50% { transform: rotate(24deg); opacity: 1; } }

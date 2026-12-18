@@ -20,6 +20,7 @@ import { useDawStore } from '../store/useDawStore';
 import type { SourceBeatMetadata, YouTubeTaskProgress, YouTubeVideoInfo } from '../types/daw';
 import { buildWaveformSvgPath } from '../utils/waveformRenderer';
 import { StudioModalShell } from './StudioModalShell';
+import './studio-audio-workflow.css';
 
 interface LogEntry {
   id: number;
@@ -234,21 +235,18 @@ export const YouTubeImportModal: React.FC = () => {
       }
       title="Import audio"
       subtitle="Choose local audio files or import a beat from a link."
-      bodyClassName="flex-1 min-h-0 flex flex-col overflow-hidden text-[12px]"
+      bodyClassName="studio-audio-flow flex-1 min-h-0 flex flex-col overflow-hidden"
     >
       {/* Mode Tabs */}
-      <div className="px-6 pt-3 border-b border-white/[0.08] bg-[#101217] flex gap-2 shrink-0">
+      <div className="studio-audio-flow-modes" role="group" aria-label="Audio source">
         <button
           type="button"
           onClick={() => {
             setTab('local');
             setErrorMsg(null);
           }}
-          className={`px-3.5 py-2.5 text-[11.5px] font-semibold border-b-2 transition-colors flex items-center gap-2 ${
-            tab === 'local'
-              ? 'border-[#38B2C4] text-white'
-              : 'border-transparent text-[#8B93A4] hover:text-[#D5DCE6]'
-          }`}
+          aria-pressed={tab === 'local'}
+          className="studio-audio-flow-mode"
         >
           <FolderOpen size={13} className="text-[#38B2C4]" />
           <span>Local Audio File (100% Offline)</span>
@@ -259,30 +257,26 @@ export const YouTubeImportModal: React.FC = () => {
             setTab('youtube');
             setErrorMsg(null);
           }}
-          className={`px-3.5 py-2.5 text-[11.5px] font-semibold border-b-2 transition-colors flex items-center gap-2 ${
-            tab === 'youtube'
-              ? 'border-[#E59A3C] text-white'
-              : 'border-transparent text-[#8B93A4] hover:text-[#D5DCE6]'
-          }`}
+          aria-pressed={tab === 'youtube'}
+          className="studio-audio-flow-mode"
         >
           <Wifi size={13} className="text-[#E59A3C]" />
           <span>YouTube URL (Online)</span>
         </button>
       </div>
 
-      <div className="p-6 space-y-4 overflow-y-auto flex-1 min-h-0">
+      <div className="studio-audio-flow-scroll flex-1 min-h-0 overflow-y-auto">
           {errorMsg && (
-            <div className="px-3 py-2.5 rounded bg-[#E04F5F]/12 border border-[#E04F5F]/40 text-[#F48B96] text-[12px]">
+            <div className="studio-audio-flow-error" role="alert">
               {errorMsg}
             </div>
           )}
 
           {tab === 'local' ? (
             <div className="space-y-4">
-              <div className="p-4 rounded bg-studio-base border border-studio-line space-y-2">
-                <div className="text-[13px] font-semibold text-studio-ink">
-                  Decode &amp; Copy Any Local Audio File into Your Session
-                </div>
+              <section className="studio-audio-flow-card space-y-2" aria-label="Import from device">
+                <span className="studio-audio-flow-eyebrow">Offline · Local files</span>
+                <h2>Bring audio into your session</h2>
                 <p className="text-[12px] text-[#949AA8] leading-relaxed">
                   Supports <span className="font-mono text-[#D8DCE6]">.wav</span>,{' '}
                   <span className="font-mono text-[#D8DCE6]">.mp3</span>,{' '}
@@ -293,18 +287,18 @@ export const YouTubeImportModal: React.FC = () => {
                   MONOLITH&apos;s built-in Rust decoder and sample-rate converter. Automatically computes
                   waveform peaks, onset transients, BPM, and EBU R128 loudness.
                 </p>
-              </div>
-              <div className="flex justify-end gap-2">
+              </section>
+              <div className="studio-audio-flow-actions">
                 <button
                   onClick={() => setOpen(false)}
-                  className="h-9 px-3.5 rounded bg-[#1E2129] hover:bg-[#272B35] text-[12px] text-[#C8CCD6]"
+                  className="studio-audio-flow-button"
                 >
                   Cancel
                 </button>
                 <button
                   onClick={handleLocalImport}
                   disabled={!isTauriRuntime()}
-                  className="h-9 px-4 rounded bg-[#38B2C4] hover:bg-[#4CC3D4] text-[#0C0C0E] text-[12px] font-bold flex items-center gap-2 disabled:opacity-40"
+                  className="studio-audio-flow-button studio-audio-flow-primary"
                 >
                   <FileAudio size={14} />
                   Browse Local Audio File...
@@ -314,8 +308,8 @@ export const YouTubeImportModal: React.FC = () => {
           ) : (
             <div className="space-y-4">
               {/* Embedded In-App Tool Status & Installer (Zero CMD/PowerShell popups) */}
-              <div className="p-3.5 rounded bg-studio-base border border-studio-line space-y-2.5">
-                <div className="flex items-center justify-between gap-3">
+              <div className="studio-audio-flow-card space-y-2.5">
+                <div className="studio-audio-flow-card-heading">
                   <div className="min-w-0">
                     <div className="text-[11.5px] font-semibold text-studio-ink flex items-center gap-1.5">
                       {toolsReady ? (
@@ -337,11 +331,7 @@ export const YouTubeImportModal: React.FC = () => {
                   <button
                     onClick={handleInstallTools}
                     disabled={busy || !isTauriRuntime()}
-                    className={`h-8 px-3 rounded border text-[11px] font-semibold flex items-center gap-1.5 shrink-0 disabled:opacity-45 ${
-                      toolsReady
-                        ? 'bg-studio-raised hover:bg-[#252935] border-[#313644] text-[#C8CDD8]'
-                        : 'bg-studio-raised hover:bg-[#2C3140] border-[#E59A3C]/45 text-[#F2B15B]'
-                    }`}
+                    className="studio-audio-flow-button"
                   >
                     {toolsReady ? <RefreshCw size={12} /> : <DownloadCloud size={13} />}
                     {status === 'installing'
@@ -353,13 +343,13 @@ export const YouTubeImportModal: React.FC = () => {
                 </div>
 
                 <div className="grid grid-cols-2 gap-2 text-[10.5px] font-mono">
-                  <div className="px-2.5 py-1.5 rounded bg-[#14171D] border border-studio-line flex items-center justify-between">
+                  <div className="studio-audio-flow-chip">
                     <span className="text-studio-muted">yt-dlp.exe</span>
                     <span className={ytTools?.yt_dlp_found ? 'text-[#45C486]' : 'text-[#E59A3C]'}>
                       {ytTools?.yt_dlp_found ? 'Installed' : 'Required'}
                     </span>
                   </div>
-                  <div className="px-2.5 py-1.5 rounded bg-[#14171D] border border-studio-line flex items-center justify-between">
+                  <div className="studio-audio-flow-chip">
                     <span className="text-studio-muted">ffmpeg.exe</span>
                     <span className={ytTools?.ffmpeg_found ? 'text-[#45C486]' : 'text-[#E59A3C]'}>
                       {ytTools?.ffmpeg_found ? 'Installed' : 'Required'}
@@ -370,12 +360,12 @@ export const YouTubeImportModal: React.FC = () => {
 
               {/* URL + Inspect Info + Import Actions */}
               <div>
-                <label className="block text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted mb-1.5">
+                <label htmlFor="studio-youtube-url" className="studio-audio-flow-eyebrow block mb-1.5">
                   YouTube Video URL
                 </label>
-                <div className="flex items-center gap-2">
+                <div className="studio-audio-flow-url">
                   <input
-                    type="url"
+                    id="studio-youtube-url" type="url"
                     value={urlInput}
                     disabled={busy}
                     onChange={(e) => {
@@ -388,13 +378,13 @@ export const YouTubeImportModal: React.FC = () => {
                       }
                     }}
                     placeholder="https://www.youtube.com/watch?v=..."
-                    className="flex-1 h-9 px-3 rounded bg-studio-base border border-studio-line text-[12px] font-mono text-studio-ink focus:outline-none focus:border-[#E59A3C] disabled:opacity-50"
+                    className="studio-audio-flow-input"
                   />
                   <button
                     type="button"
                     onClick={handleLookupInfo}
                     disabled={busy || !urlInput.trim() || !isTauriRuntime()}
-                    className="h-9 px-3 rounded bg-[#23262E] hover:bg-[#2C303A] border border-[#323743] text-[11.5px] font-semibold text-[#E2E6EE] flex items-center gap-1.5 whitespace-nowrap disabled:opacity-45"
+                    className="studio-audio-flow-button"
                   >
                     <Info size={13} className="text-[#38B2C4]" />
                     {status === 'checking-info' ? 'Loading Info...' : 'Get Info'}
@@ -403,7 +393,7 @@ export const YouTubeImportModal: React.FC = () => {
                     type="button"
                     onClick={handleFetchYouTube}
                     disabled={busy || !urlInput.trim() || !isTauriRuntime()}
-                    className="h-9 px-4 rounded bg-[#E59A3C] hover:bg-[#EEAC54] text-[#0C0C0E] text-[12px] font-bold whitespace-nowrap disabled:opacity-45"
+                    className="studio-audio-flow-button studio-audio-flow-primary"
                   >
                     {status === 'fetching' ? 'Downloading...' : 'Import WAV'}
                   </button>
@@ -412,7 +402,7 @@ export const YouTubeImportModal: React.FC = () => {
 
               {/* Live In-App Video Metadata Card */}
               {videoInfo && (
-                <div className="p-3 rounded bg-[#161920] border border-[#2A2E39] space-y-1.5">
+                <div className="studio-audio-flow-card space-y-2.5">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-[12.5px] font-semibold text-studio-ink truncate">
@@ -441,7 +431,7 @@ export const YouTubeImportModal: React.FC = () => {
 
               {/* Embedded Progress Bar + Silent Activity Log */}
               {(busy || logs.length > 0) && (
-                <div className="p-3 rounded bg-[#0C0E12] border border-[#242832] space-y-2.5">
+                <div className="studio-audio-flow-card space-y-2.5">
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2 min-w-0">
                       <Radio
@@ -457,9 +447,10 @@ export const YouTubeImportModal: React.FC = () => {
                     </span>
                   </div>
 
-                  <div className="h-1.5 w-full rounded-full bg-[#1C2029] overflow-hidden">
+                  <div className="studio-audio-flow-meter" role="progressbar" aria-label="Audio import progress"
+                    aria-valuenow={Math.round(Math.max(0, Math.min(100, progressPct)))}>
                     <div
-                      className="h-full bg-[#38B2C4] transition-all duration-150"
+                      className="studio-audio-flow-meter-fill"
                       style={{ width: `${Math.max(0, Math.min(100, progressPct))}%` }}
                     />
                   </div>
@@ -494,7 +485,7 @@ export const YouTubeImportModal: React.FC = () => {
               )}
 
               {result && (
-                <div className="p-3.5 rounded bg-[#161920] border border-studio-line space-y-3">
+                <div className="studio-audio-flow-card space-y-2.5">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-[13px] font-semibold text-studio-ink truncate">
@@ -553,13 +544,13 @@ export const YouTubeImportModal: React.FC = () => {
                         setResult(null);
                         setStatus('idle');
                       }}
-                      className="h-8 px-3 rounded bg-[#20232B] hover:bg-[#292D38] text-[11.5px] text-[#C8CDD8]"
+                      className="studio-audio-flow-button"
                     >
                       Discard
                     </button>
                     <button
                       onClick={handleCommitYouTube}
-                      className="h-8 px-4 rounded bg-[#E59A3C] hover:bg-[#EEAC54] text-[#0C0C0E] text-[11.5px] font-bold"
+                      className="studio-audio-flow-button studio-audio-flow-primary"
                     >
                       Add Beat to Session
                     </button>
@@ -603,13 +594,14 @@ export const FindBpmModal: React.FC = () => {
       accent="amber"
       icon={<Activity size={15} className="text-[#E59A3C]" />}
       title="BPM & Key Finder"
+      bodyClassName="studio-audio-flow studio-audio-flow-scroll overflow-y-auto"
       subtitle="Analyze the tempo and key of an audio file."
       footer={
         <>
           <button
             type="button"
             onClick={close}
-            className="h-8 px-3.5 rounded-[6px] hw-keycap border border-white/[0.08] text-[11.5px] font-medium text-[#D5DCE6] hover:text-white"
+            className="studio-audio-flow-button"
           >
             Cancel
           </button>
@@ -617,21 +609,21 @@ export const FindBpmModal: React.FC = () => {
             <button
               type="button"
               onClick={applyBpm}
-              className="h-8 px-3 rounded-[6px] hw-well border border-[#E59A3C]/45 hover:border-[#E59A3C] text-[#F2B15B] text-[11px] font-semibold"
+              className="studio-audio-flow-button"
             >
               Sync Tempo
             </button>
             <button
               type="button"
               onClick={() => applyKey(useAltKey)}
-              className="h-8 px-3 rounded-[6px] hw-well border border-[#38B2C4]/45 hover:border-[#38B2C4] text-[#69CDDC] text-[11px] font-semibold"
+              className="studio-audio-flow-button"
             >
               Sync Key
             </button>
             <button
               type="button"
               onClick={() => applyBoth(useAltKey)}
-              className="h-8 px-4 rounded-[6px] bg-[#E59A3C] hover:bg-[#EEAC54] text-[#08090E] text-[11.5px] font-bold shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]"
+              className="studio-audio-flow-button studio-audio-flow-primary"
             >
               Sync BPM &amp; Key
             </button>
@@ -649,11 +641,9 @@ export const FindBpmModal: React.FC = () => {
         </div>
       </div>
 
-      <div className="space-y-2">
-        <div className="text-[10px] font-bold uppercase tracking-[0.09em] text-[#8E96A8]">
-          Tempo Candidates (BPM)
-        </div>
-        <div className="grid grid-cols-3 gap-2.5">
+      <div className="studio-audio-flow-card space-y-2">
+        <h2>Tempo Candidates (BPM)</h2>
+        <div className="studio-audio-flow-tempos">
           {candidates.map((c) => {
             const active = bpmModal.selectedMultiplier === c.mult;
             return (
@@ -661,13 +651,10 @@ export const FindBpmModal: React.FC = () => {
                 key={c.mult}
                 type="button"
                 onClick={() => setMultiplier(c.mult)}
-                className={`py-2.5 px-2 rounded-[8px] border flex flex-col items-center transition-colors ${
-                  active
-                    ? 'bg-[#201A12] border-[#E59A3C] text-white'
-                    : 'hw-well border-white/[0.08] text-[#A0A8B8] hover:border-white/[0.18]'
-                }`}
+                aria-pressed={active}
+                className="studio-audio-flow-option flex flex-col items-center"
               >
-                <span className="text-[9.5px] uppercase tracking-wide text-[#8890A2]">
+                <span className="studio-audio-flow-eyebrow">
                   {c.label}
                 </span>
                 <span className="text-[16px] font-mono font-bold mt-0.5 tabular-nums text-studio-ink">
@@ -679,38 +666,30 @@ export const FindBpmModal: React.FC = () => {
         </div>
       </div>
 
-      <div className="space-y-2">
-        <div className="text-[10px] font-bold uppercase tracking-[0.09em] text-[#8E96A8]">
-          Detected Musical Key
-        </div>
+      <div className="studio-audio-flow-card space-y-2">
+        <h2>Detected Musical Key</h2>
         <div className="grid grid-cols-2 gap-2.5">
           <button
             type="button"
             onClick={() => setUseAltKey(false)}
-            className={`py-2.5 px-3.5 rounded-[8px] border flex items-center justify-between transition-colors ${
-              !useAltKey
-                ? 'bg-[#122027] border-[#38B2C4] text-white'
-                : 'hw-well border-white/[0.08] text-[#A0A8B8] hover:border-white/[0.18]'
-            }`}
+            aria-pressed={!useAltKey}
+            className="studio-audio-flow-option flex flex-wrap items-center justify-between gap-1"
           >
-            <span className="text-[9.5px] uppercase tracking-wide text-[#8890A2]">Primary</span>
-            <span className="text-[14px] font-mono font-bold text-[#69CDDC]">
+            <span className="studio-audio-flow-eyebrow">Primary</span>
+            <span className="text-[14px] font-mono font-bold text-studio-ink">
               {bpmModal.detectedKeyRoot} {bpmModal.detectedKeyScale}
             </span>
           </button>
           <button
             type="button"
             onClick={() => setUseAltKey(true)}
-            className={`py-2.5 px-3.5 rounded-[8px] border flex items-center justify-between transition-colors ${
-              useAltKey
-                ? 'bg-[#122027] border-[#38B2C4] text-white'
-                : 'hw-well border-white/[0.08] text-[#A0A8B8] hover:border-white/[0.18]'
-            }`}
+            aria-pressed={useAltKey}
+            className="studio-audio-flow-option flex flex-wrap items-center justify-between gap-1"
           >
-            <span className="text-[9.5px] uppercase tracking-wide text-[#8890A2]">
+            <span className="studio-audio-flow-eyebrow">
               Relative / Alt
             </span>
-            <span className="text-[13.5px] font-mono font-semibold text-[#E0E5EE]">
+            <span className="text-[13.5px] font-mono font-semibold text-studio-ink">
               {bpmModal.altKeyRoot} {bpmModal.altKeyScale}
             </span>
           </button>

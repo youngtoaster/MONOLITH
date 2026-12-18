@@ -1227,7 +1227,7 @@ export const ArrangeTimeline: React.FC = () => {
                 <div
                   role="menu"
                   aria-label="Add track type"
-                  className="absolute left-0 top-full mt-1.5 w-48 bg-studio-surface/95 backdrop-blur-md border border-white/[0.1] rounded-[6px] py-1 shadow-[0_18px_48px_rgba(0,0,0,0.75)] z-50"
+                  className="studio-menu-surface absolute left-0 top-full mt-1.5 w-52 py-1 z-50"
                 >
                   {(
                     [
@@ -1242,19 +1242,18 @@ export const ArrangeTimeline: React.FC = () => {
                       type="button"
                       role="menuitem"
                       onClick={() => handleAddTrackChoice(kind)}
-                      className="w-full px-3 py-1.5 text-left text-[11px] text-studio-ink hover:bg-white/[0.07] flex items-center justify-between transition-colors"
                     >
                       <span>{label}</span>
-                      <span className="font-mono text-[9px] text-[#6E7380] uppercase">{kind}</span>
+                      <span className="studio-menu-meta uppercase">{kind}</span>
                     </button>
                   ))}
                   <button type="button" role="menuitem"
-                    className="flex items-center gap-2 w-full px-3 py-1.5 border-t border-white/10 text-left text-[11px] text-studio-ink hover:bg-white/[0.07]"
+                    className="studio-menu-row--icon"
                     onClick={() => {
                       setAddTrackOpen(false);
                       void useDawStore.getState().importLocalAudioToTrack();
                     }}>
-                    <FileAudio size={13} aria-hidden="true" /> Import audio file…
+                    <FileAudio size={13} aria-hidden="true" /><span>Import audio file…</span>
                   </button>
                 </div>
               )}
@@ -2495,12 +2494,12 @@ export const ArrangeTimeline: React.FC = () => {
       </dialog>
       {fadeIds.length>0 && fadeIds.every(id=>regions.some(r=>r.id===id)) && <FadeEditor side={fadeSide} clips={fadeIds.map(id=>regions.find(r=>r.id===id)!)} close={()=>{setFadeIds([]);setFadeSide(undefined);}}/>}
       {contextMenu && (
-        <div ref={menuRef} popover="manual" tabIndex={-1} role="menu" aria-label="Timeline commands" className="timeline-menu"
+        <div ref={menuRef} popover="manual" tabIndex={-1} role="menu" aria-label="Timeline commands" className="studio-menu-surface timeline-menu"
           style={{left:Math.max(4,Math.min(contextMenu.x,window.innerWidth-260)),top:contextMenu.y}}>
-          <div className="timeline-menu-title">{contextMenu.edge ? 'Fade '+contextMenu.edge+' · '+activeClip?.name :
+          <div className="studio-menu-title timeline-menu-title">{contextMenu.edge ? 'Fade '+contextMenu.edge+' · '+activeClip?.name :
             !contextMenu.regionId ? targetTrack?.name : selected.length>1 ? selected.length+' selected clips' : activeClip?.name}</div>
           <div className="timeline-menu-items">
-          {!contextMenu.regionId ? trackCommands.map(c=><button key={c.label} role="menuitem" onClick={()=>{closeMenu();c.run();}}>{c.label}</button>) :
+          {!contextMenu.regionId ? trackCommands.map(c=><button key={c.label} role="menuitem" data-tone={c.label === 'Delete track' ? 'danger' : undefined} onClick={()=>{closeMenu();c.run();}}>{c.label}</button>) :
             contextMenu.edge && activeClip ? <>
               {(['Pitch','Rate'] as const).map(property => {
                 const key = `fade${contextMenu.edge === 'in' ? 'In' : 'Out'}${property}` as const;
@@ -2529,9 +2528,9 @@ export const ArrangeTimeline: React.FC = () => {
           }}>Play from here</button>
           {commands.map(c => (
             <button key={c.key} role="menuitem" disabled={!c.enabled}
-              className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-white/10 focus-visible:bg-white/10 disabled:opacity-35"
+              data-tone={c.key === 'Backspace' ? 'danger' : undefined}
               onClick={() => { c.run(); closeMenu(); }}>
-              {c.label}<kbd className="text-[10px] opacity-70">{c.key.replace('Mod', /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl').replace('ArrowLeft', '←').replace('ArrowRight', '→')}</kbd>
+              <span>{c.label}</span><kbd>{c.key.replace('Mod', /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl').replace('ArrowLeft', '←').replace('ArrowRight', '→')}</kbd>
             </button>
           ))}</>}
           </div>

@@ -1,0 +1,124 @@
+/* Owned by the Save Project and Software Update dialog bodies and actions. */
+.studio-task-dialog-body {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  overflow-y: auto;
+  padding: clamp(12px, 3vw, 24px);
+  color: var(--desk-ink);
+  font-size: 13px;
+}
+.studio-task-card {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--desk-line);
+  border-radius: 10px;
+  background: var(--desk-surface);
+}
+.studio-task-field, .studio-task-progress, .studio-task-preview { display: grid; gap: 8px; }
+.studio-task-preview {
+  border-inline-start: 2px solid var(--mono-accent);
+  background: color-mix(in srgb, var(--mono-accent) 8%, var(--desk-surface));
+}
+.studio-task-kicker {
+  color: var(--desk-muted);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+.studio-task-heading { font-weight: 700; overflow-wrap: anywhere; }
+.studio-task-muted, .studio-task-footer-note { color: var(--desk-muted); }
+.studio-task-footer-note { font-size: 11px; }
+.studio-task-path { font-family: 'JetBrains Mono', monospace; font-size: 11px; overflow-wrap: anywhere; }
+.studio-task-input, .studio-task-location {
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 7px 10px;
+  border: 1px solid var(--desk-line);
+  border-radius: 7px;
+  background: var(--desk-base);
+  color: var(--desk-ink);
+}
+.studio-task-input::placeholder { color: var(--desk-muted); }
+.studio-task-location { display: flex; align-items: center; gap: 7px; flex: 1 1 120px; overflow: hidden; }
+.studio-task-line, .studio-task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.studio-task-line { justify-content: space-between; }
+.studio-task-action, .studio-task-text-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  max-width: 100%;
+  padding: 7px 11px;
+  border: 1px solid var(--desk-line);
+  border-radius: 7px;
+  background: var(--desk-raised);
+  color: var(--desk-ink);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.2;
+}
+.studio-task-action svg { flex-shrink: 0; }
+.studio-task-primary {
+  background: color-mix(in srgb, var(--mono-accent) 67%, #f6fcff);
+  border-color: transparent;
+  color: #111820;
+}
+.studio-task-action:is(:enabled, a):hover {
+  background: color-mix(in srgb, var(--mono-accent) 13%, var(--desk-raised));
+  border-color: var(--mono-accent);
+}
+.studio-task-action.studio-task-primary:enabled:hover {
+  background: color-mix(in srgb, var(--mono-accent) 49%, #f6fcff);
+}
+.studio-task-quiet { color: var(--desk-muted); background: var(--desk-base); }
+.studio-task-text-action { min-height: 28px; padding: 5px 7px; color: var(--desk-muted); }
+.studio-task-action:disabled, .studio-task-input:disabled { opacity: .55; cursor: not-allowed; }
+.studio-task-action:focus-visible, .studio-task-input:focus-visible, .studio-task-text-action:focus-visible {
+  outline: 2px solid var(--mono-accent);
+  outline-offset: 2px;
+}
+.studio-task-icon { color: var(--mono-accent); }
+.studio-task-notice {
+  --task-tone: #f36e7b;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--desk-line);
+  border-inline-start: 2px solid var(--task-tone);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--task-tone) 9%, var(--desk-surface));
+  color: var(--desk-ink);
+  overflow-wrap: anywhere;
+}
+.studio-task-notice[data-warning='true'] { --task-tone: #e59a3c; }
+.studio-task-notice > svg { color: var(--task-tone); }
+.studio-task-meter {
+  height: 7px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--desk-base);
+  border: 1px solid var(--desk-line);
+}
+.studio-task-meter-fill { height: 100%; background: var(--mono-accent); }
+.studio-task-notes {
+  max-height: 12rem;
+  overflow-y: auto;
+  border-radius: 7px;
+  padding: 10px;
+  background: var(--desk-base);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

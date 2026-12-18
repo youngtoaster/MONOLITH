@@ -373,9 +373,9 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                   top: fileMenuPos.top,
                   maxHeight: `calc(100dvh - ${fileMenuPos.top + 8}px)`,
                 }}
-                className="studio-file-menu w-[360px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-[10px] bg-gradient-to-b from-[#1A1D24] to-[#121419] border border-white/[0.14] py-2 shadow-[0_28px_72px_rgba(0,0,0,0.92),inset_0_1px_0_rgba(255,255,255,0.08)] z-[9990]"
+                className="studio-menu-surface studio-file-menu w-[360px] max-w-[calc(100vw-16px)] overflow-y-auto z-[9990]"
               >
-                <div className="mx-3 mb-1.5 px-2.5 py-2 rounded-[6px] hw-well border border-white/[0.06] flex items-center justify-between gap-2 text-[10.5px] font-mono text-[#9098AA]">
+                <div className="studio-menu-title mx-2 mb-1.5 flex items-center justify-between gap-2 text-[11px] font-mono">
                   <span className="truncate font-semibold text-[#E8ECF4]">{projectTitle}.mono</span>
                   {savingProject ? (
                     <span className="text-[9.5px] text-studio-muted shrink-0">Saving…</span>
@@ -388,7 +388,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                   )}
                 </div>
 
-                <div className="px-3.5 pt-1 pb-1 text-[9.5px] font-bold uppercase tracking-[0.1em] text-[#6F7788]">
+                <div className="studio-menu-heading">
                   Session &amp; Projects
                 </div>
                 <button
@@ -402,9 +402,9 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                 >
                   <FolderOpen className="w-3.5 h-3.5 text-[#E59A3C]" />
                   <span>Project library…</span>
-                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-studio-muted">
+                  <kbd>
                     Ctrl+O
-                  </span>
+                  </kbd>
                 </button>
                 {isLogic && <button type="button" role="menuitem" tabIndex={-1} disabled={isRecording || logicPlaybackBusy || sessionAudio?.phase === 'preparing'}
                   title="Clean playback starts dry. Open or enable individual inserts to hear them. Exports use the full mix."
@@ -471,9 +471,9 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                 >
                   <Save className="w-3.5 h-3.5 text-[#45C486]" />
                   <span>Save</span>
-                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-studio-muted">
+                  <kbd>
                     Ctrl+S
-                  </span>
+                  </kbd>
                 </button>
                 <button
                   type="button"
@@ -486,9 +486,9 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                 >
                   <FilePlus2 className="w-3.5 h-3.5 text-[#38B2C4]" />
                   <span>Save As...</span>
-                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-studio-muted">
+                  <kbd>
                     Ctrl+Shift+S
-                  </span>
+                  </kbd>
                 </button>
                 <button
                   type="button"
@@ -501,9 +501,9 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                 >
                   <CopyPlus className="w-3.5 h-3.5 text-[#E59A3C]" />
                   <span>Save As Copy...</span>
-                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-studio-muted">
+                  <kbd>
                     Ctrl+Alt+S
-                  </span>
+                  </kbd>
                 </button>
                 <button
                   type="button"
@@ -519,7 +519,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                 </button>
 
                 <div className="my-1.5 mx-3 border-t border-white/[0.07]" />
-                <div className="px-3.5 pb-1 text-[9.5px] font-bold uppercase tracking-[0.1em] text-[#6F7788]">
+                <div className="studio-menu-heading">
                   Audio &amp; Rendering
                 </div>
                 <button
@@ -533,9 +533,9 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                 >
                   <FileAudio className="w-3.5 h-3.5 text-[#38B2C4]" />
                   <span>Import Audio (WAV/MP3)...</span>
-                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-mono text-studio-muted">
+                  <kbd>
                     Ctrl+I
-                  </span>
+                  </kbd>
                 </button>
                 <button
                   type="button"
@@ -563,7 +563,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                 </button>
 
                 <div className="my-1.5 mx-3 border-t border-white/[0.07]" />
-                <div className="px-3.5 pb-1 text-[9.5px] font-bold uppercase tracking-[0.1em] text-[#6F7788]">
+                <div className="studio-menu-heading">
                   Engine &amp; System
                 </div>
                 <button
@@ -1039,12 +1039,12 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                     top: historyMenuPos.top,
                     maxHeight: 'min(360px, calc(100vh - 104px))',
                   }}
-                  className="w-[296px] flex flex-col rounded-[10px] bg-gradient-to-b from-[#1A1D24] to-[#121419] border border-white/[0.14] py-2 shadow-[0_28px_72px_rgba(0,0,0,0.92),inset_0_1px_0_rgba(255,255,255,0.08)] z-[9990]"
+                  className="studio-menu-surface w-[296px] max-w-[calc(100vw-16px)] flex flex-col py-2 z-[9990]"
                 >
-                  <div className="px-3 pb-1.5 mb-1 border-b border-white/[0.07] flex items-center justify-between gap-2">
+                  <div className="studio-menu-rule px-3 pb-1.5 mb-1 border-b flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
                       <History className="w-3.5 h-3.5 text-[#38B2C4]" />
-                      <span className="text-[10px] font-bold uppercase tracking-[0.1em] text-[#C8CDD6]">
+                      <span className="font-semibold text-studio-ink text-[11px]">
                         Edit History
                       </span>
                     </div>
@@ -1059,7 +1059,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                             clearCommandHistory();
                             setHistoryMenuOpen(false);
                           }}
-                          className="text-[9.5px] text-studio-muted hover:text-[#F47F88] transition-colors"
+                          data-tone="danger" className="text-[10px] transition-colors"
                         >
                           Clear
                         </button>
@@ -1083,11 +1083,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                           jumpHistoryTo(0);
                           setHistoryMenuOpen(false);
                         }}
-                        className={`w-full px-2.5 py-1.5 rounded-[6px] text-left text-[11px] flex items-center justify-between gap-2 transition-colors ${
-                          commandHistory.past.length === 0
-                            ? 'bg-[#38B2C4]/16 text-[#8EE2EE] border border-[#38B2C4]/30'
-                            : 'text-studio-muted hover:bg-white/[0.06] hover:text-[#EEF1F6]'
-                        }`}
+                        aria-current={commandHistory.past.length === 0 ? true : undefined}
                       >
                         <span className="truncate font-medium">Initial Session State</span>
                         <span className="font-mono text-[9px] text-[#6F7788] shrink-0">#0</span>
@@ -1105,11 +1101,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                               jumpHistoryTo(cursor);
                               setHistoryMenuOpen(false);
                             }}
-                            className={`w-full px-2.5 py-1.5 rounded-[6px] text-left text-[11px] flex items-center justify-between gap-2 transition-colors ${
-                              isCurrent
-                                ? 'bg-[#38B2C4]/16 text-[#8EE2EE] border border-[#38B2C4]/30 font-semibold'
-                                : 'text-[#DCE0EA] hover:bg-white/[0.06]'
-                            }`}
+                            aria-current={isCurrent ? true : undefined}
                           >
                             <span className="truncate">{entry.label}</span>
                             <span className="font-mono tabular-nums text-[9px] text-[#7D8494] shrink-0">
@@ -1130,7 +1122,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                               jumpHistoryTo(cursor);
                               setHistoryMenuOpen(false);
                             }}
-                            className="w-full px-2.5 py-1.5 rounded-[6px] text-left text-[11px] italic text-[#757C8C] hover:bg-white/[0.06] hover:text-[#E59A3C] flex items-center justify-between gap-2 transition-colors"
+                            className="italic"
                           >
                             <span className="truncate">{entry.label}</span>
                             <span className="font-mono tabular-nums text-[9px] text-[#5F6676] shrink-0">

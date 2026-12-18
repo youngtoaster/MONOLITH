@@ -6,12 +6,12 @@ import {
   FolderOpen,
   HardDrive,
   Save,
-  X,
 } from 'lucide-react';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import { projectFolderSlug, suggestProjectName } from '../utils/projectNames';
 import { StudioModalShell } from './StudioModalShell';
+import './studio-task-dialogs.css';
 
 function parentDirOf(bundlePath: string | null): string | null {
   if (!bundlePath) return null;
@@ -128,6 +128,7 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
   return (
     <StudioModalShell
       open={open}
+      bodyClassName="studio-task-dialog-body"
       onClose={closeSaveModal}
       closeDisabled={saving}
       maxWidthClass="max-w-[540px]"
@@ -136,24 +137,24 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
       accent={isCopy ? 'amber' : 'cyan'}
       icon={
         isCopy ? (
-          <CopyPlus size={15} className="text-[#E59A3C]" />
+          <CopyPlus size={15} className="studio-task-icon" />
         ) : (
-          <Save size={15} className="text-[#38B2C4]" />
+          <Save size={15} className="studio-task-icon" />
         )
       }
       title={heading}
       subtitle={subtitle}
       footer={
         <>
-          <div className="text-[10.5px] font-mono text-[#848C9E]">
+          <div className="studio-task-footer-note">
             Self-contained .mono session bundle
           </div>
-          <div className="flex items-center gap-2">
+          <div className="studio-task-actions">
             <button
               type="button"
               disabled={saving}
               onClick={closeSaveModal}
-              className="h-9 px-4 rounded-[7px] hw-keycap border border-white/[0.08] text-[12px] font-medium text-[#D5DAE4] hover:text-white disabled:opacity-40"
+              className="studio-task-action"
             >
               Cancel
             </button>
@@ -161,7 +162,7 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
               type="button"
               disabled={saving || !nameInput.trim()}
               onClick={() => void handleSubmit()}
-              className="h-9 px-5 rounded-[7px] bg-[#38B2C4] hover:bg-[#49C2D4] text-[#08090E] text-[12px] font-bold flex items-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] disabled:opacity-40 transition-colors"
+              className="studio-task-action studio-task-primary"
             >
               <Check size={14} />
               {saving
@@ -176,10 +177,10 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
         </>
       }
     >
-      <div>
+      <div className="studio-task-card studio-task-field">
         <label
           htmlFor="monolith-project-name-input"
-          className="block text-[10px] font-bold uppercase tracking-[0.09em] text-[#8E96A8] mb-1.5"
+          className="studio-task-kicker"
         >
           Project Name
         </label>
@@ -200,13 +201,13 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
             }
           }}
           placeholder="e.g. Late Night 808 Session"
-          className="w-full h-10 px-3.5 rounded-[7px] hw-well border border-white/[0.09] text-[13px] font-medium text-studio-ink placeholder-[#5A606E] focus:outline-none focus:border-[#38B2C4]"
+          className="studio-task-input"
         />
       </div>
 
-      <div>
-        <div className="flex items-center justify-between mb-1.5">
-          <span className="text-[10px] font-bold uppercase tracking-[0.09em] text-[#8E96A8]">
+      <div className="studio-task-card studio-task-field">
+        <div className="studio-task-line">
+          <span className="studio-task-kicker">
             Destination Folder
           </span>
           {defaultParentDir && targetDir !== defaultParentDir && (
@@ -217,16 +218,16 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
                 setConflictPrompt(false);
                 setErrorMsg(null);
               }}
-              className="text-[10.5px] font-medium text-[#38B2C4] hover:underline"
+              className="studio-task-text-action"
             >
               Reset to Default
             </button>
           )}
         </div>
-        <div className="flex items-center gap-2">
-          <div className="flex-1 h-9 px-3 rounded-[7px] hw-well border border-white/[0.08] flex items-center gap-2 overflow-hidden">
-            <HardDrive size={13} className="text-[#8E96A8] shrink-0" />
-            <span className="text-[11px] font-mono text-[#D5DAE4] truncate">
+        <div className="studio-task-actions">
+          <div className="studio-task-location">
+            <HardDrive size={13} className="studio-task-muted shrink-0" />
+            <span className="studio-task-path truncate">
               {targetDir || 'Workspace Projects Folder'}
             </span>
           </div>
@@ -235,9 +236,9 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
               type="button"
               onClick={() => void handleBrowseFolder()}
               disabled={saving}
-              className="h-9 px-3.5 rounded-[7px] hw-keycap border border-white/[0.09] text-[11.5px] font-semibold text-studio-ink flex items-center gap-1.5 shrink-0 disabled:opacity-40"
+              className="studio-task-action"
             >
-              <FolderOpen size={13} className="text-[#E59A3C]" />
+              <FolderOpen size={13} className="studio-task-icon" />
               Browse
             </button>
           )}
@@ -245,20 +246,17 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
       </div>
 
       {/* Bundle Output Preview */}
-      <div className="rounded-[8px] hw-well border border-white/[0.07] px-3.5 py-2.5">
-        <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#7D8596] mb-1">
+      <div className="studio-task-card studio-task-preview">
+        <div className="studio-task-kicker">
           Output .mono Bundle Path
         </div>
-        <div className="text-[11px] font-mono text-[#69CDDC] break-all">{previewPath}</div>
+        <div className="studio-task-path break-all">{previewPath}</div>
       </div>
 
       {errorMsg && (
         <div role="alert"
-          className={`rounded-[8px] border px-3.5 py-2.5 flex items-start gap-2.5 ${
-            conflictPrompt
-              ? 'bg-[#261D12] border-[#E59A3C]/50 text-[#F4D5A6]'
-              : 'bg-[#D64550]/14 border-[#D64550]/45 text-[#FCA5A5]'
-          }`}
+          className="studio-task-notice"
+          data-warning={conflictPrompt}
         >
           <AlertTriangle size={14} className="shrink-0 mt-0.5" />
           <div className="flex-1 text-[11px] leading-relaxed">
@@ -274,7 +272,7 @@ export const SaveProjectModal = ({ onSaved, onCancelled }: { onSaved: () => void
                     inputRef.current?.focus();
                     inputRef.current?.select();
                   }}
-                  className="h-7 px-2.5 rounded-[5px] hw-keycap border border-white/[0.09] text-studio-ink text-[11px]"
+                  className="studio-task-action"
                 >
                   Choose another name
                 </button>

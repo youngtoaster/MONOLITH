@@ -57,7 +57,7 @@ export function StudioCommands() {
     <button className="hw-keycap p-1.5 rounded" aria-label="Commands" onClick={open} title="Find a command (Ctrl+K)"><Command size={14}/></button>
     {tool === 'map' && <SessionNavigator onClose={() => setTool(null)} />}
     {(tool === 'sections' || tool === 'mixes') && <SessionWorkspace page={tool} onClose={() => setTool(null)} />}
-    <dialog ref={dialog} className="command-search" aria-label="Find a studio command" onClick={e => { if (e.target === dialog.current) dialog.current.close(); }}>
+    <dialog ref={dialog} className="studio-menu-surface command-search" aria-label="Find a studio command" onClick={e => { if (e.target === dialog.current) dialog.current.close(); }}>
       <div className="command-input"><Search size={18}/><input autoFocus placeholder="Find a studio command…" aria-label="Search commands" value={query}
         onChange={e => { setQuery(e.target.value); setHighlight(0); }}
         onKeyDown={e => {
@@ -68,7 +68,7 @@ export function StudioCommands() {
             execute(results[highlight].run);
           }
         }}/><button aria-label="Close commands" onClick={() => dialog.current?.close()}><X size={16}/></button></div>
-      <div className="command-results">{results.map((action, i) => <button key={action.label} data-highlight={i === highlight} onClick={() => execute(action.run)}>
+      <div className="command-results">{results.map((action, i) => <button key={action.label} className="studio-menu-row studio-menu-row--icon" data-highlight={i === highlight} onClick={() => execute(action.run)}>
         <action.icon size={16}/><span>{action.label}</span><small>{action.group}</small></button>)}
         {!results.length && <p>No matching commands</p>}</div>
     </dialog>

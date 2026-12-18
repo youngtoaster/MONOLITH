@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useDawStore } from '../store/useDawStore';
 import { RiffAvatar } from './RiffAvatar';
 
@@ -26,7 +27,9 @@ export function RiffWelcome({ blocked, playing }: { blocked: boolean; playing: b
   }, [ready, blocked, enabled]);
   if (!ready || blocked || obstructed || enabled === false) return null;
   if (enabled) return <RiffAvatar playing={playing} />;
-  return (
+  // The compact arrange toolbar has its own stacking context; put the
+  // non-modal chooser above it without raising the entire transport header.
+  return createPortal(
     <section aria-label="Enable the MONOLITH mascot" className="riff-avatar-choice">
       <RiffAvatar preview />
       <div className="min-w-36 flex-1">
@@ -37,6 +40,7 @@ export function RiffWelcome({ blocked, playing }: { blocked: boolean; playing: b
         <button type="button" className="rounded border border-studio-line px-3 py-2 text-xs" onClick={() => setEnabled(false)}>Not now</button>
         <button type="button" className="rounded bg-[#9ed8ec] px-3 py-2 text-xs font-semibold text-[#101821]" onClick={() => setEnabled(true)}>Enable RIFF</button>
       </div>
-    </section>
+    </section>,
+    document.body,
   );
 }

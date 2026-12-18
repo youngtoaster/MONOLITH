@@ -119,8 +119,7 @@
     border-radius: 8px;
     box-shadow: 0 0 0 1px #060707, 0 4px 10px #0005;
   }
-  & .studio-inspector, & .studio-dialog, & .studio-file-menu, & .command-search,
-  & [data-testid=history-popover], & .track-presets, & .stock-editor,
+  & .studio-inspector, & .studio-dialog, & .track-presets, & .stock-editor,
   & .session-map, & dialog.session-workbook {
     background: linear-gradient(130deg,#292a2c,#1a1b1c);
     color: var(--desk-ink);
@@ -146,10 +145,6 @@
   & .library-tabs button[aria-pressed=true] { box-shadow: inset 0 -2px var(--mono-accent); }
   & .logic-review section, & .logic-review fieldset { border-color: var(--desk-line); }
   & .logic-review button[aria-pressed=true] { background: var(--mono-accent); }
-  & .studio-file-menu [role=menuitem]:hover, & .command-results button[data-highlight=true] {
-    background: #19373b;
-    color: #a2fbff;
-  }
   & .track-label { background: linear-gradient(#2a2b2c,#202123); }
   & .track-label[data-selected=true] {
     background: linear-gradient(100deg,#254044,#262b2d);

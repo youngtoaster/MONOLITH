@@ -33,7 +33,9 @@ import { RECORDING_AUDIO_SETTINGS_LOCK, useDawStore } from '../store/useDawStore
 import type { DitherMode, ExportFormat, ExportProgress, ExportResult, ExportScope } from '../types/daw';
 import { computeLatencyMs, STREAMING_LUFS_PRESETS } from '../utils/dawMath';
 import { STUDIO_THEMES } from '../utils/themes';
+import './studio-utility-dialogs.css';
 import { StudioModalShell } from './StudioModalShell';
+import './studio-settings.css';
 
 export const ExportBounceModal: React.FC = () => {
   const open = useDawStore((s) => s.exportModalOpen);
@@ -185,11 +187,12 @@ export const ExportBounceModal: React.FC = () => {
       maxWidthClass="max-w-[620px]"
       heightClass="max-h-[90vh]"
       ariaLabel="Offline Mixdown and Stems Bounce"
+      bodyClassName="studio-tools-body"
       accent="amber"
       icon={<Download size={15} className="text-[#E59A3C]" />}
       title="Export audio"
       footer={
-        <div className="flex w-full items-center justify-end gap-2">
+        <div className="flex w-full flex-wrap items-center justify-end gap-2">
           {bouncing && (
             <div className="min-w-0 flex-1 pr-2 text-[12px] text-studio-ink">
               <div role="status" className="font-medium tabular-nums">{status}</div>
@@ -203,17 +206,17 @@ export const ExportBounceModal: React.FC = () => {
           )}
           {cancelled && <div role="status" className="mr-auto text-[12px] text-studio-muted">Export cancelled. No files published.</div>}
           <button type="button" disabled={bouncing} onClick={() => setOpen(false)}
-            className="h-9 px-4 rounded-[7px] hw-keycap border border-white/[0.08] text-[#D5DAE4] hover:text-white disabled:opacity-40">
+            className="studio-tools-button">
             Close
           </button>
           {bouncing ? (
             <button type="button" disabled={!progress || !!stopping || publishing} onClick={() => void cancel()}
-              className="h-9 shrink-0 rounded-[7px] border border-[#E59A3C]/60 px-4 font-semibold text-[#F2B15B] hover:bg-[#E59A3C]/10 disabled:opacity-50">
+              className="studio-tools-button studio-tools-emphasis">
               Cancel bounce
             </button>
           ) : (
             <button type="button" disabled={!isTauriRuntime()} onClick={() => void handleBounce()}
-              className="h-9 shrink-0 px-5 font-bold bg-[#E59A3C] hover:bg-[#EEAA54] disabled:opacity-50 text-[#08090E] rounded-[7px] shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors">
+              className="studio-tools-button studio-tools-emphasis">
               Start Bounce
             </button>
           )}
@@ -233,13 +236,11 @@ export const ExportBounceModal: React.FC = () => {
         </div>
       )}
 
-        <fieldset disabled={bouncing} className="min-w-0 space-y-5">
+        <fieldset disabled={bouncing} className="studio-tools-stack">
           {/* Export Scope */}
-          <div>
-            <label className="block text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted mb-1.5">
-              Bounce Scope
-            </label>
-            <div className="grid grid-cols-3 gap-2">
+          <section className="studio-tools-card" aria-labelledby="bounce-scope-heading">
+            <h3 id="bounce-scope-heading" className="studio-tools-heading">Bounce scope</h3>
+            <div className="studio-tools-grid studio-tools-grid--three">
               {(
                 [
                   { id: 'master', label: 'Master Stereo', sub: '1 stereo file' },
@@ -254,22 +255,20 @@ export const ExportBounceModal: React.FC = () => {
                     type="button"
                     aria-pressed={active}
                     onClick={() => setScope(item.id)}
-                    className={`p-2.5 rounded border text-left transition-colors ${
-                      active
-                        ? 'bg-[#20242E] border-[#E59A3C] text-studio-ink'
-                        : 'bg-studio-base border-studio-line text-[#9BA1AF] hover:border-[#363B48]'
-                    }`}
+                    className="studio-tools-button studio-tools-choice"
                   >
                     <div className="font-semibold text-[11.5px]">{item.label}</div>
-                    <div className="text-[10px] font-mono text-[#7C8292]">{item.sub}</div>
+                    <div className="text-[10px] font-mono text-studio-muted">{item.sub}</div>
                   </button>
                 );
               })}
             </div>
-          </div>
+          </section>
 
           {/* Format + Sample Rate */}
-          <div className="grid grid-cols-2 gap-3">
+          <section className="studio-tools-card" aria-labelledby="bounce-render-heading">
+            <h3 id="bounce-render-heading" className="studio-tools-heading">Render settings</h3>
+            <div className="studio-tools-grid">
             <label className="flex flex-col gap-1.5">
               <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
                 Output Format
@@ -277,7 +276,7 @@ export const ExportBounceModal: React.FC = () => {
               <select
                 value={format}
                 onChange={(e) => setFormat(e.target.value as ExportFormat)}
-                className="hw-well h-9 px-2.5 rounded border border-white/[0.08] text-studio-ink"
+                className="studio-tools-input"
               >
                 <option value="wav-24">WAV 24-bit PCM (Studio Standard)</option>
                 <option value="wav-16">WAV 16-bit PCM (CD / Release)</option>
@@ -294,17 +293,20 @@ export const ExportBounceModal: React.FC = () => {
               <select
                 value={exportSr}
                 onChange={(e) => setExportSr(Number(e.target.value) as 44100 | 48000 | 96000)}
-                className="hw-well h-9 px-2.5 rounded border border-white/[0.08] text-studio-ink"
+                className="studio-tools-input"
               >
                 <option value={44100}>44.1 kHz</option>
                 <option value={48000}>48.0 kHz</option>
                 <option value={96000}>96.0 kHz</option>
               </select>
             </label>
-          </div>
+            </div>
+          </section>
 
           {/* Dither + Normalization */}
-          <div className="grid grid-cols-2 gap-3 p-3 rounded bg-studio-base border border-studio-line">
+          <section className="studio-tools-card" aria-labelledby="bounce-level-heading">
+            <h3 id="bounce-level-heading" className="studio-tools-heading">Level and precision</h3>
+            <div className="studio-tools-grid">
             <label className="flex flex-col gap-1.5">
               <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
                 16-Bit Dither
@@ -313,7 +315,7 @@ export const ExportBounceModal: React.FC = () => {
                 value={is16Bit ? dither : 'none'}
                 disabled={!is16Bit}
                 onChange={(e) => setDither(e.target.value as DitherMode)}
-                className="hw-well h-8 px-2 rounded border border-white/[0.08] text-studio-ink disabled:opacity-45"
+                className="studio-tools-input"
               >
                 <option value="noise-shaped">Noise-Shaped POW-R</option>
                 <option value="tpdf">TPDF Triangular</option>
@@ -341,7 +343,7 @@ export const ExportBounceModal: React.FC = () => {
                   {normalizeLoudness ? 'This can change the balance between stems.' : 'Off preserves the relative levels in your mix.'}
                 </p>
               )}
-              <div className="flex items-center gap-2 font-mono text-[11px]">
+              <div className="studio-tools-meter-pair font-mono text-[11px]">
                 <input
                   type="number"
                   aria-label="Target loudness (LUFS)"
@@ -351,7 +353,7 @@ export const ExportBounceModal: React.FC = () => {
                   disabled={!normalizeLoudness}
                   value={targetLufs}
                   onChange={(e) => setTargetLufs(Number(e.target.value))}
-                  className="w-16 h-7 px-2 rounded bg-[#15181F] border border-studio-line text-studio-ink disabled:opacity-40"
+                  className="studio-tools-input"
                 />
                 <span className="text-[#7C8292]">LUFS</span>
                 <input
@@ -363,15 +365,17 @@ export const ExportBounceModal: React.FC = () => {
                   disabled={!normalizeLoudness}
                   value={ceilingDbtp}
                   onChange={(e) => setCeilingDbtp(Number(e.target.value))}
-                  className="w-16 h-7 px-2 rounded bg-[#15181F] border border-studio-line text-studio-ink disabled:opacity-40"
+                  className="studio-tools-input"
                 />
                 <span className="text-[#7C8292]">dBTP</span>
               </div>
             </div>
-          </div>
+            </div>
+          </section>
 
           {/* Output Name + Folder */}
-          <div className="space-y-2.5">
+          <section className="studio-tools-card" aria-labelledby="bounce-destination-heading">
+            <h3 id="bounce-destination-heading" className="studio-tools-heading">Destination</h3>
             <label className="flex flex-col gap-1">
               <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
                 File Prefix
@@ -380,7 +384,7 @@ export const ExportBounceModal: React.FC = () => {
                 type="text"
                 value={baseName}
                 onChange={(e) => setBaseName(e.target.value)}
-                className="h-8 px-2.5 rounded bg-studio-base border border-studio-line font-mono text-studio-ink"
+                className="studio-tools-input font-mono"
               />
             </label>
             <p className="text-[11px] text-studio-muted">
@@ -395,23 +399,24 @@ export const ExportBounceModal: React.FC = () => {
               <div className="flex items-center gap-2">
                 <input
                   type="text"
+                  aria-label="Output Directory"
                   value={outputDir}
                   onChange={(e) => setOutputDir(e.target.value)}
                   placeholder="Select output folder..."
-                  className="flex-1 h-8 px-2.5 rounded bg-studio-base border border-studio-line font-mono text-[11px] text-studio-ink"
+                  className="studio-tools-input flex-1 font-mono"
                 />
                 <button
                   type="button"
                   onClick={handleBrowseOutput}
                   disabled={!isTauriRuntime()}
-                  className="h-8 px-3 rounded bg-[#21252F] hover:bg-[#2A2F3C] border border-studio-line text-[11px] font-medium text-[#E4E7EE] flex items-center gap-1.5 disabled:opacity-40"
+                  className="studio-tools-button"
                 >
                   <FolderOpen size={13} className="text-[#E59A3C]" />
                   Browse...
                 </button>
               </div>
             </div>
-          </div>
+          </section>
         </fieldset>
 
           {doneResult && (
@@ -453,11 +458,11 @@ export const ExportBounceModal: React.FC = () => {
 };
 
 const settingsPages = [
-  { name: 'Audio', icon: Headphones },
-  { name: 'MIDI', icon: Plug },
-  { name: 'Appearance', icon: Palette },
-  { name: 'Updates', icon: Download },
-  ...(MULTIPLAYER_ENABLED ? [{ name: 'Collaboration', icon: Users }] : []),
+  { name: 'Audio', icon: Headphones, description: 'Choose your audio devices, session format, and monitoring setup.' },
+  { name: 'MIDI', icon: Plug, description: 'Choose how controllers connect and how incoming notes land on the grid.' },
+  { name: 'Appearance', icon: Palette, description: 'Match the studio to your workflow and choose whether RIFF joins you.' },
+  { name: 'Updates', icon: Download, description: 'See what is installed, review release notes, and check for updates.' },
+  ...(MULTIPLAYER_ENABLED ? [{ name: 'Collaboration', icon: Users, description: 'Manage invitations, live sessions, and how collaborators appear.' }] : []),
 ];
 
 export const AudioSettingsModal: React.FC = () => {
@@ -570,84 +575,88 @@ export const AudioSettingsModal: React.FC = () => {
     <StudioModalShell
       open={open}
       onClose={() => setOpen(false)}
-      maxWidthClass="max-w-[850px]"
-      heightClass="h-[min(610px,90dvh)]"
+      maxWidthClass="max-w-[880px]"
+      heightClass="h-[min(680px,92dvh)]"
+      focusOnOpen
       ariaLabel="Studio Settings"
       accent="cyan"
       icon={<Sliders size={16} />}
       title="Studio Settings"
-      bodyClassName="settings-layout"
+      bodyClassName="studio-preferences"
     >
-      <nav className="settings-pages" aria-label="Settings pages">
+      <nav className="studio-preferences-nav" aria-label="Settings pages">
+        <span className="studio-preferences-nav-title" aria-hidden="true">Categories</span>
         {settingsPages.map(({ name, icon: Icon }) => (
           <button key={name} type="button" aria-current={page === name ? 'page' : undefined}
             onClick={() => setPage(name)}>
-            <Icon size={17} aria-hidden="true" />{name}
+            <Icon size={17} aria-hidden="true" /><span>{name}</span>
           </button>
         ))}
       </nav>
-      <section key={page} className="settings-page" aria-labelledby="settings-page-heading">
-        <header className="settings-page-header">
-          <h2 id="settings-page-heading">{page}</h2>
+      <section key={page} className="studio-preferences-page" aria-labelledby="settings-page-heading" tabIndex={0}>
+        <header className="studio-preferences-heading">
+          <div>
+            <h2 id="settings-page-heading">{page}</h2>
+            <p>{settingsPages.find(entry => entry.name === page)?.description}</p>
+          </div>
           {(page === 'Audio' || page === 'MIDI') && (
         <button
           type="button"
           onClick={() => void refreshHardware()}
           disabled={midiPortBusy !== null}
-          className="h-8 px-3 disabled:opacity-50 rounded-[6px] hw-keycap border border-white/[0.09] text-[11px] font-medium text-[#E0E5EE] flex items-center gap-1.5"
+          className="studio-preferences-action"
         >
-          <RefreshCw size={12} className="text-[#38B2C4]" />
+          <RefreshCw size={14} aria-hidden="true" />
           <span>Refresh Hardware</span>
         </button>
           )}
         </header>
       {page === 'Audio' && <>
-      <div className="px-3.5 py-2.5 rounded-[8px] hw-well border border-white/[0.08] flex items-center justify-between gap-3">
-        <span className="text-[11px] font-mono text-[#A6AEBE] flex items-center gap-2">
-          <span
-            className={`w-2 h-2 rounded-full ${
-              settings.streamActive ? 'bg-[#45C486]' : 'bg-[#E59A3C]'
-            }`}
-          />
-          {settings.streamActive
-            ? 'WASAPI Hardware Output Active'
-            : 'Offline / Virtual Clock Active (no audio device bound)'}
-        </span>
-        <span className="text-[11px] font-mono text-[#69CDDC]">
-          Roundtrip ~{latency.roundTripMs.toFixed(1)} ms
-        </span>
+      <div className="studio-preferences-health" data-active={settings.streamActive}>
+        <div className="studio-preferences-health-state">
+          <span className="studio-preferences-led" aria-hidden="true" />
+          <div>
+            <span className="studio-preferences-eyebrow">Engine status</span>
+            <strong>{settings.streamActive
+              ? 'WASAPI Hardware Output Active'
+              : 'Offline / Virtual Clock Active (no audio device bound)'}</strong>
+          </div>
+        </div>
+        <span className="studio-preferences-readout">Roundtrip ~{latency.roundTripMs.toFixed(1)} ms</span>
       </div>
 
-      {audioLocked || audioBusy ? <p role="status" id="audio-settings-status" className="text-[12px] text-[#F3C08A]">
+      {audioLocked || audioBusy ? <p role="status" id="audio-settings-status" className="studio-preferences-notice">
         {audioLocked ? RECORDING_AUDIO_SETTINGS_LOCK : 'Applying audio device settings…'}
       </p> : null}
-      {audioError && <p role="alert" className="text-[12px] text-[#F9A3A3] break-words">{audioError}</p>}
+      {audioError && <p role="alert" className="studio-preferences-notice studio-preferences-alert">{audioError}</p>}
       <fieldset disabled={audioLocked || audioBusy}
         aria-describedby={audioLocked || audioBusy ? 'audio-settings-status' : undefined}
-        className="grid min-w-0 gap-3 disabled:opacity-50">
-          <div className="grid grid-cols-2 gap-3">
-            <label className="flex flex-col gap-1.5">
+        className="studio-preferences-fieldset">
+        <section className="studio-preferences-card" aria-labelledby="audio-devices-heading">
+          <h3 id="audio-devices-heading">Hardware and format</h3>
+          <div className="studio-preferences-grid">
+            <label className="studio-preferences-field">
               <span className="text-studio-muted">Windows Audio Backend</span>
               <select
                 value={settings.driver}
                 onChange={(e) =>
                   update({ driver: e.target.value as 'WASAPI' | 'WASAPI Shared' })
                 }
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
+                className="studio-preferences-select"
               >
                 <option value="WASAPI">Windows WASAPI</option>
                 <option value="WASAPI Shared">WASAPI Shared Low-Latency</option>
               </select>
             </label>
 
-            <label className="flex flex-col gap-1.5">
+            <label className="studio-preferences-field">
               <span className="text-studio-muted">Sample Rate</span>
               <select
                 value={settings.sampleRate}
                 onChange={(e) =>
                   update({ sampleRate: Number(e.target.value) as 44100 | 48000 | 96000 })
                 }
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
+                className="studio-preferences-select"
               >
                 <option value={44100}>44,100 Hz</option>
                 <option value={48000}>48,000 Hz</option>
@@ -656,25 +665,25 @@ export const AudioSettingsModal: React.FC = () => {
             </label>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <label className="flex flex-col gap-1.5">
+          <div className="studio-preferences-grid">
+            <label className="studio-preferences-field">
               <span className="text-studio-muted">Output Device</span>
               <select
                 value={settings.outputDevice}
                 onChange={(e) => update({ outputDevice: e.target.value })}
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
+                className="studio-preferences-select"
               >
                 <option value="">Windows default</option>
                 {outputOptions.map(dev => <option key={dev} value={dev}>{dev}</option>)}
               </select>
             </label>
 
-            <label className="flex flex-col gap-1.5">
+            <label className="studio-preferences-field">
               <span className="text-studio-muted">Input Device (Mic / Interface)</span>
               <select
                 value={settings.inputDevice}
                 onChange={(e) => update({ inputDevice: e.target.value })}
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
+                className="studio-preferences-select"
               >
                 {inputOptions.length === 0 ? (
                   <option value="">No input device detected</option>
@@ -689,8 +698,11 @@ export const AudioSettingsModal: React.FC = () => {
             </label>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 items-center">
-            <label className="flex flex-col gap-1.5">
+        </section>
+        <section className="studio-preferences-card" aria-labelledby="audio-monitor-heading">
+          <h3 id="audio-monitor-heading">Buffer and monitoring</h3>
+          <div className="studio-preferences-grid studio-preferences-monitor">
+            <label className="studio-preferences-field">
               <span className="text-studio-muted">Buffer Size (Samples)</span>
               <select
                 value={settings.bufferSize}
@@ -699,7 +711,7 @@ export const AudioSettingsModal: React.FC = () => {
                     bufferSize: Number(e.target.value) as 64 | 128 | 256 | 512 | 1024,
                   })
                 }
-                className="hw-well h-8 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink"
+                className="studio-preferences-select"
               >
                 {[64, 128, 256, 512, 1024].map((sz) => (
                   <option key={sz} value={sz}>
@@ -709,58 +721,56 @@ export const AudioSettingsModal: React.FC = () => {
               </select>
             </label>
 
-            <label className="flex items-center gap-2 mt-4 cursor-pointer text-[#E4E7EE]">
+            <label className="studio-preferences-toggle studio-preferences-monitor-toggle">
               <input
                 type="checkbox"
                 checked={settings.directMonitoring}
                 onChange={(e) => update({ directMonitoring: e.target.checked })}
-                className="accent-[#E59A3C]"
+                className="studio-preferences-check"
               />
-              <Headphones size={14} className="text-[#E59A3C]" />
+              <Headphones size={15} aria-hidden="true" />
               Zero-Latency Direct Input Monitor
             </label>
           </div>
-
+        </section>
       </fieldset>
       </>}
       {page === 'MIDI' && <>
-          <div className="space-y-1.5">
-            <label className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-studio-ink">
+          <section className="studio-preferences-card" aria-labelledby="midi-timing-heading">
+            <h3 id="midi-timing-heading">Performance timing</h3>
+            <label className="studio-preferences-field">
               MIDI input quantize
               <select
                 value={midiInputTiming}
                 onChange={e => setMidiInputTiming(e.target.value as MidiInputTiming)}
                 disabled={recording}
                 aria-describedby="midi-input-timing-help"
-                className="hw-well h-8 min-w-36 border border-white/[0.08] rounded-[5px] px-2.5 text-studio-ink disabled:opacity-50"
+                className="studio-preferences-select"
               >
                 {Object.entries(MIDI_INPUT_TIMINGS).map(([key, { label }]) =>
                   <option key={key} value={key}>{label}</option>)}
               </select>
             </label>
-            <p id="midi-input-timing-help" className="text-[11.5px] text-studio-muted">
+            <p id="midi-input-timing-help" className="studio-preferences-help">
               {recording ? 'Stop recording to change input timing.' : midiInputTiming === 'played'
                 ? 'Keep the timing of your performance. Existing notes stay unchanged.'
                 : 'Snap new notes to the grid. Quick repeats stay separate. Existing notes stay unchanged.'}
             </p>
-          </div>
-          {/* Hardware MIDI Inputs */}
-          <div className="pt-2 border-t border-studio-line space-y-2">
-            <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
-              Detected MIDI Controllers ({settings.midiInputs.length})
-            </div>
-            {midiPortError && <p role="alert" className="text-[12px] text-[#F9A3A3] break-words">{midiPortError}</p>}
+          </section>
+          <section className="studio-preferences-card" aria-labelledby="midi-devices-heading">
+            <h3 id="midi-devices-heading">Detected MIDI Controllers ({settings.midiInputs.length})</h3>
+            {midiPortError && <p role="alert" className="studio-preferences-notice studio-preferences-alert">{midiPortError}</p>}
             {settings.midiInputs.length === 0 ? (
-              <div className="px-3 py-3 rounded bg-studio-base border border-dashed border-studio-line text-[11.5px] text-[#7D8494]">
+              <div className="studio-preferences-empty">
                 No USB/DIN MIDI hardware controllers detected. Connect a keyboard and click{' '}
-                <strong className="text-[#C8CDD8]">Refresh Hardware</strong>, or play using KeyMatrix Virtual Keyboard.
+                <strong>Refresh Hardware</strong>, or play using KeyMatrix Virtual Keyboard.
               </div>
             ) : (
-              <div className="space-y-1.5 max-h-36 overflow-y-auto">
+              <div className="studio-preferences-ports">
                 {settings.midiInputs.map((port) => (
                   <label
                     key={port.id}
-                    className="flex items-center justify-between px-3 py-2 rounded bg-studio-base border border-studio-line cursor-pointer hover:border-studio-line"
+                    className="studio-preferences-toggle"
                   >
                     <span className="font-mono text-[11.5px] text-studio-ink break-words min-w-0">{port.name}</span>
                     {midiPortBusy === port.id && <span role="status" className="mx-2 text-[11px] text-studio-muted">
@@ -772,67 +782,57 @@ export const AudioSettingsModal: React.FC = () => {
                       checked={port.enabled}
                       disabled={midiPortBusy !== null}
                       onChange={() => void toggleMidi(port.id)}
-                      className="accent-[#38B2C4] disabled:opacity-50"
+                      className="studio-preferences-check"
                     />
                   </label>
                 ))}
               </div>
             )}
-          </div>
-
+          </section>
       </>}
       {page === 'Appearance' && <>
-          <label className="flex cursor-pointer items-center justify-between gap-3 rounded border border-studio-line p-3">
+          <section className="studio-preferences-card" aria-labelledby="studio-companion-heading">
+            <h3 id="studio-companion-heading">Studio companion</h3>
+            <label className="studio-preferences-toggle">
             <span>
               <span className="block text-sm font-semibold">RIFF mascot</span>
-              <span className="block text-xs text-studio-muted">Show the animated studio buddy.</span>
+              <span className="studio-preferences-help">Show the animated studio buddy.</span>
             </span>
-            <input type="checkbox" aria-label="RIFF mascot" checked={riffEnabled === true}
+            <input type="checkbox" className="studio-preferences-check" aria-label="RIFF mascot" checked={riffEnabled === true}
               onChange={event => setRiffEnabled(event.currentTarget.checked)} />
-          </label>
-          {/* Appearance Mode (Light / Dark) & Studio Themes */}
-          <div id="studio-appearance" className="pt-3 border-t border-studio-line space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted flex items-center gap-1.5">
-                <Palette size={12} className="text-[#E59A3C]" />
-                <span>Appearance &amp; Studio Theme</span>
-              </div>
+            </label>
+          </section>
+          <section id="studio-appearance" className="studio-preferences-card" aria-labelledby="studio-theme-heading">
+            <div className="studio-preferences-card-heading">
+              <h3 id="studio-theme-heading">Appearance &amp; Studio Theme</h3>
 
               <div
                 role="group"
                 aria-label="Color Mode"
-                className="hw-well p-1 rounded-[7px] border border-white/[0.08] flex items-center gap-1"
+                className="studio-preferences-mode"
               >
                 <button
                   type="button"
                   aria-pressed={themeMode === 'dark'}
                   onClick={() => setThemeMode('dark')}
-                  className={`h-7 px-3 rounded-[5px] text-[11px] font-semibold flex items-center gap-1.5 transition-colors ${
-                    themeMode === 'dark'
-                      ? 'bg-[#222632] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.09)]'
-                      : 'text-[#8B93A4] hover:text-white'
-                  }`}
+                  className="studio-preferences-mode-button"
                 >
-                  <Moon size={12} className="text-[#38B2C4]" />
+                  <Moon size={14} aria-hidden="true" />
                   <span>Dark Mode</span>
                 </button>
                 <button
                   type="button"
                   aria-pressed={themeMode === 'light'}
                   onClick={() => setThemeMode('light')}
-                  className={`h-7 px-3 rounded-[5px] text-[11px] font-semibold flex items-center gap-1.5 transition-colors ${
-                    themeMode === 'light'
-                      ? 'bg-[#E59A3C] text-[#08090E] shadow-[inset_0_1px_0_rgba(255,255,255,0.3)]'
-                      : 'text-[#8B93A4] hover:text-white'
-                  }`}
+                  className="studio-preferences-mode-button"
                 >
-                  <Sun size={12} />
+                  <Sun size={14} aria-hidden="true" />
                   <span>Light Mode</span>
                 </button>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="studio-preferences-grid studio-preferences-themes">
               {STUDIO_THEMES.map((t) => {
                 const active = studioTheme === t.id;
                 return (
@@ -841,11 +841,7 @@ export const AudioSettingsModal: React.FC = () => {
                     type="button"
                     aria-pressed={active}
                     onClick={() => setStudioTheme(t.id)}
-                    className={`p-2.5 rounded-[8px] border text-left flex items-center gap-2.5 transition-all ${
-                      active
-                        ? 'bg-[#1D212A] border-[#E59A3C] shadow-[0_0_0_1px_rgba(229,154,60,0.22)]'
-                        : 'hw-well border-white/[0.07] hover:border-white/[0.18]'
-                    }`}
+                    className="studio-preferences-theme"
                   >
                     <div className="flex flex-col gap-1 shrink-0">
                       <span
@@ -858,28 +854,27 @@ export const AudioSettingsModal: React.FC = () => {
                       />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-[11.5px] font-semibold text-studio-ink truncate flex items-center gap-1.5">
+                      <div className="studio-preferences-theme-title">
                         <span>{t.name}</span>
                         {active && (
-                          <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-[#E59A3C]/20 text-[#F2B15B]">
+                          <span className="studio-preferences-theme-active" aria-hidden="true">
                             Active
                           </span>
                         )}
                       </div>
-                      <div className="text-[10px] text-[#8B93A4] truncate mt-0.5">{t.tagline}</div>
+                      <div className="studio-preferences-help">{t.tagline}</div>
                     </div>
                   </button>
                 );
               })}
             </div>
-          </div>
-
+          </section>
       </>}
       {page === 'Updates' && <UpdatesPage />}
       {/* Invite to Session — Real-Time Multiplayer Collaboration */}
       {MULTIPLAYER_ENABLED && page === 'Collaboration' && <div
         data-testid="invite-session-section"
-        className="p-3.5 rounded-[9px] bg-[#0E1015] border border-[#38B2C4]/28 space-y-3"
+        className="studio-preferences-card"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -1135,23 +1130,24 @@ export const PluginManagerModal: React.FC = () => {
       maxWidthClass="max-w-[920px]"
       heightClass="max-h-[88vh]"
       ariaLabel="System VST3 / CLAP Plugin Scanner"
+      bodyClassName="studio-tools-body"
       accent="cyan"
       icon={<Plug size={15} className="text-[#E59A3C]" />}
       title="Plug-in library"
       subtitle="Installed effects and instruments · All projects"
     >
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <section className="studio-tools-card" aria-labelledby="plugin-discovery-heading">
+            <h3 id="plugin-discovery-heading" className="studio-tools-heading">Find and scan plug-ins</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 flex-wrap">
-              <div className="flex items-center gap-1 bg-studio-base p-1 rounded border border-studio-line">
+              <div role="group" aria-label="Plug-in format" className="studio-tools-segment">
                 {(['ALL', 'VST3', 'CLAP'] as const).map((f) => (
                   <button
                     key={f}
                     onClick={() => setFormatFilter(f)}
-                    className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
-                      formatFilter === f
-                        ? 'bg-[#222631] text-studio-ink'
-                        : 'text-[#848A98] hover:text-[#D5DAE4]'
-                    }`}
+                    type="button"
+                    aria-pressed={formatFilter === f}
+                    className="studio-tools-button"
                   >
                     {f}
                   </button>
@@ -1162,7 +1158,7 @@ export const PluginManagerModal: React.FC = () => {
                   aria-label="Filter plugins by vendor"
                   value={vendorFilter}
                   onChange={(e) => setVendorFilter(e.target.value)}
-                  className="h-8 bg-studio-base border border-studio-line rounded px-2 text-[11px] text-studio-ink outline-none"
+                  className="studio-tools-input"
                 >
                   <option value="ALL">All Vendors ({plugins.length})</option>
                   {vendors.map((v) => (
@@ -1173,54 +1169,56 @@ export const PluginManagerModal: React.FC = () => {
                 </select>
               )}
               <input
-                type="text"
+                type="search"
+                aria-label="Search plug-ins"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search Waves, EQ, Reverb..."
-                className="hw-well h-8 w-44 border border-studio-line rounded px-2.5 text-[11px] text-studio-ink placeholder:text-[#5C6270] outline-none"
+                className="studio-tools-input w-44"
               />
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-[10.5px] font-mono text-[#7C8292]">
+              <span className="text-[11px] font-mono text-studio-muted">
                 Last scan: {lastScan}
               </span>
               <button
                 disabled={scanning} onClick={() => scanPlugins('')}
-                className="h-8 px-3 rounded bg-[#21252F] hover:bg-[#2A2F3C] border border-studio-line text-[11px] font-semibold text-studio-ink flex items-center gap-1.5"
+                className="studio-tools-button studio-tools-emphasis"
               >
                 <RefreshCw size={12} className="text-[#38B2C4]" />
                 {scanning ? 'Scanning…' : 'Rescan all'}
               </button>
             </div>
-          </div>
+            </div>
+          </section>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#17272d] px-4 py-3">
-            <strong className="text-sm text-[#c6eeea]" aria-live="polite">{scanning ? 'Scanning plug-in folders…' : `${filtered.length} of ${plugins.length} plug-ins`}</strong>
-
-          </div>
-
-          <div className="max-h-[45vh] overflow-y-auto divide-y divide-white/10 rounded-lg border border-white/10">
+          <section className="studio-tools-card" aria-labelledby="plugin-catalog-heading">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 id="plugin-catalog-heading" className="studio-tools-heading">Plug-in catalog</h3>
+              <span className="text-studio-muted" aria-live="polite">{scanning ? 'Scanning plug-in folders…' : `${filtered.length} of ${plugins.length} plug-ins`}</span>
+            </div>
+            <div className="studio-tools-list">
             {filtered.length === 0 ? (
-              <div className="py-10 text-center text-[#7D8494] border border-dashed border-studio-line rounded">
+              <div className="px-3 py-8 text-center text-studio-muted">
                 No {formatFilter === 'ALL' ? 'VST3 / CLAP' : formatFilter} plugins match your filter.
               </div>
             ) : (
               filtered.map((pl) => (
                 <div
                   key={pl.id}
-                  className="px-4 py-3 bg-[#131b22] hover:bg-[#1b2932] flex items-center justify-between gap-2"
+                  className="studio-tools-list-row"
                 >
                   <div className="min-w-0">
-                    <div className="text-[12px] font-semibold text-studio-ink truncate flex items-center gap-2">
-                      {pl.name}
+                    <div className="text-[12px] font-semibold text-studio-ink flex flex-wrap items-baseline gap-x-2 gap-y-1 break-words">
+                      <span className="min-w-0 break-words">{pl.name}</span>
                       <span className="px-1.5 py-0.5 rounded bg-studio-raised font-mono text-[9.5px] text-[#E59A3C]">
                         {pl.format}
                       </span>
-                      <span className="text-[10px] font-normal text-[#8E95A4]">
+                      <span className="text-[11px] font-normal text-studio-muted">
                         {pl.vendor} · {pl.category}
                       </span>
                     </div>
-                    <div className="text-[10px] font-mono text-[#7D8494] truncate">
+                    <div className="text-[11px] font-mono text-studio-muted truncate">
                       {pl.path}
                     </div>
                   </div>
@@ -1231,23 +1229,24 @@ export const PluginManagerModal: React.FC = () => {
                       setOpen(false);
                     }}
                     disabled={!targetTrack}
-                    className="h-7 px-2.5 rounded bg-[#70d6ce] hover:bg-[#99e8df] text-[#08090E] text-[10.5px] font-bold shrink-0 disabled:opacity-40"
+                    className="studio-tools-button studio-tools-emphasis shrink-0"
                   >
                     + Insert
                   </button>
                 </div>
               ))
             )}
-          </div>
+            </div>
+          </section>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-3">
-            <details className="min-w-0 flex-1 text-xs text-[#a6b7c2]">
+          <div className="studio-tools-card flex flex-wrap items-center justify-between gap-3">
+            <details className="min-w-0 flex-1 text-xs text-studio-muted">
               <summary className="cursor-pointer">Scan folders</summary>
               <p className="mt-2">System VST3 and CLAP folders</p>
               {folderPaths?.map(path => <p key={path} className="break-all">{path}</p>)}
             </details>
             <button disabled={scanning || !isTauriRuntime()} onClick={handleBrowsePluginFolder}
-              className="flex items-center gap-2 rounded border border-white/15 px-3 py-2 text-xs disabled:opacity-40"><FolderOpen size={14}/> Add folder and scan</button>
+              className="studio-tools-button"><FolderOpen size={14}/> Add folder and scan</button>
           </div>
           {skipped.length > 0 && <details className="text-xs text-amber-300">
             <summary className="cursor-pointer">{skipped.length} modules returned no usable plug-ins</summary>
@@ -1316,6 +1315,7 @@ export const MonoBundleModal: React.FC = () => {
       closeDisabled={operation !== null}
       maxWidthClass="max-w-[560px]"
       ariaLabel="Project files"
+      bodyClassName="studio-tools-body"
       accent="amber"
       icon={<FolderArchive size={15} className="text-[#E59A3C]" />}
       title="Project files"
@@ -1328,7 +1328,9 @@ export const MonoBundleModal: React.FC = () => {
         </div>
       )}
 
-        <fieldset disabled={operation !== null} className="min-w-0 space-y-4 disabled:opacity-60">
+        <fieldset disabled={operation !== null} className="studio-tools-stack disabled:opacity-60">
+          <section className="studio-tools-card" aria-labelledby="bundle-session-heading">
+            <h3 id="bundle-session-heading" className="studio-tools-heading">Active session</h3>
           <label className="flex flex-col gap-1.5">
             <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-studio-muted">
               Session Title
@@ -1337,26 +1339,29 @@ export const MonoBundleModal: React.FC = () => {
               type="text"
               value={projectTitle}
               onChange={(e) => setProjectTitle(e.target.value)}
-              className="h-8 px-2.5 rounded bg-studio-base border border-studio-line text-studio-ink"
+              className="studio-tools-input"
             />
           </label>
 
-          <div className="p-3 rounded bg-studio-base border border-studio-line font-mono text-[11px] text-[#9BA1AF] space-y-1">
+          <div className="studio-tools-readout font-mono text-[11px] text-studio-muted space-y-1">
             <div className="break-all">Bundle Directory: {currentBundleDir ?? 'Unsaved (Scratch Memory)'}</div>
             <div>
               Tracks: {bundle.tracks.length} · Regions: {bundle.regions.length} ·{' '}
               {bundle.session.bpm} BPM ({bundle.session.sampleRate / 1000}kHz/{bundle.session.bitDepth}-bit)
             </div>
           </div>
+          </section>
 
-          <div className="grid grid-cols-2 gap-2">
+          <section className="studio-tools-card" aria-labelledby="bundle-actions-heading">
+            <h3 id="bundle-actions-heading" className="studio-tools-heading">Save or open a session</h3>
+            <div className="studio-tools-grid">
             <button
               type="button"
               onClick={() => {
                 setOpen(false);
                 setWorkspaceModalOpen(true, 'hub');
               }}
-              className="h-9 px-3 rounded bg-[#20242E] hover:bg-[#2A2F3C] border border-studio-line text-studio-ink flex items-center justify-center gap-1.5"
+              className="studio-tools-button"
             >
               <HardDrive size={14} className="text-[#E59A3C]" />
               Open Workspace Hub
@@ -1367,7 +1372,7 @@ export const MonoBundleModal: React.FC = () => {
                 setOpen(false);
                 void requestSaveProject();
               }}
-              className="h-9 px-3 rounded bg-[#182923] hover:bg-[#20382F] border border-[#45C486]/45 text-[#7CE7B2] font-semibold flex items-center justify-center gap-1.5"
+              className="studio-tools-button"
             >
               <Save size={14} />
               Save Project
@@ -1378,7 +1383,7 @@ export const MonoBundleModal: React.FC = () => {
                 setOpen(false);
                 openSaveModal('save-as');
               }}
-              className="h-9 px-3 rounded bg-[#18242C] hover:bg-[#1F2E38] border border-[#38B2C4]/45 text-[#8AE4F2] font-semibold flex items-center justify-center gap-1.5"
+              className="studio-tools-button"
             >
               <Save size={14} />
               Save As...
@@ -1389,7 +1394,7 @@ export const MonoBundleModal: React.FC = () => {
                 setOpen(false);
                 openSaveModal('save-copy');
               }}
-              className="h-9 px-3 rounded bg-[#262018] hover:bg-[#31291E] border border-[#E59A3C]/45 text-[#F4C27A] font-semibold flex items-center justify-center gap-1.5"
+              className="studio-tools-button"
             >
               <CopyPlus size={14} />
               Save As Copy...
@@ -1398,12 +1403,12 @@ export const MonoBundleModal: React.FC = () => {
               type="button"
               onClick={() => void run('open')}
               disabled={!isTauriRuntime()}
-              className="h-9 px-3 rounded bg-[#1E2129] hover:bg-[#272B35] border border-studio-line text-[#D8DCE6] flex items-center justify-center gap-1.5 disabled:opacity-40"
+              className="studio-tools-button"
             >
               <FolderOpen size={14} className="text-[#38B2C4]" />
               Open Folder Bundle...
             </button>
-            <label className="relative focus-within:ring-1 focus-within:ring-[#38B2C4] h-9 px-3 rounded bg-[#1E2129] hover:bg-[#272B35] border border-studio-line text-[#D8DCE6] flex items-center justify-center gap-1.5 cursor-pointer">
+            <label className="studio-tools-button relative cursor-pointer">
               <Upload size={14} className="text-[#E59A3C]" />
               Import JSON Manifest
               <input
@@ -1420,27 +1425,32 @@ export const MonoBundleModal: React.FC = () => {
             </label>
           </div>
 
+          </section>
+
+          <section className="studio-tools-card" aria-labelledby="bundle-backup-heading">
+            <h3 id="bundle-backup-heading" className="studio-tools-heading">Manifest backup</h3>
           <p className="text-[11px] leading-relaxed text-studio-muted">
             JSON backups do not contain audio. Import opens a separate session. For recordings,
             choose the original .mono folder when prompted so MONOLITH can copy the audio.
           </p>
-          <div className="flex justify-end gap-2 pt-1">
+          <div className="flex flex-wrap justify-end gap-2">
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="h-8 px-4 rounded-[6px] hw-keycap border border-white/[0.08] text-[#D5DAE4] hover:text-white"
+              className="studio-tools-button"
             >
               Close
             </button>
             <button
               type="button"
               onClick={() => void run('backup')}
-              className="h-8 px-4 inline-flex items-center gap-1.5 font-bold bg-[#E59A3C] hover:bg-[#EEAA54] text-[#08090E] rounded-[6px] shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors"
+              className="studio-tools-button studio-tools-emphasis"
             >
               <Download className="w-3.5 h-3.5" />
               Export JSON Backup
             </button>
           </div>
+          </section>
         </fieldset>
     </StudioModalShell>
   );

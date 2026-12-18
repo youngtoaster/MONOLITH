@@ -126,5 +126,27 @@ with sync_playwright() as p:
   expect(prompt).to_have_count(0);expect(avatar).to_be_visible()
   print(f'PASS {w}x{h}: neutral community card; keyboard welcome and File open the one approved URL; timeline accessible; opt-in/out, relaunch, playback and Settings passed')
   page.close()
+ page=browser.new_page(viewport={'width':390,'height':640},reduced_motion='reduce')
+ page.add_init_script('window.communityOpened=[];'+ipc)
+ page.goto(f'http://127.0.0.1:{server.server_port}/')
+ page.locator('.launch-stage').wait_for(state='detached')
+ page.get_by_role('dialog',name='MONOLITH Projects & Templates').get_by_role('button',name='Close modal').click()
+ choice=page.get_by_role('region',name='Enable the MONOLITH mascot')
+ expect(choice).to_be_visible()
+ page.get_by_role('tablist',name='Editor views').get_by_role('tab',name='Mixer',exact=True).click()
+ page.get_by_role('button',name='Expand editor',exact=True).click()
+ expect(choice).not_to_be_visible()
+ page.get_by_role('button',name='Restore split view',exact=True).click()
+ expect(choice).to_be_visible()
+ optout=choice.get_by_role('button',name='Not now',exact=True)
+ assert optout.evaluate("""button => {
+   const {x,y,width,height}=button.getBoundingClientRect();
+   return button.contains(document.elementFromPoint(x+width/2,y+height/2));
+ }""")
+ optout.click()
+ expect(choice).to_have_count(0)
+ assert page.evaluate("localStorage.getItem('monolith.riff-enabled')")=='false'
+ print('PASS 390x640: RIFF chooser actions receive pointer input and cannot block Restore split view')
+ page.close()
  browser.close()
 server.shutdown()
