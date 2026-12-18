@@ -45,11 +45,22 @@ def guard_memory(stage):
         raise RuntimeError("Not enough free memory for another independent installed WebView2")
 
 
+def close_modal_with_keyboard(dialog):
+    # The renderer can be slow to produce animation frames when six
+    # WebViews share a CI desktop. Use the visible close button's actual
+    # keyboard activation, which doesn't require pointer stability.
+    button = dialog.get_by_role("button", name="Close modal", exact=True)
+    expect(button).to_be_visible(timeout=40_000)
+    expect(button).to_be_enabled()
+    button.press("Enter", timeout=25_000)
+    expect(dialog).to_be_hidden(timeout=35_000)
+
+
 def join(page, name, code):
     dialog, panel = helper["collab"](page)
     panel.get_by_role("textbox", name="Your name in the studio").fill(name)
     panel.get_by_role("textbox", name="Invite link or code").fill(code)
-    panel.get_by_role("button", name="Join session", exact=True).click()
+    panel.get_by_role("button", name="Join session", exact=True).press("Enter", timeout=22_000)
     return dialog, panel
 
 
@@ -157,16 +168,14 @@ def main():
                     for index, name in enumerate(NAMES[1:], 2):
                         guard_memory(f"Before opening installed participant {index}")
                         guest_base = base / f"peer-{index}"
-                        # Separate disposable locally seeded projects avoid depending on
-                        # startup hub/modal animations on a crowded runner. The six
-                        # actual connections and remote tempo/cursor still use app UI.
-                        guest_launch, _ = helper["fixture"](guest_base)
-                        proc, browser, page = helper["start_desktop"](exe, guest_base, driver, guest_launch)
+                        # A bound project intentionally blocks joining; use fresh drafts.
+                        helper["settings"](guest_base)
+                        proc, browser, page = helper["start_desktop"](exe, guest_base, driver)
                         processes.append(proc)
                         browsers.append(browser)
                         pages.append(page)
                         page.bring_to_front()
-                        expect(page.get_by_test_id("region-" + helper["FIXTURE_REGION"])).to_be_visible(timeout=40_000)
+                        close_modal_with_keyboard(page.get_by_role("dialog", name="MONOLITH Projects & Templates"))
                         dialog, panel = join(page, name, code)
                         dialogs.append(dialog)
                         panels.append(panel)
@@ -179,7 +188,7 @@ def main():
                     print("Six distinct installed PIDs and native windows show the same named roster", flush=True)
 
                     for dialog in dialogs:
-                        helper["close_settings"](dialog)
+                        close_modal_with_keyboard(dialog)
                     host.bring_to_front()
                     helper["set_bpm"](host, 127)
                     for page in pages:
