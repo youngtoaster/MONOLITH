@@ -91,7 +91,11 @@ pub fn app_settings_dir() -> PathBuf {
         .or_else(|| std::env::var_os("LOCALAPPDATA"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("com.monolith.daw")
+    base.join(if crate::is_studio_beta_build() {
+        "com.monolith.studio.beta"
+    } else {
+        "com.monolith.daw"
+    })
 }
 
 pub fn app_settings_path() -> PathBuf {
@@ -107,7 +111,11 @@ pub fn default_projects_folder() -> PathBuf {
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    home.join("Documents").join("Monolith Projects")
+    home.join("Documents").join(if crate::is_studio_beta_build() {
+        "Monolith Studio Beta Projects"
+    } else {
+        "Monolith Projects"
+    })
 }
 
 fn parse_settings_resilient(raw: &str) -> Option<AppPersistedSettings> {

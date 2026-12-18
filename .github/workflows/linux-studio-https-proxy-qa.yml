@@ -1,0 +1,51 @@
+name: Isolated MONOLITH Studio HTTPS/WSS Proxy QA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [qa/studio-sessions]
+    paths:
+      - .github/workflows/linux-studio-https-proxy-qa.yml
+      - tests/collab/studio-https-proxy.mjs
+      - public/studio-join.*
+      - deploy/studio/Caddyfile
+      - server.ts
+      - src/utils/collabProtocol.ts
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isolated-studio-https-proxy-qa
+  cancel-in-progress: true
+
+jobs:
+  caddy-proxy:
+    if: ${{ github.ref == 'refs/heads/qa/studio-sessions' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Set up pinned Caddy fixture and production frontend
+        env:
+          CADDY_SHA512: 747df7ee74de188485157a383633a1a963fd9233b71fbb4a69ddcbcc589ce4e2cc82dacf5dbbe136cb51d17e14c59daeb5d9bc92487610b0f3b93680b2646546
+          VITE_MONOLITH_STUDIO_URL: https://studio.monolith.test
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d "$RUNNER_TEMP/studio-caddy.XXXXXX")"
+          archive=caddy_2.10.2_linux_amd64.tar.gz
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 45 \
+            "https://github.com/caddyserver/caddy/releases/download/v2.10.2/$archive" --output "$root/$archive"
+          printf '%s  %s\n' "$CADDY_SHA512" "$root/$archive" | sha512sum --check
+          tar -C "$root" -xzf "$root/$archive" caddy
+          printf 'CADDY_BIN=%s\n' "$root/caddy" >> "$GITHUB_ENV"
+          npm ci
+          npm run build
+      - name: Verify trusted local HTTPS and real WSS edit through Caddy
+        run: node tests/collab/studio-https-proxy.mjs

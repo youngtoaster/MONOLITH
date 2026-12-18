@@ -141,7 +141,11 @@ fn cache_file_path() -> Option<PathBuf> {
     if let Ok(appdata) = std::env::var("APPDATA") {
         return Some(
             PathBuf::from(appdata)
-                .join("com.monolith.daw")
+                .join(if crate::is_studio_beta_build() {
+                    "com.monolith.studio.beta"
+                } else {
+                    "com.monolith.daw"
+                })
                 .join("plugin_cache.json"),
         );
     }

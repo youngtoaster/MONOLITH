@@ -1,4 +1,4 @@
-# MONOLITH Studio self-host runbook (not deployed)
+# MONOLITH Studio self-host beta runbook (not deployed)
 
 This is the operating path for the current process-local Express/WebSocket service plus coturn. It gives guests a single invite code/link and no router setup. Review the templates in `deploy/studio` before using them. Static syntax/structure checks passed; Docker, Caddy, and coturn binaries were unavailable in the research environment, so do not use this as evidence of deployed, validated, or supported connectivity.
 
@@ -9,6 +9,22 @@ This is the operating path for the current process-local Express/WebSocket servi
 - Operator-managed valid certificate and key for TURN hostname. Caddy manages the separate studio certificate. Provide the TURN fullchain.pem and privkey.pem and renew via an operator-controlled service; refresh cert files atomically and restart TURN in a planned period, expecting existing allocations to reconnect. Do not share keys across these services. Keep TLS/proxy verification strict.
 - Use a standard Linux Docker + Compose engine, approve patched image pins with digests and review what gets deployed. A conventional rootful host, using owner root/group 4096 with group-read-only mode 0440, can present one secret file to both dedicated runtime UIDs using group_add; directories and certificate files need restricted traversal/read for that same group. On rootless/user namespace systems map IDs or use the platform's secrets implementation and prove both consumers can read just this material. Generate 32 cryptographically random bytes expressed as hex in an out-of-repo file (restrict mode at creation), then set TURN_SECRET_FILE to the path, never put bytes in .env or source. Do not run compose config in a way that embeds credential contents into CI output. Never record raw SDP, WebSocket auth frames, invite codes, or relay passwords.
 - The six members can form 15 peer pairs. Current TURN limits are metadata/presence-oriented: 18 allocations per peer account, 120 total, 16 KiB/s per allocation, 512 KiB/s aggregate, 1,200-second individual allocation lifetime. These are starting limits, not an egress cost cap or a promise for audio/video. Set provider quotas and monitoring; if the public create service is abused before a broader rollout, restrict pilot access or add owner-approved account controls rather than quietly increasing limits.
+
+## Package a Windows beta for your server
+
+- Use a separate disposable checkout with the same code revision as your service. On Windows, install the project build prerequisites (Node 24, Rust, MSVC C++ build tools, WebView2), then run `npm ci`.
+- In PowerShell, configure your actual public HTTPS certificate name, inspect the planned policy, then compile:
+
+  ```powershell
+  $env:MONOLITH_STUDIO_BETA_ORIGIN = 'https://studio.example.org'
+  npm run studio:package -- --print-config
+  npm run studio:package
+  ```
+
+  Inspect the generated policy for precisely that HTTPS origin and its same-host, same-port WSS counterpart. No wildcard connection policy is used. Invalid origins fail the build. The NSIS output is under `src-tauri/target/studio-beta/release/bundle/nsis`. Do not substitute the ordinary Inno release installer: it has a different package identity and does not select this server. The Studio beta has separate settings, plug-in cache, recovery, default Projects folder, and updater behavior. It does not bundle the Logic reader like the official installer; use disposable native projects for this collaboration beta. Keep the beta out of the stable updater feed.
+- The trusted server address is baked into the beta package, not taken from a guest invite. Participants need a compatible beta built for the same server; an operator switching addresses must rebuild and distribute a new beta. No runtime server picker, Discord or Steam login, or free community endpoint is included. The operator supplies the installer, certificate, and hosting. Standard builds remain unchanged.
+- The server already allow-lists exact packaged Tauri origins (`http://tauri.localhost`, `https://tauri.localhost`, `tauri://localhost`). Neither the beta product title nor the new bundle identifier changes those built-in origins. `MONOLITH_COLLAB_ORIGINS` adds exact browser origins only; the Compose template already adds the corresponding public HTTPS website. Do not add wildcards or treat the Origin header as authentication: session bearer checks remain required. Verify the origin from the actual installed Windows app as part of the bring-up, without recording bearer material.
+- The builder does not provide an installer signature or prove a live deployment. Make sure the private pilot knows which operator built the installer and verifies its integrity. Move on to the end-to-end checks below before distributing it more broadly.
 
 ## Bring-up and proof
 1. On the approved VM, pin images and put the seven companion files under deploy/studio/. Copy studio.env.example to an operator-owned configuration file and fill placeholders with verified DNS and IP. Compose root in the provided definition resolves deploy/studio/../.. to the repository root. Run `docker compose --env-file /etc/monolith/studio.env -f deploy/studio/compose.yml config --quiet`, then build and start only after operator chooses this host. Caddy automatic certificate issuance requires DNS and externally reachable TCP/80 and TCP/443. Verify cert name/chain for studio and TURN; Cloudflare, Render, and Vercel workarounds are not enabled by this runbook.
@@ -22,3 +38,22 @@ This is the operating path for the current process-local Express/WebSocket servi
 - Cloudflare Realtime TURN reports 1,000 GB free then metered, with owner Realtime admin credential and an API-generated per-app key. This implementation signs coturn credentials with a shared secret, not Cloudflare credentials; a server-side Cloudflare REST credential provider plus quota controls and verification would be a separate work item. Never expose either provider key to app clients. [Pricing FAQ](https://developers.cloudflare.com/realtime/turn/faq/) [Credential API](https://developers.cloudflare.com/realtime/turn/generate-credentials/)
 - An already authorized VM can run this exact route. OCI Always Free resources may technically fit, but require operator access/capacity and qualified limits, and idle instances can be reclaimed. It was not provisioned. [Always Free resources](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm)
 - Coturn official images and settings: [Container docs](https://github.com/coturn/coturn/blob/master/docker/coturn/README.md), [Upstream configuration](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf).
+
+## Local proxy check (not a deployment)
+
+After installing dependencies with `npm ci` and building with
+`VITE_MONOLITH_STUDIO_URL=https://studio.monolith.test npm run build`, run
+`CADDY_BIN=/path/to/caddy node tests/collab/studio-https-proxy.mjs` on Linux
+with Node 24, Caddy 2.10.2, and OpenSSL. The harness reuses the deployed
+Caddyfile's response headers and reverse proxy, but binds to loopback only
+with a temporary certificate and CA. It checks HTTPS static serving and
+health, rejection of an unrelated web origin, host/guest WSS join, bad
+invite refusal, and a live tempo edit through the proxy. It does not verify
+the Docker Compose deployment, certificate issuance, public DNS, TURN,
+or the installed Windows app.
+
+## Sharing a session in Discord
+
+In MONOLITH choose **Host Session**, copy the invite link, and paste it into a private Discord DM (or any private messaging app). The link opens a small HTTPS page on the session server, where **Open MONOLITH** launches the installed Windows app and fills in the join form. Your guest still selects **Join session**. Discord does not carry project changes, and no Discord account is needed in MONOLITH.
+
+If the browser cannot open the app, copy the original invite and paste it into **Settings → Collaboration**. Install the Windows build configured for the same HTTPS server as the host. The app does not change its trusted server when opening a link. The room credential is in the URL fragment, not in HTTP requests; still treat the whole link as private. The invite can open a separate MONOLITH window instead of replacing an active project.

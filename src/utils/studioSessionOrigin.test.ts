@@ -21,6 +21,7 @@ test('Studio invite bearer stays in the fragment, not in the HTTP request or web
   const invite = new URL(studioInvitationUrl(origin, key));
   assert.equal(invite.origin, origin.origin);
   assert.equal(invite.search, '');
+  assert.equal(invite.pathname, '/studio-join.html');
   assert.equal(extractRoomCode(invite.href), key);
   assert.equal(studioSocketUrl(origin).href, 'wss://studio.example.com/ws/collab');
 });

@@ -12,6 +12,8 @@ const copyHelp = 'Clipboard unavailable. Select the text and copy it manually.';
 function studioSessionMessage(error: string): string {
   if (/full|capacity|already has (?:six|6)|too many (?:participants|members)/i.test(error))
     return 'This studio is full. Ask the host to tell you when a spot opens.';
+  if (/configured Studio server/i.test(error))
+    return 'This invite doesn’t match this Studio server. Ask the host which build to use.';
   if (/expired|not found|no longer exist|invalid invite|404|410/i.test(error))
     return 'This invite has expired or is no longer valid. Ask the host for a new invite.';
   if (/too many (?:requests|attempts)|retry.?after|rate.?limit|429|back.?off/i.test(error))
@@ -191,6 +193,7 @@ export function StudioSessionPanel({ initialInvite }: { initialInvite?: string }
                     onClick={() => void copy(inviteUrl, 'link', linkField.current)}>
                     <Clipboard aria-hidden="true" size={14} />Copy invite link
                   </button>
+                  <small>Paste the link in a private Discord message or share it directly.</small>
                 </div>
               )}
               {roomCode && (

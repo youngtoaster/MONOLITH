@@ -10,7 +10,9 @@
     "preview": "vite preview",
     "lint": "tsc --noEmit",
     "test": "node scripts/run-tests.mjs",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "studio:package": "node scripts/build-studio-beta.mjs",
+    "studio:package:test": "node --test scripts/build-studio-beta.test.mjs"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^5.2.8",

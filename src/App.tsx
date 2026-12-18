@@ -5,7 +5,9 @@ import { EDIT_RECOVERY_INTERVAL_MS } from './engine/editRecovery';
 import { ProjectSaveNotice } from './components/ProjectSaveNotice';
 import { StemImportBar } from './components/StemImportBar';
 import { SessionAudioStatus } from './components/SessionAudioStatus';
-import { MULTIPLAYER_ENABLED } from './utils/features';
+import { MULTIPLAYER_ENABLED, STUDIO_SESSION_ORIGIN } from './utils/features';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { readStudioDesktopInvitation } from './utils/studioInviteLaunch';
 import React, { useEffect } from 'react';
 import { ArrangeTimeline } from './components/ArrangeTimeline';
 import { BottomDrawer } from './components/BottomDrawer';
@@ -89,14 +91,32 @@ export function App() {
 
   const bootReady = useDawStore(s => s.bootReady);
   const handledStudioInvite = React.useRef(false);
+  const collaborationOpen = useDawStore(s => s.audioSettingsModalOpen && s.initialSettingsPage === 'Collaboration');
+  const [desktopInvite, setDesktopInvite] = React.useState<string | null>(null);
+  const [initialStudioInvite, setInitialStudioInvite] = React.useState<string | undefined>();
+  useEffect(() => {
+    if (!MULTIPLAYER_ENABLED || !isTauri()) return;
+    let subscribed = true;
+    void invoke<unknown>('launch_studio_invitation').then(value => {
+      if (!subscribed || !value) return;
+      const parsed = readStudioDesktopInvitation(value, STUDIO_SESSION_ORIGIN);
+      if (parsed) setDesktopInvite(parsed);
+      else useDawStore.getState().showToast('This invite belongs to a different Studio server. Ask the host which MONOLITH build to use.');
+    }).catch(() => { /* No native launch context is available. */ });
+    return () => { subscribed = false; };
+  }, []);
+  useEffect(() => {
+    if (!collaborationOpen) setInitialStudioInvite(undefined);
+  }, [collaborationOpen]);
   useEffect(() => {
     if (!MULTIPLAYER_ENABLED || !bootReady || modalOpen || handledStudioInvite.current ||
-        !readStudioInviteFragment(window.location.hash)) return;
+        !(desktopInvite || readStudioInviteFragment(window.location.hash))) return;
     handledStudioInvite.current = true;
+    if (desktopInvite) setInitialStudioInvite(desktopInvite);
     // An invite only opens the form. The guest chooses when to join, and
     // bootstrap must never overwrite an open or recovering local project.
     useDawStore.getState().setAudioSettingsModalOpen(true, 'Collaboration');
-  }, [bootReady, modalOpen]);
+  }, [bootReady, desktopInvite, modalOpen]);
 
   const editRecoveryEnabled = useDawStore(s => s.editRecoveryEnabled);
   useEffect(() => {
@@ -294,7 +314,7 @@ export function App() {
       <YouTubeImportModal />
       <FindBpmModal />
       <ExportBounceModal />
-      <AudioSettingsModal />
+      <AudioSettingsModal initialStudioInvite={initialStudioInvite} />
       <PluginManagerModal />
       <MonoBundleModal />
       <UpdateModal />

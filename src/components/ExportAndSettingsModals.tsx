@@ -466,7 +466,7 @@ const settingsPages = [
   ...(MULTIPLAYER_ENABLED ? [{ name: 'Collaboration', icon: Users, description: 'Manage invitations, live sessions, and how collaborators appear.' }] : []),
 ];
 
-export const AudioSettingsModal: React.FC = () => {
+export const AudioSettingsModal: React.FC<{ initialStudioInvite?: string }> = ({ initialStudioInvite }) => {
   const requestedPage = useDawStore(s => s.initialSettingsPage);
   const [page, setPage] = useState('Audio');
   const open = useDawStore((s) => s.audioSettingsModalOpen);
@@ -815,7 +815,7 @@ export const AudioSettingsModal: React.FC = () => {
           </section>
       </>}
       {page === 'Updates' && <UpdatesPage />}
-      {MULTIPLAYER_ENABLED && page === 'Collaboration' && <StudioSessionPanel />}
+      {MULTIPLAYER_ENABLED && page === 'Collaboration' && <StudioSessionPanel initialInvite={initialStudioInvite} />}
       </section>
     </StudioModalShell>
   );

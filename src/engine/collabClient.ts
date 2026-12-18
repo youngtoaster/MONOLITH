@@ -5,6 +5,7 @@ import { StudioAudioExchange, type StudioAudioProgress } from './studioAudioExch
 import type { LocalStudioWavDraft } from './studioWavBridge';
 import type { StudioWavOfferRef, StudioWavOfferView, StudioWavStageGrant } from '../utils/studioSharedWavOffer';
 import type { TimelineRegion } from '../types/daw';
+import { matchesStudioShareOrigin } from '../utils/studioInviteLaunch';
 import { studioInvitationUrl, studioSocketUrl } from '../utils/studioSessionOrigin';
 import { inspectPortableStudioDraft, makePortableStudioDraft } from '../utils/studioSessionDraft';
 import { rebaseConcurrentSnapshot } from '../utils/collabReplica';
@@ -123,7 +124,10 @@ export class RealtimeCollabClient {
   }
 
   async joinSession(input: string, name: string, guard: () => boolean = () => true) {
-    this.requireOrigin();
+    const origin = this.requireOrigin();
+    if (!matchesStudioShareOrigin(input, origin)) {
+      throw new Error('This invite does not match the configured Studio server.');
+    }
     const code = extractRoomCode(input);
     if (!code) throw new Error('Enter a valid session code or invite link.');
     return this.enter(code, name, guard);

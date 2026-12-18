@@ -1,3 +1,5 @@
+export const STUDIO_INVITATION_PATH = '/studio-join.html';
+
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 /** Never take the signaling origin or ICE configuration from an invite. */
@@ -22,7 +24,7 @@ export function studioSocketUrl(origin: URL): URL {
 }
 
 export function studioInvitationUrl(origin: URL, code: string): string {
-  const url = new URL('/', origin);
+  const url = new URL(STUDIO_INVITATION_PATH, origin);
   // Keep this room secret out of normal page request and referrer logs.
   url.hash = new URLSearchParams({ session: code }).toString();
   return url.toString();

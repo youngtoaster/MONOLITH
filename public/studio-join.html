@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta property="og:title" content="MONOLITH Studio Session">
+  <meta property="og:description" content="Open MONOLITH to join a private Studio Session.">
+  <title>Join a MONOLITH Studio Session</title>
+  <link rel="stylesheet" href="/studio-join.css">
+  <script src="/studio-join.js" defer></script>
+</head>
+<body>
+  <main>
+    <p class="brand">MONOLITH / STUDIO SESSIONS</p>
+    <h1>Join your studio</h1>
+    <p id="invite-status" role="status">Checking the invite…</p>
+    <section id="invite-controls" hidden>
+      <a id="open-monolith">Open MONOLITH</a>
+      <p>If the app doesn’t open, copy the invite and paste it under <strong>Settings → Collaboration</strong> in the matching MONOLITH build.</p>
+      <label for="invite-copy">Private invite link</label>
+      <input id="invite-copy" readonly autocomplete="off" spellcheck="false">
+      <button id="copy-button" type="button">Copy invite</button>
+      <p id="copy-status" role="status"></p>
+    </section>
+  </main>
+  <noscript>Enable JavaScript to open MONOLITH, or paste the original invite link in the app.</noscript>
+</body>
+</html>

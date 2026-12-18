@@ -56,6 +56,12 @@ use youtube::importer::{
     ImporterToolStatus, SourceBeatMetadata, YouTubeTaskProgress, YouTubeVideoInfo,
 };
 
+/// Compiled into operator-provided installers only; never switch default
+/// installer/update/storage behavior through runtime environment variables.
+pub(crate) fn is_studio_beta_build() -> bool {
+    option_env!("MONOLITH_BUILD_STUDIO_BETA") == Some("1")
+}
+
 struct AppState {
     // Device changes also rebuild the graph. Serialize these two worker jobs.
     graph_update: tokio::sync::Mutex<()>,
@@ -616,7 +622,18 @@ fn logic_picker_handles_multiple_projects_and_finder_sidecars() {
 
 #[tauri::command]
 fn launch_project_path() -> Option<String> {
-    std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned())
+    let arg = std::env::args_os().nth(1)?;
+    if arg.to_str().is_some_and(|value| value.starts_with("monolith-studio:")) {
+        return None;
+    }
+    let path = PathBuf::from(arg);
+    path.exists().then(|| path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn launch_studio_invitation() -> Option<String> {
+    let value = std::env::args_os().nth(1)?.into_string().ok()?;
+    (value.len() <= 2048 && value.starts_with("monolith-studio://join#")).then_some(value)
 }
 
 #[tauri::command]
@@ -1300,6 +1317,9 @@ fn dismiss_update_version(version: String) -> Result<AppUpdatePreferences, Strin
 #[tauri::command]
 async fn check_for_updates(force: bool) -> Result<AppUpdateInfo, String> {
     let _ = force;
+    if is_studio_beta_build() {
+        return Err("Studio beta updates are provided by your server operator.".to_owned());
+    }
     check_github_latest_release().await
 }
 
@@ -1312,6 +1332,9 @@ async fn download_and_install_update(
     expected_size_bytes: Option<u64>,
     on_progress: Channel<UpdateProgressEvent>,
 ) -> Result<(), String> {
+    if is_studio_beta_build() {
+        return Err("Studio beta updates are provided by your server operator.".to_owned());
+    }
     let res = download_and_install_github_update(
         app.clone(),
         installer_url,
@@ -1487,6 +1510,7 @@ pub fn run() {
             flstudio::read_fl_project,
             show_logic_import_error,
             launch_project_path,
+            launch_studio_invitation,
             dialog_project_file,
             confirm_project_action,
             scan_plugins,
