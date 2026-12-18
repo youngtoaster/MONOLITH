@@ -93,7 +93,7 @@ def main():
     if exe.name != "Monolith.exe" or not exe.is_relative_to(temp):
         raise SystemExit("Use only the runner's staged QA installation.")
 
-    with tempfile.TemporaryDirectory(prefix="monolith-six-installed-", dir=temp) as work:
+    with tempfile.TemporaryDirectory(prefix="monolith-six-installed-", dir=temp, ignore_cleanup_errors=True) as work:
         base = Path(work)
         host_base = base / "host"
         launch, _ = helper["fixture"](host_base)
@@ -106,6 +106,14 @@ def main():
             try:
                 helper["wait_for"](lambda: helper["http_get"](f"http://127.0.0.1:{PORT}/api/health"))
                 with sync_playwright() as driver:
+                    guard_memory("Before opening idle capacity probe")
+                    visitor_base = base / "visitor"
+                    helper["settings"](visitor_base)
+                    visitor, visitor_browser, visitor_page = helper["start_desktop"](exe, visitor_base, driver)
+                    browsers.append(visitor_browser)
+                    helper["close_hub"](visitor_page)
+                    print("Independent installed capacity probe ready; it has not requested membership", flush=True)
+
                     guard_memory("Before opening installed host")
                     proc, browser, host = helper["start_desktop"](exe, host_base, driver, launch)
                     processes.append(proc)
@@ -142,23 +150,6 @@ def main():
                         assert_roster(panel)
                     print("Six distinct installed PIDs and native windows show the same named roster", flush=True)
 
-                    guard_memory("Before launching temporary seventh participant")
-                    visitor_base = base / "visitor"
-                    helper["settings"](visitor_base)
-                    visitor, visitor_browser, visitor_page = helper["start_desktop"](exe, visitor_base, driver)
-                    assert visitor.pid not in {proc.pid for proc in processes}
-                    browsers.append(visitor_browser)
-                    helper["close_hub"](visitor_page)
-                    _, panel = join(visitor_page, VISITOR, code)
-                    refusal = panel.get_by_role("alert").filter(has_text="This studio is full.")
-                    expect(refusal).to_be_visible(timeout=18_000)
-                    expect(panel.get_by_role("button", name="Leave session", exact=True)).to_have_count(0)
-                    helper["teardown"](visitor)
-                    visitor = None
-                    for panel in panels:
-                        assert_roster(panel)
-                    print("Seventh installed app denied; original six remained connected", flush=True)
-
                     for dialog in dialogs:
                         helper["close_settings"](dialog)
                     host.bring_to_front()
@@ -166,7 +157,22 @@ def main():
                     for page in pages:
                         expect(page.get_by_role("button", name="Tempo 127.0 BPM, click to edit",
                                                 exact=True)).to_be_visible(timeout=12_000)
+                    print("Live tempo edit reached all six installed apps", flush=True)
                     named_live_cursor(host, pages[1])
+                    print("Named timeline cursor moved in a second installed app", flush=True)
+                    assert visitor.pid not in {proc.pid for proc in processes}
+                    visitor_page.bring_to_front()
+                    _, panel = join(visitor_page, VISITOR, code)
+                    refusal = panel.get_by_role("alert").filter(has_text="This studio is full.")
+                    expect(refusal).to_be_visible(timeout=18_000)
+                    expect(panel.get_by_role("button", name="Leave session", exact=True)).to_have_count(0)
+                    helper["teardown"](visitor)
+                    visitor = None
+                    for page in pages:
+                        _, member_panel = helper["collab"](page)
+                        assert_roster(member_panel)
+                    print("Seventh installed app denied; original six remained connected", flush=True)
+
                     assert all(proc.poll() is None for proc in processes)
                     print("PASS six installed MONOLITH apps: common roster, rejected seventh, "
                           "BPM propagated to all six, and a named moving timeline cursor on a second app.")
