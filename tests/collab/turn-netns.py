@@ -9,9 +9,13 @@ import os
 from pathlib import Path
 import pwd
 import secrets
-import shlex
 import shutil
 import subprocess
+import socket
+import json
+import re
+import urllib.parse
+import urllib.request
 import sys
 import tempfile
 import time
@@ -119,7 +123,7 @@ def read_topology(prefix, directory, roles):
                 raise RuntimeError(f"Client namespace is not isolated: {forbidden}")
     return core
 
-def create_wrapper(directory, name, ca, chromium):
+def create_browser_home(directory, name, ca):
     home = directory / name
     home.mkdir(mode=0o700)
     # Handle both Chrome's current and older NSS DB locations.
@@ -128,13 +132,47 @@ def create_wrapper(directory, name, ca, chromium):
         db = f"sql:{base}"
         shell("certutil", "-N", "-d", db, "--empty-password", stdout=subprocess.DEVNULL)
         shell("certutil", "-A", "-d", db, "-n", "Disposable Studio CI CA", "-t", "C,,", "-i", str(ca))
-    path = directory / (name + "-chromium")
-    command = ["sudo", "-n", "ip", "netns", "exec", name, "runuser", "-u", USER, "--", "env",
-               f"HOME={home}", f"XDG_DATA_HOME={home / '.local/share'}",
-               f"XDG_CONFIG_HOME={home / '.config'}", chromium]
-    path.write_text("#!/bin/sh\nexec " + shlex.join(command) + ' "$@"\n', encoding="ascii")
-    path.chmod(0o700)
-    return path
+    return home
+
+
+def launch_isolated_chromium(directory, name, home, chromium, jobs):
+    # sudo closes Playwright's inherited CDP pipe. Keep Chromium's inspector
+    # on its own namespace loopback, and bridge it only to parent loopback
+    # using a mode-0600 socket in this disposable directory.
+    port = 9222
+    sock = directory / (name + ".cdp")
+    common = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    browser = launch(name, chromium, "--headless=new", "--no-sandbox", "--no-proxy-server",
+                     "--disable-background-networking", "--disable-dev-shm-usage",
+                     "--no-first-run", "--disable-breakpad", "--no-default-browser-check",
+                     f"--user-data-dir={home / 'profile'}", "--remote-debugging-address=127.0.0.1",
+                     f"--remote-debugging-port={port}", "about:blank",
+                     env={"HOME": str(home), "XDG_DATA_HOME": str(home / ".local/share"),
+                          "XDG_CONFIG_HOME": str(home / ".config")}, **common)
+    jobs.append(browser)
+    jobs.append(launch(name, "socat", f"UNIX-LISTEN:{sock},fork,mode=0600",
+                       f"TCP4:127.0.0.1:{port}", **common))
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        parent_port = probe.getsockname()[1]
+    jobs.append(subprocess.Popen(["socat", f"TCP4-LISTEN:{parent_port},bind=127.0.0.1,reuseaddr,fork",
+                                  f"UNIX-CONNECT:{sock}"], **common))
+    endpoint = f"http://127.0.0.1:{parent_port}"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for _ in range(90):
+        if browser.poll() is not None or jobs[-1].poll() is not None:
+            break
+        try:
+            with opener.open(endpoint + "/json/version", timeout=.5) as response:
+                descriptor = json.load(response)
+            debugger_path = urllib.parse.urlsplit(descriptor.get("webSocketDebuggerUrl", "")).path
+            if re.fullmatch(r"/devtools/browser/[0-9a-fA-F-]{36}", debugger_path):
+                return f"ws://127.0.0.1:{parent_port}{debugger_path}"
+        except (OSError, ValueError):
+            pass
+        time.sleep(.1)
+    raise RuntimeError("Could not attach through the isolated loopback Chromium inspector")
+
 
 def turn_config(directory, leaf, key, secret, tls):
     template = (ROOT / "deploy/studio/turnserver.conf").read_text()
@@ -205,7 +243,7 @@ def main(protocol):
         try:
             read_topology(prefix, directory, sides)
             ca, leaf, key = certs(directory)
-            wrappers = [create_wrapper(directory, name, ca, chromium) for name in sides]
+            homes = [create_browser_home(directory, name, ca) for name in sides]
             secret = secrets.token_hex(32)
             secret_path = directory / "turn-auth"
             secret_path.write_text(secret, encoding="ascii")
@@ -244,10 +282,13 @@ def main(protocol):
                 else:
                     raise RuntimeError("Loopback-only signaling proxy did not start")
 
+            endpoints = [launch_isolated_chromium(directory, name, home, chromium, jobs)
+                         for name, home in zip(sides, homes)]
             with sync_playwright() as pw:
-                browsers = [pw.chromium.launch(executable_path=str(path), args=["--no-sandbox"])
-                            for path in wrappers]
+                browsers = []
                 try:
+                    for endpoint in endpoints:
+                        browsers.append(pw.chromium.connect_over_cdp(endpoint, timeout=10_000))
                     pages = [b.new_page() for b in browsers]
                     for p in pages:
                         p.add_init_script(CAPTURE)
