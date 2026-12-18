@@ -1,0 +1,50 @@
+name: Isolated coturn Studio Session QA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [qa/studio-sessions]
+    paths:
+      - .github/workflows/linux-studio-turn-qa.yml
+      - tests/collab/turn-netns.py
+      - deploy/studio/turnserver.conf
+      - server.ts
+      - src/engine/collabClient.ts
+      - src/utils/collabPeerMesh.ts
+
+permissions:
+  contents: read
+
+jobs:
+  relay:
+    if: ${{ github.ref == 'refs/heads/qa/studio-sessions' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        transport: [udp, tls]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install disposable local relay and Chromium QA dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends coturn iproute2 socat libnss3-tools
+          npm ci
+          python -m pip install 'playwright==1.56.0'
+          python -m playwright install --with-deps chromium
+      - name: Require selected private coturn relay and named cursor round trip
+        env:
+          TRANSPORT: ${{ matrix.transport }}
+        run: |
+          MONOLITH_CHROMIUM="$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')" \
+            python tests/collab/turn-netns.py "$TRANSPORT"
