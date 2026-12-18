@@ -72,9 +72,23 @@ try {
   $exeFiles = @(Get-ChildItem -LiteralPath $dest -Filter '*.exe' -File | Where-Object { $_.Name -ne 'uninstall.exe' })
   if ($exeFiles.Count -ne 1) { throw 'Expected one installed beta executable.' }
   $exe = $exeFiles[0].FullName
-  $compiled = 'src-tauri/target/studio-beta/release/monolith-daw.exe'
-  if (!(Test-Path -LiteralPath $compiled) -or (Get-FileHash $exe).Hash -ne (Get-FileHash $compiled).Hash) {
-    throw 'Installed beta executable differs from the exact compiled payload.'
+  # Tauri temporarily patches the EXE's bundle marker for NSIS and restores
+  # the raw Cargo artifact afterward. Compare against the packaged bytes.
+  $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+  if (!(Test-Path -LiteralPath $sevenZip)) { throw '7-Zip is required to verify the packaged PE.' }
+  $extract = Join-Path $env:RUNNER_TEMP ('Studio payload QA ' + [Guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $extract | Out-Null
+  try {
+    $leaf = [IO.Path]::GetFileName($exe)
+    & $sevenZip e -y -bso0 -bsp0 "-o$extract" $installer "-ir!$leaf"
+    if ($LASTEXITCODE -ne 0) { throw "Could not extract the NSIS test payload (exit $LASTEXITCODE)." }
+    $payload = Join-Path $extract $leaf
+    if (!(Test-Path -LiteralPath $payload) -or (Get-FileHash $exe).Hash -ne (Get-FileHash $payload).Hash) {
+      throw 'Installed beta executable differs from the exact bundled payload.'
+    }
+    Write-Host 'PASS installed beta executable matches the extracted NSIS payload.'
+  } finally {
+    Remove-Item -LiteralPath $extract -Recurse -Force
   }
   $owned = '"' + $exe + '" "%1"'
   if ((Current-Handler) -cne $owned -or (Get-Item -LiteralPath $key).GetValue('URL Protocol') -cne '') {
