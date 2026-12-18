@@ -27,6 +27,7 @@ interface ClientCallbacks {
   onCursorMoved: (payload: Cursor) => void;
   openLocalWavDraft?: (grant: StudioWavStageGrant) => Promise<LocalStudioWavDraft>;
   onPlayableWav?: (region: TimelineRegion, ref: StudioWavOfferRef, local: LocalStudioWavDraft) => boolean;
+  onStudioAudioPeers?: (ids: string[]) => void;
   onStudioAudio?: (incoming: StudioWavOfferView | null, progress?: StudioAudioProgress) => void;
   onRemoteStateUpdated: (payload: { senderName: string; label: string; snapshot: DawHistorySnapshot }) => void;
 }
@@ -76,6 +77,7 @@ export class RealtimeCollabClient {
       this.exchange = new StudioAudioExchange({
         openReceivingDraft: callbacks.openLocalWavDraft,
         onPlayableRegion: callbacks.onPlayableWav,
+        onReadyPeers: ids => callbacks.onStudioAudioPeers?.(ids),
         onState: (incoming, progress) => callbacks.onStudioAudio?.(incoming, progress),
         sendOffer: (targetPeerId, offerId, draft) => this.send({type:'asset:offer',targetPeerId,offerId,draft}),
         sendAnswer: (ref, decision) => this.send({type:'asset:answer',ref,decision}),

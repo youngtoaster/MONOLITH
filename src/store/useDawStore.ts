@@ -302,6 +302,7 @@ interface DawState {
   collabRoomCode: string | null;
   collabInviteUrl: string | null;
   collabWavOffer: StudioWavOfferView | null;
+  collabWavPeers: string[];
   collabWavProgress: StudioAudioProgress | undefined;
   offerCollabWav: (targetPeerId: string, regionId: string) => Promise<boolean>;
   answerCollabWav: (ref: StudioWavOfferRef, decision: 'accept' | 'decline') => boolean;
@@ -1111,6 +1112,7 @@ export const useDawStore = create<DawState>((set, get) => {
       void get().prepareSessionAudio();
       return true;
     },
+    onStudioAudioPeers: ids => set({ collabWavPeers: ids }),
     onStudioAudio: (incoming, progress) => set({ collabWavOffer: incoming, collabWavProgress: progress }),
     onStatusChange: (status, error) => {
       if (status === 'disconnected') {
@@ -1121,7 +1123,7 @@ export const useDawStore = create<DawState>((set, get) => {
       set({
         collabStatus: status, collabError: error ?? null,
         ...(status === 'disconnected' ? {
-          collabPeers: [], collabSelfPeerId: null, collabRoomCode: null, collabInviteUrl: null, collabLastActivity: null, collabWavOffer: null, collabWavProgress: undefined,
+          collabPeers: [], collabSelfPeerId: null, collabRoomCode: null, collabInviteUrl: null, collabLastActivity: null, collabWavOffer: null, collabWavPeers: [], collabWavProgress: undefined,
         } : {}),
       });
     },
@@ -1357,6 +1359,7 @@ export const useDawStore = create<DawState>((set, get) => {
   collabRoomCode: null,
   collabInviteUrl: null,
   collabWavOffer: null,
+  collabWavPeers: [],
   collabWavProgress: undefined,
   collabSelfPeerId: null,
   collabDisplayName: 'Producer',

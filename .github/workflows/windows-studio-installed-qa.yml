@@ -1,0 +1,90 @@
+name: Installed Windows Studio Sessions QA
+
+on:
+  push:
+    branches: [qa/studio-sessions]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio-installed-qa
+  cancel-in-progress: true
+
+jobs:
+  installed-two-user-wav:
+    if: ${{ github.ref == 'refs/heads/qa/studio-sessions' }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+      VITE_MONOLITH_STUDIO_URL: http://127.0.0.1:45831
+      VITE_MONOLITH_STUDIO_WAV: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Compile the isolated localhost-only Studio QA binary
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/windows/prepare-studio-installed-qa.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build -- --mode studio-installed-qa
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release --manifest-path src-tauri/Cargo.toml
+      - name: Build required Logic reader installer payload
+        shell: pwsh
+        run: |
+          git clone https://github.com/loov/logicx "$env:RUNNER_TEMP/logicx"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cd "$env:RUNNER_TEMP/logicx"
+          git checkout --detach 145fdc705605d388fe3713ae5f13411c55264779
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force cmd/monolith-reader | Out-Null
+          Copy-Item "$env:GITHUB_WORKSPACE/tools/logic-reader/main.go" cmd/monolith-reader/
+          Copy-Item "$env:GITHUB_WORKSPACE/tools/logic-reader/region_file.go" .
+          git apply "$env:GITHUB_WORKSPACE/tools/logic-reader/legacy-strips.patch"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go mod vendor
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -mod=vendor -o "$env:CARGO_TARGET_DIR/release/monolith-logic-reader.exe" ./cmd/monolith-reader
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          tar -czf "$env:CARGO_TARGET_DIR/release/logic-reader-source.tar.gz" --exclude=.git --exclude=testdata .
+      - name: Install the localhost-only QA build on the disposable runner
+        shell: pwsh
+        run: |
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $compiler)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $compiler "/DMyAppReleaseDir=$env:CARGO_TARGET_DIR\release" src-tauri/installer/monolith.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $dest = Join-Path $env:RUNNER_TEMP 'MONOLITH installed Studio QA'
+          $setup = Start-Process -FilePath "release/Monolith-Setup-$version.exe" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS `"/DIR=$dest`"" -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "Test installer exited with $($setup.ExitCode)" }
+          $exe = Join-Path $dest 'Monolith.exe'
+          if ((Get-FileHash $exe).Hash -ne (Get-FileHash "$env:CARGO_TARGET_DIR/release/monolith-daw.exe").Hash) { throw 'Installed binary does not match the exact QA build.' }
+          "MONOLITH_STUDIO_INSTALLED_EXE=$exe" >> $env:GITHUB_ENV
+      - name: Share, save, reopen and audibly bounce in two installed apps
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          python -m pip install playwright==1.56.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/windows/studio-wav-installed.py --installed-exe "$env:MONOLITH_STUDIO_INSTALLED_EXE"

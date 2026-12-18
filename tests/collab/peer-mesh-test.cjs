@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict'); const { stripTypeScriptTypes } = require('node:module');
-const source = require('node:fs').readFileSync(process.argv[2] ?? 'src/utils/collabPeerMesh.ts','utf8').replace(/^import [^\r\n]*\r?\n/,'').replace('export class','class');
+const source = require('node:fs').readFileSync(process.argv[2] ?? 'src/utils/collabPeerMesh.ts','utf8').replace(/^import [^\r\n]*\r?\n/,'').replace(/^export /gm,'');
 const sanitizeCursorPayload=x=>typeof x?.viewportX==='number' && typeof x?.viewportY==='number' ? x:null;
 const Mesh=new Function('sanitizeCursorPayload',stripTypeScriptTypes(source)+'\nreturn CollabPeerMesh;')(sanitizeCursorPayload);
 const ids=['A','B','C','D','E','F'], nodes=new Map(), events=[];

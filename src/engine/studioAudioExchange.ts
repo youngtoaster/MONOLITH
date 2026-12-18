@@ -22,6 +22,7 @@ interface StudioAudioExchangeHooks {
   // Accepts only the one verified asset, not the host's full document.
   onPlayableRegion(region: TimelineRegion, ref: StudioWavOfferRef, local: LocalStudioWavDraft): boolean;
   onState(incoming: StudioWavOfferView | null, progress?: StudioAudioProgress): void;
+  onReadyPeers?(peerIds: string[]): void;
   bridge?: ReturnType<typeof createStudioWavBridge>;
 }
 
@@ -74,6 +75,7 @@ export class StudioAudioExchange {
       this.preparing?.abort();
       for (const lane of this.lanes.values()) lane.asset.close();
       this.lanes.clear();
+      this.emitReady();
     }
   }
 
@@ -152,10 +154,17 @@ export class StudioAudioExchange {
       onReceiveError: () => this.receiveProgress('failed'),
     }) };
     this.lanes.set(peerId, lane);
+    const refresh = () => this.emitReady();
+    channel.addEventListener('open', refresh);
+    channel.addEventListener('close', refresh);
+    this.emitReady();
     return () => {
+      channel.removeEventListener('open', refresh);
+      channel.removeEventListener('close', refresh);
       lane.asset.close();
       if (this.lanes.get(peerId) === lane) {
         this.lanes.delete(peerId);
+        this.emitReady();
         const view = this.permits.view();
         if (view?.ref.peerId === peerId) {
           this.permits.cancel(view.ref);
@@ -164,6 +173,11 @@ export class StudioAudioExchange {
         if (this.outgoing?.target === peerId) this.clearOutbound('canceled');
       }
     };
+  }
+
+  private emitReady() {
+    this.hooks.onReadyPeers?.(Array.from(this.lanes).filter(([, lane]) => lane.channel.readyState === 'open')
+      .map(([id]) => id));
   }
 
   receiveOffer(fromPeerId: string, envelope: unknown): boolean {

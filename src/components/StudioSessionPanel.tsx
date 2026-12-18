@@ -53,6 +53,7 @@ export function StudioSessionPanel({ initialInvite }: { initialInvite?: string }
   const joinSession = useDawStore(s => s.joinMultiplayerSession);
   const leaveSession = useDawStore(s => s.leaveMultiplayerSession);
   const peerWavOffer = useDawStore(s => s.collabWavOffer);
+  const directWavPeers = useDawStore(s => s.collabWavPeers);
   const wavProgress = useDawStore(s => s.collabWavProgress);
   const offerWav = useDawStore(s => s.offerCollabWav);
   const answerWav = useDawStore(s => s.answerCollabWav);
@@ -78,6 +79,7 @@ export function StudioSessionPanel({ initialInvite }: { initialInvite?: string }
   const wavHost = peers.some(p => p.id === selfId && p.isHost);
   const recipients = peers.filter(p => p.id !== selfId && p.assetProtocol === 2);
   const recipient = recipients.find(p => p.id === wavRecipient) ?? recipients[0];
+  const canOfferWav = !!recipient && !!directWavPeers?.includes(recipient.id);
   const from = peers.find(p => p.id === peerWavOffer?.ref.peerId);
   const visibleCopy = copyResult && (copyResult.value === inviteUrl || copyResult.value === roomCode);
 
@@ -237,10 +239,12 @@ export function StudioSessionPanel({ initialInvite }: { initialInvite?: string }
               </select>
             </label>
           )}
+          {waveEnabled && wavHost && recipient && selectedAudio && !canOfferWav &&
+            <p role="status">Connecting the audio-sharing link…</p>}
           {waveEnabled && <StudioWavShare
             enabled
             role={wavHost ? 'host' : 'guest'}
-            selected={wavHost && recipient && selectedAudio && status === 'connected' ? {
+            selected={wavHost && recipient && canOfferWav && selectedAudio && status === 'connected' ? {
               label: selectedAudio.name,
               recipientName: recipient.name,
               offer: () => {
