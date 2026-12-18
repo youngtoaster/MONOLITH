@@ -15,7 +15,8 @@ concurrency:
 jobs:
   installed-two-user-wav:
     if: ${{ github.ref == 'refs/heads/qa/studio-sessions' }}
-    runs-on: windows-latest
+    # Windows-2025 runners have a known WebView2 DevTools listener regression.
+    runs-on: windows-2022
     timeout-minutes: 45
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}\target
