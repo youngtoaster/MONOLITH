@@ -56,8 +56,28 @@ def close_modal_with_keyboard(dialog):
     expect(dialog).to_be_hidden(timeout=35_000)
 
 
+def open_studio_with_keyboard(page):
+    button = page.get_by_test_id("multiplayer-status-btn")
+    expect(button).to_be_visible(timeout=30_000)
+    expect(button).to_be_enabled()
+    button.press("Enter", timeout=25_000)
+    dialog = page.get_by_role("dialog", name="Studio Settings")
+    panel = dialog.get_by_role("region", name="Studio Session", exact=True)
+    expect(panel).to_be_visible(timeout=30_000)
+    return dialog, panel
+
+
+def set_tempo_with_keyboard(page, bpm):
+    button = page.get_by_role("button", name=re.compile(r"^Tempo .* BPM, click to edit$"))
+    expect(button).to_be_visible(timeout=30_000)
+    button.press("Enter", timeout=25_000)
+    entry = page.get_by_role("spinbutton", name="Project BPM")
+    entry.fill(str(bpm), timeout=30_000)
+    entry.press("Enter", timeout=25_000)
+
+
 def join(page, name, code):
-    dialog, panel = helper["collab"](page)
+    dialog, panel = open_studio_with_keyboard(page)
     panel.get_by_role("textbox", name="Your name in the studio").fill(name)
     panel.get_by_role("textbox", name="Invite link or code").fill(code)
     panel.get_by_role("button", name="Join session", exact=True).press("Enter", timeout=22_000)
@@ -82,11 +102,14 @@ def named_live_cursor(host, observer):
     lane = host.get_by_test_id("track-lane-audio-qa")
     cursor = observer.locator("[data-testid^='remote-timeline-cursor-']").filter(
         has=observer.get_by_text(NAMES[0], exact=True))
-    lane.hover(position={"x": 46, "y": 24})
+    expect(lane).to_be_visible(timeout=15_000)
+    rect = lane.bounding_box(timeout=15_000)
+    assert rect and rect["width"] > 125 and rect["height"] > 30
+    host.mouse.move(rect["x"] + 46, rect["y"] + 24)
     expect(cursor.locator("bdi")).to_be_visible(timeout=12_000)
     first = cursor.evaluate("el => el.style.transform")
     assert first.startswith("translate3d(")
-    lane.hover(position={"x": 116, "y": 24})
+    host.mouse.move(rect["x"] + 116, rect["y"] + 24)
     expect(cursor).not_to_have_attribute("style", re.compile(r"transform:\s*" + re.escape(first)),
                                          timeout=8_000)
     expect(cursor.locator("bdi")).to_be_visible(timeout=8_000)
@@ -156,7 +179,7 @@ def main():
                     pages.append(host)
                     expect(host.get_by_test_id("region-" + helper["FIXTURE_REGION"])).to_be_visible()
                     host.get_by_test_id("region-" + helper["FIXTURE_REGION"]).click()
-                    dialog, panel = helper["collab"](host)
+                    dialog, panel = open_studio_with_keyboard(host)
                     panels.append(panel)
                     dialogs.append(dialog)
                     panel.get_by_role("textbox", name="Your name in the studio").fill(NAMES[0])
@@ -190,7 +213,7 @@ def main():
                     for dialog in dialogs:
                         close_modal_with_keyboard(dialog)
                     host.bring_to_front()
-                    helper["set_bpm"](host, 127)
+                    set_tempo_with_keyboard(host, 127)
                     for page in pages:
                         expect(page.get_by_role("button", name="Tempo 127.0 BPM, click to edit",
                                                 exact=True)).to_be_visible(timeout=12_000)
@@ -199,7 +222,7 @@ def main():
                     print("Named timeline cursor moved in a second installed app", flush=True)
                     reject_seventh(code)
                     for page in pages:
-                        _, member_panel = helper["collab"](page)
+                        _, member_panel = open_studio_with_keyboard(page)
                         assert_roster(member_panel)
                     print("Seventh connection denied by the live server; six installed members remained connected", flush=True)
 
