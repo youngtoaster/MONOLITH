@@ -25,8 +25,10 @@ Thread(target=server.serve_forever, daemon=True).start()
 try:
     with sync_playwright() as playwright:
         exe = os.getenv('MONOLITH_CHROMIUM')
-        browser = playwright.chromium.launch(**({'executable_path': exe} if exe else {'channel': 'msedge'}))
         for width, height in [(390, 640), (640, 480), (1440, 900)]:
+            # On hosted Edge, closing the only page after a download can
+            # terminate the browser. Give each viewport its own process.
+            browser = playwright.chromium.launch(**({'executable_path': exe} if exe else {'channel': 'msedge'}))
             page = browser.new_page(viewport={'width': width, 'height': height}, reduced_motion='reduce')
             page.set_default_timeout(7000)
             page.add_init_script("localStorage.setItem('monolith.riff-enabled', 'false');" + mock)
@@ -84,14 +86,15 @@ try:
             with page.expect_download() as backup:
                 files.get_by_role('button', name='Export JSON Backup').click()
             assert backup.value.suggested_filename.endswith('.mono.json')
+            # expect_download observes the start; finish writing before cleanup.
+            assert backup.value.path().stat().st_size > 0
             files.get_by_role('button', name='Save As...', exact=True).click()
             save = page.get_by_role('dialog', name='Save Project As')
             expect(save).to_be_visible()
             save.get_by_role('button', name='Cancel').click()
             expect(save).to_have_count(0)
             assert page.evaluate('mockRecorder.saves.length') == 0
-            page.close()
+            browser.close()
             print(f'PASS utility dialogs {width}x{height}: export payload and result, plug-in filters, manifest download and Save As handoff')
-        browser.close()
 finally:
     server.shutdown()

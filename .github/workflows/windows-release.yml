@@ -87,6 +87,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/layout/studio-task-dialogs.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check utility and audio dialogs in Edge
+        run: |
           python tests/layout/studio-utility-dialogs.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/layout/studio-audio-workflow.py
