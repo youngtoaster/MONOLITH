@@ -11,7 +11,7 @@ import type { DiscoveredExternalPlugin, ImportedAudioAsset, MonoProjectBundle, L
 import { engineBridge } from './tauriBridge';
 
 interface Strip {
-  Name: string; Kind: string; Input: number; Output: number; Pan: number; Mute: boolean; Solo: boolean; Volume: number;
+  Name: string; PlacementKey?: string; Kind: string; Input: number; Output: number; Pan: number; Mute: boolean; Solo: boolean; Volume: number;
   FX: LogicInsertSource[] | null;
   Sends: { Bus: number; Level: number; PreFader: boolean }[] | null;
   Automation: { Slot: number; Parameter: number; Position: number; Fraction: number; Value: number }[] | null;
@@ -71,6 +71,47 @@ export function buildLogicMixer(logic: LogicProject, plugins: DiscoveredExternal
       return dest ? [{id:crypto.randomUUID(), targetBusId:dest.id, levelDb:db(send.Level), preFader:send.PreFader, enabled:send.Level>0}] : [];
     });
   });
+  // The Go reader decorates some strip names for display (for example
+  // returns). Placements retain the original strip key, not that label.
+  const keys = new Map<string, Track | null>();
+  const bind = (strip: Strip, track: Track) => {
+    const key = strip.PlacementKey ?? strip.Name;
+    if (!key) return;
+    keys.set(key, keys.has(key) ? null : track);
+  };
+  strips.forEach((strip, index) => bind(strip, channels[index]));
+  if (masterStrip) bind(masterStrip, master);
+  const placementTracks = new Map<string, string>();
+  const legacyLabels = !logic.Tracks.some(strip => strip.PlacementKey);
+  let routed = 0;
+  for (const { Track: key } of logic.Clips) {
+    if (placementTracks.has(key)) continue;
+    // An older helper has labels only. Keep its existing audio-first
+    // behavior where there is exactly one audio row, never two audio rows.
+    const legacyAudio = legacyLabels ? channels.filter(t => t.kind === 'audio' && t.name === key) : [];
+    const target = keys.get(key) ?? (legacyAudio.length === 1 ? legacyAudio[0] : null);
+    if (!target) throw new Error('A Logic audio placement has no unique mixer strip. Render the affected track as a stem in Logic, then try again.');
+    if (target.kind === 'audio') {
+      placementTracks.set(key, target.id);
+      continue;
+    }
+    // An audio feeder can host timeline regions; retain any decoded strip
+    // and its effects/output rather than converting a shared return strip.
+    if (routed >= 128) throw new Error('Too many Logic audio tracks lack a direct mixer lane. Export stems and try again.');
+    const name = target.name + ' (audio)';
+    const track: Track = {...base, id: crypto.randomUUID(), name, kind:'audio', inputSource:'',
+      inserts:[], sends:[], automationLanes:[], automationMode:'Off', faderDb:0,
+      // The engine's equal-power center pan applies 1/sqrt(2) per
+      // channel. Match a unity wire into the existing strip.
+      trimDb:10 * Math.log10(2), pan:0, mute:false,
+      solo:false, soloSafe:false, recordArm:false, inputMonitor:false, groupId:null,
+      outputBusId:target.id};
+    channels.push(track);
+    placementTracks.set(key, track.id);
+    routed++;
+  }
+  if (routed) warnings.push(`${routed} Logic audio track(s) use a separate audio lane routed to the original mixer strip.`);
+
   // Keep imported strips in signal-flow order for readability, independent of rendering.
   const ordered = channels.filter(t => t.kind !== 'aux');
   const pending = channels.filter(t => t.kind === 'aux');
@@ -81,19 +122,21 @@ export function buildLogicMixer(logic: LogicProject, plugins: DiscoveredExternal
   }
   ordered.push(master);
   ordered.forEach((t,i)=>{ t.index=i; t.color=TRACK_COLOR_PALETTE[i%TRACK_COLOR_PALETTE.length]; });
-  return { ordered, warnings };
+  return { ordered, warnings, placementTracks };
 }
 
-export function buildLogicRegions(logic: LogicProject, tracks: Track[], assets: Record<string, ImportedAudioAsset>): MonoProjectBundle['regions'] {
+export function buildLogicRegions(logic: LogicProject, tracks: Track[], assets: Record<string, ImportedAudioAsset>,
+  placementTracks?: ReadonlyMap<string, string>): MonoProjectBundle['regions'] {
   const tracksByName = new Map<string, Track>();
   // The reader gives AUX strips decorated display names that can match an
   // audio name. Preserve the first mixer row, like the former tracks.find.
   for (const track of tracks) {
     if (!tracksByName.has(track.name)) tracksByName.set(track.name, track);
   }
+  const tracksById = placementTracks && new Map(tracks.map(track => [track.id, track]));
   const beats = logic.BPM / 60;
   return logic.Clips.map(clip => {
-    const track = tracksByName.get(clip.Track);
+    const track = placementTracks ? tracksById?.get(placementTracks.get(clip.Track) ?? '') : tracksByName.get(clip.Track);
     const asset = assets[clip.Path];
     if (!track || !asset) throw new Error(`Could not link Logic clip “${clip.Name}” to its track and audio.`);
     return { id: crypto.randomUUID(), kind: 'audio', trackId: track.id, name: clip.Name,
@@ -142,7 +185,7 @@ async function processLogicProject(path: string, plugins: DiscoveredExternalPlug
   progress.update('Matching plug-ins', logic.Name);
   await new Promise(resolve => setTimeout(resolve, 16));
   checkCurrent();
-  const { ordered, warnings } = buildLogicMixer(logic, plugins);
+  const { ordered, warnings, placementTracks } = buildLogicMixer(logic, plugins);
   progress.hide();
   if (!logic.Meter?.[0] || !logic.Meter[1]) {
     warnings.push('No valid time signature found. Using 4/4.');
@@ -165,7 +208,7 @@ async function processLogicProject(path: string, plugins: DiscoveredExternalPlug
     const [timeSigNum, timeSigDen] = logic.Meter;
     bundle.tracks = tracks;
     Object.assign(bundle.session, { bpm: logic.BPM, loopEnabled: false, timeSigNum, timeSigDen, tempoMap: [{ beat: 0, bpm: logic.BPM, timeSigNum, timeSigDen }] });
-    bundle.regions = buildLogicRegions(logic, tracks, stage.assets);
+    bundle.regions = buildLogicRegions(logic, tracks, stage.assets, placementTracks);
     bundle.directories = { audio: assets.map(a => a.wav_relative_path), peaks: assets.map(a => a.peak_relative_path) };
     const raw = JSON.stringify(bundle);
     readProjectManifest(raw);

@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.3.50
+
+- Fixed a Logic import failure when a clip's original track name differed from its displayed mixer strip name. Imported clips keep their timeline positions and source offsets. If their original strip is a return, MONOLITH puts the clips on an audio lane routed to that strip without an extra drop in level.
+
 ## 3.3.49
 
 - Meet RIFF, the MONOLITH mascot, in the Projects Hub and workspace setup. The welcome card and File menu both link to the official MONOLITH Discord.
