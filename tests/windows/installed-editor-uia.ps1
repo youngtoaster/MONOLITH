@@ -137,24 +137,19 @@ function Editor-Window {
   }
 }
 function Open-Editor {
-  # A focused Enter gives WebView2 real user activation. UIA Invoke
-  # can fail before opening the window or fail to grant activation.
-  $null = Wait-For {
-    if (Dismiss-BlockingDialog) { return }
+  $button = Wait-For { if (!(Dismiss-BlockingDialog)) { Find-Control $main 'Pop out editors' } } 12 'RUNTIME NOT VERIFIED: WebView2 did not expose Pop out editors to UI Automation'
+  Trace 'Requesting editor via UIA'
+  Activate $main $button
+  try { return (Wait-For { Editor-Window } 8 'No adopted, visible HWND after UIA Invoke') } catch {
+    # Some providers' Invoke does not grant popup activation. Try a real,
+    # focused Enter only when this app's HWND and control own foreground.
+    $existing = Editor-Window
+    if ($existing) { return $existing }
     $button = Find-Control $main 'Pop out editors'
-    if (!$button) { return }
-    try {
-      Trace 'Requesting editor via scoped keyboard activation'
-      Activate $main $button -Keyboard
-      return $true
-    } catch {
-      if ($_.FullyQualifiedErrorId -ne 'ElementNotAvailableException' -and
-          $_.Exception -isnot [System.Windows.Automation.ElementNotAvailableException] -and
-          $_.Exception.InnerException -isnot [System.Windows.Automation.ElementNotAvailableException]) { throw }
-      Trace 'Pop out editors accessibility node expired before activation; reacquiring.'
-    }
-  } 12 'RUNTIME NOT VERIFIED: WebView2 did not expose a live Pop out editors control'
-  return (Wait-For { Editor-Window } 8 'Installed app did not create a distinct native editor HWND')
+    if (!$button) { throw 'RUNTIME NOT VERIFIED: editor activation failed and its button disappeared.' }
+    Activate $main $button -Keyboard
+    return (Wait-For { Editor-Window } 8 'Installed app did not create a distinct native editor HWND')
+  }
 }
 try {
   $settings = New-Object Diagnostics.ProcessStartInfo($exe)
@@ -181,6 +176,16 @@ try {
     }
   } 25 'RUNTIME NOT VERIFIED: no visible Monolith DAW HWND'
   Trace "Main native HWND=$main"
+  # The workspace button can already be in the UIA tree before the startup
+  # dialog appears. RIFF is only offered after boot and when dialogs are clear.
+  $enableRiff = Wait-For {
+    if (!(Dismiss-BlockingDialog)) { Find-Control $main 'Enable RIFF' }
+  } 24 'Fresh installed app did not offer RIFF after startup'
+  Activate $main $enableRiff
+  $null = Wait-For {
+    if (!(Find-Control $main 'Enable RIFF')) { Find-Control $main 'Say hi to RIFF' }
+  } 8 'Enabling RIFF did not replace the startup question with the interactive avatar'
+  Trace 'PASS installed native WebView2 RIFF first-launch choice and live avatar.'
   $null = Wait-For {
     if (!(Dismiss-BlockingDialog)) { Find-Control $main 'Pop out editors' }
   } 24 'RUNTIME NOT VERIFIED: setup/update dialogs did not clear or workspace controls were unavailable'
@@ -204,14 +209,7 @@ try {
   $null = Wait-For { ![MonolithWindowProbe]::IsWindow($second) } 8 'Native title-bar close did not destroy the captured editor HWND'
   $null = Wait-For { Find-Control $main 'Pop out editors' } 8 'Native child close did not re-dock'
   Trace 'PASS installed native WebView2 separate editor HWND, visible editor tabs, Re-dock and repeat native close.'
-  $enableRiff = Wait-For {
-    if (!(Dismiss-BlockingDialog)) { Find-Control $main 'Enable RIFF' }
-  } 10 'Fresh installed app did not offer RIFF after startup'
-  Activate $main $enableRiff
-  $null = Wait-For {
-    if (!(Find-Control $main 'Enable RIFF')) { Find-Control $main 'Say hi to RIFF' }
-  } 8 'Enabling RIFF did not replace the startup question with the interactive avatar'
-  Trace 'PASS installed native WebView2 RIFF first-launch choice and live avatar.'
+  $null = Wait-For { Find-Control $main 'Say hi to RIFF' } 8 'The enabled RIFF avatar did not stay available after re-docking'
 } catch {
   $failed = $_
   Trace "FAIL: $($_.Exception.Message)"
