@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Six independent *installed* MONOLITH WebView2 apps on one Windows QA runner.
 
-Opt-in counterpart to the two-user WAV test; it uses no media transfer or
-external service. Same-run roster capacity, named real cursor and BPM coverage
+Counterpart to the two-user WAV test; it uses no media transfer or
+external service. Six installed apps and one lightweight same-room capacity
+probe. Named real cursor and BPM coverage
 only: this is not TURN, separate networks, or public hosting evidence.
 """
 import argparse
@@ -66,19 +67,51 @@ def named_live_cursor(host, observer):
     # Real public pointer events, not calling a studio probe or its store.
     # The synthetic host's first audio lane is present on all peer layouts.
     host.bring_to_front()
+    host.wait_for_function("document.visibilityState === 'visible'", timeout=12_000)
     lane = host.get_by_test_id("track-lane-audio-qa")
     cursor = observer.locator("[data-testid^='remote-timeline-cursor-']").filter(
         has=observer.get_by_text(NAMES[0], exact=True))
     lane.hover(position={"x": 46, "y": 24})
-    expect(cursor).to_be_visible(timeout=8_000)
+    expect(cursor.locator("bdi")).to_be_visible(timeout=12_000)
     first = cursor.evaluate("el => el.style.transform")
     assert first.startswith("translate3d(")
     lane.hover(position={"x": 116, "y": 24})
     expect(cursor).not_to_have_attribute("style", re.compile(r"transform:\s*" + re.escape(first)),
                                          timeout=8_000)
+    expect(cursor.locator("bdi")).to_be_visible(timeout=8_000)
     next_position = cursor.evaluate("el => el.style.transform")
     assert next_position.startswith("translate3d(") and next_position != first
     expect(cursor.locator("bdi")).to_have_text(NAMES[0], timeout=3_000)
+
+
+def reject_seventh(code):
+    # The seventh is a real WebSocket protocol client in the same room, not a
+    # seventh WebView2 runtime. Real Edge already exercises the full-room UI.
+    # Don't pass the ephemeral room code in command arguments or CI logs.
+    script = """
+        import WebSocket from 'ws';
+        const socket = new WebSocket('ws://127.0.0.1:' + process.env.MONOLITH_QA_PORT + '/ws/collab');
+        let errors = 0;
+        const deadline = setTimeout(() => { socket.terminate(); process.exit(2); }, 9000);
+        socket.once('open', () => socket.send(JSON.stringify({
+            type: 'room:join', roomCode: process.env.MONOLITH_QA_ROOM, displayName: 'Capacity Probe'
+        })));
+        socket.on('message', (raw) => {
+            let reply;
+            try { reply = JSON.parse(raw.toString()); } catch { return process.exit(3); }
+            if (reply.type !== 'error' || reply.message !== 'This studio is full (six people total).') process.exit(4);
+            errors += 1;
+        });
+        socket.once('close', (status) => {
+            clearTimeout(deadline);
+            process.exit(status === 1013 && errors === 1 ? 0 : 5);
+        });
+        socket.once('error', () => process.exit(6));
+    """
+    result = subprocess.run(["node", "--input-type=module", "-e", script], cwd=helper["ROOT"],
+        env=dict(os.environ, MONOLITH_QA_PORT=str(PORT), MONOLITH_QA_ROOM=code),
+        capture_output=True, timeout=14, check=False)
+    assert result.returncode == 0, f"Live capacity rejection probe failed ({result.returncode})"
 
 
 def main():
@@ -98,7 +131,6 @@ def main():
         host_base = base / "host"
         launch, _ = helper["fixture"](host_base)
         processes, browsers, pages, dialogs, panels = [], [], [], [], []
-        visitor = None
         with (base / "service.log").open("wb") as log:
             service = subprocess.Popen(["node", "--import", "tsx", "server.ts"],
                 cwd=helper["ROOT"], stdout=log, stderr=log, env=dict(os.environ,
@@ -106,14 +138,6 @@ def main():
             try:
                 helper["wait_for"](lambda: helper["http_get"](f"http://127.0.0.1:{PORT}/api/health"))
                 with sync_playwright() as driver:
-                    guard_memory("Before opening idle capacity probe")
-                    visitor_base = base / "visitor"
-                    helper["settings"](visitor_base)
-                    visitor, visitor_browser, visitor_page = helper["start_desktop"](exe, visitor_base, driver)
-                    browsers.append(visitor_browser)
-                    helper["close_hub"](visitor_page)
-                    print("Independent installed capacity probe ready; it has not requested membership", flush=True)
-
                     guard_memory("Before opening installed host")
                     proc, browser, host = helper["start_desktop"](exe, host_base, driver, launch)
                     processes.append(proc)
@@ -138,6 +162,7 @@ def main():
                         processes.append(proc)
                         browsers.append(browser)
                         pages.append(page)
+                        page.bring_to_front()
                         helper["close_hub"](page)
                         dialog, panel = join(page, name, code)
                         dialogs.append(dialog)
@@ -160,24 +185,17 @@ def main():
                     print("Live tempo edit reached all six installed apps", flush=True)
                     named_live_cursor(host, pages[1])
                     print("Named timeline cursor moved in a second installed app", flush=True)
-                    assert visitor.pid not in {proc.pid for proc in processes}
-                    visitor_page.bring_to_front()
-                    _, panel = join(visitor_page, VISITOR, code)
-                    refusal = panel.get_by_role("alert").filter(has_text="This studio is full.")
-                    expect(refusal).to_be_visible(timeout=18_000)
-                    expect(panel.get_by_role("button", name="Leave session", exact=True)).to_have_count(0)
-                    helper["teardown"](visitor)
-                    visitor = None
+                    reject_seventh(code)
                     for page in pages:
                         _, member_panel = helper["collab"](page)
                         assert_roster(member_panel)
-                    print("Seventh installed app denied; original six remained connected", flush=True)
+                    print("Seventh connection denied by the live server; six installed members remained connected", flush=True)
 
                     assert all(proc.poll() is None for proc in processes)
                     print("PASS six installed MONOLITH apps: common roster, rejected seventh, "
                           "BPM propagated to all six, and a named moving timeline cursor on a second app.")
             finally:
-                for process in [visitor, *reversed(processes), service]:
+                for process in [*reversed(processes), service]:
                     try:
                         helper["teardown"](process)
                     except (OSError, subprocess.TimeoutExpired):
