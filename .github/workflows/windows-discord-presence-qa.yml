@@ -1,0 +1,38 @@
+name: Isolated Windows Discord Rich Presence QA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [qa/studio-discord-presence]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio-discord-presence-qa
+  cancel-in-progress: true
+
+jobs:
+  native-local-pipe:
+    if: github.ref == 'refs/heads/qa/studio-discord-presence'
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\monolith-discord-presence
+      MONOLITH_DISCORD_APPLICATION_ID: '1583610062252015788'
+      MONOLITH_BUILD_STUDIO_BETA: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify native Rich Presence with an isolated local named pipe
+        working-directory: src-tauri
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $log = Join-Path $env:RUNNER_TEMP 'discord-presence-qa.log'
+          cargo test --locked --lib discord_presence:: -- --nocapture 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Select-String -LiteralPath $log -SimpleMatch 'PASS isolated Discord RPC pipe' -Quiet)) {
+            throw 'The native test runner did not prove the actual isolated Windows named-pipe path.'
+          }

@@ -27,6 +27,7 @@ import { UpdateModal } from './components/UpdateModal';
 import { WorkspaceSetupModal } from './components/WorkspaceSetupModal';
 import { FindBpmModal, YouTubeImportModal } from './components/YouTubeImportModal';
 import { collabClient } from './engine/collabClient';
+import { startDiscordStudioPresence } from './engine/discordStudioPresence';
 import { engineBridge } from './engine/tauriBridge';
 import { useDawStore } from './store/useDawStore';
 import { readStudioInviteFragment } from './components/StudioSessionPanel';
@@ -88,6 +89,8 @@ export function App() {
       collabClient.leaveSession();
     };
   }, []);
+
+  useEffect(startDiscordStudioPresence, []);
 
   const bootReady = useDawStore(s => s.bootReady);
   const handledStudioInvite = React.useRef(false);

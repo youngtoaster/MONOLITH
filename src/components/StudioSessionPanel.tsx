@@ -4,6 +4,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import { useRef, useState, type FormEvent } from 'react';
 import { Clipboard, Eye, Link2, LogOut, Radio, Users, Plus } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
+import { useDiscordStudioPreference } from '../engine/discordStudioPresence';
 import './studio-session-panel.css';
 
 const capacity = 6;
@@ -42,6 +43,10 @@ export function StudioSessionPanel({ initialInvite }: { initialInvite?: string }
   const [fragmentInvite] = useState(() => initialInvite ??
     (typeof window === 'undefined' ? '' : readStudioInviteFragment(window.location.hash)));
   const status = useDawStore(s => s.collabStatus);
+  const discordSupported = useDiscordStudioPreference(s => s.supported);
+  const discordEnabled = useDiscordStudioPreference(s => s.enabled);
+  const discordFailed = useDiscordStudioPreference(s => s.failed);
+  const setDiscordEnabled = useDiscordStudioPreference(s => s.setEnabled);
   const roomCode = useDawStore(s => s.collabRoomCode);
   const inviteUrl = useDawStore(s => s.collabInviteUrl);
   const selfId = useDawStore(s => s.collabSelfPeerId);
@@ -144,6 +149,17 @@ export function StudioSessionPanel({ initialInvite }: { initialInvite?: string }
       </header>
       <p className="studio-session-summary">Make music together in one studio. Up to six people can see named cursors and project edits as they happen.</p>
       {errorText && <p role="alert" className="studio-session-error">{studioSessionMessage(errorText)}</p>}
+
+      {discordSupported && (
+        <section className="studio-session-card" aria-label="Discord Rich Presence">
+          <label className="studio-session-toggle">
+            <input type="checkbox" checked={discordEnabled} onChange={event => setDiscordEnabled(event.target.checked)} />
+            Show hosted sessions on my Discord profile
+          </label>
+          <p>For this app run only. Discord shows that you’re hosting and how many spots are filled, not the project, participants, or a join link.</p>
+          {discordFailed && <p role="status">MONOLITH turned this setting off after a Discord connection error. If Discord still shows the activity, restart Discord.</p>}
+        </section>
+      )}
 
       <label className="studio-session-field">
         <span>Your name in the studio</span>
