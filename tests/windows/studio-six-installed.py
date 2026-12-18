@@ -157,13 +157,16 @@ def main():
                     for index, name in enumerate(NAMES[1:], 2):
                         guard_memory(f"Before opening installed participant {index}")
                         guest_base = base / f"peer-{index}"
-                        helper["settings"](guest_base)
-                        proc, browser, page = helper["start_desktop"](exe, guest_base, driver)
+                        # Separate disposable locally seeded projects avoid depending on
+                        # startup hub/modal animations on a crowded runner. The six
+                        # actual connections and remote tempo/cursor still use app UI.
+                        guest_launch, _ = helper["fixture"](guest_base)
+                        proc, browser, page = helper["start_desktop"](exe, guest_base, driver, guest_launch)
                         processes.append(proc)
                         browsers.append(browser)
                         pages.append(page)
                         page.bring_to_front()
-                        helper["close_hub"](page)
+                        expect(page.get_by_test_id("region-" + helper["FIXTURE_REGION"])).to_be_visible(timeout=40_000)
                         dialog, panel = join(page, name, code)
                         dialogs.append(dialog)
                         panels.append(panel)
