@@ -5,7 +5,7 @@
 - Refreshed Studio Settings with clearer Audio, MIDI, Appearance, and Updates sections, theme-matched controls, and room to navigate on smaller screens.
 - Matched File, Command Search, History, Add Track, and timeline context menus to the studio, with clearer shortcuts, selected states, and destructive actions.
 - Updated Save, Software Update, Export, Plug-in Library, Project Files, Import Audio, and BPM & Key Finder to use consistent panels, labels, and actions.
-- Fixed RIFF’s first-launch buttons being blocked by the timeline toolbar in narrow windows.
+- Fixed RIFF’s first-launch buttons in narrow windows. The welcome prompt steps aside while a plug-in editor is open.
 
 ## 3.3.54
 

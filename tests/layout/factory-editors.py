@@ -201,6 +201,11 @@ def exercise_direct(editor, page, kind):
     lane.press('Control+z')
     expect(lane).to_have_value(before)
     box = lane.bounding_box()
+    if kind == 'pedalboard':
+        assert lane.evaluate("""input => {
+            const r = input.getBoundingClientRect();
+            return document.elementFromPoint(r.x + r.width * .36, r.y + r.height / 2) === input;
+        }"""), 'The pedalboard drag must reach its control, not a floating prompt.'
     page.mouse.move(box['x'] + box['width']*.36, box['y'] + box['height']/2)
     page.mouse.down()
     page.mouse.move(box['x'] + box['width']*.7, box['y'] + box['height']/2, steps=5)
@@ -267,7 +272,10 @@ with sync_playwright() as playwright:
         mixer = page.get_by_test_id("desk-mixer")
         mixer.wait_for()
         strip = mixer.locator(".studio-mixer-strip").first
+        riff_choice = page.get_by_role('region', name='Enable the MONOLITH mascot')
         for label, (kind, variant) in CASES.items():
+            if kind == 'pedalboard':
+                expect(riff_choice).to_be_visible()
             opener = strip.get_by_role("button", name=re.compile(r"^Insert plugin into "))
             opener.click()
             search = strip.get_by_role("textbox", name="Filter insert plug-ins")
@@ -275,6 +283,8 @@ with sync_playwright() as playwright:
             strip.get_by_role("button", name=label, exact=True).click()
             editor = page.locator(f'[data-factory-editor][data-effect="{kind}"]')
             editor.wait_for()
+            if kind == 'pedalboard':
+                expect(riff_choice).to_have_count(0)
             expect(editor.locator("[data-factory-display]")).to_have_attribute("data-factory-display", variant)
             expect(editor.locator(".factory-face-code")).to_contain_text("Monolith DSP")
             expect(editor.get_by_label("Track output peaks", exact=True)).to_be_visible()
@@ -301,6 +311,8 @@ with sync_playwright() as playwright:
             expect(bypass).to_have_attribute("aria-pressed", "false")
             page.keyboard.press("Escape")
             editor.wait_for(state="detached")
+            if kind == 'pedalboard':
+                expect(riff_choice).to_be_visible()
         assert not errors, errors
         print(f"PASS {len(CASES)} distinct factory editors at {width}×{height}; compact bounds, keyboard, bypass and close", flush=True)
         page.close()

@@ -9,9 +9,13 @@ export function RiffWelcome({ blocked, playing }: { blocked: boolean; playing: b
   const ready = useDawStore(s => s.bootReady);
   const enabled = useDawStore(s => s.riffEnabled);
   const setEnabled = useDawStore(s => s.setRiffEnabled);
+  const editingPlugin = useDawStore(s => s.openPluginWindows.length > 0);
+  // Pause only the unanswered choice: a floating pedal/control should own its
+  // hit area. An enabled avatar stays in its normal toolbar slot.
+  const suspendChoice = enabled === null && editingPlugin;
   const [obstructed, setObstructed] = useState(true);
   useEffect(() => {
-    if (!ready || blocked || enabled === false) return;
+    if (!ready || blocked || suspendChoice || enabled === false) return;
     const update = () => setObstructed(!!document.querySelector(blockingSurface));
     update();
     const includesSurface = (node: Node) => node instanceof Element &&
@@ -24,8 +28,8 @@ export function RiffWelcome({ blocked, playing }: { blocked: boolean; playing: b
     observer.observe(document.body, { childList: true, subtree: true, attributes: true,
       attributeFilter: ['open', 'aria-modal'] });
     return () => observer.disconnect();
-  }, [ready, blocked, enabled]);
-  if (!ready || blocked || obstructed || enabled === false) return null;
+  }, [ready, blocked, enabled, suspendChoice]);
+  if (!ready || blocked || suspendChoice || obstructed || enabled === false) return null;
   if (enabled) return <RiffAvatar playing={playing} />;
   // The compact arrange toolbar has its own stacking context; put the
   // non-modal chooser above it without raising the entire transport header.
