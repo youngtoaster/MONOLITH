@@ -3,7 +3,7 @@ name: Self-Hosted Studio Beta Package QA
 on:
   workflow_dispatch:
   push:
-    branches: [qa/studio-sessions]
+    branches: [qa/studio-sessions, qa/studio-discord-presence]
     paths:
       - .github/workflows/windows-studio-package-qa.yml
       - tests/windows/studio-beta-package.ps1
@@ -18,11 +18,12 @@ permissions:
 
 jobs:
   beta-installer:
-    if: github.ref == 'refs/heads/qa/studio-sessions'
+    if: github.ref == 'refs/heads/qa/studio-sessions' || github.ref == 'refs/heads/qa/studio-discord-presence'
     runs-on: windows-2022
     timeout-minutes: 45
     env:
       MONOLITH_STUDIO_BETA_ORIGIN: https://studio.example.invalid
+      MONOLITH_DISCORD_APPLICATION_ID: ${{ github.ref == 'refs/heads/qa/studio-discord-presence' && '1583610062252015788' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:

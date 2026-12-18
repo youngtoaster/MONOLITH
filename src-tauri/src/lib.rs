@@ -631,10 +631,35 @@ fn launch_project_path() -> Option<String> {
     path.exists().then(|| path.to_string_lossy().into_owned())
 }
 
+fn is_studio_invite_launch_arg(value: &str) -> bool {
+    value.len() <= 2048
+        && ["monolith-studio://join/#", "monolith-studio://join#"]
+            .iter()
+            .any(|&prefix| value.starts_with(prefix))
+}
+
 #[tauri::command]
 fn launch_studio_invitation() -> Option<String> {
     let value = std::env::args_os().nth(1)?.into_string().ok()?;
-    (value.len() <= 2048 && value.starts_with("monolith-studio://join#")).then_some(value)
+    is_studio_invite_launch_arg(&value).then_some(value)
+}
+
+#[cfg(test)]
+mod studio_invitation_launch_tests {
+    use super::is_studio_invite_launch_arg;
+
+    #[test]
+    fn accepts_exact_shell_canonicalization_only() {
+        for uri in ["monolith-studio://join/#origin=x&session=y", "monolith-studio://join#origin=x&session=y"] {
+            assert!(is_studio_invite_launch_arg(uri));
+        }
+        for uri in ["monolith-studio://join//#origin=x", "monolith-studio://join/extra#origin=x",
+            "monolith-studio://join/?origin=x#session=y", "monolith-studio://other/#origin=x",
+            "https://join/#origin=x"] {
+            assert!(!is_studio_invite_launch_arg(uri));
+        }
+        assert!(!is_studio_invite_launch_arg(&format!("monolith-studio://join/#{}", "x".repeat(2048))));
+    }
 }
 
 #[tauri::command]

@@ -210,7 +210,13 @@ async fn drive(id: &str, mut desired: watch::Receiver<Desired>) {
             let had_activity = possibly_published;
             if !turning_off { possibly_published = true; clears = 0; }
             match timeout(DEADLINE, wire.apply(target, &nonce)).await {
-                Ok(Ok(())) => { prior = target; if turning_off { possibly_published = false; } }
+                Ok(Ok(())) => {
+                    prior = target;
+                    if turning_off {
+                        possibly_published = false;
+                        socket = None;
+                    }
+                }
                 outcome => {
                     socket = None;
                     if target == Desired::Exit { break; }
