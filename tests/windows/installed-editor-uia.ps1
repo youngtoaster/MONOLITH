@@ -57,6 +57,8 @@ $exe = (Resolve-Path -LiteralPath $InstalledExe).Path
 $app = $null
 $main = [IntPtr]::Zero
 $failed = $null
+$child = [IntPtr]::Zero
+$second = [IntPtr]::Zero
 $editorTitle = 'MONOLITH ' + [char]0x00b7 + ' Editors'
 function Windows { return ,([MonolithWindowProbe]::Windows([uint32]$app.Id)) }
 function Wait-For([scriptblock]$Condition, [int]$Seconds, [string]$Reason) {
@@ -81,14 +83,16 @@ function Find-Control([IntPtr]$Window, [string]$Name) {
   } catch [System.Windows.Automation.ElementNotAvailableException] {}
   return $null
 }
-function Show-ControlNames([IntPtr]$Window) {
+function Show-ControlNames([IntPtr]$Window, [string]$Label) {
+  Trace "$Label diagnostics: HWND=$Window exists=$([MonolithWindowProbe]::IsWindow($Window)) foreground=$([MonolithWindowProbe]::GetForegroundWindow())"
+  if (![MonolithWindowProbe]::IsWindow($Window)) { return }
   try {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($Window)
     $elements = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
     $names = for ($i = 0; $i -lt [Math]::Min($elements.Count, 80); $i++) {
       if ($elements[$i].Current.Name) { $elements[$i].Current.ControlType.ProgrammaticName + ':' + $elements[$i].Current.Name }
     }
-    Trace "UIA descendants ($($elements.Count)): $($names -join ' | ')"
+    Trace "$Label UIA descendants ($($elements.Count)): $($names -join ' | ')"
   } catch { Trace 'UIA diagnostic tree is inaccessible.' }
 }
 function Activate([IntPtr]$Window, $Element, [switch]$Keyboard) {
@@ -167,24 +171,27 @@ try {
     }
   } 25 'RUNTIME NOT VERIFIED: no visible Monolith DAW HWND'
   Trace "Main native HWND=$main"
-  $initial = Wait-For {
-    foreach ($name in @('Skip Setup', 'Close modal', 'Pop out editors')) {
-      $item = Find-Control $main $name
-      if ($item) { return $item }
+  $null = Wait-For {
+    # Startup may layer the update dialog over workspace setup. Dismiss
+    # only the named non-installing action, then retry with a fresh tree.
+    if (Find-Control $main 'MONOLITH Software Update') {
+      $later = Find-Control $main 'Later'
+      if ($later) { Activate $main $later }
+      return
     }
-  } 16 'RUNTIME NOT VERIFIED: no app controls in the installed WebView2 accessible tree'
-  if ($initial.Current.Name -eq 'Skip Setup') {
-    Activate $main $initial
-    $initial = Wait-For {
-      foreach ($name in @('Close modal', 'Pop out editors')) {
-        $item = Find-Control $main $name
-        if ($item) { return $item }
-      }
-    } 8 'Workspace setup did not dismiss'
-  }
-  if ($initial.Current.Name -eq 'Close modal') { Activate $main $initial }
+    $skip = Find-Control $main 'Skip Setup'
+    if ($skip) { Activate $main $skip; return }
+    if (Find-Control $main 'MONOLITH Projects & Templates') {
+      $close = Find-Control $main 'Close modal'
+      if ($close) { Activate $main $close }
+      return
+    }
+    Find-Control $main 'Pop out editors'
+  } 24 'RUNTIME NOT VERIFIED: setup/update dialogs did not clear or workspace controls were unavailable'
   $child = Open-Editor
   Trace "Distinct editor HWND=$child, same Monolith process"
+  Show-ControlNames $child 'First child immediately after HWND creation'
+  $null = Wait-For { Find-Control $main 'Focus editor window' } 8 'Distinct native HWND exists, but the main renderer never reported successful editor adoption'
   if (Find-Control $main 'Pop out editors') { throw 'Original dock still exposes Pop out editors while detached.' }
   $dock = Wait-For { Find-Control $child 'Dock editors' } 12 'Separate editor exists, but its WebView2 does not expose Dock editors'
   foreach ($label in @('Mixer', 'Waveform', 'Piano roll', 'Lyrics', 'Master Rack')) {
@@ -202,7 +209,11 @@ try {
 } catch {
   $failed = $_
   Trace "FAIL: $($_.Exception.Message)"
-  if ($main -and $app -and !$app.HasExited) { Show-ControlNames $main }
+  if ($app -and !$app.HasExited) {
+    if ($main) { Show-ControlNames $main 'Main on failure' }
+    if ($child) { Show-ControlNames $child 'First child on failure' }
+    if ($second) { Show-ControlNames $second 'Second child on failure' }
+  }
 } finally {
   try {
     if ($app -and !$app.HasExited) {
