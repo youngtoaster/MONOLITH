@@ -31,7 +31,9 @@ with sync_playwright() as pw:
         assert bot['y'] + bot['height'] <= page.viewport_size['height']
         assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
     initial = size()
-    rect = handle.bounding_box()
+    label = handle.get_by_text('Drag to resize editors', exact=True)
+    expect(label).to_be_visible()
+    rect = label.bounding_box()
     x, y = rect['x'] + rect['width']/2, rect['y'] + rect['height']/2
     page.mouse.move(x,y); page.mouse.down(); page.mouse.move(x,y-400,steps=10); page.mouse.up()
     assert size() > max(initial + 90,640), (initial,size())
@@ -46,6 +48,14 @@ with sync_playwright() as pw:
     for tab in ('Lyrics','Piano roll','Waveform','Master Rack','Mixer'):
         tabs.get_by_role('tab',name=tab,exact=True).click()
         assert size() == saved
+        expect(label).to_be_visible()
+        box = label.bounding_box()
+        x, y = box['x'] + box['width']/2, box['y'] + box['height']/2
+        page.mouse.move(x,y); page.mouse.down(); page.mouse.move(x,y-32,steps=4); page.mouse.up()
+        assert size() == saved + 32, tab
+        handle.press('ArrowDown')
+        handle.press('ArrowDown')
+        assert size() == saved, tab
     page.get_by_role('button',name='Expand editor',exact=True).click()
     expect(page.locator('.studio-workspace')).to_be_hidden()
     page.get_by_role('button',name='Restore split view',exact=True).click()

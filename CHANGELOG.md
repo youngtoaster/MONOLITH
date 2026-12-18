@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.3.52
+
+- Added a clearly labeled resize handle above the Mixer, Waveform, Piano Roll, Lyrics, and Master Rack. Drag it upward for more room or use the arrow keys while it is focused.
+
 ## 3.3.51
 
 - Incomplete WAV files are rejected instead of silently importing only the playable beginning. Replace the damaged file with a complete copy or re-export it before trying again. This also applies to WAV audio used by Logic and FL Studio imports; a failed import leaves the current session unchanged.
