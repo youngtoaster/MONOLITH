@@ -65,14 +65,43 @@ def command(page, label):
     query.fill(label)
     query.press("Enter")
 
+def resize_viewport(page, width, height):
+    page.set_viewport_size({"width": width, "height": height})
+    # Windows Edge can return from the viewport resize before the next paint
+    # applies the new viewport to the fixed editor and its container queries.
+    page.wait_for_function(
+        "([width, height]) => innerWidth === width && innerHeight === height",
+        arg=[width, height],
+        timeout=5000,
+    )
+    token = page.evaluate("""() => {
+        const token = (window.factoryResizeToken ?? 0) + 1;
+        window.factoryResizeToken = token;
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            window.factoryResizePainted = token;
+        }));
+        return token;
+    }""")
+    page.wait_for_function("token => window.factoryResizePainted === token",
+                           arg=token, polling=20, timeout=5000)
+
 def inspect_viewport(editor, name):
-    assert editor.evaluate("""element => {
+    actual = editor.evaluate("""element => {
         const box = element.getBoundingClientRect();
-        return box.width > 260 && box.top >= 0 && box.bottom <= innerHeight + 1 &&
-            box.left >= 0 && box.right <= innerWidth + 1;
-    }"""), (name, editor.bounding_box())
+        return {box: box.toJSON(), width: innerWidth, height: innerHeight,
+            clientWidth: document.documentElement.clientWidth,
+            clientHeight: document.documentElement.clientHeight,
+            dpr: devicePixelRatio};
+    }""")
+    box = actual["box"]
+    assert (box["width"] > 260 and box["top"] >= 0 and box["bottom"] <= actual["height"] + 1
+            and box["left"] >= 0 and box["right"] <= actual["width"] + 1), (name, actual)
     scroller = editor.locator(".factory-scroll")
-    assert scroller.evaluate("el => el.scrollWidth <= el.clientWidth + 1"), (name, scroller.bounding_box())
+    scroll = scroller.evaluate("""el => ({
+        scrollWidth: el.scrollWidth, clientWidth: el.clientWidth,
+        clientHeight: el.clientHeight, box: el.getBoundingClientRect().toJSON()
+    })""")
+    assert scroll["scrollWidth"] <= scroll["clientWidth"] + 1, (name, scroll)
     lowest = scroller.locator("button:not(:disabled), input[type=range], select").last
     lowest.scroll_into_view_if_needed()
     assert lowest.evaluate("""element => {
@@ -179,9 +208,9 @@ with sync_playwright() as playwright:
                 expect(sidechain).to_have_count(0)
             inspect_viewport(editor, label)
             if width == 640:
-                page.set_viewport_size({"width":390, "height":480})
+                resize_viewport(page, 390, 480)
                 inspect_viewport(editor, label + " at 390")
-                page.set_viewport_size({"width":width, "height":height})
+                resize_viewport(page, width, height)
             exercise(editor, page, kind)
             if out and kind in {'sample-delay','vocal-tune','sculpt-eq','pedalboard','twin-delay','clamp-limiter','gain','bpm-counter','glue-comp','horizon-reverb'}:
                 editor.locator(".factory-scroll").evaluate("el => { el.scrollTop = 0; }")
