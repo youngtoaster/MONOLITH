@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Six independent *installed* MONOLITH WebView2 apps on one Windows QA runner.
+
+Opt-in counterpart to the two-user WAV test; it uses no media transfer or
+external service. Same-run roster capacity, named real cursor and BPM coverage
+only: this is not TURN, separate networks, or public hosting evidence.
+"""
+import argparse
+import ctypes
+from ctypes import wintypes
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import tempfile
+
+from playwright.sync_api import expect, sync_playwright
+
+WAV_QA = Path(__file__).with_name("studio-wav-installed.py")
+helper = runpy.run_path(str(WAV_QA))
+NAMES = ["Studio Lead", "Producer Amber", "Producer Blue", "Producer Dawn",
+         "Producer Jade", "Producer Rose"]
+VISITOR = "Capacity Probe"
+PORT = helper["PORT"]
+
+
+class MemoryStatus(ctypes.Structure):
+    _fields_ = [("length", wintypes.DWORD), ("load", wintypes.DWORD),
+                ("total_physical", ctypes.c_uint64), ("available_physical", ctypes.c_uint64),
+                ("total_page_file", ctypes.c_uint64), ("available_page_file", ctypes.c_uint64),
+                ("total_virtual", ctypes.c_uint64), ("available_virtual", ctypes.c_uint64),
+                ("extended_virtual", ctypes.c_uint64)]
+
+
+def guard_memory(stage):
+    status = MemoryStatus()
+    status.length = ctypes.sizeof(status)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        raise RuntimeError("Could not read available runner memory")
+    remaining = status.available_physical // (1024 * 1024)
+    print(f"{stage}: runner available memory {remaining} MiB", flush=True)
+    if remaining < 768:
+        raise RuntimeError("Not enough free memory for another independent installed WebView2")
+
+
+def join(page, name, code):
+    dialog, panel = helper["collab"](page)
+    panel.get_by_role("textbox", name="Your name in the studio").fill(name)
+    panel.get_by_role("textbox", name="Invite link or code").fill(code)
+    panel.get_by_role("button", name="Join session", exact=True).click()
+    return dialog, panel
+
+
+def assert_roster(panel):
+    # Names also occur in host WAV cards; restrict to the true roster.
+    roster = panel.get_by_role("list", name="Six studio spots", exact=True)
+    names = roster.locator(".studio-session-person-name")
+    expect(names).to_have_count(6, timeout=18_000)
+    assert sorted(names.all_text_contents()) == sorted(NAMES)
+    expect(panel.get_by_text("6 of 6 spots filled", exact=True)).to_be_visible()
+    expect(roster.get_by_text(VISITOR, exact=True)).to_have_count(0)
+
+
+def named_live_cursor(host, observer):
+    # Real public pointer events, not calling a studio probe or its store.
+    # The synthetic host's first audio lane is present on all peer layouts.
+    host.bring_to_front()
+    lane = host.get_by_test_id("track-lane-audio-qa")
+    cursor = observer.locator("[data-testid^='remote-timeline-cursor-']").filter(
+        has=observer.get_by_text(NAMES[0], exact=True))
+    lane.hover(position={"x": 46, "y": 24})
+    expect(cursor).to_be_visible(timeout=8_000)
+    first = cursor.evaluate("el => el.style.transform")
+    assert first.startswith("translate3d(")
+    lane.hover(position={"x": 116, "y": 24})
+    expect(cursor).not_to_have_attribute("style", re.compile(r"transform:\s*" + re.escape(first)),
+                                         timeout=8_000)
+    next_position = cursor.evaluate("el => el.style.transform")
+    assert next_position.startswith("translate3d(") and next_position != first
+    expect(cursor.locator("bdi")).to_have_text(NAMES[0], timeout=3_000)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--installed-exe", type=Path, required=True)
+    opts = parser.parse_args()
+    if not (os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_OS") == "Windows"
+            and os.getenv("GITHUB_REF") == "refs/heads/qa/studio-sessions"):
+        raise SystemExit("Use only the disposable installed Studio Windows QA workflow.")
+    temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    exe = opts.installed_exe.resolve(strict=True)
+    if exe.name != "Monolith.exe" or not exe.is_relative_to(temp):
+        raise SystemExit("Use only the runner's staged QA installation.")
+
+    with tempfile.TemporaryDirectory(prefix="monolith-six-installed-", dir=temp) as work:
+        base = Path(work)
+        host_base = base / "host"
+        launch, _ = helper["fixture"](host_base)
+        processes, browsers, pages, dialogs, panels = [], [], [], [], []
+        visitor = None
+        with (base / "service.log").open("wb") as log:
+            service = subprocess.Popen(["node", "--import", "tsx", "server.ts"],
+                cwd=helper["ROOT"], stdout=log, stderr=log, env=dict(os.environ,
+                    HOST="127.0.0.1", PORT=str(PORT), MONOLITH_STUDIO_ENABLED="1", NODE_ENV="production"))
+            try:
+                helper["wait_for"](lambda: helper["http_get"](f"http://127.0.0.1:{PORT}/api/health"))
+                with sync_playwright() as driver:
+                    guard_memory("Before opening installed host")
+                    proc, browser, host = helper["start_desktop"](exe, host_base, driver, launch)
+                    processes.append(proc)
+                    browsers.append(browser)
+                    pages.append(host)
+                    expect(host.get_by_test_id("region-" + helper["FIXTURE_REGION"])).to_be_visible()
+                    host.get_by_test_id("region-" + helper["FIXTURE_REGION"]).click()
+                    dialog, panel = helper["collab"](host)
+                    panels.append(panel)
+                    dialogs.append(dialog)
+                    panel.get_by_role("textbox", name="Your name in the studio").fill(NAMES[0])
+                    panel.get_by_role("button", name="Create session", exact=True).click()
+                    code = panel.get_by_role("textbox", name="Session code", exact=True).input_value(timeout=20_000)
+                    assert re.fullmatch(r"MONO-[0-9A-F]{24}", code), "Invalid room code"
+
+                    # One WebView2 initialization at a time limits memory spikes.
+                    for index, name in enumerate(NAMES[1:], 2):
+                        guard_memory(f"Before opening installed participant {index}")
+                        guest_base = base / f"peer-{index}"
+                        helper["settings"](guest_base)
+                        proc, browser, page = helper["start_desktop"](exe, guest_base, driver)
+                        processes.append(proc)
+                        browsers.append(browser)
+                        pages.append(page)
+                        helper["close_hub"](page)
+                        dialog, panel = join(page, name, code)
+                        dialogs.append(dialog)
+                        panels.append(panel)
+                        expect(panel.get_by_role("list", name="Six studio spots").get_by_text(
+                            name, exact=True)).to_be_visible(timeout=18_000)
+                    assert len({proc.pid for proc in processes}) == 6 and all(
+                        proc.poll() is None and helper["owned_windows"](proc.pid) >= 1 for proc in processes)
+                    for panel in panels:
+                        assert_roster(panel)
+                    print("Six distinct installed PIDs and native windows show the same named roster", flush=True)
+
+                    guard_memory("Before launching temporary seventh participant")
+                    visitor_base = base / "visitor"
+                    helper["settings"](visitor_base)
+                    visitor, visitor_browser, visitor_page = helper["start_desktop"](exe, visitor_base, driver)
+                    assert visitor.pid not in {proc.pid for proc in processes}
+                    browsers.append(visitor_browser)
+                    helper["close_hub"](visitor_page)
+                    _, panel = join(visitor_page, VISITOR, code)
+                    refusal = panel.get_by_role("alert").filter(has_text="This studio is full.")
+                    expect(refusal).to_be_visible(timeout=18_000)
+                    expect(panel.get_by_role("button", name="Leave session", exact=True)).to_have_count(0)
+                    helper["teardown"](visitor)
+                    visitor = None
+                    for panel in panels:
+                        assert_roster(panel)
+                    print("Seventh installed app denied; original six remained connected", flush=True)
+
+                    for dialog in dialogs:
+                        helper["close_settings"](dialog)
+                    host.bring_to_front()
+                    helper["set_bpm"](host, 127)
+                    for page in pages:
+                        expect(page.get_by_role("button", name="Tempo 127.0 BPM, click to edit",
+                                                exact=True)).to_be_visible(timeout=12_000)
+                    named_live_cursor(host, pages[1])
+                    assert all(proc.poll() is None for proc in processes)
+                    print("PASS six installed MONOLITH apps: common roster, rejected seventh, "
+                          "BPM propagated to all six, and a named moving timeline cursor on a second app.")
+            finally:
+                for process in [visitor, *reversed(processes), service]:
+                    try:
+                        helper["teardown"](process)
+                    except (OSError, subprocess.TimeoutExpired):
+                        print("A QA process needed job-level cleanup", flush=True)
+
+
+if __name__ == "__main__":
+    main()

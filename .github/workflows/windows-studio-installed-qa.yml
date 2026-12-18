@@ -89,3 +89,7 @@ jobs:
           python -m pip install playwright==1.56.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/windows/studio-wav-installed.py --installed-exe "$env:MONOLITH_STUDIO_INSTALLED_EXE"
+      - name: Check six installed apps, participant limit and live presence
+        shell: pwsh
+        timeout-minutes: 11
+        run: python tests/windows/studio-six-installed.py --installed-exe "$env:MONOLITH_STUDIO_INSTALLED_EXE"
