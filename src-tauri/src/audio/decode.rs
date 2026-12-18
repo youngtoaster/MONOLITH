@@ -85,10 +85,24 @@ pub(crate) fn check_audio_start(path: &Path) -> Result<(), String> {
 
 fn decode_source(path: &Path, probe: bool) -> Result<DecodedAudio, String> {
     let has_extension = |name| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(name));
-    if has_extension("wav") {
-        return decode_wav_fast(path, probe).or_else(|_| decode_with_symphonia(path, probe));
+    let mut file = File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+    let mut header = [0; 12];
+    let is_wave = file.read_exact(&mut header).is_ok() && &header[..4] == b"RIFF" && &header[8..] == b"WAVE";
+    let expected_frames = if is_wave { inspect_wave_bounds(&mut file, &header)? } else { None };
+    file.rewind().map_err(|e| format!("Could not read audio header: {e}"))?;
+
+    if is_wave && has_extension("wav") {
+        if let Ok(audio) = decode_wav_fast(&mut file, probe) {
+            // Do not silently fall back to another decoder after a short read.
+            check_wave_frames(&audio, expected_frames, probe)?;
+            return Ok(audio);
+        }
+        file.rewind().map_err(|e| format!("Could not read WAV header: {e}"))?;
     }
-    decode_with_symphonia(path, probe).map_err(|error| {
+    decode_with_symphonia(path, file, header, is_wave, probe).and_then(|audio| {
+        check_wave_frames(&audio, expected_frames, probe)?;
+        Ok(audio)
+    }).map_err(|error| {
         if has_extension("caf") && error != SURROUND_LAYOUT_ERROR {
             format!(
                 "Could not decode CAF audio {:?}: {reason}. Export it as stereo WAV and try again.",
@@ -101,8 +115,8 @@ fn decode_source(path: &Path, probe: bool) -> Result<DecodedAudio, String> {
     })
 }
 
-fn decode_wav_fast(path: &Path, probe: bool) -> Result<DecodedAudio, String> {
-    let mut reader = hound::WavReader::open(path).map_err(|e| format!("WAV open error: {e}"))?;
+fn decode_wav_fast(file: &mut File, probe: bool) -> Result<DecodedAudio, String> {
+    let mut reader = hound::WavReader::new(std::io::BufReader::new(file)).map_err(|e| format!("WAV open error: {e}"))?;
     let spec = reader.spec();
     if spec.channels > 2 {
         // Hound drops the speaker mask. Let the layout-aware decoder read
@@ -114,7 +128,8 @@ fn decode_wav_fast(path: &Path, probe: bool) -> Result<DecodedAudio, String> {
 
     let limit = if probe { channels } else { usize::MAX };
     let interleaved: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
-        (SampleFormat::Float, 32) => reader.samples::<f32>().take(limit).filter_map(Result::ok).collect(),
+        (SampleFormat::Float, 32) => reader.samples::<f32>().take(limit).collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("WAV sample read error: {e}"))?,
         (SampleFormat::Float, _) => {
             return Err(format!("Unsupported float WAV bit depth {} — trying Symphonia", spec.bits_per_sample));
         }
@@ -124,9 +139,9 @@ fn decode_wav_fast(path: &Path, probe: bool) -> Result<DecodedAudio, String> {
             reader
                 .samples::<i32>()
                 .take(limit)
-                .filter_map(Result::ok)
-                .map(|s| s as f32 * scale)
-                .collect()
+                .map(|s| s.map(|s| s as f32 * scale))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("WAV sample read error: {e}"))?
         }
     };
 
@@ -156,6 +171,69 @@ fn decode_wav_fast(path: &Path, probe: bool) -> Result<DecodedAudio, String> {
 
 const SURROUND_LAYOUT_ERROR: &str =
     "This surround audio has an unknown or unsupported speaker layout. Export it as stereo WAV and try again.";
+
+const INCOMPLETE_WAV: &str = "WAV audio is incomplete or truncated. Restore the complete recording or re-export the source WAV and try again";
+
+fn check_wave_frames(audio: &DecodedAudio, expected: Option<u64>, probe: bool) -> Result<(), String> {
+    if !probe && expected.is_some_and(|frames| frames != audio.left.len() as u64) {
+        return Err(INCOMPLETE_WAV.into());
+    }
+    Ok(())
+}
+
+fn inspect_wave_bounds(file: &mut File, header: &[u8; 12]) -> Result<Option<u64>, String> {
+    let inspect = || INCOMPLETE_WAV.to_owned();
+    let physical_end = file.metadata().map_err(|_| inspect())?.len();
+    let end = 8 + u64::from(u32::from_le_bytes(header[4..8].try_into().unwrap()));
+    if end > physical_end || end < 12 { return Err(inspect()); }
+    let mut pos = 12;
+    let mut sample_block = None;
+    let mut frames = None;
+    let mut have_data = false;
+    // Seek over payloads; never read PCM just to check its declared bounds.
+    while pos < end {
+        if end - pos < 8 { return Err(inspect()); }
+        let mut chunk = [0; 8];
+        file.read_exact(&mut chunk).map_err(|_| inspect())?;
+        let size = u64::from(u32::from_le_bytes(chunk[4..].try_into().unwrap()));
+        let data_end = pos + 8 + size;
+        if data_end > end { return Err(inspect()); }
+        match &chunk[..4] {
+            b"fmt " if !have_data && size >= 16 => {
+                let mut fmt = [0; 40];
+                let count = size.min(40) as usize;
+                file.read_exact(&mut fmt[..count]).map_err(|_| inspect())?;
+                let kind = u16::from_le_bytes([fmt[0], fmt[1]]);
+                let sub = u32::from_le_bytes(fmt[24..28].try_into().unwrap());
+                let is_pcm = matches!(kind, 1 | 3) || (kind == 0xfffe && count >= 40 && matches!(sub, 1 | 3));
+                if is_pcm {
+                    let channels = u64::from(u16::from_le_bytes([fmt[2], fmt[3]]));
+                    let align = u64::from(u16::from_le_bytes([fmt[12], fmt[13]]));
+                    let bits = u64::from(u16::from_le_bytes([fmt[14], fmt[15]]));
+                    if align == 0 || channels == 0 || bits == 0 || channels * bits.div_ceil(8) != align {
+                        return Err(inspect());
+                    }
+                    sample_block = Some(align);
+                }
+            }
+            b"data" => {
+                if have_data { return Err("A WAV with separate audio data chunks is not supported. Export it as a single WAV and try again".into()); }
+                have_data = true;
+                if let Some(block) = sample_block {
+                    if size % block != 0 { return Err(inspect()); }
+                    frames = Some(size / block);
+                }
+            }
+            _ => {}
+        }
+        // Some legacy writers omit a final odd pad. No audio is missing
+        // if the complete final payload ends exactly at the declared end.
+        pos = if data_end == end { end } else { data_end + (size & 1) };
+        file.seek(SeekFrom::Start(pos)).map_err(|_| inspect())?;
+    }
+    if !have_data { return Err(inspect()); }
+    Ok(frames)
+}
 
 fn inspect_wave_layout(file: &mut File) -> Option<(u16, Option<Channels>)> {
     file.rewind().ok()?;
@@ -389,10 +467,7 @@ impl StereoFold {
     }
 }
 
-fn decode_with_symphonia(path: &Path, probe: bool) -> Result<DecodedAudio, String> {
-    let mut file = File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
-    let mut header = [0; 12];
-    let is_wave = file.read_exact(&mut header).is_ok() && &header[..4] == b"RIFF" && &header[8..] == b"WAVE";
+fn decode_with_symphonia(path: &Path, mut file: File, header: [u8; 12], is_wave: bool, probe: bool) -> Result<DecodedAudio, String> {
     let wave_layout = if is_wave {
         let (count, mask) = inspect_wave_layout(&mut file).ok_or("Could not read WAV format metadata")?;
         // Validate the original count and mask before Symphonia can infer or
@@ -888,6 +963,67 @@ pub fn import_audio_to_bundle_with_pcm(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_wave_cannot_publish_an_apparently_playable_prefix() {
+        let dir = caf_fixture_dir("truncated-wave");
+        let wav = dir.join("source.wav");
+        let bundle = dir.join("bundle");
+        let pcm = vec![[16_384_i16, -8_192_i16]; 4096];
+        let complete = speaker_fixture_wav(None, &pcm);
+        let end = complete.len();
+        // Half a data chunk, and a whole number of frames minus one byte.
+        for count in [end / 2, end - 1] {
+            for input in [&wav, &dir.join("wrong-extension.bin")] {
+                std::fs::write(input, &complete[..count]).unwrap();
+                assert_eq!(check_audio_start(input).unwrap_err(), INCOMPLETE_WAV);
+                assert_eq!(import_audio_to_bundle(input, &bundle, 48_000).unwrap_err(), INCOMPLETE_WAV);
+                assert!(!bundle.exists());
+                assert_eq!(std::fs::read(input).unwrap(), complete[..count]);
+            }
+        }
+        // A recorder that has finished with a short take has consistent
+        // lengths; it must remain fully importable and is not truncation.
+        let finalized = speaker_fixture_wav(None, &pcm[..2048]);
+        std::fs::write(&wav, &finalized).unwrap();
+        check_audio_start(&wav).unwrap();
+        let audio = decode_audio_file(&wav, 0).unwrap();
+        assert_eq!(audio.left, vec![0.5;2048]);
+        assert_eq!(audio.right, vec![-0.25;2048]);
+
+        let mut misaligned = complete.clone();
+        let data_bytes = u32::from_le_bytes(misaligned[40..44].try_into().unwrap());
+        misaligned[40..44].copy_from_slice(&(data_bytes - 1).to_le_bytes());
+        std::fs::write(&wav, misaligned).unwrap();
+        assert_eq!(decode_audio_file(&wav, 0).unwrap_err(), INCOMPLETE_WAV);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn wave_boundary_check_preserves_odd_padding_and_ancillary_metadata() {
+        let dir = caf_fixture_dir("wave-chunks");
+        let wav = dir.join("odd.wav");
+        // A legacy writer might omit the final pad after odd-sized mono
+        // audio. Accept when everything declared fits and the samples align.
+        let mut mono = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+        mono.extend(48_000_u32.to_le_bytes());
+        mono.extend(48_000_u32.to_le_bytes());
+        mono.extend(b"\x01\0\x08\0data\x03\0\0\0\x80\xc0@");
+        for add_metadata in [false,true] {
+            let mut bytes = mono.clone();
+            if add_metadata {
+                bytes.splice(12..12, b"JUNK\x03\0\0\0abc\0".iter().copied());
+                bytes.extend(b"\0JUNK\x03\0\0\0xyz\0");
+            }
+            let size = bytes.len() as u32 - 8;
+            bytes[4..8].copy_from_slice(&size.to_le_bytes());
+            std::fs::write(&wav, bytes).unwrap();
+            let audio = decode_audio_file(&wav, 0).unwrap();
+            assert_eq!(audio.left, vec![0.,0.5,-0.5]);
+            assert_eq!(audio.left, audio.right);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn mixed_rate_wav_preserves_transient_positions_and_the_end_of_the_clip() {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.51
+
+- Incomplete WAV files are rejected instead of silently importing only the playable beginning. Replace the damaged file with a complete copy or re-export it before trying again. This also applies to WAV audio used by Logic and FL Studio imports; a failed import leaves the current session unchanged.
+- Valid WAVs, including properly finalized short takes, still import normally.
+
 ## 3.3.50
 
 - Fixed a Logic import failure when a clip's original track name differed from its displayed mixer strip name. Imported clips keep their timeline positions and source offsets. If their original strip is a return, MONOLITH puts the clips on an audio lane routed to that strip without an extra drop in level.
