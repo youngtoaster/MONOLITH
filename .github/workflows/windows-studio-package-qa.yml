@@ -1,0 +1,46 @@
+name: Self-Hosted Studio Beta Package QA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [qa/studio-sessions]
+    paths:
+      - .github/workflows/windows-studio-package-qa.yml
+      - tests/windows/studio-beta-package.ps1
+      - scripts/build-studio-beta*
+      - src-tauri/installer/studio-invite-hooks.nsh
+      - src-tauri/src/lib.rs
+      - src/utils/studioInviteLaunch*
+      - public/studio-join.*
+
+permissions:
+  contents: read
+
+jobs:
+  beta-installer:
+    if: github.ref == 'refs/heads/qa/studio-sessions'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      MONOLITH_STUDIO_BETA_ORIGIN: https://studio.example.invalid
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Package with the exact opt-in operator command
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run studio:package:test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run studio:package
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify the installed Windows URI handler and join confirmation
+        shell: pwsh
+        timeout-minutes: 5
+        run: tests/windows/studio-beta-package.ps1
