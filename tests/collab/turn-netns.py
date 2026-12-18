@@ -107,7 +107,7 @@ def read_topology(prefix, directory, roles):
         link(name, "route", "add", HOST + "/32", "dev", inside)
         hosts = directory / f"{name}-hosts"
         hosts.write_text(f"127.0.0.1 localhost\n{HOST} {DOMAIN}\n", encoding="ascii")
-        privileged("mkdir", "-m", "755", f"/etc/netns/{name}")
+        privileged("mkdir", "-p", "-m", "755", f"/etc/netns/{name}")
         privileged("install", "-m", "644", str(hosts), f"/etc/netns/{name}/hosts")
         net(name, "getent", "hosts", DOMAIN, stdout=subprocess.DEVNULL)
     for index, name in enumerate(roles, start=2):
