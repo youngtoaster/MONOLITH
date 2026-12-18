@@ -1,3 +1,4 @@
+import type { CollabRtcSignal } from './collabPeerMesh';
 import { isSessionNotebook } from './sessionNotebook';
 import type { DawHistorySnapshot } from './commandHistory';
 
@@ -42,14 +43,20 @@ export interface CollabPeer {
 export type CollabSnapshotDelta = Partial<DawHistorySnapshot>;
 
 export type ClientToServerMessage =
+  | { type: 'room:join'; roomCode: string; displayName: string; resumeToken?: string }
+  | { type: 'state:sync-request' }
+  | { type: 'rtc:signal'; targetPeerId: string; signal: CollabRtcSignal }
   | {
       type: 'cursor:move';
-      cursor: CollabCursorPayload;
+      cursor: CollabCursorPayload | null;
+      sequence?: number;
+      excludePeerIds?: string[];
       selectedTrackId?: string | null;
     }
   | {
       type: 'state:patch';
       baseVersion: number;
+      operationId?: string;
       label: string;
       delta: CollabSnapshotDelta;
     }
@@ -63,8 +70,12 @@ export type ClientToServerMessage =
     };
 
 export type ServerToClientMessage =
+  | { type: 'state:resync'; version: number; snapshot: DawHistorySnapshot | null; operationId?: string; reason: 'version-conflict' | 'requested' }
+  | { type: 'rtc:signal'; fromPeerId: string; signal: CollabRtcSignal }
   | {
       type: 'room:init';
+      iceServers?: RTCIceServer[];
+      resumeToken?: string;
       roomCode: string;
       peerId: string;
       version: number;
@@ -90,7 +101,8 @@ export type ServerToClientMessage =
       peerId: string;
       name: string;
       color: string;
-      cursor: CollabCursorPayload;
+      cursor: CollabCursorPayload | null;
+      sequence?: number;
       selectedTrackId?: string | null;
     }
   | {
@@ -104,6 +116,7 @@ export type ServerToClientMessage =
   | {
       type: 'state:ack';
       version: number;
+      operationId?: string;
     }
   | {
       type: 'error';
@@ -161,7 +174,8 @@ export function extractRoomCode(input: string): string | null {
 
   try {
     const parsed = new URL(trimmed);
-    const param = parsed.searchParams.get('session') ?? parsed.searchParams.get('room');
+    const fragment = new URLSearchParams(parsed.hash.slice(1));
+    const param = fragment.get('session') ?? parsed.searchParams.get('session') ?? parsed.searchParams.get('room');
     if (param && isValidRoomCode(param)) {
       return param.trim();
     }

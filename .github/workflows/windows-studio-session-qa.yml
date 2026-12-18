@@ -1,0 +1,50 @@
+name: Windows Studio Sessions QA
+
+on:
+  push:
+    branches: [qa/studio-sessions]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  studio-session:
+    runs-on: windows-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and validate the production renderer
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+      - name: Verify room service and peer mesh
+        run: |
+          node tests/collab/service.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/collab/peer-mesh-test.cjs src/utils/collabPeerMesh.ts
+      - name: Set up Edge test driver
+        run: python -m pip install playwright
+      - name: Check invite UI and compact layout
+        run: python tests/layout/studio-session-panel.py
+      - name: Check six real Edge peers with direct WebRTC
+        run: python tests/collab/browser-test.py
+      - name: Check six real Edge peers using only the fallback
+        if: success() || failure()
+        env:
+          MONOLITH_STUDIO_TEST_TRANSPORT: ws-fallback
+        run: python tests/collab/browser-test.py

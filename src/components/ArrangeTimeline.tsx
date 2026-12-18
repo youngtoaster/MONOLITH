@@ -25,6 +25,13 @@ import {
 } from 'lucide-react';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
+import { useShallow } from 'zustand/react/shallow';
+import type { CollabCursorPayload } from '../utils/collabProtocol';
+import {
+  cursorIsFresh, cursorSafeColor, cursorSafeName, isSemanticTimelineCursor,
+  markSemanticTimelinePointer, normalizedCursorPosition,
+} from '../utils/peerCursorPresence';
+import { StudioPeerCursor, useRemoteCursorClock } from './StudioPeerCursor';
 import type { SnapResolution, TimelineRegion, Track } from '../types/daw';
 import { clamp, formatDb, normalizeMarqueeBox, rectsIntersect, snapBeat } from '../utils/dawMath';
 import {
@@ -49,6 +56,37 @@ const RULER_HEIGHT = 34;
 const TEMPO_ROW_HEIGHT = 30;
 const AUTO_LANE_HEIGHT = 36;
 const AUDIO_DROP_EXTS = new Set(['wav', 'mp3', 'flac', 'ogg', 'm4a', 'aac']);
+
+interface TimelineTrackRow { top: number; height: number; totalRowHeight: number }
+
+function RemoteTimelineCursors({ rows, zoomPxPerBeat, timelineWidth, timeSigNum }: {
+  rows: ReadonlyMap<string, TimelineTrackRow>;
+  zoomPxPerBeat: number;
+  timelineWidth: number;
+  timeSigNum: number;
+}) {
+  const shown = useDawStore(s => s.collabStatus === 'connected' && s.collabMultiplayerView);
+  const self = useDawStore(s => s.collabSelfPeerId);
+  const peers = useDawStore(s => s.collabPeers);
+  const clock = useRemoteCursorClock(shown && peers.some(p => !!p.cursor));
+  if (!shown) return null;
+
+  return peers.map(peer => {
+    const cursor = peer.cursor;
+    if (!cursor || !cursorIsFresh(peer, self, clock) || !isSemanticTimelineCursor(cursor)) return null;
+    const beat = cursor.timelineBeat!;
+    const row = cursor.trackId ? rows.get(cursor.trackId) : undefined;
+    // An off-window track may be hidden or removed. Avoid drawing that
+    // peer over an unrelated track in this local arrangement.
+    if (cursor.trackId && !row) return null;
+    const relativeY = typeof cursor.trackRelY === 'number' && Number.isFinite(cursor.trackRelY)
+      ? clamp(cursor.trackRelY, 0, 1) : 0.5;
+    const x = clamp(beat * zoomPxPerBeat, 0, timelineWidth);
+    const y = row ? row.top + relativeY * row.height : 24;
+    return <StudioPeerCursor key={peer.id} peer={peer} x={x} y={y} variant="timeline"
+      flipX={x > timelineWidth - 164} bar={Math.floor(beat / timeSigNum) + 1} />;
+  });
+}
 
 interface RegionCanvasProps {
   region: TimelineRegion;
@@ -415,9 +453,24 @@ export const ArrangeTimeline: React.FC = () => {
   const activeRecordTrackId = useDawStore((s) => s.activeRecordTrackId);
   const activeRecordBeatStart = useDawStore((s) => s.activeRecordBeatStart);
   const collabStatus = useDawStore((s) => s.collabStatus);
-  const collabSelfPeerId = useDawStore((s) => s.collabSelfPeerId);
-  const collabPeers = useDawStore((s) => s.collabPeers);
-  const collabMultiplayerView = useDawStore((s) => s.collabMultiplayerView);
+  // Do not re-render the track editor on every remote pointer packet.
+  // Its header badges care about stable identity and selected track only.
+  const selectedPeerEntries = useDawStore(useShallow(s =>
+    s.collabStatus === 'connected' && s.collabMultiplayerView
+      ? s.collabPeers.filter(p => p.id !== s.collabSelfPeerId && p.selectedTrackId)
+          .flatMap(p => [p.selectedTrackId!, p.id, p.name, p.color])
+      : []
+  ));
+  const peersByTrack = useMemo(() => {
+    const result = new Map<string, Array<{ id: string; name: string; color: string }>>();
+    for (let i = 0; i < selectedPeerEntries.length; i += 4) {
+      const [track, id, name, color] = selectedPeerEntries.slice(i, i + 4);
+      const row = result.get(track) ?? [];
+      row.push({ id, name: cursorSafeName(name), color: cursorSafeColor(color) });
+      result.set(track, row);
+    }
+    return result;
+  }, [selectedPeerEntries]);
 
   const selectTrack = useDawStore((s) => s.selectTrack);
   const clearTrackSelection = useDawStore((s) => s.clearTrackSelection);
@@ -593,7 +646,7 @@ export const ArrangeTimeline: React.FC = () => {
 
   // Map each arrange track to its vertical offset and zoom-scaled height for layout + multiplayer cursor alignment
   const trackRowLayout = useMemo(() => {
-    const map = new Map<string, { top: number; height: number; totalRowHeight: number }>();
+    const map = new Map<string, TimelineTrackRow>();
     let y = 0;
     for (const trk of arrangeTracks) {
       const h = computeScaledTrackHeight(trk.heightPx, verticalZoom);
@@ -603,17 +656,6 @@ export const ArrangeTimeline: React.FC = () => {
     }
     return map;
   }, [arrangeTracks, verticalZoom]);
-
-  const remoteTimelinePeers = useMemo(() => {
-    if (collabStatus !== 'connected' || !collabMultiplayerView) return [];
-    return collabPeers.filter(
-      (p) =>
-        p.id !== collabSelfPeerId &&
-        p.cursor &&
-        p.cursor.viewArea === 'timeline' &&
-        typeof p.cursor.timelineBeat === 'number',
-    );
-  }, [collabPeers, collabSelfPeerId, collabStatus, collabMultiplayerView]);
 
   // Keep playhead line & ruler cap synced at 60fps and immediately upon zoom change
   useEffect(() => {
@@ -994,9 +1036,15 @@ export const ArrangeTimeline: React.FC = () => {
   };
 
   const handleTimelinePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (collabStatus !== 'connected') return;
+    if (collabStatus !== 'connected' || !e.isPrimary || document.hidden ||
+        !(e.target instanceof Element) || !e.target.closest('.studio-console:not([inert])') ||
+        e.target.closest('[data-testid^="track-header-"]')) return;
     const lanesEl = timelineLanesRef.current;
-    if (!lanesEl) return;
+    const scroller = scrollContainerRef.current;
+    if (!lanesEl || !scroller) return;
+    const visible = scroller.getBoundingClientRect();
+    if (e.clientX < visible.left + trackHeaderWidthPx || e.clientX > visible.right ||
+        e.clientY < visible.top || e.clientY > visible.bottom) return;
     const lanesRect = lanesEl.getBoundingClientRect();
     const laneX = e.clientX - lanesRect.left - trackHeaderWidthPx;
     const laneY = e.clientY - lanesRect.top;
@@ -1014,14 +1062,16 @@ export const ArrangeTimeline: React.FC = () => {
       }
     }
 
-    sendCollabCursor({
-      viewportX: clamp(e.clientX / Math.max(1, window.innerWidth), 0, 1),
-      viewportY: clamp(e.clientY / Math.max(1, window.innerHeight), 0, 1),
+    const payload: CollabCursorPayload = {
+      viewportX: normalizedCursorPosition(e.clientX, window.innerWidth),
+      viewportY: normalizedCursorPosition(e.clientY, window.innerHeight),
       viewArea: 'timeline',
       timelineBeat: beat,
       trackId: hoveredTrackId,
       trackRelY: relY,
-    });
+    };
+    markSemanticTimelinePointer(e.nativeEvent, payload);
+    sendCollabCursor(payload);
   };
 
   const cycleBeat = (e: React.PointerEvent<HTMLElement>) =>
@@ -1722,50 +1772,8 @@ export const ArrangeTimeline: React.FC = () => {
                   className="absolute border border-[#38B2C4] bg-[#38B2C4]/15 rounded-[3px]"
                 />
               )}
-              {/* Beat & Track-Aligned Remote Collaborator Cursors */}
-              {remoteTimelinePeers.map((peer) => {
-                const cursor = peer.cursor!;
-                const cx = clamp((cursor.timelineBeat ?? 0) * zoomPxPerBeat, 0, timelineWidth);
-                const rowInfo = cursor.trackId ? trackRowLayout.get(cursor.trackId) : undefined;
-                const cy = rowInfo
-                  ? rowInfo.top + (cursor.trackRelY ?? 0.5) * rowInfo.height
-                  : 24;
-                return (
-                  <div
-                    key={peer.id}
-                    data-testid={`remote-timeline-cursor-${peer.id}`}
-                    style={{
-                      transform: `translate3d(${cx.toFixed(1)}px, ${cy.toFixed(1)}px, 0)`,
-                    }}
-                    className="absolute top-0 left-0 pointer-events-none z-40 transition-transform duration-75 ease-out will-change-transform"
-                  >
-                    <svg
-                      width="15"
-                      height="18"
-                      viewBox="0 0 15 18"
-                      fill="none"
-                      className="drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]"
-                    >
-                      <path
-                        d="M1 1L13.5 9.2L7.2 10.4L4.2 16.5L1 1Z"
-                        fill={peer.color}
-                        stroke="#090A0D"
-                        strokeWidth="1.25"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                    <div
-                      style={{ backgroundColor: peer.color }}
-                      className="ml-3 -mt-1 px-1.5 py-0.5 rounded-[4px] text-[9.5px] font-semibold text-[#08090C] shadow-[0_4px_12px_rgba(0,0,0,0.65)] whitespace-nowrap flex items-center gap-1"
-                    >
-                      <span>{peer.name}</span>
-                      <span className="font-mono text-[8.5px] opacity-80">
-                        B{Math.floor((cursor.timelineBeat ?? 0) / timeSigNum) + 1}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
+              <RemoteTimelineCursors rows={trackRowLayout} zoomPxPerBeat={zoomPxPerBeat}
+                timelineWidth={timelineWidth} timeSigNum={timeSigNum} />
             </div>
 
             {arrangeTracks.map((track) => {
@@ -1781,12 +1789,7 @@ export const ArrangeTimeline: React.FC = () => {
               const effectiveHeight =
                 trackRowLayout.get(track.id)?.height ??
                 computeScaledTrackHeight(track.heightPx, verticalZoom);
-              const remotePeersOnTrack =
-                collabStatus === 'connected' && collabMultiplayerView
-                  ? collabPeers.filter(
-                      (p) => p.id !== collabSelfPeerId && p.selectedTrackId === track.id,
-                    )
-                  : [];
+              const remotePeersOnTrack = peersByTrack.get(track.id) ?? [];
 
               return (
                 <div

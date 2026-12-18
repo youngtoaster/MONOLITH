@@ -1,3 +1,4 @@
+import { studioJoinBlocker } from '../utils/studioSessionDraft';
 import { loadRiffPreference, saveRiffPreference } from '../utils/riffPreference';
 import { manifestUsesMedia, readProjectManifest, sameBundlePath } from '../engine/manifestImport';
 import { canMoveWorkspaceItem, workspacePath } from '../engine/workspaceRemoval';
@@ -114,11 +115,9 @@ import {
   clampVerticalZoom,
 } from '../utils/timelineZoom';
 import {
-  applySnapshotDelta,
   sanitizeDisplayName,
   type CollabCursorPayload,
   type CollabPeer,
-  type CollabSnapshotDelta,
 } from '../utils/collabProtocol';
 import {
   collabClient,
@@ -247,6 +246,7 @@ interface DawState {
   youtubeModalOpen: boolean;
   exportModalOpen: boolean;
   audioSettingsModalOpen: boolean;
+  initialSettingsPage: 'Audio' | 'Collaboration';
   pluginManagerModalOpen: boolean;
   bundleModalOpen: boolean;
   saveModalOpen: boolean;
@@ -336,7 +336,7 @@ interface DawState {
   createMultiplayerSession: (displayName?: string) => Promise<{ roomCode: string; inviteUrl: string }>;
   joinMultiplayerSession: (roomOrUrl: string, displayName?: string) => Promise<{ roomCode: string; inviteUrl: string }>;
   leaveMultiplayerSession: () => void;
-  sendCollabCursor: (cursor: CollabCursorPayload) => void;
+  sendCollabCursor: (cursor: CollabCursorPayload | null) => void;
 
   // Actions — Workspace, Projects & File Import
   bootstrapApp: () => Promise<void>;
@@ -498,7 +498,7 @@ interface DawState {
 
   // Actions — Modals, Settings, .mono Bundle
   setExportModalOpen: (open: boolean) => void;
-  setAudioSettingsModalOpen: (open: boolean) => void;
+  setAudioSettingsModalOpen: (open: boolean, page?: 'Audio' | 'Collaboration') => void;
   updateAudioSettings: (patch: Partial<AudioDeviceSettings>) => Promise<void>;
   toggleMidiInputPort: (portId: string) => Promise<void>;
   setPluginManagerModalOpen: (open: boolean, targetId?: string) => void;
@@ -1057,97 +1057,78 @@ export const useDawStore = create<DawState>((set, get) => {
     });
   };
 
-  // Bind real-time multiplayer WebSocket callbacks once per store creation
+  let collabDocumentGeneration: number | null = null;
+  let collabMode: 'host' | 'guest' | null = null;
+  const restoreLocalStudioHardware = (snapshot: DawHistorySnapshot): DawHistorySnapshot => {
+    const local = new Map(get().tracks.map(t => [t.id, t]));
+    return { ...snapshot, tracks: snapshot.tracks.map(track => {
+      const same = local.get(track.id);
+      return same?.kind === track.kind ? { ...track, inputSource: same.inputSource,
+        inputMonitor: same.inputMonitor, recordArm: same.recordArm } : track;
+    }) };
+  };
+
   collabClient.bind({
     getLocalSnapshot: captureSnapshot,
     onStatusChange: (status, error) => {
-      set((s) => ({
-        collabStatus: status,
-        collabError: error ?? null,
-        ...(status === 'disconnected'
-          ? {
-              collabPeers: [],
-              collabSelfPeerId: null,
-            }
-          : { collabRoomCode: s.collabRoomCode }),
-      }));
+      if (status === 'disconnected') {
+        collabDocumentGeneration = null;
+        collabMode = null;
+      }
+      set({
+        collabStatus: status, collabError: error ?? null,
+        ...(status === 'disconnected' ? {
+          collabPeers: [], collabSelfPeerId: null, collabRoomCode: null, collabInviteUrl: null, collabLastActivity: null,
+        } : {}),
+      });
     },
-    onRoomInit: ({ roomCode, peerId, peers, snapshot }) => {
-      const inviteUrl =
-        typeof window !== 'undefined'
-          ? `${window.location.origin}/?session=${encodeURIComponent(roomCode)}`
-          : null;
+    onRoomInit: ({ roomCode, peerId, peers, snapshot, inviteUrl }, first) => {
       const basePatch: Partial<DawState> = {
-        collabStatus: 'connected',
-        collabRoomCode: roomCode,
-        collabInviteUrl: inviteUrl,
-        collabSelfPeerId: peerId,
-        collabPeers: peers,
-        collabMultiplayerView: true,
-        collabError: null,
+        collabStatus: 'connected', collabRoomCode: roomCode, collabInviteUrl: inviteUrl,
+        collabSelfPeerId: peerId, collabPeers: peers, collabMultiplayerView: true, collabError: null,
       };
-      if (snapshot) {
+      if (first && snapshot && collabMode === 'guest') {
+        // Join is only permitted in a pristine unbound draft. Never attach a
+        // room response to the path/revision or Undo stack of an existing song.
+        collabDocumentGeneration = ++projectGeneration;
+        ++openingSession;
         applySnapshotStateAndSyncEngine(snapshot, {
-          ...basePatch,
+          ...basePatch, hasUnsavedChanges: true, currentBundleDir: null, currentDocumentRevision: null,
+          scratchBundleDir: null, restartRevision: null, projectNamedByUser: false,
           ...syncHistoryFlags(createHistoryState()),
         });
       } else {
+        collabDocumentGeneration = projectGeneration;
         set(basePatch);
       }
     },
     onPeersChange: (peers) => {
-      set({ collabPeers: peers });
+      set(s => ({ collabPeers: peers.map(peer => {
+        const old = s.collabPeers.find(p => p.id === peer.id);
+        return old ? { ...peer, cursor: old.cursor, lastActiveAt: old.lastActiveAt,
+          selectedTrackId: old.selectedTrackId } : { ...peer, cursor: null, selectedTrackId: null };
+      }) }));
     },
     onPeerUpdated: (peer) => {
-      set((s) => ({
-        collabPeers: s.collabPeers.map((p) => (p.id === peer.id ? { ...p, ...peer } : p)),
-      }));
+      set(s => ({ collabPeers: s.collabPeers.map(p => p.id === peer.id ? { ...p,
+        name: peer.name, isHost: peer.isHost } : p) }));
     },
-    onCursorMoved: ({ peerId, name, color, cursor, selectedTrackId }) => {
-      const now = Date.now();
-      set((s) => {
-        const exists = s.collabPeers.some((p) => p.id === peerId);
-        if (!exists) {
-          return {
-            collabPeers: [
-              ...s.collabPeers,
-              {
-                id: peerId,
-                name,
-                color,
-                isHost: false,
-                joinedAt: now,
-                cursor,
-                selectedTrackId: selectedTrackId ?? null,
-                lastActiveAt: now,
-              },
-            ],
-          };
-        }
-        return {
-          collabPeers: s.collabPeers.map((p) =>
-            p.id === peerId
-              ? {
-                  ...p,
-                  name,
-                  color,
-                  cursor,
-                  selectedTrackId: selectedTrackId ?? p.selectedTrackId,
-                  lastActiveAt: now,
-                }
-              : p,
-          ),
-        };
-      });
+    onCursorMoved: ({ peerId, cursor, selectedTrackId }) => {
+      set(s => ({ collabPeers: s.collabPeers.map(p => p.id === peerId ? {
+        ...p, cursor, selectedTrackId: selectedTrackId === undefined ? p.selectedTrackId : selectedTrackId,
+        lastActiveAt: Date.now(),
+      } : p) }));
     },
-    onRemoteStateUpdated: ({ senderName, label, delta }) => {
-      const merged = applySnapshotDelta(captureSnapshot(), delta as CollabSnapshotDelta);
-      applySnapshotStateAndSyncEngine(merged, {
-        collabLastActivity: {
-          senderName,
-          label,
-          at: Date.now(),
-        },
+    onRemoteStateUpdated: ({ senderName, label, snapshot }) => {
+      if (collabDocumentGeneration !== projectGeneration || recordingBlocker() || importBlocker() ||
+          get().commandHistory.activeTransaction) {
+        collabClient.leaveSession();
+        set({ collabError: 'A local edit or project switch was busy. Your draft stayed open; rejoin when ready.' });
+        return;
+      }
+      applySnapshotStateAndSyncEngine(restoreLocalStudioHardware(snapshot), {
+        collabLastActivity: { senderName, label, at: Date.now() },
+        ...syncHistoryFlags(createHistoryState()),
         hasUnsavedChanges: true,
       });
     },
@@ -1266,6 +1247,7 @@ export const useDawStore = create<DawState>((set, get) => {
   youtubeModalOpen: false,
   exportModalOpen: false,
   audioSettingsModalOpen: false,
+  initialSettingsPage: 'Audio',
   pluginManagerModalOpen: false,
   bundleModalOpen: false,
   saveModalOpen: false,
@@ -3002,40 +2984,52 @@ export const useDawStore = create<DawState>((set, get) => {
 
   createMultiplayerSession: async (displayName) => {
     const name = sanitizeDisplayName(displayName ?? get().collabDisplayName, 'Host');
+    const generation = projectGeneration;
+    const changed = trackDocumentEdits();
+    const canStart = () => generation === projectGeneration && !changed() && !recordingBlocker() &&
+      !importBlocker() && !saveBlocker() && !get().commandHistory.activeTransaction;
+    if (get().collabStatus !== 'disconnected') throw new Error('Leave the current session first.');
+    collabMode = 'host';
     set({ collabDisplayName: name, collabError: null, collabStatus: 'connecting' });
     try {
-      const res = await collabClient.createSession(name, captureSnapshot());
-      set({
-        collabRoomCode: res.roomCode,
-        collabInviteUrl: res.inviteUrl,
-        collabMultiplayerView: true,
-        collabError: null,
-      });
-      get().showToast(`Live Session Created: ${res.roomCode}`);
+      if (!get().bootReady || !canStart()) throw new Error('Wait for the studio to finish its current work.');
+      const res = await collabClient.createSession(name, captureSnapshot(), canStart);
+      get().showToast('Studio Session created. Copy an invite to share it.');
       return res;
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      set({ collabStatus: 'disconnected', collabError: message });
+      collabMode = null;
+      set({ collabStatus: 'disconnected', collabError: err instanceof Error ? err.message : String(err) });
       throw err;
     }
   },
 
   joinMultiplayerSession: async (roomOrUrl, displayName) => {
     const name = sanitizeDisplayName(displayName ?? get().collabDisplayName, 'Guest');
+    const generation = projectGeneration;
+    const changed = trackDocumentEdits();
+    const blocker = () => studioJoinBlocker(get(), !!get().commandHistory.activeTransaction) ||
+      recordingBlocker() || importBlocker() || saveBlocker();
+    const canJoin = () => generation === projectGeneration && !changed() && !blocker();
+    if (get().collabStatus !== 'disconnected') throw new Error('Leave the current session first.');
+    collabMode = 'guest';
     set({ collabDisplayName: name, collabError: null, collabStatus: 'connecting' });
     try {
-      const res = await collabClient.joinSession(roomOrUrl, name);
-      set({
-        collabRoomCode: res.roomCode,
-        collabInviteUrl: res.inviteUrl,
-        collabMultiplayerView: true,
-        collabError: null,
-      });
-      get().showToast(`Joined Live Session: ${res.roomCode}`);
+      const blocked = blocker();
+      if (blocked) throw new Error(blocked);
+      const res = await collabClient.joinSession(roomOrUrl, name, canJoin);
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        const fragment = new URLSearchParams(url.hash.slice(1));
+        if (fragment.has('session')) { fragment.delete('session'); url.hash = fragment.toString(); }
+        url.searchParams.delete('session');
+        url.searchParams.delete('room');
+        window.history.replaceState({}, '', url.toString());
+      }
+      get().showToast('Joined Studio Session in a separate draft.');
       return res;
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      set({ collabStatus: 'disconnected', collabError: message });
+      collabMode = null;
+      set({ collabStatus: 'disconnected', collabError: err instanceof Error ? err.message : String(err) });
       throw err;
     }
   },
@@ -5056,7 +5050,7 @@ export const useDawStore = create<DawState>((set, get) => {
   closeBpmModal: () => set((s) => ({ bpmModal: { ...s.bpmModal, open: false } })),
 
   setExportModalOpen: (open) => set({ exportModalOpen: open }),
-  setAudioSettingsModalOpen: (open) => set({ audioSettingsModalOpen: open }),
+  setAudioSettingsModalOpen: (open, page = 'Audio') => set({ audioSettingsModalOpen: open, initialSettingsPage: page }),
 
   updateAudioSettings: async (patch) => {
     const state = get();
@@ -5187,6 +5181,7 @@ export const useDawStore = create<DawState>((set, get) => {
       b.session = { ...b.session, timeSigNum: 4, timeSigDen: 4 };
     }
     // A late completion must never announce readiness for a different project.
+    if (collabClient.getRoomCode()) collabClient.leaveSession();
     ++openingSession;
     ++projectGeneration;
     recoverySession = null;

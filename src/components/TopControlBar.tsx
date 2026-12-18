@@ -79,7 +79,6 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
   const redoLabel = useDawStore((s) => s.redoLabel);
   const collabStatus = useDawStore((s) => s.collabStatus);
   const collabPeers = useDawStore((s) => s.collabPeers);
-  const collabRoomCode = useDawStore((s) => s.collabRoomCode);
   const studioTheme = useDawStore((s) => s.studioTheme);
 
   const togglePlay = useDawStore((s) => s.togglePlay);
@@ -1250,10 +1249,10 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
           {MULTIPLAYER_ENABLED && <button
             type="button"
             data-testid="multiplayer-status-btn"
-            onClick={() => setAudioSettingsModalOpen(true)}
+            onClick={() => setAudioSettingsModalOpen(true, 'Collaboration')}
             title={
               collabStatus === 'connected'
-                ? `Live Multiplayer Session ${collabRoomCode ?? ''} (${collabPeers.length} online) — Click to manage or copy invite`
+                ? `Live Studio Session (${collabPeers.length} online). Manage or copy invite.`
                 : 'Invite Collaborators to Live Multiplayer Session (Studio Settings)'
             }
             className={`h-6 px-2.5 rounded-[4px] border flex items-center gap-1.5 text-[10px] font-medium transition-colors whitespace-nowrap ${

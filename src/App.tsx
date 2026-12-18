@@ -27,7 +27,7 @@ import { FindBpmModal, YouTubeImportModal } from './components/YouTubeImportModa
 import { collabClient } from './engine/collabClient';
 import { engineBridge } from './engine/tauriBridge';
 import { useDawStore } from './store/useDawStore';
-import { extractRoomCode } from './utils/collabProtocol';
+import { readStudioInviteFragment } from './components/StudioSessionPanel';
 import { applyThemeToDocument } from './utils/themes';
 
 const modalSelector = 'dialog[open], [aria-modal="true"]';
@@ -81,24 +81,22 @@ export function App() {
 
   useEffect(() => {
     void useDawStore.getState().bootstrapApp();
-    // Auto-join multiplayer session if opened via ?session=CODE invite link
-    if (MULTIPLAYER_ENABLED && typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const rawSession = params.get('session') ?? params.get('room');
-      const validCode = rawSession ? extractRoomCode(rawSession) : null;
-      if (validCode) {
-        const guestName = params.get('name') || 'Guest Producer';
-        void useDawStore.getState().joinMultiplayerSession(validCode, guestName).catch(() => {
-          // Surface invalid/expired session cleanly inside Studio Settings
-          useDawStore.getState().setAudioSettingsModalOpen(true);
-        });
-      }
-    }
     return () => {
       engineBridge.stop();
       collabClient.leaveSession();
     };
   }, []);
+
+  const bootReady = useDawStore(s => s.bootReady);
+  const handledStudioInvite = React.useRef(false);
+  useEffect(() => {
+    if (!MULTIPLAYER_ENABLED || !bootReady || modalOpen || handledStudioInvite.current ||
+        !readStudioInviteFragment(window.location.hash)) return;
+    handledStudioInvite.current = true;
+    // An invite only opens the form. The guest chooses when to join, and
+    // bootstrap must never overwrite an open or recovering local project.
+    useDawStore.getState().setAudioSettingsModalOpen(true, 'Collaboration');
+  }, [bootReady, modalOpen]);
 
   const editRecoveryEnabled = useDawStore(s => s.editRecoveryEnabled);
   useEffect(() => {
@@ -288,7 +286,7 @@ export function App() {
       <PluginWindowLayer />
 
       {/* Real-Time Multiplayer Live Cursors & Presence Dock */}
-      {MULTIPLAYER_ENABLED && <MultiplayerOverlay />}
+      {MULTIPLAYER_ENABLED && <MultiplayerOverlay blocked={modalOpen} />}
 
       {/* Modals */}
       <WorkspaceSetupModal />

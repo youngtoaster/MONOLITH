@@ -1,4 +1,3 @@
-import { MULTIPLAYER_ENABLED } from './src/utils/features.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -7,14 +6,15 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { DawHistorySnapshot } from './src/utils/commandHistory.ts';
+import { inspectPortableStudioDraft } from './src/utils/studioSessionDraft.ts';
 import {
   PEER_COLOR_PALETTE,
   applySnapshotDelta,
-  isValidRoomCode,
   sanitizeCursorPayload,
   sanitizeDisplayName,
   validateSnapshotDelta,
   type ClientToServerMessage,
+  type CollabCursorPayload,
   type CollabPeer,
   type ServerToClientMessage,
 } from './src/utils/collabProtocol.ts';
@@ -24,14 +24,103 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
+const STUDIO_ENABLED = process.env.MONOLITH_STUDIO_ENABLED === '1';
+const PENDING_JOIN_LIMIT = 120;
+const RESUME_TTL_MS = 120_000;
+const MAX_RESUMABLE_PEERS = 48;
+const RESUME_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32}$/;
 const MAX_ROOMS = 200;
-const MAX_PEERS_PER_ROOM = 16;
+const MAX_PEERS_PER_ROOM = 6;
 const ROOM_IDLE_TTL_MS = 30 * 60 * 1000;
 const MAX_WS_PAYLOAD_BYTES = 2 * 1024 * 1024;
+const ROOM_CODE_PATTERN = /^MONO-[A-F0-9]{24}$/;
+const MAX_SOCKET_BACKLOG_BYTES = 4 * MAX_WS_PAYLOAD_BYTES;
+const RATE_WINDOW_MS = 60_000;
+const createBudgets = new Map<string, { at: number; count: number }>();
+const defaultOrigins = ['http://tauri.localhost', 'https://tauri.localhost', 'tauri://localhost'];
+const extraOrigins = (process.env.MONOLITH_COLLAB_ORIGINS ?? '').split(',').map(x => x.trim()).filter(Boolean);
+const allowedOrigins = new Set([...defaultOrigins, ...extraOrigins]);
+const iceUrls = (value: string | undefined, pattern: RegExp): string[] =>
+  (value ?? '').split(',').map(x => x.trim()).filter(x => pattern.test(x)).slice(0, 8);
+const stunUrls = iceUrls(process.env.MONOLITH_STUN_URLS, /^stuns?:[^\s/@#]+$/i);
+const turnUrls = iceUrls(process.env.MONOLITH_TURN_URLS, /^turns?:[^\s/@#]+$/i);
+const turnSecret = process.env.MONOLITH_TURN_SECRET;
+if ((turnUrls.length > 0 || turnSecret) && (!turnUrls.length || !turnSecret || turnSecret.length < 32)) {
+  throw new Error('Configure MONOLITH_TURN_URLS and a secure MONOLITH_TURN_SECRET together.');
+}
+function roomIceServers(peerId: string, now: number): RTCIceServer[] {
+  const servers: RTCIceServer[] = stunUrls.length ? [{ urls: stunUrls }] : [];
+  if (turnSecret && turnUrls.length) {
+    const username = String(Math.floor(now / 1000) + 86_400) + ':' + peerId;
+    const credential = crypto.createHmac('sha1', turnSecret).update(username).digest('base64');
+    servers.push({ urls: turnUrls, username, credential });
+  }
+  return servers;
+}
+function allowCreate(ip: string, now: number): boolean {
+  for (const [key, value] of createBudgets) {
+    if (now - value.at >= RATE_WINDOW_MS) createBudgets.delete(key);
+  }
+  const budget = createBudgets.get(ip);
+  if (budget) return ++budget.count <= 12;
+  if (createBudgets.size >= 4096) return false;
+  createBudgets.set(ip, { at: now, count: 1 });
+  return true;
+}
+function canUseOrigin(origin: string | undefined, host: string | undefined): boolean {
+  if (origin === undefined) return true; // CLI/non-browser clients still need the room bearer.
+  if (allowedOrigins.has(origin)) return true;
+  if (!host) return false;
+  try {
+    const url = new URL(origin);
+    if (url.origin !== origin || url.host !== host) return false;
+    return url.protocol === 'https:' || (url.protocol === 'http:' &&
+      (process.env.NODE_ENV !== 'production' || ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)));
+  } catch {
+    return false;
+  }
+}
+function objectValue(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+type RelaySignal = { description: RTCSessionDescriptionInit } | { candidate: RTCIceCandidateInit | null };
+function sanitizeRelaySignal(value: unknown): RelaySignal | null {
+  const signal = objectValue(value);
+  if (!signal) return null;
+  const hasDescription = Object.hasOwn(signal, 'description');
+  const hasCandidate = Object.hasOwn(signal, 'candidate');
+  if (hasDescription === hasCandidate) return null;
+  if (hasDescription) {
+    const d = objectValue(signal.description);
+    if (!d || (d.type !== 'offer' && d.type !== 'answer') || typeof d.sdp !== 'string' ||
+        !d.sdp.startsWith('v=0') || d.sdp.length > 32_768) return null;
+    return { description: { type: d.type, sdp: d.sdp } };
+  }
+  if (signal.candidate === null) return { candidate: null };
+  const c = objectValue(signal.candidate);
+  if (!c || typeof c.candidate !== 'string' || c.candidate.length > 2_048 ||
+      (c.candidate !== '' && !c.candidate.startsWith('candidate:'))) return null;
+  if (c.sdpMid != null && (typeof c.sdpMid !== 'string' || c.sdpMid.length > 64)) return null;
+  if (c.sdpMLineIndex != null && (typeof c.sdpMLineIndex !== 'number' || !Number.isInteger(c.sdpMLineIndex) ||
+      c.sdpMLineIndex < 0 || c.sdpMLineIndex > 128)) return null;
+  if (c.usernameFragment != null && (typeof c.usernameFragment !== 'string' || c.usernameFragment.length > 256)) return null;
+  return { candidate: {
+    candidate: c.candidate,
+    sdpMid: c.sdpMid as string | null | undefined,
+    sdpMLineIndex: c.sdpMLineIndex as number | null | undefined,
+    usernameFragment: c.usernameFragment as string | null | undefined,
+  } };
+}
+
 
 interface ConnectedPeer {
   info: CollabPeer;
   ws: WebSocket;
+  relayWindow: number;
+  relayCount: number;
+  cursorSequence: number;
+  alive: boolean;
+  resumeToken: string;
 }
 
 interface CollabRoom {
@@ -41,12 +130,14 @@ interface CollabRoom {
   version: number;
   snapshot: DawHistorySnapshot | null;
   peers: Map<string, ConnectedPeer>;
+  acceptedOperations: Map<string, { version: number; hash: string }>;
+  resumed: Map<string, { info: CollabPeer; expiresAt: number }>;
 }
 
 const rooms = new Map<string, CollabRoom>();
 
 function generateRoomCode(): string {
-  const token = crypto.randomBytes(4).toString('hex').toUpperCase();
+  const token = crypto.randomBytes(12).toString('hex').toUpperCase();
   return `MONO-${token}`;
 }
 
@@ -62,19 +153,26 @@ function pickPeerColor(room: CollabRoom): string {
   return PEER_COLOR_PALETTE[room.peers.size % PEER_COLOR_PALETTE.length];
 }
 
-function sendJson(ws: WebSocket, msg: ServerToClientMessage): void {
-  if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(msg));
-  }
+type ServerExtension =
+  | (Extract<ServerToClientMessage, { type: 'room:init' }> & { iceServers: RTCIceServer[]; resumeToken: string })
+  | { type: 'state:ack'; version: number; operationId?: string }
+  | { type: 'cursor:moved'; peerId: string; name: string; color: string; cursor: CollabCursorPayload | null; selectedTrackId?: string | null; sequence: number }
+  | { type: 'rtc:signal'; fromPeerId: string; signal: RelaySignal }
+  | { type: 'state:resync'; version: number; snapshot: DawHistorySnapshot | null; operationId?: string; reason: 'version-conflict' | 'requested' };
+function sendEncoded(ws: WebSocket, encoded: string): void {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  if (ws.bufferedAmount > MAX_SOCKET_BACKLOG_BYTES) { ws.terminate(); return; }
+  ws.send(encoded);
+}
+function sendJson(ws: WebSocket, msg: ServerToClientMessage | ServerExtension): void {
+  sendEncoded(ws, JSON.stringify(msg));
 }
 
-function broadcast(room: CollabRoom, msg: ServerToClientMessage, excludePeerId?: string): void {
+function broadcast(room: CollabRoom, msg: ServerToClientMessage | ServerExtension, excludePeerId?: string, skip?: ReadonlySet<string>): void {
   const encoded = JSON.stringify(msg);
   for (const [pid, peer] of room.peers.entries()) {
-    if (excludePeerId && pid === excludePeerId) continue;
-    if (peer.ws.readyState === WebSocket.OPEN) {
-      peer.ws.send(encoded);
-    }
+    if (pid === excludePeerId || skip?.has(pid)) continue;
+    sendEncoded(peer.ws, encoded);
   }
 }
 
@@ -113,6 +211,21 @@ cleanupTimer.unref?.();
 async function startServer(): Promise<void> {
   const app = express();
   app.disable('x-powered-by');
+  const proxyHops = Number(process.env.MONOLITH_TRUST_PROXY_HOPS ?? 0);
+  if (Number.isInteger(proxyHops) && proxyHops > 0 && proxyHops <= 5) app.set('trust proxy', proxyHops);
+  app.use('/api/collab', (req, res, next) => {
+    const origin = req.get('Origin');
+    res.set('Cache-Control', 'no-store');
+    if (!canUseOrigin(origin, req.get('Host'))) { res.sendStatus(403); return; }
+    if (origin) {
+      res.vary('Origin');
+      res.set('Access-Control-Allow-Origin', origin);
+      res.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.set('Access-Control-Allow-Headers', 'Content-Type');
+    }
+    if (req.method === 'OPTIONS') { res.sendStatus(204); return; }
+    next();
+  });
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -120,8 +233,12 @@ async function startServer(): Promise<void> {
   });
 
   // Create a new server-authoritative multiplayer studio session room
-  if (!MULTIPLAYER_ENABLED) app.use('/api/collab', (_req,res)=>{ res.sendStatus(404); });
+  if (!STUDIO_ENABLED) app.use('/api/collab', (_req,res)=>{ res.sendStatus(404); });
   app.post('/api/collab/sessions', (req, res) => {
+    if (!allowCreate(req.ip ?? req.socket.remoteAddress ?? 'unknown', Date.now())) {
+      res.set('Retry-After', '60').status(429).json({ error: 'Too many new rooms. Try again in a minute.' });
+      return;
+    }
     if (!ensureRoomCapacity()) {
       res.status(503).json({ error: 'Maximum concurrent multiplayer rooms reached.' });
       return;
@@ -132,23 +249,21 @@ async function startServer(): Promise<void> {
       code = generateRoomCode();
     }
 
-    const rawSnapshot = req.body?.snapshot;
-    const validated = validateSnapshotDelta(rawSnapshot);
-    const hasFullSnapshot =
-      validated &&
-      typeof validated.projectTitle === 'string' &&
-      typeof validated.bpm === 'number' &&
-      Array.isArray(validated.tracks) &&
-      Array.isArray(validated.regions);
-
+    const snapshot = inspectPortableStudioDraft(req.body?.snapshot);
+    if (!snapshot || Buffer.byteLength(JSON.stringify(snapshot)) > MAX_WS_PAYLOAD_BYTES - 8192) {
+      res.status(400).json({ error: 'The shared project is invalid or exceeds the live session size limit.' });
+      return;
+    }
     const now = Date.now();
     const room: CollabRoom = {
       code,
       createdAt: now,
       lastActivityAt: now,
-      version: hasFullSnapshot ? 1 : 0,
-      snapshot: hasFullSnapshot ? (validated as DawHistorySnapshot) : null,
+      version: 1,
+      snapshot,
       peers: new Map(),
+      acceptedOperations: new Map(),
+      resumed: new Map(),
     };
     rooms.set(code, room);
 
@@ -156,27 +271,6 @@ async function startServer(): Promise<void> {
       roomCode: code,
       createdAt: now,
       peerCount: 0,
-      version: room.version,
-    });
-  });
-
-  // Inspect whether an invite code refers to an active room
-  app.get('/api/collab/sessions/:code', (req, res) => {
-    const code = String(req.params.code || '').trim();
-    if (!isValidRoomCode(code)) {
-      res.status(400).json({ error: 'Invalid session code format.' });
-      return;
-    }
-    const room = rooms.get(code);
-    if (!room) {
-      res.status(404).json({ exists: false, error: 'Session room not found.' });
-      return;
-    }
-    res.json({
-      exists: true,
-      roomCode: room.code,
-      peerCount: room.peers.size,
-      projectTitle: room.snapshot?.projectTitle ?? 'Monolith Studio Session',
       version: room.version,
     });
   });
@@ -203,78 +297,102 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    if (!MULTIPLAYER_ENABLED) { socket.destroy(); return; }
+    if (!STUDIO_ENABLED || !canUseOrigin(request.headers.origin, request.headers.host)) { socket.destroy(); return; }
     wss.handleUpgrade(request, socket, head, (ws) => {
       wss.emit('connection', ws, request);
     });
   });
 
-  wss.on('connection', (ws, request) => {
-    let parsedUrl: URL;
-    try {
-      parsedUrl = new URL(request.url || '/ws/collab', 'http://localhost');
-    } catch {
-      ws.close(1008, 'Malformed request URL');
-      return;
-    }
+  let pendingJoins = 0;
+  wss.on('connection', (ws) => {
+    ws.on('error', () => { /* close handles room cleanup */ });
+    if (pendingJoins >= PENDING_JOIN_LIMIT) { ws.close(1013, 'Too many pending joins'); return; }
+    pendingJoins += 1;
+    let pending = true;
+    const deadline = setTimeout(() => { ws.terminate(); }, 8_000);
+    const completeJoin = () => {
+      if (!pending) return;
+      pending = false;
+      pendingJoins -= 1;
+      clearTimeout(deadline);
+    };
+    ws.once('close', completeJoin);
+    ws.once('message', (raw, isBinary) => {
+      completeJoin();
+      if (isBinary || raw.toString().length > 512) { ws.close(1008, 'Invalid join'); return; }
+      let hello: Record<string, unknown> | null = null;
+      try { hello = objectValue(JSON.parse(raw.toString())); } catch { /* reject below */ }
+      if (hello?.type !== 'room:join' || typeof hello.roomCode !== 'string') {
+        ws.close(1008, 'Invalid join'); return;
+      }
+      const resume = hello.resumeToken;
+      if (resume !== undefined && (typeof resume !== 'string' || !RESUME_TOKEN_PATTERN.test(resume))) {
+        ws.close(1008, 'Invalid resume token'); return;
+      }
+      joinRoom(ws, hello.roomCode.trim(), sanitizeDisplayName(hello.displayName, 'Studio Guest'), resume);
+    });
+  });
 
-    const roomCode = (parsedUrl.searchParams.get('room') || '').trim();
-    const displayName = sanitizeDisplayName(parsedUrl.searchParams.get('name'), 'Studio Guest');
-    const createFlag = parsedUrl.searchParams.get('create') === '1';
-
-    if (!isValidRoomCode(roomCode)) {
+  function joinRoom(ws: WebSocket, roomCode: string, displayName: string, resume?: string): void {
+    if (!ROOM_CODE_PATTERN.test(roomCode)) {
       sendJson(ws, { type: 'error', message: 'Invalid session code.' });
       ws.close(1008, 'Invalid session code');
       return;
     }
-
-    let room = rooms.get(roomCode);
-    if (!room) {
-      if (!createFlag) {
-        sendJson(ws, {
-          type: 'error',
-          message: `Session "${roomCode}" was not found or has expired.`,
-        });
-        ws.close(1008, 'Room not found');
-        return;
-      }
-      if (!ensureRoomCapacity()) {
-        sendJson(ws, { type: 'error', message: 'Server room capacity reached.' });
-        ws.close(1013, 'Capacity reached');
-        return;
-      }
-      const now = Date.now();
-      room = {
-        code: roomCode,
-        createdAt: now,
-        lastActivityAt: now,
-        version: 0,
-        snapshot: null,
-        peers: new Map(),
-      };
-      rooms.set(roomCode, room);
-    }
-
-    if (room.peers.size >= MAX_PEERS_PER_ROOM) {
-      sendJson(ws, { type: 'error', message: 'Session is full (16 collaborators max).' });
-      ws.close(1013, 'Room full');
+    const room = rooms.get(roomCode);
+    if (!room || (room.peers.size === 0 && Date.now() - room.lastActivityAt > ROOM_IDLE_TTL_MS)) {
+      if (room) rooms.delete(roomCode);
+      sendJson(ws, { type: 'error', message: 'The studio session was not found or has expired.' });
+      ws.close(1008, 'Room not found');
       return;
     }
 
-    const peerId = `peer_${crypto.randomBytes(6).toString('hex')}`;
     const now = Date.now();
+    let activeResume: ConnectedPeer | undefined;
+    let offlineResume: { info: CollabPeer; expiresAt: number } | undefined;
+    if (resume) {
+      activeResume = [...room.peers.values()].find(peer => peer.resumeToken === resume);
+      offlineResume = room.resumed.get(resume);
+      if (!activeResume && (!offlineResume || offlineResume.expiresAt <= now)) {
+        if (offlineResume) room.resumed.delete(resume);
+        sendJson(ws, { type: 'error', message: 'Your connection expired. Rejoin with the studio invite.' });
+        ws.close(4001, 'Resume expired');
+        return;
+      }
+    }
+    if (!activeResume && room.peers.size >= MAX_PEERS_PER_ROOM) {
+      sendJson(ws, { type: 'error', message: 'This studio is full (six people total).' });
+      ws.close(1013, 'Room full');
+      return;
+    }
+    const resumedInfo = activeResume?.info ?? offlineResume?.info;
+    const peerId = resumedInfo?.id ?? ('peer_' + crypto.randomBytes(6).toString('hex'));
+    const resumeToken = resume ?? crypto.randomBytes(24).toString('base64url');
+    if (activeResume) {
+      room.peers.delete(peerId);
+      broadcast(room, { type: 'peer:left', peerId, peers: getRoomPeerList(room) });
+      activeResume.ws.close(4000, 'Connection replaced');
+    }
+    if (offlineResume && resume) room.resumed.delete(resume);
+    const colorOccupied = [...room.peers.values()].some(peer => peer.info.color === resumedInfo?.color);
     const peerInfo: CollabPeer = {
       id: peerId,
       name: displayName,
-      color: pickPeerColor(room),
-      isHost: room.peers.size === 0,
-      joinedAt: now,
+      color: resumedInfo && !colorOccupied ? resumedInfo.color : pickPeerColor(room),
+      isHost: activeResume?.info.isHost || room.peers.size === 0,
+      joinedAt: resumedInfo?.joinedAt ?? now,
       cursor: null,
       selectedTrackId: null,
       lastActiveAt: now,
     };
 
-    room.peers.set(peerId, { info: peerInfo, ws });
+    room.peers.set(peerId, {
+      info: peerInfo, ws, relayWindow: now, relayCount: 0, cursorSequence: 0, alive: true, resumeToken,
+    });
+    ws.on('pong', () => {
+      const peer = room.peers.get(peerId);
+      if (peer?.ws === ws) peer.alive = true;
+    });
     room.lastActivityAt = now;
 
     // 1) Initial authoritative room sync to the joining client
@@ -285,6 +403,8 @@ async function startServer(): Promise<void> {
       version: room.version,
       peers: getRoomPeerList(room),
       snapshot: room.snapshot,
+      iceServers: roomIceServers(peerId, now),
+      resumeToken,
     });
 
     // 2) Presence broadcast to all existing peers in the room
@@ -301,12 +421,15 @@ async function startServer(): Promise<void> {
     ws.on('message', (rawData) => {
       const currentRoom = rooms.get(roomCode);
       const self = currentRoom?.peers.get(peerId);
-      if (!currentRoom || !self) return;
+      if (!currentRoom || self?.ws !== ws) return;
 
-      let msg: ClientToServerMessage;
+      let msg: Exclude<ClientToServerMessage, {type: 'cursor:move'}> |
+        { type: 'rtc:signal'; targetPeerId?: unknown; signal?: unknown } |
+        { type: 'state:sync-request' } |
+        { type: 'cursor:move'; cursor?: unknown; selectedTrackId?: unknown; sequence?: unknown; excludePeerIds?: unknown };
       try {
         const text = typeof rawData === 'string' ? rawData : rawData.toString('utf8');
-        msg = JSON.parse(text) as ClientToServerMessage;
+        msg = JSON.parse(text) as typeof msg;
       } catch {
         return;
       }
@@ -316,6 +439,20 @@ async function startServer(): Promise<void> {
       self.info.lastActiveAt = currentRoom.lastActivityAt;
 
       switch (msg.type) {
+        case 'rtc:signal': {
+          const now = Date.now();
+          if (now - self.relayWindow >= 10_000) { self.relayWindow = now; self.relayCount = 0; }
+          if (++self.relayCount > 128) return;
+          if (typeof msg.targetPeerId !== 'string' || msg.targetPeerId === peerId) return;
+          const target = currentRoom.peers.get(msg.targetPeerId);
+          const signal = target && sanitizeRelaySignal(msg.signal);
+          if (target && signal) sendJson(target.ws, { type: 'rtc:signal', fromPeerId: peerId, signal });
+          break;
+        }
+        case 'state:sync-request': {
+          sendJson(ws, { type: 'state:resync', version: currentRoom.version, snapshot: currentRoom.snapshot, reason: 'requested' });
+          break;
+        }
         case 'ping': {
           sendJson(ws, { type: 'pong', ts: Number(msg.ts) || Date.now() });
           break;
@@ -329,32 +466,56 @@ async function startServer(): Promise<void> {
           break;
         }
         case 'cursor:move': {
-          const safeCursor = sanitizeCursorPayload(msg.cursor);
-          if (!safeCursor) return;
+          const sequence = msg.sequence;
+          if (typeof sequence !== 'number' || !Number.isSafeInteger(sequence) || sequence <= self.cursorSequence) return;
+          const safeCursor = msg.cursor === null ? null : sanitizeCursorPayload(msg.cursor);
+          if (msg.cursor !== null && !safeCursor) return;
+          self.cursorSequence = sequence;
           self.info.cursor = safeCursor;
-          if (typeof msg.selectedTrackId === 'string' && msg.selectedTrackId.length <= 64) {
+          if (safeCursor === null || msg.selectedTrackId === null) self.info.selectedTrackId = null;
+          else if (typeof msg.selectedTrackId === 'string' && msg.selectedTrackId.length <= 64) {
             self.info.selectedTrackId = msg.selectedTrackId;
-          } else if (msg.selectedTrackId === null) {
-            self.info.selectedTrackId = null;
           }
-          broadcast(
-            currentRoom,
-            {
-              type: 'cursor:moved',
-              peerId,
-              name: self.info.name,
-              color: self.info.color,
-              cursor: safeCursor,
-              selectedTrackId: self.info.selectedTrackId,
-            },
+          const skip = new Set<string>();
+          if (Array.isArray(msg.excludePeerIds) && msg.excludePeerIds.length <= MAX_PEERS_PER_ROOM - 1) {
+            for (const id of msg.excludePeerIds) if (typeof id === 'string' && currentRoom.peers.has(id)) skip.add(id);
+          }
+          broadcast(currentRoom, {
+            type: 'cursor:moved',
             peerId,
-          );
+            name: self.info.name,
+            color: self.info.color,
+            cursor: safeCursor,
+            sequence,
+            selectedTrackId: self.info.selectedTrackId,
+          }, peerId, skip);
           break;
         }
         case 'state:patch': {
+          const wireOperationId = (msg as { operationId?: unknown }).operationId;
+          const operationId = typeof wireOperationId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(wireOperationId)
+            ? wireOperationId : undefined;
+          if (wireOperationId !== undefined && !operationId) return;
           const safeDelta = validateSnapshotDelta(msg.delta);
           if (!safeDelta) return;
+          const safeLabel = sanitizeDisplayName(msg.label, 'Project Edit');
+          const hash = operationId ? crypto.createHash('sha256').update(
+            JSON.stringify([msg.baseVersion, safeLabel, safeDelta]),
+          ).digest('hex') : '';
+          const existing = operationId && currentRoom.acceptedOperations.get(operationId);
+          if (existing && existing.hash === hash) {
+            sendJson(ws, { type: 'state:ack', version: existing.version, operationId });
+            return;
+          }
+          if (existing || !Number.isSafeInteger(msg.baseVersion) || msg.baseVersion !== currentRoom.version) {
+            sendJson(ws, {
+              type: 'state:resync', version: currentRoom.version, snapshot: currentRoom.snapshot,
+              operationId, reason: 'version-conflict',
+            });
+            return;
+          }
 
+          let nextSnapshot: DawHistorySnapshot;
           if (!currentRoom.snapshot) {
             // Initialize room snapshot if host sends full initial state
             if (
@@ -363,18 +524,30 @@ async function startServer(): Promise<void> {
               Array.isArray(safeDelta.tracks) &&
               Array.isArray(safeDelta.regions)
             ) {
-              currentRoom.snapshot = safeDelta as DawHistorySnapshot;
+              nextSnapshot = safeDelta as DawHistorySnapshot;
             } else {
               return;
             }
           } else {
-            currentRoom.snapshot = applySnapshotDelta(currentRoom.snapshot, safeDelta);
+            nextSnapshot = applySnapshotDelta(currentRoom.snapshot, safeDelta);
           }
 
+          const portable = inspectPortableStudioDraft(nextSnapshot);
+          if (!portable || Buffer.byteLength(JSON.stringify(portable)) > MAX_WS_PAYLOAD_BYTES - 8192) {
+            sendJson(ws, { type: 'error', message: 'That edit cannot be shared with the studio.' });
+            return;
+          }
+          currentRoom.snapshot = portable;
           currentRoom.version += 1;
-          const safeLabel = sanitizeDisplayName(msg.label, 'Project Edit');
+          if (operationId) {
+            currentRoom.acceptedOperations.set(operationId, { version: currentRoom.version, hash });
+            if (currentRoom.acceptedOperations.size > 512) {
+              const oldest = currentRoom.acceptedOperations.keys().next().value;
+              if (oldest) currentRoom.acceptedOperations.delete(oldest);
+            }
+          }
 
-          sendJson(ws, { type: 'state:ack', version: currentRoom.version });
+          sendJson(ws, { type: 'state:ack', version: currentRoom.version, operationId });
           broadcast(
             currentRoom,
             {
@@ -394,8 +567,23 @@ async function startServer(): Promise<void> {
 
     ws.on('close', () => {
       const currentRoom = rooms.get(roomCode);
-      if (!currentRoom) return;
+      const self = currentRoom?.peers.get(peerId);
+      if (!currentRoom || self?.ws !== ws) return;
+      if (self.ws.readyState === WebSocket.CLOSED) {
+        const resumeNow = Date.now();
+        for (const [token, item] of currentRoom.resumed) {
+          if (resumeNow >= item.expiresAt) currentRoom.resumed.delete(token);
+        }
+        if (currentRoom.resumed.size >= MAX_RESUMABLE_PEERS) {
+          const oldest = currentRoom.resumed.keys().next().value;
+          if (oldest) currentRoom.resumed.delete(oldest);
+        }
+        currentRoom.resumed.set(self.resumeToken, { info: self.info, expiresAt: resumeNow + RESUME_TTL_MS });
+      }
+      const wasHost = self.info.isHost;
       currentRoom.peers.delete(peerId);
+      const nextHost = currentRoom.peers.values().next().value;
+      if (wasHost && nextHost) nextHost.info.isHost = true;
       currentRoom.lastActivityAt = Date.now();
       broadcast(currentRoom, {
         type: 'peer:left',
@@ -404,10 +592,7 @@ async function startServer(): Promise<void> {
       });
     });
 
-    ws.on('error', () => {
-      // Handled by close event
-    });
-  });
+  }
 
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
@@ -430,8 +615,22 @@ async function startServer(): Promise<void> {
     });
   }
 
+  const heartbeat = setInterval(() => {
+    for (const room of rooms.values()) {
+      for (const peer of room.peers.values()) {
+        if (!peer.alive) { peer.ws.terminate(); continue; }
+        if (peer.ws.readyState !== WebSocket.OPEN) continue;
+        peer.alive = false;
+        peer.ws.ping();
+      }
+    }
+  }, 25_000);
+  heartbeat.unref();
+  httpServer.once('close', () => clearInterval(heartbeat));
   httpServer.listen(PORT, HOST, () => {
-    console.log(`MONOLITH DAW server + realtime collab WS running on http://${HOST}:${PORT}`);
+    const address = httpServer.address();
+    const port = typeof address === 'object' && address ? address.port : PORT;
+    console.log(`MONOLITH DAW server + realtime collab WS running on http://${HOST}:${port}`);
   });
 }
 

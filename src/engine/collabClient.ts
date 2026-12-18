@@ -1,390 +1,387 @@
-import { MULTIPLAYER_ENABLED } from '../utils/features';
+import { CollabPeerMesh } from '../utils/collabPeerMesh';
+import { STUDIO_SESSION_ORIGIN } from '../utils/features';
+import { studioInvitationUrl, studioSocketUrl } from '../utils/studioSessionOrigin';
+import { inspectPortableStudioDraft, makePortableStudioDraft } from '../utils/studioSessionDraft';
+import { rebaseConcurrentSnapshot } from '../utils/collabReplica';
 import type { DawHistorySnapshot } from '../utils/commandHistory';
 import {
-  computeSnapshotDelta,
-  extractRoomCode,
-  sanitizeDisplayName,
-  type ClientToServerMessage,
-  type CollabCursorPayload,
-  type CollabPeer,
-  type CollabSnapshotDelta,
-  type ServerToClientMessage,
+  applySnapshotDelta, computeSnapshotDelta, extractRoomCode, isValidRoomCode, sanitizeDisplayName, sanitizeCursorPayload,
+  type ClientToServerMessage, type CollabCursorPayload, type CollabPeer, type ServerToClientMessage,
 } from '../utils/collabProtocol';
 
 export type CollabConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
-
-export interface CollabActivityEvent {
-  senderName: string;
-  label: string;
-  at: number;
-}
-
-export interface CollabClientCallbacks {
+export interface CollabActivityEvent { senderName: string; label: string; at: number }
+type Init = Extract<ServerToClientMessage, { type: 'room:init' }>;
+type Cursor = Extract<ServerToClientMessage, { type: 'cursor:moved' }>;
+interface ClientCallbacks {
   getLocalSnapshot: () => DawHistorySnapshot;
   onStatusChange: (status: CollabConnectionStatus, error?: string | null) => void;
-  onRoomInit: (payload: {
-    roomCode: string;
-    peerId: string;
-    version: number;
-    peers: CollabPeer[];
-    snapshot: DawHistorySnapshot | null;
-  }) => void;
+  onRoomInit: (payload: Init & { inviteUrl: string }, first: boolean) => void;
   onPeersChange: (peers: CollabPeer[]) => void;
   onPeerUpdated?: (peer: CollabPeer) => void;
-  onCursorMoved: (payload: {
-    peerId: string;
-    name: string;
-    color: string;
-    cursor: CollabCursorPayload;
-    selectedTrackId?: string | null;
-  }) => void;
-  onRemoteStateUpdated: (payload: {
-    version: number;
-    senderId: string;
-    senderName: string;
-    label: string;
-    delta: CollabSnapshotDelta;
-  }) => void;
+  onCursorMoved: (payload: Cursor) => void;
+  onRemoteStateUpdated: (payload: { senderName: string; label: string; snapshot: DawHistorySnapshot }) => void;
 }
 
-function resolveWsUrl(roomCode: string, displayName: string, create: boolean): string {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const host = window.location.host;
-  const params = new URLSearchParams({
-    room: roomCode,
-    name: sanitizeDisplayName(displayName, 'Producer'),
-  });
-  if (create) params.set('create', '1');
-  return `${protocol}//${host}/ws/collab?${params.toString()}`;
-}
+type Pending = Extract<ClientToServerMessage, { type: 'state:patch' }>;
+const MAX_FRAME = 1024 * 1024;
+const MAX_RETRIES = 6;
+const CONFLICT = 'Two edits changed the same part of the session. Your version stayed open. Save a copy before rejoining.';
+const UNSUPPORTED = 'This draft includes local audio, plug-ins, or other unsupported data. Your project stayed open.';
 
 export class RealtimeCollabClient {
   private ws: WebSocket | null = null;
-  private callbacks: CollabClientCallbacks | null = null;
-  private roomCode: string | null = null;
-  private displayName = 'Producer';
-  private serverVersion = 0;
-  private lastSyncedSnapshot: DawHistorySnapshot | null = null;
-  private isApplyingRemote = false;
-  private manualDisconnect = false;
+  private callbacks: ClientCallbacks | null = null;
+  private code: string | null = null;
+  private name = 'Producer';
+  private confirmed: DawHistorySnapshot | null = null;
+  private revision = 0;
+  private inFlight: Pending | null = null;
+  private label = 'Edit studio session';
+  private resumeToken: string | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private reconnectAttempts = 0;
-  private pendingPatches: Array<{ label: string; delta: CollabSnapshotDelta }> = [];
-  private lastCursorSentAt = 0;
-  private queuedCursor: { cursor: CollabCursorPayload; selectedTrackId?: string | null } | null = null;
-  private cursorFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private joinTimeout: ReturnType<typeof setTimeout> | null = null;
+  private cursorTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingCursor: { cursor: CollabCursorPayload | null; selectedTrackId?: string | null } | null = null;
+  private lastCursorAt = 0;
+  private cursorSequence = 0;
+  private readonly seenCursor = new Map<string, number>();
+  private readonly members = new Map<string, CollabPeer>();
+  private mesh: CollabPeerMesh | null = null;
+  private selfPeerId: string | null = null;
+  private starting = false;
+  private connected = false;
+  private applying = false;
+  private attempts = 0;
+  private generation = 0;
+  private resyncing = false;
+  private rejectJoin: ((error: Error) => void) | null = null;
+  private firstGuard: (() => boolean) | null = null;
 
-  public bind(callbacks: CollabClientCallbacks): void {
-    this.callbacks = callbacks;
+  constructor(private readonly origin: URL | null = STUDIO_SESSION_ORIGIN) {}
+
+  bind(callbacks: ClientCallbacks): void { this.callbacks = callbacks; }
+  isRemoteApplying(): boolean { return this.applying; }
+  isConnected(): boolean { return this.connected; }
+  getRoomCode(): string | null { return this.code; }
+
+  private requireOrigin(): URL {
+    if (!this.origin) throw new Error('Studio Sessions are not available in this build.');
+    if (this.starting || this.code) throw new Error('Leave the current Studio Session before opening another.');
+    return this.origin;
   }
 
-  public isRemoteApplying(): boolean {
-    return this.isApplyingRemote;
+  async createSession(name: string, input: DawHistorySnapshot, guard: () => boolean = () => true) {
+    const origin = this.requireOrigin();
+    const snapshot = makePortableStudioDraft(input);
+    if (!snapshot) throw new Error(UNSUPPORTED);
+    const generation = ++this.generation;
+    this.starting = true;
+    try {
+      const reply = await fetch(new URL('/api/collab/sessions', origin), {
+        method: 'POST', cache: 'no-store', redirect: 'error', credentials: 'omit',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ snapshot }),
+        signal: AbortSignal.timeout(12000),
+      });
+      const body = await reply.json().catch(() => null);
+      if (!reply.ok || !isValidRoomCode(body?.roomCode)) {
+        throw new Error(reply.status === 429 ? 'Too many new rooms. Try again in a minute.' : 'Could not create a Studio Session.');
+      }
+      if (this.generation !== generation || !guard()) throw new Error('The project changed. Your edits stayed open.');
+      return await this.enter(body.roomCode, name, guard);
+    } finally { if (this.generation === generation) this.starting = false; }
   }
 
-  public isConnected(): boolean {
-    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+  async joinSession(input: string, name: string, guard: () => boolean = () => true) {
+    this.requireOrigin();
+    const code = extractRoomCode(input);
+    if (!code) throw new Error('Enter a valid session code or invite link.');
+    return this.enter(code, name, guard);
   }
 
-  public getRoomCode(): string | null {
-    return this.roomCode;
+  private async enter(code: string, name: string, guard: () => boolean) {
+    this.code = code;
+    this.name = sanitizeDisplayName(name, 'Producer');
+    this.firstGuard = guard;
+    await this.connect();
+    return { roomCode: code, inviteUrl: studioInvitationUrl(this.origin!, code) };
   }
 
-  public async createSession(
-    displayName: string,
-    initialSnapshot: DawHistorySnapshot,
-  ): Promise<{ roomCode: string; inviteUrl: string }> {
-    if (!MULTIPLAYER_ENABLED) throw new Error('Multiplayer is disabled.');
-    this.displayName = sanitizeDisplayName(displayName, 'Host');
-    const resp = await fetch('/api/collab/sessions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ snapshot: initialSnapshot }),
-    });
-    if (!resp.ok) {
-      const errData = (await resp.json().catch(() => null)) as { error?: string } | null;
-      throw new Error(errData?.error || 'Failed to create multiplayer session.');
-    }
-    const data = (await resp.json()) as { roomCode: string };
-    this.lastSyncedSnapshot = initialSnapshot;
-    await this.connectToRoom(data.roomCode, this.displayName, false);
-    const inviteUrl = `${window.location.origin}/?session=${encodeURIComponent(data.roomCode)}`;
-    return { roomCode: data.roomCode, inviteUrl };
-  }
-
-  public async joinSession(
-    roomInput: string,
-    displayName: string,
-  ): Promise<{ roomCode: string; inviteUrl: string }> {
-    if (!MULTIPLAYER_ENABLED) throw new Error('Multiplayer is disabled.');
-    const code = extractRoomCode(roomInput);
-    if (!code) {
-      throw new Error('Enter a valid session code or invite link.');
-    }
-    this.displayName = sanitizeDisplayName(displayName, 'Guest');
-    const check = await fetch(`/api/collab/sessions/${encodeURIComponent(code)}`);
-    if (!check.ok) {
-      const errData = (await check.json().catch(() => null)) as { error?: string } | null;
-      throw new Error(errData?.error || `Session "${code}" was not found.`);
-    }
-    await this.connectToRoom(code, this.displayName, false);
-    const inviteUrl = `${window.location.origin}/?session=${encodeURIComponent(code)}`;
-    return { roomCode: code, inviteUrl };
-  }
-
-  private connectToRoom(roomCode: string, displayName: string, create: boolean): Promise<void> {
-    this.cleanupSocketOnly();
-    this.manualDisconnect = false;
-    this.roomCode = roomCode;
-    this.displayName = sanitizeDisplayName(displayName, 'Producer');
-    this.callbacks?.onStatusChange(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting', null);
-
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const ws = new WebSocket(resolveWsUrl(roomCode, this.displayName, create));
+  private connect(): Promise<void> {
+    if (!this.code || !this.origin) return Promise.reject(new Error('No Studio Session to connect to.'));
+    const code = this.code;
+    this.callbacks?.onStatusChange(this.confirmed ? 'reconnecting' : 'connecting', null);
+    return new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(studioSocketUrl(this.origin!));
       this.ws = ws;
-
-      ws.onopen = () => {
-        this.reconnectAttempts = 0;
-        this.callbacks?.onStatusChange('connected', null);
-      };
-
+      this.rejectJoin = reject;
+      this.joinTimeout = setTimeout(() => {
+        if (this.ws !== ws || this.connected) return;
+        if (this.confirmed) ws.close();
+        else this.finish('Connection timed out. Try the invitation again.');
+      }, 12000);
+      ws.onopen = () => this.send({ type: 'room:join', roomCode: code, displayName: this.name, resumeToken: this.resumeToken });
       ws.onmessage = (event) => {
+        if (this.ws !== ws || typeof event.data !== 'string' || event.data.length > MAX_FRAME) return;
         let msg: ServerToClientMessage;
-        try {
-          msg = JSON.parse(String(event.data)) as ServerToClientMessage;
-        } catch {
+        try { msg = JSON.parse(event.data); } catch { return; }
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'error') {
+          this.finish(typeof msg.message === 'string' ? msg.message.slice(0, 170) : 'Studio Session disconnected.');
           return;
         }
-        if (!msg || typeof msg.type !== 'string') return;
-
+        if (msg.type === 'room:init') {
+          if (this.connected) return;
+          const snapshot = inspectPortableStudioDraft(msg.snapshot);
+          const version = msg.version;
+          if (!snapshot || msg.roomCode !== code || typeof msg.peerId !== 'string' ||
+              !Array.isArray(msg.peers) || msg.peers.length > 6 ||
+              !Number.isSafeInteger(version) || version < 1) {
+            this.finish('This Studio Session sent an incompatible project. Your project stayed open.');
+            return;
+          }
+          const first = this.confirmed === null;
+          if (first && !this.firstGuard?.()) {
+            this.finish('The project changed while joining. Your edits stayed open.');
+            return;
+          }
+          this.connected = true;
+          this.attempts = 0;
+          this.resyncing = false;
+          this.inFlight = null;
+          this.resumeToken = typeof msg.resumeToken === 'string' ? msg.resumeToken : undefined;
+          if (this.joinTimeout) clearTimeout(this.joinTimeout);
+          this.joinTimeout = null;
+          this.firstGuard = null;
+          if (first) {
+            this.confirmed = snapshot;
+            this.revision = version;
+          } else if (!this.acceptRemote(snapshot, version, 'Studio', 'Reconnected')) return;
+          this.applying = true;
+          try { this.callbacks?.onRoomInit({ ...msg, snapshot, inviteUrl: studioInvitationUrl(this.origin!, code) }, first); }
+          finally { this.applying = false; }
+          this.openPresenceMesh(msg);
+          this.rejectJoin = null;
+          resolve();
+          this.flush();
+          return;
+        }
+        if (!this.connected) return;
         switch (msg.type) {
-          case 'room:init': {
-            this.serverVersion = msg.version;
-            if (msg.snapshot) {
-              this.lastSyncedSnapshot = msg.snapshot;
-              this.isApplyingRemote = true;
-              try {
-                this.callbacks?.onRoomInit(msg);
-              } finally {
-                this.isApplyingRemote = false;
-              }
-            } else {
-              // Room had no snapshot yet; push host's current state immediately
-              const local = this.callbacks?.getLocalSnapshot();
-              this.callbacks?.onRoomInit(msg);
-              if (local) {
-                this.lastSyncedSnapshot = local;
-                this.sendRaw({
-                  type: 'state:patch',
-                  baseVersion: this.serverVersion,
-                  label: 'Initialize Session',
-                  delta: local,
-                });
-              }
-            }
-            this.flushPendingPatches();
-            if (!settled) {
-              settled = true;
-              resolve();
-            }
-            break;
-          }
           case 'peer:joined':
-          case 'peer:left': {
-            this.callbacks?.onPeersChange(msg.peers);
+          case 'peer:left':
+            if (Array.isArray(msg.peers) && msg.peers.length <= 6) {
+              if (msg.type === 'peer:joined') {
+                this.mesh?.updatePeers(Array.from(this.members.keys()).filter(id => id !== msg.peer.id));
+                this.seenCursor.delete(msg.peer.id);
+              }
+              this.updatePresenceMembers(msg.peers);
+              this.callbacks?.onPeersChange(msg.peers);
+            }
             break;
-          }
-          case 'peer:updated': {
-            this.callbacks?.onPeerUpdated?.(msg.peer);
+          case 'peer:updated':
+            if (this.members.has(msg.peer.id)) {
+              this.members.set(msg.peer.id, msg.peer);
+              this.callbacks?.onPeerUpdated?.(msg.peer);
+            }
             break;
-          }
-          case 'cursor:moved': {
-            this.callbacks?.onCursorMoved(msg);
-            break;
-          }
+          case 'rtc:signal': this.mesh?.receiveSignal(msg.fromPeerId, msg.signal); break;
+          case 'cursor:moved': this.acceptCursor(msg.peerId, msg.cursor, msg.selectedTrackId, msg.sequence); break;
           case 'state:ack': {
-            this.serverVersion = msg.version;
+            if (!this.inFlight || this.inFlight.operationId !== msg.operationId || !this.confirmed ||
+                !Number.isSafeInteger(msg.version)) break;
+            const pending = this.inFlight;
+            this.inFlight = null;
+            if (msg.version === this.revision + 1) {
+              this.confirmed = applySnapshotDelta(this.confirmed, pending.delta);
+              this.revision = msg.version;
+              this.flush();
+            } else this.requestSync();
             break;
           }
           case 'state:updated': {
-            this.serverVersion = msg.version;
-            this.isApplyingRemote = true;
-            try {
-              this.callbacks?.onRemoteStateUpdated(msg);
-              if (this.callbacks) {
-                this.lastSyncedSnapshot = this.callbacks.getLocalSnapshot();
-              }
-            } finally {
-              this.isApplyingRemote = false;
-            }
+            if (!Number.isSafeInteger(msg.version) || msg.version <= this.revision || !this.confirmed) break;
+            if (msg.version !== this.revision + 1) { this.requestSync(); break; }
+            const next = inspectPortableStudioDraft(applySnapshotDelta(this.confirmed, msg.delta));
+            if (!next) { this.finish(UNSUPPORTED); break; }
+            this.acceptRemote(next, msg.version, msg.senderName, msg.label);
             break;
           }
-          case 'error': {
-            this.callbacks?.onStatusChange('disconnected', msg.message);
-            if (!settled) {
-              settled = true;
-              reject(new Error(msg.message));
-            }
+          case 'state:resync': {
+            if (!this.confirmed || !Number.isSafeInteger(msg.version) || msg.version < this.revision) break;
+            if (msg.reason === 'version-conflict' && this.inFlight?.operationId !== msg.operationId) break;
+            const next = inspectPortableStudioDraft(msg.snapshot);
+            if (!next) { this.finish(UNSUPPORTED); break; }
+            this.resyncing = false;
+            this.inFlight = null;
+            if (this.acceptRemote(next, msg.version, 'Studio', 'Synced session')) this.flush();
             break;
           }
         }
       };
-
-      ws.onerror = () => {
-        if (!settled) {
-          settled = true;
-          reject(new Error('Could not connect to realtime multiplayer server.'));
-        }
-      };
-
-      ws.onclose = () => {
-        if (this.ws === ws) {
-          this.ws = null;
-        }
-        if (this.manualDisconnect) {
-          this.callbacks?.onStatusChange('disconnected', null);
+      ws.onclose = (event) => {
+        if (this.ws !== ws) return;
+        this.ws = null;
+        this.connected = false;
+        this.closePresenceMesh();
+        if (event.code === 4000 || event.code === 4001) {
+          this.finish('This Studio Session connection was replaced or expired. Your draft stayed open.');
           return;
         }
-        this.scheduleReconnect();
+        if (this.joinTimeout) clearTimeout(this.joinTimeout);
+        this.joinTimeout = null;
+        const rejectPending = this.rejectJoin;
+        this.rejectJoin = null;
+        if (this.confirmed && this.attempts < MAX_RETRIES) {
+          rejectPending?.(new Error('Reconnecting'));
+          this.callbacks?.onStatusChange('reconnecting', null);
+          this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null;
+            void this.connect().catch(() => { /* onclose or first failure owns retry */ });
+          }, Math.min(600 * Math.pow(2, this.attempts++), 5000));
+        } else {
+          rejectPending?.(new Error('Could not connect to the Studio Session.'));
+          this.finish('Studio Session disconnected. Your edits stayed open.');
+        }
       };
     });
   }
 
-  private scheduleReconnect(): void {
-    if (this.manualDisconnect || !this.roomCode) return;
-    if (this.reconnectTimer) return;
-    this.reconnectAttempts += 1;
-    const delayMs = Math.min(8000, 600 * Math.pow(1.6, Math.min(this.reconnectAttempts, 6)));
-    this.callbacks?.onStatusChange('reconnecting', null);
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      if (this.manualDisconnect || !this.roomCode) return;
-      void this.connectToRoom(this.roomCode, this.displayName, false).catch(() => {
-        // onclose will reschedule
-      });
-    }, delayMs);
+  private requestSync() {
+    if (this.resyncing) return;
+    this.resyncing = this.send({ type: 'state:sync-request' });
   }
 
-  public broadcastLocalState(nextSnapshot: DawHistorySnapshot, label: string): void {
-    if (this.isApplyingRemote || !this.roomCode) return;
-    const delta = computeSnapshotDelta(this.lastSyncedSnapshot, nextSnapshot);
+  private acceptRemote(next: DawHistorySnapshot, version: number, senderName: string, label: string): boolean {
+    const previous = this.confirmed;
+    const local = this.callbacks && makePortableStudioDraft(this.callbacks.getLocalSnapshot());
+    if (!previous || !local || version < this.revision) { this.finish(UNSUPPORTED); return false; }
+    const rebase = rebaseConcurrentSnapshot(previous, local, next);
+    if (rebase.conflicts.length) { this.finish(CONFLICT); return false; }
+    const projected = rebase.safeDelta ? applySnapshotDelta(next, rebase.safeDelta) : next;
+    this.confirmed = next;
+    this.revision = version;
+    this.applying = true;
+    try { this.callbacks?.onRemoteStateUpdated({ snapshot: projected, senderName, label }); }
+    finally { this.applying = false; }
+    return this.connected;
+  }
+
+  broadcastLocalState(_snapshot: DawHistorySnapshot, label: string): void {
+    if (!this.code || this.applying || !this.confirmed) return;
+    this.label = label;
+    this.flush();
+  }
+
+  private flush() {
+    if (!this.connected || !this.confirmed || !this.callbacks || this.inFlight || this.resyncing || this.applying) return;
+    const next = makePortableStudioDraft(this.callbacks.getLocalSnapshot());
+    if (!next) { this.finish(UNSUPPORTED); return; }
+    const delta = computeSnapshotDelta(this.confirmed, next);
     if (!delta) return;
-    this.lastSyncedSnapshot = nextSnapshot;
-
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.sendRaw({
-        type: 'state:patch',
-        baseVersion: this.serverVersion,
-        label,
-        delta,
-      });
-    } else {
-      // Buffer while reconnecting so edits aren't dropped
-      this.pendingPatches.push({ label, delta });
-      if (this.pendingPatches.length > 25) {
-        this.pendingPatches.shift();
-      }
-    }
+    const msg: Pending = { type: 'state:patch', baseVersion: this.revision, operationId: crypto.randomUUID(), label: this.label, delta };
+    if (this.send(msg)) this.inFlight = msg;
   }
 
-  public sendCursor(cursor: CollabCursorPayload, selectedTrackId?: string | null): void {
-    if (!this.roomCode || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+  sendCursor(cursor: CollabCursorPayload | null, selectedTrackId?: string | null): void {
+    if (!this.connected) return;
     const now = performance.now();
-    const minIntervalMs = 28; // ~35Hz smooth cursor telemetry
-    if (now - this.lastCursorSentAt >= minIntervalMs) {
-      this.lastCursorSentAt = now;
-      this.queuedCursor = null;
-      this.sendRaw({ type: 'cursor:move', cursor, selectedTrackId });
-    } else {
-      this.queuedCursor = { cursor, selectedTrackId };
-      if (!this.cursorFlushTimer) {
-        this.cursorFlushTimer = setTimeout(() => {
-          this.cursorFlushTimer = null;
-          if (this.queuedCursor && this.ws && this.ws.readyState === WebSocket.OPEN) {
-            this.lastCursorSentAt = performance.now();
-            this.sendRaw({
-              type: 'cursor:move',
-              cursor: this.queuedCursor.cursor,
-              selectedTrackId: this.queuedCursor.selectedTrackId,
-            });
-            this.queuedCursor = null;
-          }
-        }, minIntervalMs);
-      }
-    }
+    this.pendingCursor = { cursor, selectedTrackId };
+    const flush = () => {
+      this.cursorTimer = null;
+      const next = this.pendingCursor;
+      this.pendingCursor = null;
+      if (!this.connected || !next) return;
+      this.lastCursorAt = performance.now();
+      const sequence = ++this.cursorSequence;
+      const direct = next.cursor ? this.mesh?.sendCursor(next.cursor, next.selectedTrackId, sequence) : undefined;
+      this.send({ type: 'cursor:move', ...next, sequence, excludePeerIds: direct });
+    };
+    if (now - this.lastCursorAt >= 30 && !this.cursorTimer) flush();
+    else if (!this.cursorTimer) this.cursorTimer = setTimeout(flush, Math.max(1, 30 - (now - this.lastCursorAt)));
   }
 
-  public renameSelf(name: string): void {
-    const clean = sanitizeDisplayName(name, this.displayName);
-    this.displayName = clean;
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.sendRaw({ type: 'peer:rename', name: clean });
-    }
+  private openPresenceMesh(init: Init) {
+    this.closePresenceMesh();
+    this.selfPeerId = init.peerId;
+    this.mesh = new CollabPeerMesh({
+      peerId: init.peerId,
+      iceServers: Array.isArray(init.iceServers) ? init.iceServers.slice(0, 8) : [],
+      sendSignal: (targetPeerId, signal) => { this.send({ type: 'rtc:signal', targetPeerId, signal }); },
+      onCursor: (peerId, message) => this.acceptCursor(peerId, message.cursor, message.selectedTrackId, message.sequence),
+    });
+    this.updatePresenceMembers(init.peers);
   }
 
-  public leaveSession(): void {
-    this.manualDisconnect = true;
-    this.roomCode = null;
-    this.serverVersion = 0;
-    this.lastSyncedSnapshot = null;
-    this.pendingPatches = [];
-    this.cleanupSocketOnly();
-    this.callbacks?.onStatusChange('disconnected', null);
+  private updatePresenceMembers(peers: CollabPeer[]) {
+    this.members.clear();
+    for (const peer of peers) {
+      if (peer && typeof peer.id === 'string') this.members.set(peer.id, peer);
+    }
+    for (const id of this.seenCursor.keys()) {
+      if (!this.members.has(id)) this.seenCursor.delete(id);
+    }
+    this.mesh?.updatePeers(Array.from(this.members.keys()));
   }
 
-  private flushPendingPatches(): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    while (this.pendingPatches.length > 0) {
-      const next = this.pendingPatches.shift()!;
-      this.sendRaw({
-        type: 'state:patch',
-        baseVersion: this.serverVersion,
-        label: next.label,
-        delta: next.delta,
-      });
-    }
+  private closePresenceMesh() {
+    this.mesh?.close();
+    this.mesh = null;
+    this.selfPeerId = null;
+    this.members.clear();
+    this.seenCursor.clear();
   }
 
-  private sendRaw(msg: ClientToServerMessage): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(msg));
-    }
+  private acceptCursor(id: string, raw: CollabCursorPayload | null, selectedTrackId: string | null | undefined, sequence: number | undefined) {
+    const peer = this.members.get(id);
+    if (id === this.selfPeerId || !peer || typeof sequence !== 'number' || !Number.isSafeInteger(sequence) ||
+        sequence <= (this.seenCursor.get(id) ?? 0)) return;
+    const cursor = raw === null ? null : sanitizeCursorPayload(raw);
+    if (raw !== null && !cursor) return;
+    this.seenCursor.set(id, sequence);
+    this.callbacks?.onCursorMoved({ type: 'cursor:moved', peerId: id, name: peer.name, color: peer.color,
+      cursor, selectedTrackId, sequence });
   }
 
-  private cleanupSocketOnly(): void {
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
+  renameSelf(name: string): void {
+    this.name = sanitizeDisplayName(name, this.name);
+    if (this.connected) this.send({ type: 'peer:rename', name: this.name });
+  }
+
+  leaveSession(): void { this.finish(null); }
+
+  private send(msg: ClientToServerMessage): boolean {
+    const ws = this.ws;
+    if (ws?.readyState !== WebSocket.OPEN) return false;
+    try { ws.send(JSON.stringify(msg)); return true; }
+    catch { return false; }
+  }
+
+  private finish(error: string | null): void {
+    ++this.generation;
+    this.starting = false;
+    this.code = null;
+    this.connected = false;
+    this.firstGuard = null;
+    this.confirmed = null;
+    this.revision = 0;
+    this.inFlight = null;
+    this.resumeToken = undefined;
+    this.resyncing = false;
+    this.attempts = 0;
+    this.cursorSequence = 0;
+    this.pendingCursor = null;
+    this.closePresenceMesh();
+    for (const timer of [this.reconnectTimer, this.joinTimeout, this.cursorTimer]) {
+      if (timer) clearTimeout(timer);
     }
-    if (this.cursorFlushTimer) {
-      clearTimeout(this.cursorFlushTimer);
-      this.cursorFlushTimer = null;
-    }
-    this.queuedCursor = null;
-    if (this.ws) {
-      const wsToClose = this.ws;
-      this.ws = null;
-      try {
-        wsToClose.onclose = null;
-        wsToClose.onerror = null;
-        wsToClose.onmessage = null;
-        if (wsToClose.readyState === WebSocket.CONNECTING) {
-          wsToClose.onopen = () => {
-            try {
-              wsToClose.close();
-            } catch {
-              // ignore close errors
-            }
-          };
-        } else if (wsToClose.readyState === WebSocket.OPEN) {
-          wsToClose.onopen = null;
-          wsToClose.close();
-        }
-      } catch {
-        // ignore close errors
-      }
-    }
+    this.reconnectTimer = this.joinTimeout = this.cursorTimer = null;
+    this.rejectJoin?.(new Error(error ?? 'Studio Session cancelled.'));
+    this.rejectJoin = null;
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) { ws.onmessage = ws.onopen = ws.onclose = null; ws.close(); }
+    this.callbacks?.onStatusChange('disconnected', error);
   }
 }
 

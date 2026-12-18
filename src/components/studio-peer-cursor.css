@@ -1,0 +1,46 @@
+.studio-peer-cursors-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 42;
+  overflow: hidden;
+}
+.studio-peer-cursor {
+  position: absolute;
+  inset: 0 auto auto 0;
+  pointer-events: none;
+  z-index: 40;
+  will-change: transform;
+  transition: transform 46ms linear;
+}
+.studio-peer-cursor svg {
+  position: absolute;
+  inset: 0 auto auto 0;
+  filter: drop-shadow(0 2px 5px #000c);
+}
+.studio-peer-cursor-name {
+  position: absolute;
+  inset: 14px auto auto 10px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: min(155px, 42vw);
+  padding: 2px 5px;
+  border: 1px solid var(--peer-ink);
+  border-radius: 4px;
+  background: #141820;
+  color: #f1f5fa;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  box-shadow: 0 3px 10px #000a;
+}
+.studio-peer-cursor-name bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.studio-peer-cursor-name small { color: var(--peer-ink); flex: 0 0 auto; }
+.studio-peer-cursor[data-flip-x] .studio-peer-cursor-name { right: 4px; left: auto; }
+.studio-peer-cursor[data-flip-y] .studio-peer-cursor-name { top: auto; bottom: 4px; }
+@media (prefers-reduced-motion: reduce) { .studio-peer-cursor { transition: none; } }

@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, Eye, EyeOff, Radio, Users } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
-import { clamp } from '../utils/dawMath';
-import type { CollabViewArea } from '../utils/collabProtocol';
+import type { CollabCursorPayload, CollabViewArea } from '../utils/collabProtocol';
+import {
+  cursorIsFresh, cursorPixelPosition, isSemanticTimelineCursor, normalizedCursorPosition,
+  REMOTE_CURSOR_HEARTBEAT_MS, semanticTimelinePointer,
+} from '../utils/peerCursorPresence';
+import { StudioPeerCursor, useRemoteCursorClock } from './StudioPeerCursor';
 
 function detectViewArea(target: EventTarget | null): CollabViewArea {
   if (!(target instanceof Element)) return 'workspace';
-  if (target.closest('[data-testid="tracks-scroll-container"]')) return 'timeline';
   if (target.closest('aside[aria-label="Contextual Track Inspector"]')) return 'inspector';
   if (target.closest('section[aria-label="Multi-Editor Drawer"]')) return 'mixer';
   if (target.closest('header')) return 'topbar';
@@ -156,104 +159,97 @@ export const MultiplayerPresenceBar: React.FC = () => {
   );
 };
 
-export const MultiplayerOverlay: React.FC = () => {
+export const MultiplayerOverlay: React.FC<{ blocked?: boolean }> = ({ blocked = false }) => {
   const collabStatus = useDawStore((s) => s.collabStatus);
   const collabSelfPeerId = useDawStore((s) => s.collabSelfPeerId);
   const collabPeers = useDawStore((s) => s.collabPeers);
   const collabMultiplayerView = useDawStore((s) => s.collabMultiplayerView);
   const sendCollabCursor = useDawStore((s) => s.sendCollabCursor);
-
+  const active = collabStatus === 'connected' && !blocked;
+  const showCursors = active && collabMultiplayerView;
+  const clock = useRemoteCursorClock(showCursors && collabPeers.some(p => !!p.cursor));
   const [viewportSize, setViewportSize] = useState(() => ({
     w: typeof window !== 'undefined' ? window.innerWidth : 1440,
     h: typeof window !== 'undefined' ? window.innerHeight : 900,
   }));
 
   useEffect(() => {
-    const onResize = () => {
-      setViewportSize({ w: window.innerWidth, h: window.innerHeight });
-    };
+    const onResize = () => setViewportSize({ w: window.innerWidth, h: window.innerHeight });
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Broadcast global cursor telemetry when hovering outside the timeline lanes
-  // (ArrangeTimeline broadcasts exact beat & track coordinates when hovering inside the timeline)
   useEffect(() => {
-    if (collabStatus !== 'connected') return;
+    if (!active) return;
+    let last: { payload: CollabCursorPayload; target: Element } | null = null;
+    let lastSent = 0;
+    const clear = () => { last = null; };
     const onPointerMove = (e: PointerEvent) => {
-      const area = detectViewArea(e.target);
-      if (area === 'timeline') return;
-      sendCollabCursor({
-        viewportX: clamp(e.clientX / Math.max(1, window.innerWidth), 0, 1),
-        viewportY: clamp(e.clientY / Math.max(1, window.innerHeight), 0, 1),
-        viewArea: area,
-        timelineBeat: null,
-        trackId: null,
-        trackRelY: null,
-      });
+      if (!e.isPrimary || document.hidden || !(e.target instanceof Element) ||
+          !e.target.closest('.studio-console:not([inert])') ||
+          e.clientX < 0 || e.clientY < 0 ||
+          e.clientX > window.innerWidth || e.clientY > window.innerHeight) {
+        clear();
+        return;
+      }
+      const timeline = semanticTimelinePointer(e);
+      const payload = timeline ?? {
+        viewportX: normalizedCursorPosition(e.clientX, window.innerWidth),
+        viewportY: normalizedCursorPosition(e.clientY, window.innerHeight),
+        viewArea: detectViewArea(e.target),
+      };
+      last = { payload, target: e.target };
+      lastSent = performance.now();
+      if (!timeline) sendCollabCursor(payload);
     };
+    const onPointerOut = (e: PointerEvent) => {
+      if (!(e.relatedTarget instanceof Element) ||
+          !e.relatedTarget.closest('.studio-console:not([inert])')) clear();
+    };
+    const heartbeat = window.setInterval(() => {
+      if (!last || performance.now() - lastSent < REMOTE_CURSOR_HEARTBEAT_MS) return;
+      if (document.hidden || !last.target.isConnected ||
+          !last.target.closest('.studio-console:not([inert])')) {
+        clear();
+        return;
+      }
+      sendCollabCursor(last.payload);
+      lastSent = performance.now();
+    }, REMOTE_CURSOR_HEARTBEAT_MS);
+
     window.addEventListener('pointermove', onPointerMove, { passive: true });
-    return () => window.removeEventListener('pointermove', onPointerMove);
-  }, [collabStatus, sendCollabCursor]);
+    window.addEventListener('pointerout', onPointerOut, { passive: true });
+    window.addEventListener('pointercancel', clear);
+    window.addEventListener('blur', clear);
+    window.addEventListener('scroll', clear, true);
+    window.addEventListener('resize', clear);
+    document.addEventListener('visibilitychange', clear);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerout', onPointerOut);
+      window.removeEventListener('pointercancel', clear);
+      window.removeEventListener('blur', clear);
+      window.removeEventListener('scroll', clear, true);
+      window.removeEventListener('resize', clear);
+      document.removeEventListener('visibilitychange', clear);
+      window.clearInterval(heartbeat);
+    };
+  }, [active, sendCollabCursor]);
 
-  if (
-    (collabStatus !== 'connected' && collabStatus !== 'reconnecting') ||
-    !collabMultiplayerView
-  ) {
-    return null;
-  }
-
-  const remoteViewportPeers = collabPeers.filter(
-    (p) =>
-      p.id !== collabSelfPeerId &&
-      p.cursor &&
-      p.cursor.viewArea !== 'timeline',
-  );
-
-  if (remoteViewportPeers.length === 0) return null;
+  if (!showCursors) return null;
+  const peers = collabPeers.filter(p => p.cursor && cursorIsFresh(p, collabSelfPeerId, clock)
+    && !isSemanticTimelineCursor(p.cursor));
+  if (!peers.length) return null;
 
   return (
-    <div
-      aria-hidden="true"
-      data-testid="multiplayer-cursors-layer"
-      className="fixed inset-0 pointer-events-none z-[9950] overflow-hidden"
-    >
-      {remoteViewportPeers.map((peer) => {
-        const c = peer.cursor!;
-        const x = clamp(c.viewportX * viewportSize.w, 4, viewportSize.w - 20);
-        const y = clamp(c.viewportY * viewportSize.h, 4, viewportSize.h - 20);
-        return (
-          <div
-            key={peer.id}
-            data-testid={`remote-viewport-cursor-${peer.id}`}
-            style={{
-              transform: `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`,
-            }}
-            className="absolute top-0 left-0 transition-transform duration-75 ease-out will-change-transform"
-          >
-            <svg
-              width="15"
-              height="18"
-              viewBox="0 0 15 18"
-              fill="none"
-              className="drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]"
-            >
-              <path
-                d="M1 1L13.5 9.2L7.2 10.4L4.2 16.5L1 1Z"
-                fill={peer.color}
-                stroke="#090A0D"
-                strokeWidth="1.25"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <div
-              style={{ backgroundColor: peer.color }}
-              className="ml-3 -mt-1 px-1.5 py-0.5 rounded-[4px] text-[9.5px] font-semibold text-[#08090C] shadow-[0_4px_12px_rgba(0,0,0,0.7)] whitespace-nowrap"
-            >
-              {peer.name}
-            </div>
-          </div>
-        );
+    <div aria-hidden="true" data-testid="multiplayer-cursors-layer" className="studio-peer-cursors-layer">
+      {peers.map((peer) => {
+        const cursor = peer.cursor!;
+        const x = cursorPixelPosition(cursor.viewportX, viewportSize.w);
+        const y = cursorPixelPosition(cursor.viewportY, viewportSize.h);
+        return <StudioPeerCursor key={peer.id} peer={peer} x={x} y={y} variant="viewport"
+          flipX={viewportSize.w - x < Math.min(164, viewportSize.w / 2)}
+          flipY={viewportSize.h - y < 36} />;
       })}
     </div>
   );
