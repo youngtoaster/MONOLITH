@@ -45,7 +45,7 @@ import { projectImportFormats } from '../engine/projectImportFormats';
 import { useDawStore } from '../store/useDawStore';
 import { NOTE_NAMES, beatsToBarBeatTick, secondsToTimecode } from '../utils/dawMath';
 
-export const TopControlBar: React.FC = () => {
+export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) => {
   const projectTitle = useDawStore((s) => s.projectTitle);
   const bpm = useDawStore((s) => s.bpm);
   const timeSigNum = useDawStore((s) => s.timeSigNum);
@@ -771,6 +771,7 @@ export const TopControlBar: React.FC = () => {
             Click
           </button>
         </div>
+        {riff}
       </div>
 
       {/* Center Zone: Smoked-Glass Studio Hardware LCD Readout */}

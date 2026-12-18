@@ -1,3 +1,4 @@
+import { RiffWelcome } from './components/RiffWelcome';
 import { createPortal } from 'react-dom';
 import { useDetachedWorkspace } from './components/useDetachedWorkspace';
 import { EDIT_RECOVERY_INTERVAL_MS } from './engine/editRecovery';
@@ -254,7 +255,7 @@ export function App() {
     >
       {/* 1. Top Control Bar & Hardware LCD Display */}
       <div className="studio-console" inert={modalOpen}>
-      <TopControlBar />
+      <TopControlBar riff={<RiffWelcome blocked={modalOpen} playing={isPlaying} />} />
       <ProjectSaveNotice />
       <StemImportBar />
 

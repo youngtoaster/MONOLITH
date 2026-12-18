@@ -199,6 +199,14 @@ try {
   $null = Wait-For { ![MonolithWindowProbe]::IsWindow($second) } 8 'Native title-bar close did not destroy the captured editor HWND'
   $null = Wait-For { Find-Control $main 'Pop out editors' } 8 'Native child close did not re-dock'
   Trace 'PASS installed native WebView2 separate editor HWND, visible editor tabs, Re-dock and repeat native close.'
+  $enableRiff = Wait-For {
+    if (!(Dismiss-BlockingDialog)) { Find-Control $main 'Enable RIFF' }
+  } 10 'Fresh installed app did not offer RIFF after startup'
+  Activate $main $enableRiff
+  $null = Wait-For {
+    if (!(Find-Control $main 'Enable RIFF')) { Find-Control $main 'Say hi to RIFF' }
+  } 8 'Enabling RIFF did not replace the startup question with the interactive avatar'
+  Trace 'PASS installed native WebView2 RIFF first-launch choice and live avatar.'
 } catch {
   $failed = $_
   Trace "FAIL: $($_.Exception.Message)"

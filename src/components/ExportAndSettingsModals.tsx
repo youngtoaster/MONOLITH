@@ -478,6 +478,8 @@ export const AudioSettingsModal: React.FC = () => {
   const refreshHardware = useDawStore((s) => s.refreshHardwareInventory);
   const themeMode = useDawStore((s) => s.themeMode);
   const studioTheme = useDawStore((s) => s.studioTheme);
+  const riffEnabled = useDawStore(s => s.riffEnabled);
+  const setRiffEnabled = useDawStore(s => s.setRiffEnabled);
   const setThemeMode = useDawStore((s) => s.setThemeMode);
   const setStudioTheme = useDawStore((s) => s.setStudioTheme);
 
@@ -780,6 +782,14 @@ export const AudioSettingsModal: React.FC = () => {
 
       </>}
       {page === 'Appearance' && <>
+          <label className="flex cursor-pointer items-center justify-between gap-3 rounded border border-studio-line p-3">
+            <span>
+              <span className="block text-sm font-semibold">RIFF mascot</span>
+              <span className="block text-xs text-studio-muted">Show the animated studio buddy.</span>
+            </span>
+            <input type="checkbox" aria-label="RIFF mascot" checked={riffEnabled === true}
+              onChange={event => setRiffEnabled(event.currentTarget.checked)} />
+          </label>
           {/* Appearance Mode (Light / Dark) & Studio Themes */}
           <div id="studio-appearance" className="pt-3 border-t border-studio-line space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">

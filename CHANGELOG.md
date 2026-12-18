@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.54
+
+- RIFF is now an animated studio companion. He blinks, winks, bops while the session plays, and replies when you say hi. He stays silent and respects reduced-motion settings.
+- Choose **Enable RIFF** or **Not now** on first launch. Change your choice any time under **Studio Settings → Appearance → RIFF mascot**. Your choice is remembered, and Discord stays available with RIFF turned off.
+
 ## 3.3.53
 
 - Pop out the Mixer, Waveform, Piano Roll, Lyrics, and Master Rack into one separate Windows editor window. The timeline keeps the rest of the studio visible and does not duplicate the detached panel.

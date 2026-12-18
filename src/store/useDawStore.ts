@@ -1,3 +1,4 @@
+import { loadRiffPreference, saveRiffPreference } from '../utils/riffPreference';
 import { manifestUsesMedia, readProjectManifest, sameBundlePath } from '../engine/manifestImport';
 import { canMoveWorkspaceItem, workspacePath } from '../engine/workspaceRemoval';
 import { referenceGainDb, sameReferenceSource, withReferenceGain } from '../engine/referenceLevels';
@@ -196,6 +197,7 @@ interface DawState {
   redoLabel: string | null;
   themeMode: ThemeMode;
   studioTheme: StudioThemeId;
+  riffEnabled: boolean | null;
   activeEditorTab: EditorTab;
   drawerOpen: boolean;
   editorExpanded: boolean;
@@ -393,6 +395,7 @@ interface DawState {
   cancelHistoryTransaction: () => void;
   setThemeMode: (mode: ThemeMode) => void;
   toggleThemeMode: () => void;
+  setRiffEnabled: (enabled: boolean) => void;
   setStudioTheme: (themeId: StudioThemeId) => void;
   setActiveEditorTab: (tab: EditorTab) => void;
   setDrawerOpen: (open: boolean) => void;
@@ -1205,6 +1208,7 @@ export const useDawStore = create<DawState>((set, get) => {
   redoLabel: null,
   themeMode: INITIAL_THEME_PREFS.mode,
   studioTheme: INITIAL_THEME_PREFS.themeId,
+  riffEnabled: loadRiffPreference(),
   activeEditorTab: 'desk',
   drawerOpen: true,
   editorExpanded: false,
@@ -4586,6 +4590,13 @@ export const useDawStore = create<DawState>((set, get) => {
   toggleThemeMode: () => {
     const next = get().themeMode === 'dark' ? 'light' : 'dark';
     get().setThemeMode(next);
+  },
+
+  setRiffEnabled: (enabled) => {
+    set({ riffEnabled: enabled });
+    if (!saveRiffPreference(enabled)) {
+      get().showToast('Your RIFF preference applies for this session. This device could not save it.');
+    }
   },
 
   setStudioTheme: (themeId) => {
