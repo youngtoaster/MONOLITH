@@ -1,0 +1,9 @@
+{$STUDIO_DOMAIN} {
+  header {
+    Referrer-Policy "no-referrer"
+    X-Content-Type-Options "nosniff"
+  }
+  reverse_proxy signal:3000 {
+    stream_close_delay 2m
+  }
+}
