@@ -338,8 +338,11 @@ def main():
                     guest_panel.get_by_role("textbox", name="Your name in the studio").fill("QA Guest")
                     guest_panel.get_by_role("textbox", name="Invite link or code").fill(code)
                     guest_panel.get_by_role("button", name="Join session", exact=True).click()
-                    expect(host_panel.get_by_text("QA Guest", exact=True)).to_be_visible(timeout=22000)
-                    expect(guest_panel.get_by_text("QA Host", exact=True)).to_be_visible(timeout=22000)
+                    host_roster = host_panel.get_by_role("list", name="Six studio spots", exact=True)
+                    guest_roster = guest_panel.get_by_role("list", name="Six studio spots", exact=True)
+                    expect(host_roster.get_by_text("QA Guest", exact=True)).to_be_visible(timeout=22000)
+                    expect(guest_roster.get_by_text("QA Host", exact=True)).to_be_visible(timeout=22000)
+                    print("PASS two installed MONOLITH apps joined and displayed each other in the Studio roster.", flush=True)
 
                     # A genuine edit must invalidate a prior grant. Never
                     # accept the expired one or materialize its bytes.
