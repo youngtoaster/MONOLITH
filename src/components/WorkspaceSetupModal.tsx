@@ -21,6 +21,7 @@ import type { WorkspaceBundleSummary } from '../types/daw';
 import { WorkspaceTrashPanel } from './WorkspaceTrashPanel';
 import { EditRecoveryPanel } from './EditRecoveryPanel';
 import { StudioModalShell } from './StudioModalShell';
+import { RiffCommunity } from './RiffCommunity';
 
 type HubFilter = 'projects' | 'templates' | 'recovery' | 'trash';
 type HubSort = 'recent' | 'name' | 'bpm';
@@ -330,6 +331,7 @@ export const WorkspaceSetupModal: React.FC = () => {
   return (
     <StudioModalShell
       open={open}
+      focusOnOpen
       onClose={
         workspace?.projects_root
           ? () => setOpen(false)
@@ -402,6 +404,7 @@ export const WorkspaceSetupModal: React.FC = () => {
       {isSetupView ? (
         <div className="space-y-5">
           {restartAction}
+          <RiffCommunity busy={busy} />
           {/* Welcome Hero Console */}
           <div className="p-5 rounded-[10px] hw-well border border-white/[0.08] flex flex-col sm:flex-row items-center gap-5">
             <img
@@ -539,6 +542,7 @@ export const WorkspaceSetupModal: React.FC = () => {
             </form>
           </div>
           {restartAction}
+          <RiffCommunity busy={busy} />
           <section aria-label="Saved sessions">
             <div className="library-tools">
               <div className="library-tabs">{(['projects','templates'] as const).map(tab =>

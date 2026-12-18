@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.49
+
+- Meet RIFF, the MONOLITH mascot, in the Projects Hub and workspace setup. The welcome card and File menu both link to the official MONOLITH Discord.
+- Open and navigate the File menu from the keyboard. Arrow keys, Home and End move between items, and Escape returns focus to File.
+
 ## 3.3.48
 
 - Adjust settings directly in all 31 built-in plug-in editors. Drag EQ bands, delay taps, compressor thresholds and other graph handles, or use the graphic controls with a mouse, touch, or keyboard. Graph controls, knobs and readouts stay in sync with presets and Undo.
