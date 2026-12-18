@@ -4,11 +4,12 @@ import type { CollabPeer } from '../../src/utils/collabProtocol';
 
 const connections: RTCPeerConnection[] = [];
 const NativePeer = window.RTCPeerConnection;
-if (new URLSearchParams(location.search).has('fallback')) {
+const mode = new URLSearchParams(location.search);
+if (mode.has('fallback')) {
   Object.defineProperty(window, 'RTCPeerConnection', { value: undefined });
 } else {
   window.RTCPeerConnection = class extends NativePeer {
-    constructor(conf?: RTCConfiguration) { super(conf); connections.push(this); }
+    constructor(conf?: RTCConfiguration) { super(mode.has("relay") ? { ...conf, iceTransportPolicy: "relay" } : conf); connections.push(this); }
   };
 }
 

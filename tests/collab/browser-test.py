@@ -10,8 +10,11 @@ from playwright.sync_api import sync_playwright, Error
 
 root = Path(__file__).resolve().parents[2]
 mode = os.environ.get('MONOLITH_STUDIO_TEST_TRANSPORT', 'direct')
-if mode not in ('direct', 'ws-fallback'):
-    raise ValueError('Choose direct or ws-fallback')
+if mode not in ('direct', 'ws-fallback', 'force-relay'):
+    raise ValueError('Choose direct, ws-fallback, or force-relay')
+if mode == 'force-relay' and not (os.environ.get('MONOLITH_TURN_URLS') and os.environ.get('MONOLITH_TURN_SECRET')):
+    raise ValueError('Force-relay requires real TURN credentials on the test service')
+relay = mode == 'force-relay'
 with closing(socket.socket()) as available:
     available.bind(('127.0.0.1', 0))
     port = available.getsockname()[1]
@@ -40,7 +43,7 @@ try:
             contexts = [browser.new_context() for _ in range(7)]
             pages = [ctx.new_page() for ctx in contexts]
             for i, page in enumerate(pages):
-                page.goto(origin + '/tests/collab/browser-fixture.html' + ('?fallback' if fallback else ''))
+                page.goto(origin + '/tests/collab/browser-fixture.html' + ('?fallback' if fallback else '?relay' if relay else ''))
                 page.wait_for_function('window.studioProbe')
             invite = pages[0].evaluate("studioProbe.create('Producer 1')")
             code = invite['roomCode']
@@ -73,7 +76,7 @@ try:
             for i, page in enumerate(pages[:6]):
                 stats = page.evaluate('studioProbe.stats()')
                 if not fallback:
-                    assert len(stats) == expected and all(stat['bytes'] > 0 and stat['type'] == 'host' for stat in stats), stats
+                    assert len(stats) == expected and all(stat['bytes'] > 0 and stat['type'] == ('relay' if relay else 'host') for stat in stats), stats
             pages[0].evaluate("studioProbe.cursor(null)")
             for page in pages[1:6]:
                 page.wait_for_function("studioProbe.view().cursors['Producer 1'] === null")
@@ -94,7 +97,7 @@ try:
             for ctx in contexts:
                 ctx.close()
             print('PASS six real Chromium peers, named cursor/clear, concurrent edits, blocked seventh, draft guard and slot reuse: ' +
-                  ('six clients forced to WebSocket cursor fallback' if fallback else '15 direct WebRTC pairs'))
+                  ('six clients forced to WebSocket cursor fallback' if fallback else '15 forced TURN WebRTC pairs' if relay else '15 direct WebRTC pairs'))
         browser.close()
 finally:
     server.terminate()

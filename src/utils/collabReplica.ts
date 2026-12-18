@@ -1,3 +1,4 @@
+import { mergeStudioGraph } from './collabGraphMerge';
 import type { DawHistorySnapshot } from './commandHistory';
 import { computeSnapshotDelta, type CollabSnapshotDelta } from './collabProtocol';
 
@@ -25,7 +26,19 @@ export function rebaseConcurrentSnapshot(base: DawHistorySnapshot, local: DawHis
   const conflicts: SnapshotKey[] = [];
   const safeDelta: CollabSnapshotDelta = {};
   let safeCount = 0;
+  const graphKeys: SnapshotKey[] = ['tracks', 'regions'];
+  const assetKeys: SnapshotKey[] = ['sourceBeats', 'referenceTrack'];
+  const mayMergeGraph = graphKeys.some(k => mineKeys.includes(k)) && graphKeys.some(changedRemotely) &&
+    !assetKeys.some(k => mineKeys.includes(k) || changedRemotely(k));
+  const graph = mayMergeGraph ? mergeStudioGraph(base, local, remote) : null;
+  if (graph) {
+    const merged = computeSnapshotDelta(remote, { ...remote, ...graph });
+    if (merged?.tracks) { safeDelta.tracks = merged.tracks; safeCount++; }
+    if (merged?.regions) { safeDelta.regions = merged.regions; safeCount++; }
+  }
   for (const key of mineKeys) {
+    if (graph && graphKeys.includes(key)) continue;
+    if (mayMergeGraph && !graph && graphKeys.includes(key) && needs(key)) { conflicts.push(key); continue; }
     if (!needs(key)) continue;
     const group = GROUPS.find(g => g.includes(key));
     if (changedRemotely(key) || group?.some(remoteKey => changedRemotely(remoteKey) && needs(remoteKey))) {

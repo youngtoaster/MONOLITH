@@ -1,3 +1,4 @@
+import { hasValidStudioGraph } from './collabGraphMerge';
 import { readProjectManifest } from '../engine/manifestImport';
 import type { DawHistorySnapshot } from './commandHistory';
 import { validateSnapshotDelta } from './collabProtocol';
@@ -79,6 +80,7 @@ export function inspectPortableStudioDraft(input: unknown): DawHistorySnapshot |
       format: 'monolith.project.bundle', schemaVersion: 1, session: { ...s, title: s.projectTitle },
       tracks: s.tracks, regions: s.regions, sourceBeats: s.sourceBeats, referenceTrack: reference,
     }));
+    if (!hasValidStudioGraph(s)) return null;
     return JSON.parse(JSON.stringify(s)) as DawHistorySnapshot;
   } catch {
     return null;
