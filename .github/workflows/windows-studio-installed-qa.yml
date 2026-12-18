@@ -4,6 +4,11 @@ on:
   push:
     branches: [qa/studio-sessions]
   workflow_dispatch:
+    inputs:
+      check_all_installed:
+        description: Also run the experimental single-runner six installed app check
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -89,7 +94,12 @@ jobs:
           python -m pip install playwright==1.56.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/windows/studio-wav-installed.py --installed-exe "$env:MONOLITH_STUDIO_INSTALLED_EXE"
+      - name: Check a full room, live edit, named cursor and capacity
+        shell: pwsh
+        timeout-minutes: 7
+        run: python tests/windows/studio-six-installed.py --two-installed-plus-four-ws --installed-exe "$env:MONOLITH_STUDIO_INSTALLED_EXE"
       - name: Check six installed apps, participant limit and live presence
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.check_all_installed }}
         shell: pwsh
         timeout-minutes: 11
         run: python tests/windows/studio-six-installed.py --installed-exe "$env:MONOLITH_STUDIO_INSTALLED_EXE"

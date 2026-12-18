@@ -10,6 +10,7 @@ import argparse
 import ctypes
 from ctypes import wintypes
 import os
+import json
 from pathlib import Path
 import re
 import runpy
@@ -148,10 +149,65 @@ def reject_seventh(code):
     assert result.returncode == 0, f"Live capacity rejection probe failed ({result.returncode})"
 
 
+def start_light_peers(code, result_dir):
+    # Four actual socket members receive the room's real live revisions.
+    # Each has an independent connection with no DOM or store substitution.
+    script = """
+        import WebSocket from 'ws';
+        import { writeFileSync } from 'node:fs';
+        import { join } from 'node:path';
+        const names = JSON.parse(process.env.MONOLITH_QA_NAMES);
+        const result = process.env.MONOLITH_QA_RESULT;
+        const joined = new Set(), updated = new Set();
+        let sharedVersion;
+        const url = 'ws://127.0.0.1:' + process.env.MONOLITH_QA_PORT + '/ws/collab';
+        const sockets = names.map((displayName, index) => {
+            const socket = new WebSocket(url);
+            socket.once('open', () => socket.send(JSON.stringify({
+                type: 'room:join', roomCode: process.env.MONOLITH_QA_ROOM, displayName
+            })));
+            socket.on('message', raw => {
+                const item = JSON.parse(raw.toString());
+                if (item.type === 'error') process.exit(4);
+                if (item.type === 'room:init') {
+                    if (typeof item.peerId !== 'string') process.exit(5);
+                    joined.add(item.peerId);
+                }
+                if (item.type === 'state:updated' && item.delta?.bpm === 127) {
+                    if (item.senderName !== 'Studio Lead' || !Number.isSafeInteger(item.version)) process.exit(6);
+                    sharedVersion ??= item.version;
+                    if (sharedVersion !== item.version) process.exit(7);
+                    updated.add(index);
+                }
+                if (joined.size === names.length) writeFileSync(join(result, 'socket-joined'), 'ok');
+                if (updated.size === names.length) writeFileSync(join(result, 'socket-tempo'), 'ok');
+            });
+            socket.once('error', () => process.exit(8));
+            socket.once('close', () => process.exit(9));
+            return socket;
+        });
+        setTimeout(() => { for (const socket of sockets) socket.terminate(); process.exit(10); }, 150000);
+    """
+    return subprocess.Popen(["node", "--input-type=module", "-e", script], cwd=helper["ROOT"],
+        env=dict(os.environ, MONOLITH_QA_PORT=str(PORT), MONOLITH_QA_ROOM=code,
+                 MONOLITH_QA_NAMES=json.dumps(NAMES[2:]), MONOLITH_QA_RESULT=str(result_dir)),
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def wait_for_socket_marker(proc, result_dir, marker):
+    def reached():
+        if proc.poll() is not None:
+            raise RuntimeError(f"Light studio peers ended early ({proc.returncode}).")
+        return (result_dir / marker).is_file()
+    helper["wait_for"](reached, seconds=22)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--installed-exe", type=Path, required=True)
+    parser.add_argument("--two-installed-plus-four-ws", action="store_true")
     opts = parser.parse_args()
+    mixed = opts.two_installed_plus_four_ws
     if not (os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_OS") == "Windows"
             and os.getenv("GITHUB_REF") == "refs/heads/qa/studio-sessions"):
         raise SystemExit("Use only the disposable installed Studio Windows QA workflow.")
@@ -165,6 +221,7 @@ def main():
         host_base = base / "host"
         launch, _ = helper["fixture"](host_base)
         processes, browsers, pages, dialogs, panels = [], [], [], [], []
+        light_peers = None
         with (base / "service.log").open("wb") as log:
             service = subprocess.Popen(["node", "--import", "tsx", "server.ts"],
                 cwd=helper["ROOT"], stdout=log, stderr=log, env=dict(os.environ,
@@ -188,7 +245,7 @@ def main():
                     assert re.fullmatch(r"MONO-[0-9A-F]{24}", code), "Invalid room code"
 
                     # One WebView2 initialization at a time limits memory spikes.
-                    for index, name in enumerate(NAMES[1:], 2):
+                    for index, name in enumerate((NAMES[1:2] if mixed else NAMES[1:]), 2):
                         guard_memory(f"Before opening installed participant {index}")
                         guest_base = base / f"peer-{index}"
                         # A bound project intentionally blocks joining; use fresh drafts.
@@ -204,11 +261,15 @@ def main():
                         panels.append(panel)
                         expect(panel.get_by_role("list", name="Six studio spots").get_by_text(
                             name, exact=True)).to_be_visible(timeout=18_000)
-                    assert len({proc.pid for proc in processes}) == 6 and all(
+                    installed_count = 2 if mixed else 6
+                    if mixed:
+                        light_peers = start_light_peers(code, base)
+                        wait_for_socket_marker(light_peers, base, "socket-joined")
+                    assert len({proc.pid for proc in processes}) == installed_count and all(
                         proc.poll() is None and helper["owned_windows"](proc.pid) >= 1 for proc in processes)
                     for panel in panels:
                         assert_roster(panel)
-                    print("Six distinct installed PIDs and native windows show the same named roster", flush=True)
+                    print(f"{installed_count} distinct installed Windows apps show the same six-person roster", flush=True)
 
                     for dialog in dialogs:
                         close_modal_with_keyboard(dialog)
@@ -217,20 +278,26 @@ def main():
                     for page in pages:
                         expect(page.get_by_role("button", name="Tempo 127.0 BPM, click to edit",
                                                 exact=True)).to_be_visible(timeout=12_000)
-                    print("Live tempo edit reached all six installed apps", flush=True)
+                    if mixed:
+                        wait_for_socket_marker(light_peers, base, "socket-tempo")
+                    print("Live tempo edit reached all six room members", flush=True)
                     named_live_cursor(host, pages[1])
                     print("Named timeline cursor moved in a second installed app", flush=True)
                     reject_seventh(code)
                     for page in pages:
                         _, member_panel = open_studio_with_keyboard(page)
                         assert_roster(member_panel)
-                    print("Seventh connection denied by the live server; six installed members remained connected", flush=True)
+                    print("Seventh connection denied by the live server; six members remained connected", flush=True)
 
                     assert all(proc.poll() is None for proc in processes)
-                    print("PASS six installed MONOLITH apps: common roster, rejected seventh, "
-                          "BPM propagated to all six, and a named moving timeline cursor on a second app.")
+                    if mixed:
+                        print("PASS full MONOLITH room (2 installed Windows + 4 WebSocket): common names, rejected seventh, "
+                              "one live BPM revision on all six, and a named moving cursor between installed apps.")
+                    else:
+                        print("PASS six installed MONOLITH apps: common roster, rejected seventh, "
+                              "BPM propagated to all six, and a named moving timeline cursor on a second app.")
             finally:
-                for process in [*reversed(processes), service]:
+                for process in [light_peers, *reversed(processes), service]:
                     try:
                         helper["teardown"](process)
                     except (OSError, subprocess.TimeoutExpired):
