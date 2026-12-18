@@ -1,3 +1,4 @@
+import { FactoryControlContext, FactoryPlotHandle } from "./FactoryDirectControls";
 import { StudioRack } from './StudioRack';
 import { FACTORY_PANELS, FactoryGroup, FactoryPeaks, SettingDisplay, SettingPlot, factoryValue, signed } from './FactoryPanel';
 import { LegacyFactoryPreview } from './LegacyFactoryPreview';
@@ -42,6 +43,7 @@ const EqCurveCanvas: React.FC<EqDisplayProps> = ({
   onSelectBand,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const eqDrag = useRef<{id:number; band:EqBand; startX:number; startY:number} | null>(null);
   const bands = plugin.eqBands ?? [];
 
   useEffect(() => {
@@ -169,9 +171,11 @@ const EqCurveCanvas: React.FC<EqDisplayProps> = ({
   return (
     <canvas
       ref={canvasRef}
-      aria-label="Equalizer response curve and master spectrum; edit each band using the controls below"
+      aria-label="EQ response and master spectrum. Left and right change frequency; up and down change gain."
+      tabIndex={0}
       title="Drag EQ handle to adjust Frequency & Gain · Mouse wheel over handle to adjust Q"
-      onMouseDown={(e) => {
+      onPointerDown={(e) => {
+        if (!e.isPrimary || e.button !== 0) return;
         const canvas = e.currentTarget;
         const rect = canvas.getBoundingClientRect();
         const w = 500;
@@ -194,33 +198,38 @@ const EqCurveCanvas: React.FC<EqDisplayProps> = ({
             closest = b;
           }
         }
-        if (!closest) return;
+        if (!closest || bestDist > 24) return;
         onSelectBand(closest.id);
-
-        const updateFromPointer = (ev: MouseEvent) => {
-          const r2 = canvas.getBoundingClientRect();
-          const normX = clamp((ev.clientX - r2.left) / r2.width, 0, 1);
-          const py = clamp(((ev.clientY - r2.top) / r2.height) * h, 8, h - 8);
-          const freq = Math.round(EQ_MIN_HZ * Math.pow(EQ_MAX_HZ / EQ_MIN_HZ, normX));
-          const gain =
-            closest.type === 'hp' || closest.type === 'lp'
-              ? closest.gain
-              : Number(clamp(((midY - py) / (h * 0.44)) * scaleDb, -scaleDb, scaleDb).toFixed(1));
-          useDawStore.getState().updateEqBand(trackId, plugin.id, closest.id, {
-            enabled: true,
-            freq,
-            gain,
-          });
-        };
-
-        updateFromPointer(e.nativeEvent);
-        const onMove = (ev: MouseEvent) => updateFromPointer(ev);
-        const onUp = () => {
-          window.removeEventListener('mousemove', onMove);
-          window.removeEventListener('mouseup', onUp);
-        };
-        window.addEventListener('mousemove', onMove);
-        window.addEventListener('mouseup', onUp);
+        eqDrag.current = {id:e.pointerId,band:closest,startX:e.clientX,startY:e.clientY};
+        canvas.setPointerCapture(e.pointerId);
+        canvas.focus();
+        e.preventDefault();
+      }}
+      onPointerMove={e => {
+        const drag=eqDrag.current;
+        if (!drag || drag.id !== e.pointerId) return;
+        const r=e.currentTarget.getBoundingClientRect();
+        const fine = e.shiftKey ? 0.1 : 1;
+        const freq=Math.round(EQ_MIN_HZ * (EQ_MAX_HZ/EQ_MIN_HZ)**clamp(
+          freqToNorm(drag.band.freq)+(e.clientX-drag.startX)/r.width*fine,0,1));
+        const gain=Number(clamp(drag.band.gain-(e.clientY-drag.startY)/r.height/.44*scaleDb*fine,-18,18).toFixed(1));
+        const current=useDawStore.getState().tracks.find(t=>t.id===trackId)?.inserts.find(p=>p.id===plugin.id)?.eqBands?.find(b=>b.id===drag.band.id);
+        if (!current) return;
+        const nextGain=drag.band.type==='hp'||drag.band.type==='lp'?drag.band.gain:gain;
+        if (current.freq!==freq || current.gain!==nextGain)
+          useDawStore.getState().updateEqBand(trackId,plugin.id,drag.band.id,{freq,gain:nextGain});
+      }}
+      onLostPointerCapture={()=>{eqDrag.current=null}}
+      onPointerCancel={()=>{eqDrag.current=null}}
+      onKeyDown={e=>{
+        const band=bands.find(b=>b.id===selectedBandId);
+        if (!band || !['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)) return;
+        e.preventDefault();
+        const direction=e.key==='ArrowRight'||e.key==='ArrowUp'?1:-1;
+        if (e.key==='ArrowLeft'||e.key==='ArrowRight')
+          useDawStore.getState().updateEqBand(trackId,plugin.id,band.id,{freq:clamp(Math.round(band.freq*2**(direction*(e.shiftKey?1:1/12))),20,20000)});
+        else if (band.type!=='hp'&&band.type!=='lp')
+          useDawStore.getState().updateEqBand(trackId,plugin.id,band.id,{gain:Number(clamp(band.gain+direction*(e.shiftKey?1:.1),-18,18).toFixed(1))});
       }}
       onWheel={(e) => {
         e.preventDefault();
@@ -230,7 +239,7 @@ const EqCurveCanvas: React.FC<EqDisplayProps> = ({
         const nextQ = Number(clamp(active.q + delta, 0.25, 12).toFixed(2));
         useDawStore.getState().updateEqBand(trackId, plugin.id, active.id, { q: nextQ });
       }}
-      className="factory-eq-canvas w-full h-[136px] block rounded-[5px] border border-white/[0.08] cursor-crosshair shadow-[inset_0_2px_8px_rgba(0,0,0,0.65)]"
+      className="factory-eq-canvas touch-none w-full h-[136px] block rounded-[5px] border border-white/[0.08] cursor-crosshair shadow-[inset_0_2px_8px_rgba(0,0,0,0.65)]"
     />
   );
 };
@@ -538,6 +547,8 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
             <SettingPlot label="Configured compressor curve without connection to live gain reduction">
               <line x1={24} y1={94} x2={456} y2={11} className="factory-reference"/>
               <polyline className="factory-trace" points={curvePts.join(' ')} />
+              <FactoryPlotHandle controlKey="thresholdDb" x={456+9*thresh} y={11-83*thresh/48}
+                decode={x=>(x-456)/9}/>
             </SettingPlot>
             <div className="factory-axis"><span>Input −48 dB</span><span>0 dB</span></div>
           </SettingDisplay>
@@ -1029,8 +1040,10 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
         </div>}
         <EffectLibrary plugin={plugin} trackId={trackId}/>
         <div className={'factory-body' + (isStudioEffect(plugin.kind) ? '' : ' factory-legacy')}>
-          {!isStudioEffect(plugin.kind) && <LegacyFactoryPreview plugin={plugin}/>}
+          <FactoryControlContext.Provider value={{trackId, plugin}}>
+          {!isStudioEffect(plugin.kind) && <LegacyFactoryPreview plugin={plugin} trackId={trackId}/>}
           {renderBody()}
+          </FactoryControlContext.Provider>
         </div>
       </div>
     </div>

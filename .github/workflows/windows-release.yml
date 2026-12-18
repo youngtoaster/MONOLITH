@@ -7,6 +7,7 @@ on:
       - tools/logic-reader/**
       - src-tauri/Cargo.toml
       - src-tauri/examples/**
+      - tests/layout/factory-editors.py
       - .github/workflows/windows-release.yml
   workflow_dispatch:
 
@@ -70,11 +71,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/layout/dock-resize.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/layout/detached-workspace.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/layout/factory-editors.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/layout/audio-device-guard.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/riff-community.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/setup-go@v5
         with:

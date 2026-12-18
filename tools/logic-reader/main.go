@@ -68,6 +68,7 @@ type strip struct {
 	Sends         []logicx.Send
 	Automation    []logicx.AutomationPoint
 	Name          string
+	PlacementKey  string `json:",omitempty"`
 	FX            []effect
 	Volume, Pan   float64
 	Mute, Solo    bool
@@ -222,7 +223,7 @@ func read(root string) (*session, error) {
 		if t.Kind == logicx.TrackKindAux && t.TrackName != "" {
 			stripName += " · " + t.TrackName
 		}
-		ch := strip{Name: stripName, Kind: t.Kind, Input: t.Input, Output: t.Output, Sends: t.Sends, Automation: t.Automation, Volume: v, Pan: float64(t.Pan) / 64, Mute: t.Mute, Solo: t.Solo}
+		ch := strip{Name: stripName, PlacementKey: t.Name, Kind: t.Kind, Input: t.Input, Output: t.Output, Sends: t.Sends, Automation: t.Automation, Volume: v, Pan: float64(t.Pan) / 64, Mute: t.Mute, Solo: t.Solo}
 		if t.Instrument != nil {
 			fx := readEffect(*t.Instrument)
 			fx.Role = "instrument"

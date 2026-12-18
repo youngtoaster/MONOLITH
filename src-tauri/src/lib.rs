@@ -1147,7 +1147,11 @@ fn workspace_open_explorer(path: String) -> Result<(), String> {
 
 const EDITOR_WINDOW_LABEL: &str = "editor-workspace";
 const EDITOR_POPUP_PREFIX: &str = "about:blank#monolith-editor-workspace-";
-static EDITOR_POPUP_TOKEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+struct EditorPopupGeneration {
+    token: String,
+    adopted: bool,
+}
+static EDITOR_POPUP: std::sync::Mutex<Option<EditorPopupGeneration>> = std::sync::Mutex::new(None);
 
 #[tauri::command]
 async fn finish_editor_popup(window: tauri::WebviewWindow, token: String, adopted: bool) -> Result<(), String> {
@@ -1162,8 +1166,8 @@ async fn finish_editor_popup(window: tauri::WebviewWindow, token: String, adopte
     app.run_on_main_thread(move || {
         let action = || {
             {
-                let mut active = EDITOR_POPUP_TOKEN.lock().unwrap_or_else(|e| e.into_inner());
-                if active.as_deref() != Some(token.as_str()) {
+                let mut active = EDITOR_POPUP.lock().unwrap_or_else(|e| e.into_inner());
+                if active.as_ref().map(|generation| generation.token.as_str()) != Some(token.as_str()) {
                     return if adopted { Err("Detached editor window is no longer current.".into()) } else { Ok(()) };
                 }
                 if !adopted {
@@ -1171,7 +1175,14 @@ async fn finish_editor_popup(window: tauri::WebviewWindow, token: String, adopte
                 }
             }
             match lookup.get_webview_window(EDITOR_WINDOW_LABEL) {
-                Some(editor) if adopted => editor.show().map_err(|e| e.to_string()),
+                Some(editor) if adopted => {
+                    editor.show().map_err(|e| e.to_string())?;
+                    // Window visibility may change independently of renderer adoption.
+                    if let Some(current) = EDITOR_POPUP.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                        current.adopted = true;
+                    }
+                    Ok(())
+                }
                 Some(editor) => editor.destroy().map_err(|e| e.to_string()),
                 None if adopted => Err("Detached editor window is unavailable.".into()),
                 None => Ok(()),
@@ -1360,6 +1371,7 @@ pub fn run() {
                     let child = WebviewWindowBuilder::new(&handle, EDITOR_WINDOW_LABEL, WebviewUrl::External(blank))
                         .window_features(features)
                         .visible(false)
+                        .focused(false)
                         .title("MONOLITH · Editors")
                         .inner_size(1100.0, 690.0)
                         .min_inner_size(440.0, 320.0)
@@ -1369,21 +1381,24 @@ pub fn run() {
                         .build();
                     match child {
                         Ok(window) => {
-                            *EDITOR_POPUP_TOKEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(token.clone());
+                            *EDITOR_POPUP.lock().unwrap_or_else(|e| e.into_inner()) = Some(EditorPopupGeneration {
+                                token: token.clone(),
+                                adopted: false,
+                            });
                             let app = handle.clone();
                             std::thread::spawn(move || {
                                 std::thread::sleep(std::time::Duration::from_secs(7));
                                 let lookup = app.clone();
                                 let _ = app.run_on_main_thread(move || {
-                                    let mut active = EDITOR_POPUP_TOKEN.lock().unwrap_or_else(|e| e.into_inner());
-                                    if active.as_deref() != Some(token.as_str()) {
-                                        return;
+                                    {
+                                        let mut active = EDITOR_POPUP.lock().unwrap_or_else(|e| e.into_inner());
+                                        if !active.as_ref().is_some_and(|generation| generation.token == token && !generation.adopted) {
+                                            return;
+                                        }
+                                        *active = None;
                                     }
                                     if let Some(editor) = lookup.get_webview_window(EDITOR_WINDOW_LABEL) {
-                                        if matches!(editor.is_visible(), Ok(false)) {
-                                            *active = None;
-                                            let _ = editor.destroy();
-                                        }
+                                        let _ = editor.destroy();
                                     }
                                 });
                             });

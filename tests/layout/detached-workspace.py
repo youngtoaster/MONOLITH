@@ -89,7 +89,8 @@ try:
         expect(main.get_by_text('The editor window could not open.', exact=False)).to_be_visible()
         expect(main.get_by_role('textbox', name='Project lyrics')).to_have_value('Edit from the second window')
         # Simulate WebView2's deferred WindowProxy: early closed state, then
-        # an inaccessible document, before the real same-origin popup binds.
+        # an inaccessible document and an initial blank URL, before the
+        # reserved generation's document actually commits.
         main.evaluate("""() => {
           window.open = (...args) => {
             const child = window.realOpen(...args);
@@ -97,6 +98,7 @@ try:
             return new Proxy(child, { get(target, key) {
               const elapsed = performance.now() - started;
               if (key === 'closed' && elapsed < 300) return true;
+              if (key === 'location' && elapsed < 1400) return { href: 'about:blank' };
               if (key === 'document' && elapsed < 650) throw new DOMException('Deferred binding', 'SecurityError');
               const value = Reflect.get(target, key, target);
               return typeof value === 'function' ? value.bind(target) : value;
@@ -104,6 +106,8 @@ try:
           };
         }""")
         child = pop()
+        assert child.locator('[data-editor-portal]').count() == 0
+        assert main.get_by_role('textbox', name='Project lyrics').input_value() == 'Edit from the second window'
         expect(child.get_by_role('textbox', name='Project lyrics')).to_have_value('Edit from the second window')
         child.get_by_role('button', name='Dock editors').click()
         expect(main.get_by_role('textbox', name='Project lyrics')).to_have_value('Edit from the second window')

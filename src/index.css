@@ -1180,5 +1180,19 @@ dialog.logic-progress[open] { width:min(440px,92vw); }
 .insert-owner span:last-child { margin-left:auto; color:#88e1d6; }
 .insert-owner span[data-bypassed=true] { color:#efb86a; }
 
+.riff-community {
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px;
+  margin:0 0 12px; padding:8px 12px; border:1px solid var(--desk-line,#414a50);
+  border-radius:9px; background:var(--studio-canvas,#151a1e); color:var(--desk-ink,#edf1f5);
+}
+.riff-community img {width:48px;height:48px;object-fit:contain;border-radius:6px;}
+.riff-community-name {font-weight:700;font-size:12px;color:#bcddff;}
+.riff-community p {margin:0;font-size:12px;}
+.riff-discord-button {
+  display:inline-flex; align-items:center; gap:6px; margin-inline-start:auto;
+  min-height:32px; padding:4px 9px; border-radius:5px; border:1px solid #7186bf; color:#e6ebff;
+}
+.riff-discord-button:hover:not(:disabled) {background:#283761;}
+.riff-discord-button:focus-visible {outline:2px solid #adc9ff;outline-offset:2px;}
 .detached-editor-frame { display:flex; width:100%; height:100dvh; overflow:hidden; background:var(--studio-base); color:var(--studio-ink); }
 .detached-editor-frame .studio-drawer { width:100%; margin:0; border-radius:0; max-height:none; min-height:0; }

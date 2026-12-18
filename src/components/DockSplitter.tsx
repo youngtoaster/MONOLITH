@@ -45,6 +45,7 @@ export function DockSplitter({ height, min, max, setHeight }: {
     <div role="separator" tabIndex={0} aria-orientation="horizontal"
       aria-label="Resize bottom editor drawer" aria-valuemin={min} aria-valuemax={max} aria-valuenow={height}
       aria-valuetext={`${height} pixels`}
+      title="Drag up or down to resize. Use Up/Down arrows when focused."
       onPointerDown={event => {
         if (event.button !== 0 || drag.current) return;
         event.preventDefault();
@@ -71,9 +72,11 @@ export function DockSplitter({ height, min, max, setHeight }: {
         event.preventDefault();
         resize(next);
       }}
-      className="group touch-none h-[8px] w-full flex items-center justify-center bg-transparent hover:bg-[#E59A3C]/15 focus-visible:bg-[#E59A3C]/20 focus-visible:outline-none cursor-ns-resize transition-colors shrink-0"
+      className="group touch-none h-[22px] w-full flex items-center justify-center gap-2 bg-[#1B2028] hover:bg-[#E59A3C]/15 focus-visible:bg-[#E59A3C]/20 focus-visible:outline-none cursor-ns-resize transition-colors shrink-0"
     >
-      <span className="w-12 h-[2px] rounded-full bg-white/25 group-hover:bg-[#E59A3C]/80 group-focus-visible:bg-[#E59A3C] transition-colors" />
+      <span aria-hidden="true" className="w-7 h-[2px] rounded-full bg-[#E59A3C]/65" />
+      <span aria-hidden="true" className="text-[10px] font-semibold text-[#D9E2EB]">Drag to resize editors</span>
+      <span aria-hidden="true" className="w-7 h-[2px] rounded-full bg-[#E59A3C]/65" />
     </div>
   );
 }

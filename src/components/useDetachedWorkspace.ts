@@ -92,9 +92,12 @@ export function useDetachedWorkspace(onFailure: (phase: string) => void) {
           return;
         }
         const href = child.location.href;
-        if (href !== workspaceUrl && href !== 'about:blank') {
+        // WebView2 may expose the initial, replaceable about:blank before its
+        // assigned popup navigation commits. Do not move the only live editor
+        // into that document or acknowledge its native HWND.
+        if (href !== workspaceUrl) {
           if (popupMounted) redock();
-          else phase = 'reserved document unavailable';
+          else phase = href === 'about:blank' ? 'reserved document still committing' : 'reserved document unavailable';
           return;
         }
         if (child.opener !== window) {
@@ -145,6 +148,9 @@ export function useDetachedWorkspace(onFailure: (phase: string) => void) {
         popupMounted = true;
         blur();
         frame.appendChild(container);
+        if (container.ownerDocument !== doc || !container.isConnected || child.document !== doc) {
+          throw new Error('Live editor was not attached to the reserved document.');
+        }
         // The native child is initially hidden. Show only after the live DOM
         // has moved; browsers without the native bridge already show it.
         phase = 'native acknowledgement pending';

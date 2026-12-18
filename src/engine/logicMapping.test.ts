@@ -197,3 +197,32 @@ test('Logic clips stay on their audio strip when a return has the same display n
   assert.equal(clip.durationBeats, 2);
   assert.equal(clip.wavPath, asset.wav_relative_path);
 });
+
+test('Logic clips retain a stable placement identity when their return label is decorated', () => {
+  const strip = {Kind:'audio',Input:0,Output:0,Pan:0,Mute:false,Solo:false,Volume:0,FX:null,Sends:null,Automation:null};
+  const clip = {Name:'Generated clip',Track:'Raw return',Path:'synthetic.wav',Beat:3.25,OffsetSeconds:.125,Seconds:1.5,Gain:0,FadeIn:.01,FadeOut:.02,Mute:false};
+  const project: Parameters<typeof buildLogicMixer>[0] = {
+    Name:'Fixture',Original:'synthetic',BPM:120,Meter:[4,4],Warnings:[],
+    Clips:[clip,{...clip,Beat:8},{...clip,Track:'Known',Beat:11}],
+    Tracks:[{...strip,Name:'Raw return · Reverb',PlacementKey:'Same-looking audio'},
+      {...strip,Kind:'aux',Name:'Raw return · Reverb',PlacementKey:'Raw return',Input:3},
+      {...strip,Name:'Audio lane',PlacementKey:'Known'}],
+  };
+  const {ordered,warnings,placementTracks}=buildLogicMixer(project,[]);
+  const asset = {wav_relative_path:'audio/synthetic.wav',peak_relative_path:'peaks/synthetic.peak',duration_seconds:5,peaks:[.1],transients:[]};
+  const regions=buildLogicRegions(project,ordered,{'synthetic.wav':asset as never},placementTracks);
+  assert.equal(regions.length,3);
+  assert.equal(regions[0].trackId,regions[1].trackId);
+  assert.equal(regions[0].startBeat,3.25);
+  assert.equal(regions[0].offsetBeats,.25);
+  assert.equal(regions[0].durationBeats,3);
+  const feeder=ordered.find(t=>t.id===regions[0].trackId)!;
+  const ret=ordered.find(t=>t.kind==='aux')!;
+  assert.equal(feeder.kind,'audio');
+  assert.equal(feeder.outputBusId,ret.id);
+  assert.equal(feeder.faderDb,0);
+  assert.ok(Math.abs(Math.pow(10,feeder.trimDb/20)*Math.SQRT1_2-1)<1e-12);
+  assert.equal(ordered.find(t=>t.id===regions[2].trackId)!.name,'Audio lane');
+  assert.equal(warnings.length,1);
+  assert.throws(() => buildLogicMixer({...project,Clips:[{...clip,Track:'Unmapped'}]},[]), /no unique mixer strip/);
+});

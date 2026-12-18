@@ -1,10 +1,11 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 
 export interface StudioModalShellProps {
   open: boolean;
   onClose?: () => void;
   closeDisabled?: boolean;
+  focusOnOpen?: boolean;
   maxWidthClass?: string;
   heightClass?: string;
   zIndexClass?: string;
@@ -34,6 +35,7 @@ export const StudioModalShell: React.FC<StudioModalShellProps> = ({
   open,
   onClose,
   closeDisabled = false,
+  focusOnOpen = false,
   maxWidthClass = 'max-w-[600px]',
   heightClass = 'max-h-[90vh]',
   zIndexClass = 'z-50',
@@ -58,11 +60,18 @@ export const StudioModalShell: React.FC<StudioModalShellProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose, closeDisabled]);
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (open && focusOnOpen) dialogRef.current?.focus({ preventScroll: true });
+  }, [open, focusOnOpen]);
+
   if (!open) return null;
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
+      tabIndex={focusOnOpen ? -1 : undefined}
       aria-modal="true"
       aria-label={ariaLabel}
       onMouseDown={(e) => {

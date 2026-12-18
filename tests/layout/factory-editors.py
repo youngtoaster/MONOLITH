@@ -177,6 +177,83 @@ def exercise(editor, page, kind):
     elif kind == 'linear-eq':
         assert "FIR" not in editor.inner_text()
 
+def exercise_direct(editor, page, kind):
+    if kind == 'bpm-counter':
+        assert editor.locator('.factory-graphic-lane').count() == 0
+        return
+    if kind in {'sculpt-eq','linear-eq','prism-eq'}:
+        curve = editor.locator('canvas.factory-eq-canvas')
+        curve.scroll_into_view_if_needed()
+        frequency = editor.get_by_role('slider', name='Freq', exact=True)
+        before = frequency.get_attribute('aria-valuenow')
+        curve.press('ArrowRight' if before != '20000' else 'ArrowLeft')
+        assert frequency.get_attribute('aria-valuenow') != before, kind
+        curve.press('Control+z')
+        expect(frequency).to_have_attribute('aria-valuenow', before)
+        return
+    lane = editor.locator('.factory-graphic-lane input').first
+    lane.scroll_into_view_if_needed()
+    before = lane.input_value()
+    if kind == "gain":
+        page.wait_for_timeout(850)  # Separate from the prior knob gesture batch.
+    lane.press('End' if before != lane.get_attribute('max') else 'Home')
+    assert lane.input_value() != before, kind
+    lane.press('Control+z')
+    expect(lane).to_have_value(before)
+    box = lane.bounding_box()
+    page.mouse.move(box['x'] + box['width']*.36, box['y'] + box['height']/2)
+    page.mouse.down()
+    page.mouse.move(box['x'] + box['width']*.7, box['y'] + box['height']/2, steps=5)
+    page.mouse.up()
+    assert lane.input_value() != before, kind
+    if kind == 'noise-gate':
+        attack = editor.locator('[data-graphic-handle=attackMs]')
+        hold = editor.locator('[data-graphic-handle=holdMs]')
+        hold.press('Home')
+        assert abs(float(attack.get_attribute("cx")) - float(hold.get_attribute("cx"))) < .001
+        assert abs(attack.bounding_box()["y"] - hold.bounding_box()["y"]) >= 25
+        before = attack.get_attribute("aria-valuenow")
+        hold.press('ArrowRight')
+        expect(hold).to_have_attribute("aria-valuenow", "1")
+        expect(attack).to_have_attribute("aria-valuenow", before)
+    if kind == 'pedalboard':
+        drive = editor.get_by_role('button', name='Drive stage', exact=True)
+        drive.click()
+        expect(editor.get_by_role('button',name='Drive pedal',exact=True)).to_have_attribute('aria-pressed','false')
+        drive.click()
+    if kind == 'vocal-tune':
+        correction = editor.get_by_role('slider',name='Correction graphic',exact=True)
+        previous = correction.input_value()
+        editor.get_by_label('Effect presets').select_option(label='Natural lead')
+        expect(correction).to_have_value('75')
+        correction.press('Control+z')
+        expect(correction).to_have_value(previous)
+        note = editor.locator('.factory-patch-matrix button[aria-pressed=false]').first
+        note = editor.locator(".factory-patch-matrix button").filter(has_text=re.compile("^" + re.escape(note.inner_text()) + "$"))
+        note.click()
+        expect(note).to_have_attribute('aria-pressed','true')
+    if kind == 'gain':
+        knob = editor.get_by_role('slider',name='Gain',exact=True)
+        assert float(knob.get_attribute('aria-valuenow')) == float(lane.input_value())
+        knob.press('Home')
+        expect(lane).to_have_value('0')
+    handle = editor.locator('[data-graphic-handle]').first
+    if handle.count():
+        handle.scroll_into_view_if_needed()
+        prior = handle.get_attribute('aria-valuenow')
+        handle.press('End' if prior != handle.get_attribute('aria-valuemax') else 'Home')
+        assert handle.get_attribute('aria-valuenow') != prior, kind
+        if kind in {'multiband-comp','twin-delay','voice-transform','de-esser'}:
+            box = handle.bounding_box()
+            now = handle.get_attribute('aria-valuenow')
+            direction = -1 if now == handle.get_attribute('aria-valuemax') else 1
+            x, y = box['x'] + box['width']/2, box['y'] + box['height']/2
+            page.mouse.move(x,y)
+            page.mouse.down()
+            page.mouse.move(x+direction*36,y,steps=5)
+            page.mouse.up()
+            assert handle.get_attribute('aria-valuenow') != now, kind
+
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(executable_path=chromium, args=["--no-sandbox"]) if chromium else playwright.chromium.launch(channel="msedge")
     for width, height in [(1440, 900), (640, 480)]:
@@ -212,6 +289,7 @@ with sync_playwright() as playwright:
                 inspect_viewport(editor, label + " at 390")
                 resize_viewport(page, width, height)
             exercise(editor, page, kind)
+            exercise_direct(editor, page, kind)
             if out and kind in {'sample-delay','vocal-tune','sculpt-eq','pedalboard','twin-delay','clamp-limiter','gain','bpm-counter','glue-comp','horizon-reverb'}:
                 editor.locator(".factory-scroll").evaluate("el => { el.scrollTop = 0; }")
                 editor.screenshot(path=str(out / f"{kind}-{width}.png"), animations="disabled")

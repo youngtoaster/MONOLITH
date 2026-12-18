@@ -1,5 +1,28 @@
 # Changelog
 
+## 3.3.52
+
+- Added a clearly labeled resize handle above the Mixer, Waveform, Piano Roll, Lyrics, and Master Rack. Drag it upward for more room or use the arrow keys while it is focused.
+
+## 3.3.51
+
+- Incomplete WAV files are rejected instead of silently importing only the playable beginning. Replace the damaged file with a complete copy or re-export it before trying again. This also applies to WAV audio used by Logic and FL Studio imports; a failed import leaves the current session unchanged.
+- Valid WAVs, including properly finalized short takes, still import normally.
+
+## 3.3.50
+
+- Fixed a Logic import failure when a clip's original track name differed from its displayed mixer strip name. Imported clips keep their timeline positions and source offsets. If their original strip is a return, MONOLITH puts the clips on an audio lane routed to that strip without an extra drop in level.
+
+## 3.3.49
+
+- Meet RIFF, the MONOLITH mascot, in the Projects Hub and workspace setup. The welcome card and File menu both link to the official MONOLITH Discord.
+- Open and navigate the File menu from the keyboard. Arrow keys, Home and End move between items, and Escape returns focus to File.
+
+## 3.3.48
+
+- Adjust settings directly in all 31 built-in plug-in editors. Drag EQ bands, delay taps, compressor thresholds and other graph handles, or use the graphic controls with a mouse, touch, or keyboard. Graph controls, knobs and readouts stay in sync with presets and Undo.
+- Live meters, spectrum and measured tempo remain read-only. The BPM Counter puts its estimate multiplier beside the readout. This update does not change audio processing or third-party plug-in editors.
+
 ## 3.3.47
 
 - Drag the divider above the Mixer and other lower editors to give them more space, or focus the divider and use the arrow keys. The split keeps the timeline in view and remembers the size when switching tabs or restoring from an expanded editor.

@@ -1,4 +1,5 @@
 import { StudioCommands } from './StudioCommands';
+import { openMonolithDiscord } from './RiffCommunity';
 import {FadeEditor} from './FadeEditor';
 import { MULTIPLAYER_ENABLED } from '../utils/features';
 import React, { useEffect, useRef, useState } from 'react';
@@ -134,6 +135,13 @@ export const TopControlBar: React.FC = () => {
   const [editingBpm, setEditingBpm] = useState(false);
   const [bpmDraft, setBpmDraft] = useState(String(bpm));
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const fileButtonRef = useRef<HTMLButtonElement>(null);
+  const fileInitialFocus = useRef<'first' | 'last' | null>(null);
+  const fileItems = () => Array.from(dropdownRef.current?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)') ?? []);
+  const closeFileMenuAndFocus = () => {
+    setFileMenuOpen(false);
+    fileButtonRef.current?.focus({ preventScroll: true });
+  };
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const historyBtnRef = useRef<HTMLDivElement | null>(null);
   const historyDropdownRef = useRef<HTMLDivElement | null>(null);
@@ -208,6 +216,12 @@ export const TopControlBar: React.FC = () => {
       }
     };
     syncMenuRect();
+    if (fileInitialFocus.current) {
+      const items = fileItems();
+      const item = fileInitialFocus.current === 'last' ? items.at(-1) : items[0];
+      fileInitialFocus.current = null;
+      item?.focus();
+    }
     const onDocClick = (e: MouseEvent) => {
       const target = e.target as Node;
       if (
@@ -218,15 +232,10 @@ export const TopControlBar: React.FC = () => {
       }
       setFileMenuOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setFileMenuOpen(false);
-    };
     window.addEventListener('mousedown', onDocClick);
-    window.addEventListener('keydown', onKey);
     window.addEventListener('resize', syncMenuRect);
     return () => {
       window.removeEventListener('mousedown', onDocClick);
-      window.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', syncMenuRect);
     };
   }, [fileMenuOpen]);
@@ -298,7 +307,29 @@ export const TopControlBar: React.FC = () => {
               type="button"
               aria-haspopup="menu"
               aria-expanded={fileMenuOpen}
-              onClick={() => setFileMenuOpen((v) => !v)}
+              ref={fileButtonRef}
+              onClick={e => {
+                if (!fileMenuOpen && e.detail === 0) fileInitialFocus.current = 'first';
+                setFileMenuOpen(!fileMenuOpen);
+              }}
+              onKeyDown={e => {
+                if (fileMenuOpen && e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closeFileMenuAndFocus();
+                } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const edge = e.key === 'ArrowDown' ? 'first' : 'last';
+                  if (!fileMenuOpen) {
+                    fileInitialFocus.current = edge;
+                    setFileMenuOpen(true);
+                  } else {
+                    const items = fileItems();
+                    (edge === 'first' ? items[0] : items.at(-1))?.focus();
+                  }
+                }
+              }}
               className={`h-7 px-2.5 flex items-center gap-1.5 text-[11.5px] font-medium rounded-[5px] transition-colors whitespace-nowrap shrink-0 ${
                 fileMenuOpen
                   ? 'bg-white/[0.09] text-studio-ink'
@@ -318,6 +349,24 @@ export const TopControlBar: React.FC = () => {
                 ref={dropdownRef}
                 role="menu"
                 aria-label="File menu"
+                onKeyDown={e => {
+                  if (e.key === 'Escape' || e.key === 'Tab') {
+                    if (e.key === 'Escape') e.preventDefault();
+                    e.stopPropagation();
+                    closeFileMenuAndFocus();
+                    return;
+                  }
+                  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const items = fileItems();
+                  const index = items.findIndex(item => item === document.activeElement);
+                  const last = items.length - 1;
+                  const next = e.key === 'Home' ? 0 : e.key === 'End' ? last
+                    : e.key === 'ArrowUp' ? (index <= 0 ? last : index - 1)
+                    : (index >= last ? 0 : index + 1);
+                  items[next]?.focus();
+                }}
                 style={{
                   position: 'fixed',
                   left: fileMenuPos.left,
@@ -344,7 +393,7 @@ export const TopControlBar: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  role="menuitem"
+                  role="menuitem" tabIndex={-1}
                   onClick={() => {
                     setFileMenuOpen(false);
                     setWorkspaceModalOpen(true, 'hub');
@@ -357,14 +406,14 @@ export const TopControlBar: React.FC = () => {
                     Ctrl+O
                   </span>
                 </button>
-                {isLogic && <button type="button" role="menuitem" disabled={isRecording || logicPlaybackBusy || sessionAudio?.phase === 'preparing'}
+                {isLogic && <button type="button" role="menuitem" tabIndex={-1} disabled={isRecording || logicPlaybackBusy || sessionAudio?.phase === 'preparing'}
                   title="Clean playback starts dry. Open or enable individual inserts to hear them. Exports use the full mix."
                   onClick={() => { setFileMenuOpen(false); void toggleLogicPlayback(); }}>
                   <SlidersHorizontal className="w-3.5 h-3.5 text-[#89e4db]" />
                   <span>{cleanLogic ? 'Enable full Logic mix' : 'Use clean playback'}</span>
                 </button>}
                 {tracks.some(t => t.logicProjectData || t.inserts.some(i => i.logicSource)) && (
-                  <button type="button" role="menuitem" className="text-[#EEF1F6]"
+                  <button type="button" role="menuitem" tabIndex={-1} className="text-[#EEF1F6]"
                     onClick={async () => {
                       setFileMenuOpen(false);
                       const st = useDawStore.getState();
@@ -384,7 +433,7 @@ export const TopControlBar: React.FC = () => {
                   <button
                     key={format}
                     type="button"
-                    role="menuitem"
+                    role="menuitem" tabIndex={-1}
                     disabled={!isTauriRuntime()}
                     className="text-[#EEF1F6] hover:bg-white/[0.07] disabled:opacity-50"
                     onClick={async () => {
@@ -413,7 +462,7 @@ export const TopControlBar: React.FC = () => {
                 ))}
                 <button
                   type="button"
-                  role="menuitem"
+                  role="menuitem" tabIndex={-1}
                   onClick={() => {
                     setFileMenuOpen(false);
                     void requestSaveProject();
@@ -428,7 +477,7 @@ export const TopControlBar: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  role="menuitem"
+                  role="menuitem" tabIndex={-1}
                   onClick={() => {
                     setFileMenuOpen(false);
                     openSaveModal('save-as');
@@ -443,7 +492,7 @@ export const TopControlBar: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  role="menuitem"
+                  role="menuitem" tabIndex={-1}
                   onClick={() => {
                     setFileMenuOpen(false);
                     openSaveModal('save-copy');
@@ -458,7 +507,7 @@ export const TopControlBar: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  role="menuitem"
+                  role="menuitem" tabIndex={-1}
                   onClick={() => {
                     setFileMenuOpen(false);
                     setBundleModalOpen(true);
@@ -475,7 +524,7 @@ export const TopControlBar: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  role="menuitem"
+                  role="menuitem" tabIndex={-1}
                   onClick={() => {
                     setFileMenuOpen(false);
                     void importLocalAudioToTrack();
@@ -490,7 +539,7 @@ export const TopControlBar: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  role="menuitem"
+                  role="menuitem" tabIndex={-1}
                   onClick={() => {
                     setFileMenuOpen(false);
                     setYoutubeModalOpen(true);
@@ -502,7 +551,7 @@ export const TopControlBar: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  role="menuitem"
+                  role="menuitem" tabIndex={-1}
                   onClick={() => {
                     setFileMenuOpen(false);
                     setExportModalOpen(true);
@@ -519,7 +568,7 @@ export const TopControlBar: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  role="menuitem"
+                  role="menuitem" tabIndex={-1}
                   onClick={() => {
                     setFileMenuOpen(false);
                     setPluginManagerModalOpen(true);
@@ -531,7 +580,7 @@ export const TopControlBar: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  role="menuitem"
+                  role="menuitem" tabIndex={-1}
                   onClick={() => {
                     setFileMenuOpen(false);
                     setAudioSettingsModalOpen(true);
@@ -543,7 +592,7 @@ export const TopControlBar: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  role="menuitem"
+                  role="menuitem" tabIndex={-1}
                   onClick={() => {
                     setFileMenuOpen(false);
                     setWorkspaceModalOpen(true, 'setup');
@@ -555,7 +604,7 @@ export const TopControlBar: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  role="menuitem"
+                  role="menuitem" tabIndex={-1}
                   onClick={() => {
                     setFileMenuOpen(false);
                     void useDawStore.getState().checkForAppUpdates(true);
@@ -564,6 +613,18 @@ export const TopControlBar: React.FC = () => {
                 >
                   <RefreshCw className="w-3.5 h-3.5 text-[#38B2C4]" />
                   <span>Check for Updates (GitHub)...</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem" tabIndex={-1}
+                  onClick={() => {
+                    closeFileMenuAndFocus();
+                    openMonolithDiscord();
+                  }}
+                  className="text-[#EEF1F6] hover:bg-white/[0.07]"
+                >
+                  <span aria-hidden="true" className="w-3.5 text-center">↗</span>
+                  <span>MONOLITH Discord Community...</span>
                 </button>
               </div>,
               document.body,
