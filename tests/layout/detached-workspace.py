@@ -49,7 +49,7 @@ try:
         expect(lyrics).to_have_value('Keep this one live session')
         assert child.evaluate('document.querySelector(\'[aria-label="Project lyrics"]\') === opener.originalEditor')
         expect(main.get_by_role('tab', name='Lyrics', exact=True)).to_have_count(0)
-        assert child.evaluate("document.querySelector('.studio-drawer').clientHeight >= innerHeight - 4")
+        child.wait_for_function("document.querySelector('.studio-drawer').clientHeight >= innerHeight - 4")
         child.set_viewport_size({'width': 780, 'height': 520})
         child.wait_for_function("document.querySelector('.studio-drawer').clientHeight >= innerHeight - 4")
         expect(child.get_by_role('separator', name='Resize bottom editor drawer')).to_have_count(0)
@@ -88,7 +88,38 @@ try:
         main.get_by_role('button', name='Pop out editors').click()
         expect(main.get_by_text('The editor window could not open.', exact=False)).to_be_visible()
         expect(main.get_by_role('textbox', name='Project lyrics')).to_have_value('Edit from the second window')
-        main.evaluate("() => { window.open = window.realOpen; }")
+        # Simulate WebView2's deferred WindowProxy: early closed state, then
+        # an inaccessible document, before the real same-origin popup binds.
+        main.evaluate("""() => {
+          window.open = (...args) => {
+            const child = window.realOpen(...args);
+            const started = performance.now();
+            return new Proxy(child, { get(target, key) {
+              const elapsed = performance.now() - started;
+              if (key === 'closed' && elapsed < 300) return true;
+              if (key === 'document' && elapsed < 650) throw new DOMException('Deferred binding', 'SecurityError');
+              const value = Reflect.get(target, key, target);
+              return typeof value === 'function' ? value.bind(target) : value;
+            }});
+          };
+        }""")
+        child = pop()
+        expect(child.get_by_role('textbox', name='Project lyrics')).to_have_value('Edit from the second window')
+        child.get_by_role('button', name='Dock editors').click()
+        expect(main.get_by_role('textbox', name='Project lyrics')).to_have_value('Edit from the second window')
+        main.evaluate("""() => {
+          window.open = window.realOpen;
+          window.originalInvoke = __TAURI_INTERNALS__.invoke;
+          __TAURI_INTERNALS__.invoke = function (cmd, args) {
+            if (cmd === 'finish_editor_popup' && args.adopted) return new Promise(() => {});
+            return window.originalInvoke.call(this, cmd, args);
+          };
+        }""")
+        failed_child = pop()
+        expect(main.get_by_text('native acknowledgement pending', exact=False)).to_be_visible(timeout=8000)
+        assert failed_child.is_closed()
+        expect(main.get_by_role('textbox', name='Project lyrics')).to_have_value('Edit from the second window')
+        main.evaluate('() => { __TAURI_INTERNALS__.invoke = window.originalInvoke; }')
         child = pop()
         child.get_by_role('textbox', name='Project lyrics').press('Control+s')
         naming = main.get_by_role('dialog', name='Name & Save Project')

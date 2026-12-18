@@ -1,8 +1,10 @@
+import { invoke } from '@tauri-apps/api/core';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 
-const WORKSPACE_URL = 'about:blank#monolith-editor-workspace';
+const POPUP_TIMEOUT_MS = 5000;
+const WORKSPACE_PREFIX = 'about:blank#monolith-editor-workspace-';
 
-export function useDetachedWorkspace(onFailure: () => void) {
+export function useDetachedWorkspace(onFailure: (phase: string) => void) {
   const [container] = useState(() => {
     const element = document.createElement('div');
     element.style.display = 'contents';
@@ -14,6 +16,7 @@ export function useDetachedWorkspace(onFailure: () => void) {
   const [opening, setOpening] = useState(false);
   const dock = useRef<HTMLDivElement>(null);
   const popup = useRef<Window | null>(null);
+  const popupToken = useRef<string | null>(null);
   const cleanup = useRef<(() => void) | null>(null);
 
   const redock = useCallback(() => {
@@ -23,7 +26,10 @@ export function useDetachedWorkspace(onFailure: () => void) {
     dock.current?.appendChild(container);
     const child = popup.current;
     popup.current = null;
-    child?.close();
+    const token = popupToken.current;
+    popupToken.current = null;
+    try { child?.close(); } catch { /* Native disposal below remains available. */ }
+    if (token) void invoke('finish_editor_popup', { token, adopted: false }).catch(() => {});
     setDetachedWindow(null);
     setOpening(false);
   }, [container]);
@@ -41,14 +47,25 @@ export function useDetachedWorkspace(onFailure: () => void) {
 
   const detach = () => {
     if (popup.current) return;
-    const child = window.open(WORKSPACE_URL, '_blank', 'popup=yes,width=1100,height=690,resizable=yes');
-    if (!child) { onFailure(); return; }
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+    const workspaceUrl = WORKSPACE_PREFIX + token;
+    const child = window.open(workspaceUrl, '_blank', 'popup=yes,width=1100,height=690,resizable=yes');
+    if (!child) { onFailure('blocked'); return; }
     popup.current = child;
+    popupToken.current = token;
     setOpening(true);
     const started = performance.now();
     let observer: MutationObserver | undefined;
     let timer = 0;
     let popupMounted = false;
+    let popupShown = false;
+    let candidate: Document | undefined;
+    let phase = 'window initializing';
+    const fail = (reason: string) => {
+      if (popup.current !== child) return;
+      redock();
+      onFailure(reason);
+    };
     const closeWithMain = () => redock();
     const closed = () => redock();
     const blur = () => container.dispatchEvent(new Event('monolith-workspace-blur'));
@@ -63,17 +80,44 @@ export function useDetachedWorkspace(onFailure: () => void) {
     };
     window.addEventListener('pagehide', closeWithMain);
     const probe = () => {
+      if (performance.now() - started > POPUP_TIMEOUT_MS && !popupShown) {
+        fail(phase);
+        return;
+      }
+      let doc: Document;
       try {
-        if (child.closed || (popupMounted && child.location.href !== WORKSPACE_URL)) {
-          redock();
+        if (child.closed) {
+          if (popupMounted) redock();
+          else phase = 'window proxy not bound';
           return;
         }
-        if (popupMounted) return;
-        if (child.location.href !== WORKSPACE_URL || child.document.readyState === 'loading') {
-          if (performance.now() - started > 1800) { redock(); onFailure(); }
+        const href = child.location.href;
+        if (href !== workspaceUrl && href !== 'about:blank') {
+          if (popupMounted) redock();
+          else phase = 'reserved document unavailable';
           return;
         }
-        const doc = child.document;
+        if (child.opener !== window) {
+          if (popupMounted) redock();
+          else phase = 'opener not bound';
+          return;
+        }
+        doc = child.document;
+      } catch {
+        if (popupMounted) redock();
+        else phase = 'document access pending';
+        return;
+      }
+      if (popupMounted) {
+        if (doc !== candidate) redock();
+        return;
+      }
+      if (!doc.head || !doc.body || doc.readyState === 'loading' || candidate !== doc) {
+        candidate = doc;
+        phase = 'document initializing';
+        return;
+      }
+      try {
         const base = doc.createElement('base');
         base.href = document.baseURI;
         doc.head.appendChild(base);
@@ -101,12 +145,21 @@ export function useDetachedWorkspace(onFailure: () => void) {
         popupMounted = true;
         blur();
         frame.appendChild(container);
-        setDetachedWindow(child);
-        setOpening(false);
-        child.focus();
+        // The native child is initially hidden. Show only after the live DOM
+        // has moved; browsers without the native bridge already show it.
+        phase = 'native acknowledgement pending';
+        const show = '__TAURI_INTERNALS__' in window
+          ? invoke('finish_editor_popup', { token, adopted: true })
+          : Promise.resolve();
+        void show.then(() => {
+          if (popup.current !== child) return;
+          popupShown = true;
+          setDetachedWindow(child);
+          setOpening(false);
+          child.focus();
+        }).catch(() => fail('native window not ready'));
       } catch {
-        redock();
-        onFailure();
+        fail('editor attach failed');
       }
     };
     timer = window.setInterval(probe, 75);

@@ -57,8 +57,8 @@ export function App() {
   const toastAction = useDawStore(s => s.toastAction);
   const clearToast = useDawStore((s) => s.clearToast);
 
-  const { container, dock, detachedWindow, opening, detach, redock } = useDetachedWorkspace(() =>
-    useDawStore.getState().showToast('The editor window could not open. Your editors are still docked.'));
+  const { container, dock, detachedWindow, opening, detach, redock } = useDetachedWorkspace(phase =>
+    useDawStore.getState().showToast(`The editor window could not open. Your editors are still docked. (${phase})`));
   useEffect(() => {
     const syncModal = () => {
       const blocked = modalOpen || !!(detachedWindow && document.querySelector(modalSelector));

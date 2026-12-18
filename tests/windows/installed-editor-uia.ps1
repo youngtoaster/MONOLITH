@@ -140,7 +140,7 @@ function Editor-Window {
 function Open-Editor {
   $button = Wait-For { Find-Control $main 'Pop out editors' } 12 'RUNTIME NOT VERIFIED: WebView2 did not expose Pop out editors to UI Automation'
   Activate $main $button
-  try { return (Wait-For { Editor-Window } 4 'No HWND after UIA Invoke') } catch {
+  try { return (Wait-For { Editor-Window } 8 'No adopted, visible HWND after UIA Invoke') } catch {
     # Some providers' Invoke does not grant popup activation. Try a real,
     # focused Enter only when this app's HWND and control own foreground.
     $existing = Editor-Window
