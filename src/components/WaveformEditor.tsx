@@ -111,7 +111,7 @@ export const WaveformEditor: React.FC = () => {
 
     const w = canvas.clientWidth || 900;
     const h = canvas.clientHeight || 160;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(canvas.ownerDocument.defaultView?.devicePixelRatio || 1, 2);
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);

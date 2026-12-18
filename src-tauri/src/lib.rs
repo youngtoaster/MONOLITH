@@ -1145,6 +1145,54 @@ fn workspace_open_explorer(path: String) -> Result<(), String> {
     open_path_in_explorer(&path)
 }
 
+const EDITOR_WINDOW_LABEL: &str = "editor-workspace";
+const EDITOR_POPUP_PREFIX: &str = "about:blank#monolith-editor-workspace-";
+struct EditorPopupGeneration {
+    token: String,
+    adopted: bool,
+}
+static EDITOR_POPUP: std::sync::Mutex<Option<EditorPopupGeneration>> = std::sync::Mutex::new(None);
+
+#[tauri::command]
+async fn finish_editor_popup(window: tauri::WebviewWindow, token: String, adopted: bool) -> Result<(), String> {
+    use tauri::Manager;
+    if window.label() != "main" {
+        return Err("Only the main window owns the editor workspace.".into());
+    }
+    let app = window.app_handle().clone();
+    let lookup = app.clone();
+    let (answer, result) = tokio::sync::oneshot::channel();
+    // Serialize identity resolution with native new-window handling.
+    app.run_on_main_thread(move || {
+        let action = || {
+            {
+                let mut active = EDITOR_POPUP.lock().unwrap_or_else(|e| e.into_inner());
+                if active.as_ref().map(|generation| generation.token.as_str()) != Some(token.as_str()) {
+                    return if adopted { Err("Detached editor window is no longer current.".into()) } else { Ok(()) };
+                }
+                if !adopted {
+                    *active = None;
+                }
+            }
+            match lookup.get_webview_window(EDITOR_WINDOW_LABEL) {
+                Some(editor) if adopted => {
+                    editor.show().map_err(|e| e.to_string())?;
+                    // Window visibility may change independently of renderer adoption.
+                    if let Some(current) = EDITOR_POPUP.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                        current.adopted = true;
+                    }
+                    Ok(())
+                }
+                Some(editor) => editor.destroy().map_err(|e| e.to_string()),
+                None if adopted => Err("Detached editor window is unavailable.".into()),
+                None => Ok(()),
+            }
+        };
+        let _ = answer.send(action());
+    }).map_err(|e| e.to_string())?;
+    result.await.map_err(|_| "Detached editor did not answer.".to_owned())?
+}
+
 #[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     open_external_url_in_browser(&url)
@@ -1301,9 +1349,79 @@ pub fn run() {
 
     tauri::Builder::default()
         .setup(|app| {
+            use tauri::webview::{NewWindowResponse, WebviewWindowBuilder};
+            use tauri::{Manager, WebviewUrl};
+            let main_config = app.config().app.windows.iter().find(|window| window.label == "main")
+                .ok_or("Missing main window configuration")?;
+            let handle = app.handle().clone();
+            WebviewWindowBuilder::from_config(app, main_config)?
+                .on_new_window(move |url, features| {
+                    let Some(token) = url.as_str().strip_prefix(EDITOR_POPUP_PREFIX) else {
+                        return NewWindowResponse::Deny;
+                    };
+                    if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                        || handle.get_webview_window(EDITOR_WINDOW_LABEL).is_some() {
+                        return NewWindowResponse::Deny;
+                    }
+                    let token = token.to_owned();
+                    let reserved_url = url.to_string();
+                    let Ok(blank) = "about:blank".parse() else { return NewWindowResponse::Deny; };
+                    // Keep WebView2's opener environment. The blank child has
+                    // no app entrypoint or Tauri IPC capability of its own.
+                    let child = WebviewWindowBuilder::new(&handle, EDITOR_WINDOW_LABEL, WebviewUrl::External(blank))
+                        .window_features(features)
+                        .visible(false)
+                        .focused(false)
+                        .title("MONOLITH · Editors")
+                        .inner_size(1100.0, 690.0)
+                        .min_inner_size(440.0, 320.0)
+                        .resizable(true)
+                        .on_navigation(move |url| url.as_str() == "about:blank" || url.as_str() == reserved_url)
+                        .on_new_window(|_, _| NewWindowResponse::Deny)
+                        .build();
+                    match child {
+                        Ok(window) => {
+                            *EDITOR_POPUP.lock().unwrap_or_else(|e| e.into_inner()) = Some(EditorPopupGeneration {
+                                token: token.clone(),
+                                adopted: false,
+                            });
+                            let app = handle.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_secs(7));
+                                let lookup = app.clone();
+                                let _ = app.run_on_main_thread(move || {
+                                    {
+                                        let mut active = EDITOR_POPUP.lock().unwrap_or_else(|e| e.into_inner());
+                                        if !active.as_ref().is_some_and(|generation| generation.token == token && !generation.adopted) {
+                                            return;
+                                        }
+                                        *active = None;
+                                    }
+                                    if let Some(editor) = lookup.get_webview_window(EDITOR_WINDOW_LABEL) {
+                                        let _ = editor.destroy();
+                                    }
+                                });
+                            });
+                            NewWindowResponse::Create { window }
+                        },
+                        Err(err) => {
+                            eprintln!("Could not create editor window: {err}");
+                            NewWindowResponse::Deny
+                        }
+                    }
+                })
+                .build()?;
             #[cfg(windows)]
             window_placement::install(app);
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            use tauri::Manager;
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Some(editors) = window.get_webview_window(EDITOR_WINDOW_LABEL) {
+                    let _ = editors.destroy();
+                }
+            }
         })
         .manage(AppState {
             graph_update: tokio::sync::Mutex::new(()),
@@ -1393,6 +1511,7 @@ pub fn run() {
             workspace_move_bundle,
             workspace_open_explorer,
             open_external_url,
+            finish_editor_popup,
             dialog_pick_folder,
             dialog_pick_audio_file,
             dialog_pick_audio_files,

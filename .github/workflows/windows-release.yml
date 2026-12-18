@@ -71,6 +71,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/layout/dock-resize.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/detached-workspace.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/layout/factory-editors.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/layout/audio-device-guard.py
@@ -156,6 +158,13 @@ jobs:
             if ($installed.Hash -ne $built.Hash) { throw "Installed payload differs: $file" }
           }
           python tests/plugin-host/check.py "$dest/Monolith.exe" "$env:RUNNER_TEMP/fixture.clap"
+      - name: Verify detached workspace in installed Windows app
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $app = Join-Path $env:RUNNER_TEMP 'MONOLITH install smoke\Monolith.exe'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/windows/installed-editor-uia.ps1 -InstalledExe "$app"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Publish installer and source release
         shell: pwsh
         env:

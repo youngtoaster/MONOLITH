@@ -1194,3 +1194,5 @@ dialog.logic-progress[open] { width:min(440px,92vw); }
 }
 .riff-discord-button:hover:not(:disabled) {background:#283761;}
 .riff-discord-button:focus-visible {outline:2px solid #adc9ff;outline-offset:2px;}
+.detached-editor-frame { display:flex; width:100%; height:100dvh; overflow:hidden; background:var(--studio-base); color:var(--studio-ink); }
+.detached-editor-frame .studio-drawer { width:100%; margin:0; border-radius:0; max-height:none; min-height:0; }

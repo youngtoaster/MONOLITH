@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { AudioWaveform, ChevronDown, NotebookPen, Maximize2, Minimize2, Gauge, Piano, Sliders } from 'lucide-react';
+import { AudioWaveform, ChevronDown, NotebookPen, Maximize2, Minimize2, ExternalLink, PanelBottom, Gauge, Piano, Sliders } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import type { EditorTab } from '../types/daw';
 import { DockSplitter, useDockHeight } from './DockSplitter';
@@ -25,28 +25,29 @@ function LyricsPage() {
     <footer>{lyrics.trim() ? lyrics.trim().split(/\s+/).length : 0} words</footer></div>;
 }
 
-export const BottomDrawer: React.FC = () => {
+export const BottomDrawer: React.FC<{ detached: boolean; openingWindow: boolean; onWindowToggle: () => void }> = ({ detached, openingWindow, onWindowToggle }) => {
   const expanded = useDawStore(s=>s.editorExpanded);
   const setExpanded = useDawStore(s=>s.setEditorExpanded);
   const activeTab = useDawStore((s) => s.activeEditorTab);
-  const drawerOpen = useDawStore((s) => s.drawerOpen);
+  const dockedOpen = useDawStore((s) => s.drawerOpen);
+  const drawerOpen = detached || dockedOpen;
   const drawerHeightPx = useDawStore((s) => s.drawerHeightPx);
   const setActiveTab = useDawStore((s) => s.setActiveEditorTab);
   const setDrawerOpen = useDawStore((s) => s.setDrawerOpen);
   const setDrawerHeight = useDawStore((s) => s.setDrawerHeight);
 
   const drawerRef = useRef<HTMLElement>(null);
-  const dock = useDockHeight(drawerRef, drawerHeightPx);
+  const dock = useDockHeight(drawerRef, drawerHeightPx, !detached);
 
   return (
     <section
       ref={drawerRef}
-      data-expanded={drawerOpen && expanded}
+      data-expanded={!detached && drawerOpen && expanded}
       aria-label="Multi-Editor Drawer"
-      style={{ height: drawerOpen ? dock.height : 38 }}
+      style={{ height: detached ? '100%' : drawerOpen ? dock.height : 38 }}
       className="studio-drawer w-full border-t border-white/[0.08] flex flex-col shrink-0 z-20"
     >
-      {drawerOpen && !expanded && <DockSplitter {...dock} setHeight={setDrawerHeight} />}
+      {drawerOpen && !expanded && !detached && <DockSplitter {...dock} setHeight={setDrawerHeight} />}
 
       {/* Sleek Underline Tab Bar */}
       <div className="studio-editor-tabs studio-panel-bar h-[36px] border-b border-white/[0.06] px-3 flex items-center justify-between shrink-0">
@@ -81,8 +82,12 @@ export const BottomDrawer: React.FC = () => {
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {drawerOpen && <button className="editor-expand" aria-label={expanded ? 'Restore split view' : 'Expand editor'} title={expanded ? 'Restore split view' : 'Expand editor'} onClick={() => setExpanded(!expanded)}>{expanded ? <Minimize2 size={14}/> : <Maximize2 size={14}/>}</button>}
-        <button
+          <button type="button" className="editor-expand" disabled={openingWindow} onClick={onWindowToggle}
+            aria-label={detached ? "Dock editors" : "Pop out editors"} title={detached ? "Dock editors" : "Pop out editors"}>
+            {detached ? <PanelBottom size={14}/> : <ExternalLink size={14}/>}
+          </button>
+          {drawerOpen && !detached && <button className="editor-expand" aria-label={expanded ? 'Restore split view' : 'Expand editor'} title={expanded ? 'Restore split view' : 'Expand editor'} onClick={() => setExpanded(!expanded)}>{expanded ? <Minimize2 size={14}/> : <Maximize2 size={14}/>}</button>}
+        {!detached && <button
           type="button"
           aria-label={drawerOpen ? 'Collapse Editor Drawer' : 'Expand Editor Drawer'}
           onClick={() => setDrawerOpen(!drawerOpen)}
@@ -92,7 +97,7 @@ export const BottomDrawer: React.FC = () => {
           <ChevronDown
             className={`w-3.5 h-3.5 transition-transform duration-150 ${drawerOpen ? '' : 'rotate-180'}`}
           />
-        </button>
+        </button>}
         </div>
       </div>
 

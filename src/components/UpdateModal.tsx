@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import brandEmblem from '../assets/brand/monolith-emblem.png';
 import { useDawStore } from '../store/useDawStore';
+import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { StudioModalShell } from './StudioModalShell';
 
 export const UpdateModal: React.FC = () => {
@@ -118,6 +119,12 @@ export const UpdateModal: React.FC = () => {
           href={info.release_url}
           target="_blank"
           rel="noopener noreferrer"
+          onClick={event => {
+            if (!isTauriRuntime()) return;
+            event.preventDefault();
+            void engineBridge.openExternalUrl(info.release_url).catch(() =>
+              useDawStore.getState().showToast('Could not open the release in your browser.'));
+          }}
           className="shrink-0 h-8 px-3 rounded-[6px] hw-keycap border border-white/[0.09] text-[10.5px] font-semibold text-[#69CDDC] hover:text-white flex items-center gap-1.5"
         >
           <span>GitHub Release</span>

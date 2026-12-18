@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.53
+
+- Pop out the Mixer, Waveform, Piano Roll, Lyrics, and Master Rack into one separate Windows editor window. The timeline keeps the rest of the studio visible and does not duplicate the detached panel.
+- Switch tabs in the separate window without opening another project. Use **Dock editors** or close the window to return the editors to the timeline. The labeled resize handle remains available when docked.
+
 ## 3.3.52
 
 - Added a clearly labeled resize handle above the Mixer, Waveform, Piano Roll, Lyrics, and Master Rack. Drag it upward for more room or use the arrow keys while it is focused.

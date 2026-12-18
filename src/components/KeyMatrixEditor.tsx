@@ -204,9 +204,12 @@ export const KeyMatrixEditor: React.FC = () => {
     if (!hasKeyboard) return;
     const releaseAll = () => clearAudition(true);
     const onVisibility = () => { if (document.hidden) releaseAll(); };
+    const portal = editorRef.current?.closest('[data-editor-portal]');
+    portal?.addEventListener('monolith-workspace-blur', releaseAll);
     window.addEventListener('blur', releaseAll);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
+      portal?.removeEventListener('monolith-workspace-blur', releaseAll);
       window.removeEventListener('blur', releaseAll);
       document.removeEventListener('visibilitychange', onVisibility);
       releaseAll();
@@ -898,6 +901,7 @@ export const KeyMatrixEditor: React.FC = () => {
             data-testid="keymatrix-grid"
             onMouseDown={(e) => {
               if (e.button !== 0) return;
+              const gestureWindow = e.currentTarget.ownerDocument.defaultView ?? window;
               const gridEl = e.currentTarget;
               const rect = gridEl.getBoundingClientRect();
               const startX = clamp(e.clientX - rect.left, 0, gridWidth);
@@ -941,8 +945,8 @@ export const KeyMatrixEditor: React.FC = () => {
               };
 
               const onUp = () => {
-                window.removeEventListener('mousemove', onMove);
-                window.removeEventListener('mouseup', onUp);
+                gestureWindow.removeEventListener('mousemove', onMove);
+                gestureWindow.removeEventListener('mouseup', onUp);
                 setNoteMarquee(null);
                 if (moved) {
                   setTimeout(() => {
@@ -951,8 +955,8 @@ export const KeyMatrixEditor: React.FC = () => {
                 }
               };
 
-              window.addEventListener('mousemove', onMove);
-              window.addEventListener('mouseup', onUp);
+              gestureWindow.addEventListener('mousemove', onMove);
+              gestureWindow.addEventListener('mouseup', onUp);
             }}
             onClick={handleGridClick}
             style={{ width: gridWidth, height: gridHeight }}
@@ -1013,6 +1017,7 @@ export const KeyMatrixEditor: React.FC = () => {
                   aria-label={`MIDI note ${midiPitchToName(note.pitch)} beat ${note.startBeat} velocity ${note.velocity}`}
                   onMouseDown={(e) => {
                     if (e.button !== 0) return;
+                    const gestureWindow = e.currentTarget.ownerDocument.defaultView ?? window;
                     e.stopPropagation();
                     const toggle = e.shiftKey || e.ctrlKey || e.metaKey;
                     if (toggle) {
@@ -1059,8 +1064,8 @@ export const KeyMatrixEditor: React.FC = () => {
                     };
 
                     const onUp = () => {
-                      window.removeEventListener('mousemove', onMove);
-                      window.removeEventListener('mouseup', onUp);
+                      gestureWindow.removeEventListener('mousemove', onMove);
+                      gestureWindow.removeEventListener('mouseup', onUp);
                       if (!moved && dragAllSelected) {
                         setSelectedNoteIds([note.id]);
                       }
@@ -1070,8 +1075,8 @@ export const KeyMatrixEditor: React.FC = () => {
                         }, 40);
                       }
                     };
-                    window.addEventListener('mousemove', onMove);
-                    window.addEventListener('mouseup', onUp);
+                    gestureWindow.addEventListener('mousemove', onMove);
+                    gestureWindow.addEventListener('mouseup', onUp);
                   }}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -1109,6 +1114,7 @@ export const KeyMatrixEditor: React.FC = () => {
                     title="Drag right edge to resize duration"
                     onMouseDown={(e) => {
                       if (e.button !== 0) return;
+                      const gestureWindow = e.currentTarget.ownerDocument.defaultView ?? window;
                       e.stopPropagation();
                       setSelectedNoteIds([note.id]);
                       const startX = e.clientX;
@@ -1127,14 +1133,14 @@ export const KeyMatrixEditor: React.FC = () => {
                         }
                       };
                       const onUp = () => {
-                        window.removeEventListener('mousemove', onMove);
-                        window.removeEventListener('mouseup', onUp);
+                        gestureWindow.removeEventListener('mousemove', onMove);
+                        gestureWindow.removeEventListener('mouseup', onUp);
                         setTimeout(() => {
                           suppressGridClickRef.current = false;
                         }, 40);
                       };
-                      window.addEventListener('mousemove', onMove);
-                      window.addEventListener('mouseup', onUp);
+                      gestureWindow.addEventListener('mousemove', onMove);
+                      gestureWindow.addEventListener('mouseup', onUp);
                     }}
                     className="absolute right-0 top-0 bottom-0 w-[5px] cursor-ew-resize hover:bg-black/30"
                   />
