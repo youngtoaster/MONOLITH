@@ -159,9 +159,48 @@ def start_desktop(exe, base, driver, launch=None):
         except RuntimeError as error:
             raise RuntimeError(f"No owned QA WebView2 inspector; visible app windows={owned_windows(app.pid)}, process alive={app.poll() is None}") from error
         browser = driver.chromium.connect_over_cdp(endpoint, timeout=12000)
-        page = wait_for(lambda: next((candidate for ctx in browser.contexts for candidate in ctx.pages
-            if "tauri.localhost" in candidate.url or candidate.url.startswith("tauri://")), None))
-        page.wait_for_function("typeof window.__TAURI_INTERNALS__?.invoke === 'function'", timeout=30000)
+        # Reading candidate.url is cached in synchronous Playwright. Polling it
+        # with time.sleep starves navigation and target events in the sync driver.
+        inspector = browser.new_browser_cdp_session()
+        ready = """() => (
+            (location.hostname === 'tauri.localhost' &&
+              (location.protocol === 'http:' || location.protocol === 'https:')) ||
+            (location.protocol === 'tauri:' && location.hostname === 'localhost')
+        ) && typeof window.__TAURI_INTERNALS__?.invoke === 'function'"""
+        last = {"targets": [], "contexts": 0, "pages": 0}
+        def packaged_page():
+            if app.poll() is not None:
+                raise RuntimeError(f"Test installation exited before packaged UI: {app.returncode}")
+            # A real RPC pumps the sync driver even if no page is attached yet.
+            infos = inspector.send("Target.getTargets")["targetInfos"]
+            pages = [candidate for ctx in browser.contexts for candidate in ctx.pages]
+            def classification(url):
+                if url == "about:blank":
+                    return "blank"
+                if url.startswith(("http://tauri.localhost/", "https://tauri.localhost/", "tauri://localhost/")):
+                    return "packaged"
+                if url.startswith("http://127.0.0.1:3000"):
+                    return "dev"
+                if url.startswith("chrome-error:"):
+                    return "error"
+                return "other"
+            kinds = {"page", "webview", "iframe", "other", "browser"}
+            last.update(targets=[(item["type"] if item["type"] in kinds else "unknown",
+                                  classification(item["url"])) for item in infos],
+                        contexts=len(browser.contexts), pages=len(pages))
+            for candidate in pages:
+                try:
+                    candidate.wait_for_function(ready, timeout=700)
+                    return candidate
+                except Error:
+                    continue
+            return None
+        try:
+            page = wait_for(packaged_page, seconds=40)
+        except RuntimeError as error:
+            raise RuntimeError(f"No packaged UI with native IPC; {last}, visible app windows={owned_windows(app.pid)}") from error
+        finally:
+            inspector.detach()
         expect(page.get_by_test_id("multiplayer-status-btn")).to_be_attached(timeout=40000)
         return app, browser, page
     except BaseException:
