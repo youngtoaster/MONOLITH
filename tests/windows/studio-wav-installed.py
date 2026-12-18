@@ -265,7 +265,7 @@ def assert_bounce(path):
 def bounce(page, folder, prefix):
     folder.mkdir(exist_ok=True)
     page.get_by_role("button", name="File", exact=True).click()
-    page.get_by_role("menuitem", name=re.compile(r"^Export / Bounce Mix & Stems")).click()
+    page.get_by_role("menuitem", name="Export / Bounce Mix & Stems...", exact=True).click()
     dialog = page.get_by_role("dialog", name="Offline Mixdown and Stems Bounce")
     dialog.get_by_role("combobox", name="Output Format").select_option("wav-24")
     dialog.get_by_role("combobox", name="Render Sample Rate").select_option("48000")
@@ -377,7 +377,9 @@ def main():
                     save.get_by_role("button", name="Save Project", exact=True).click()
                     expect(save).to_be_hidden(timeout=30000)
                     guest_launch = wait_for(lambda: saved_copy(workspace, digest))
+                    print("PASS installed Studio WAV: stale offer revoked, guest consent enforced, exact PCM bytes and saved clip verified.", flush=True)
                     bounce(g, base / "first-bounce", "studio-first")
+                    print("PASS installed guest rendered the accepted WAV at its original beat with both stereo tones.", flush=True)
                     teardown(guest)
                     guest = None
                     reopened, _, g2 = start_desktop(exe, guest_base, player, guest_launch)
