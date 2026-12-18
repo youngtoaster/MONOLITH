@@ -183,16 +183,32 @@ try {
           $field = Named-Control $root 'Invite link or code'
           $btn = Named-Control $root 'Join session'
           $joinButton = $joinButton -or $null -ne $btn
-          if ($field) {
+          if ($field -and $btn) {
             $prefillField = $true
-            $value = $null
-            if ($field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$value)) {
-              $prefillPattern = $true
-              if ($value.Current.Value -ceq "$origin/studio-join.html#session=$code") {
+            # WebView2 can expose the visible label and the HTML input with
+            # the same name. The label does not implement ValuePattern.
+            $editCondition = [System.Windows.Automation.PropertyCondition]::new(
+              [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+              [System.Windows.Automation.ControlType]::Edit)
+            foreach ($edit in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCondition)) {
+              if (!$edit.Current.IsEnabled -or $edit.Current.IsOffscreen) { continue }
+              $value = $null
+              $text = $null
+              $prefill = $null
+              if ($edit.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$value)) {
+                $prefill = $value.Current.Value
+              } elseif ($edit.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$text)) {
+                $prefill = $text.DocumentRange.GetText(2049).TrimEnd([char[]]"`r`n")
+              }
+              if ($null -ne $prefill) { $prefillPattern = $true }
+              if ($prefill -ceq "$origin/studio-join.html#session=$code") {
                 $prefillExact = $true
-                if ($btn) { $confirmed = $true; $app = $candidate; break }
+                $confirmed = $true
+                $app = $candidate
+                break
               }
             }
+            if ($confirmed) { break }
           }
           $dialogAction = Dismiss-KnownDialog $root
         } catch [System.Windows.Automation.ElementNotAvailableException] {
