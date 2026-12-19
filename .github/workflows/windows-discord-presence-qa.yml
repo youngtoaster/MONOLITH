@@ -40,7 +40,8 @@ jobs:
       - name: Verify optional SDK boundary without distributing vendor dependencies
         working-directory: src-tauri
         shell: pwsh
-        run: cargo test --locked --lib discord_social:: -- --nocapture
+        run: |
+          cargo test --locked --lib discord_social:: -- --nocapture
 
   scoped-studio-invite:
     if: github.ref == 'refs/heads/qa/studio-discord-presence'
