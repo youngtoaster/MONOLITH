@@ -1,7 +1,7 @@
 name: MonoLink standalone Android QA
 on:
   push:
-    branches: [qa/monolink-integration, qa/monolink-wired-integrated, qa/monolink-official-art-riff]
+    branches: [qa/monolink-integration, qa/monolink-wired-integrated, qa/monolink-official-art-riff, qa/monolink-riff-perimeter]
     paths:
       - .github/workflows/monolink-integrated-qa.yml
       - apps/monolink/**
@@ -50,7 +50,12 @@ jobs:
           printf 'MONOLINK_QA_APK=%s\n' "$apk" >> "$GITHUB_ENV"
       - name: Launch the exact APK without any DAW installed on the emulator
         shell: bash
-        run: bash tests/monolink/run_avd.sh "$MONOLINK_QA_APK"
+        run: |
+          if [[ "$GITHUB_REF_NAME" == "qa/monolink-riff-perimeter" ]]; then
+            bash tests/monolink/run_avd.sh "$MONOLINK_QA_APK" --verify-riff-lap
+          else
+            bash tests/monolink/run_avd.sh "$MONOLINK_QA_APK"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: monolink-standalone-qa-${{ github.sha }}
@@ -58,7 +63,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
-        if: success() && github.ref_name == 'qa/monolink-official-art-riff'
+        if: success() && (github.ref_name == 'qa/monolink-official-art-riff' || github.ref_name == 'qa/monolink-riff-perimeter')
         with:
           name: monolink-branded-installed-proof-${{ github.sha }}
           path: ${{ runner.temp }}/monolink-ui/

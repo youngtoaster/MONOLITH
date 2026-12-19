@@ -5,6 +5,7 @@ import importlib.util
 from pathlib import Path
 import sys
 import subprocess
+import time
 
 from verify_apk import APP_ID, DAW_ID
 
@@ -68,6 +69,30 @@ def capture(report, name):
         print(f"MonoLink foreground diagnostics unavailable: {exc}", file=sys.stderr)
 
 
+def verify_riff_lap(report):
+    # Take the real screenshot during the finite animation. UIAutomator waits
+    # for idle, so only require a fresh accessibility tree after the lap.
+    report.tap_control("Say hi to RIFF")
+    started = time.monotonic()
+    time.sleep(0.65)
+    report.snapshot("monolink-riff-mid-lap")
+    time.sleep(max(0, 3.4 - (time.monotonic() - started)))
+
+    def returned():
+        nodes = report.trees()
+        if not view_state(nodes, "shell"):
+            return False
+        return (
+            smoke.control(nodes, "Say hi to RIFF") is not None
+            and any(node.exact("Let’s make some noise!") for node in nodes)
+            and smoke.control(nodes, "Pair with Windows") is None
+        )
+
+    smoke.wait(returned, "RIFF returned with capability-off pairing intact", 35)
+    capture(report, "monolink-riff-returned")
+    print("PASS installed MonoLink RIFF tap/return; pairing remains unavailable")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apk", required=True, type=Path)
@@ -75,7 +100,10 @@ def main():
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--artifacts", type=Path)
     parser.add_argument("--phase", required=True, choices=("shell", "lan"))
+    parser.add_argument("--verify-riff-lap", action="store_true")
     args = parser.parse_args()
+    if args.verify_riff_lap and args.phase != "shell":
+        parser.error("RIFF installed verification only runs with pairing disabled")
     args.package = APP_ID
     if not args.apk.is_file():
         parser.error("APK path not found")
@@ -91,6 +119,8 @@ def main():
         report.launch()
         smoke.wait(lambda: view_state(report.trees(), args.phase), "standalone MonoLink entry page", 90)
         capture(report, "monolink-home")
+        if args.verify_riff_lap:
+            verify_riff_lap(report)
         if args.phase == "lan":
             report.tap_control("Pair with Windows")
             smoke.wait(lambda: view_state(report.trees(), args.phase, True), "native pairing entry", 35)

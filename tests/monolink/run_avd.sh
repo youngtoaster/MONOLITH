@@ -45,4 +45,4 @@ if adb -s "$device" shell pm path "$messaging" | grep -q '^package:'; then
 fi
 # LAN-shaped APK has the strict network permissions already checked, but
 # pairing capability remains disabled. This proves only isolated app launch.
-python3 tests/monolink/installed_smoke.py --apk "$apk" --serial "$device" --phase shell --artifacts "$RUNNER_TEMP/monolink-ui"
+python3 tests/monolink/installed_smoke.py --apk "$apk" --serial "$device" --phase shell --artifacts "$RUNNER_TEMP/monolink-ui" "${@:2}"
