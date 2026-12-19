@@ -532,6 +532,9 @@ impl Host {
             return Err(denied());
         }
         (self.peer_guard)(*peer.ip())?;
+        // Winsock accept inherits the listener's nonblocking mode. Only the
+        // listener is polled; accepted TLS sockets use explicit I/O deadlines.
+        socket.set_nonblocking(false)?;
         self.life.attach(&socket)?;
         let mut stream = WireStream::Host(StreamOwned::new(
             ServerConnection::new(self.tls.clone()).map_err(tls_err)?,
@@ -877,6 +880,75 @@ mod tests {
         );
         assert!(PairingCode::parse(&bogus).is_err());
     }
+    #[test]
+    fn accepted_tcp_waits_for_delayed_tls_within_deadline() {
+        let (accepted, delay_start) = std::sync::mpsc::sync_channel(1);
+        let (host, code) = Host::start_guarded(iface(1), move |_| {
+            accepted.send(()).map_err(|_| stopped())
+        })
+        .unwrap();
+
+        thread::scope(|scope| {
+            let client = scope.spawn(move || {
+                let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
+                socket
+                    .bind(&SocketAddrV4::new(iface(2).ip(), 0).into())
+                    .unwrap();
+                socket.connect_timeout(&code.addr.into(), IO_LIMIT).unwrap();
+                let socket: TcpStream = socket.into();
+                socket.set_nonblocking(false).unwrap();
+                // The server is already past accept. Do not send ClientHello
+                // while the server could still be polling its listener.
+                delay_start.recv_timeout(Duration::from_secs(2)).unwrap();
+                thread::sleep(Duration::from_millis(150));
+
+                let provider = provider();
+                let verifier = Arc::new(PinnedCertificate {
+                    fingerprint: code.fingerprint,
+                    algorithms: provider.signature_verification_algorithms,
+                });
+                let mut config = ClientConfig::builder_with_provider(provider)
+                    .with_protocol_versions(&[&rustls::version::TLS13])
+                    .unwrap()
+                    .dangerous()
+                    .with_custom_certificate_verifier(verifier)
+                    .with_no_client_auth();
+                config.alpn_protocols.push(ALPN.to_vec());
+                config.resumption = rustls::client::Resumption::disabled();
+                let name = ServerName::try_from(TLS_NAME).unwrap();
+                let mut client = WireStream::Guest(StreamOwned::new(
+                    ClientConnection::new(Arc::new(config), name).unwrap(),
+                    socket,
+                ));
+                client.handshake().unwrap();
+                client
+                    .send(&Wire::Hello {
+                        token: URL_SAFE_NO_PAD.encode(code.token),
+                        device_name: "Delayed fixture".into(),
+                    })
+                    .unwrap();
+                assert!(matches!(client.frame(IO_LIMIT).unwrap(), Wire::Pending));
+                let Wire::Accepted { channel } = client.frame(IO_LIMIT).unwrap() else {
+                    panic!("host never explicitly approved the delayed TLS peer");
+                };
+                client
+                    .send(&Wire::Payload {
+                        channel,
+                        payload: json!({"version":1,"type":"fixture"}),
+                    })
+                    .unwrap();
+            });
+            let pending = next(&host).unwrap();
+            assert_eq!(pending.device_name(), "Delayed fixture");
+            assert!(host.try_accept().is_err(), "invite was not consumed");
+            let mut session = pending.approve().unwrap();
+            assert_eq!(session.receive(IO_LIMIT).unwrap()["type"], "fixture");
+            client.join().unwrap();
+            host.stop();
+            assert!(session.receive(IO_LIMIT).is_err());
+        });
+    }
+
     #[test]
     fn pairing_pin_approval_bidirectional_transfer_replay_and_revocation() {
         let (host, original) = Host::start(iface(1)).unwrap();
