@@ -1,0 +1,94 @@
+from pathlib import Path
+import struct
+from tempfile import TemporaryDirectory
+import unittest
+from zipfile import ZipFile
+
+import installed_smoke
+import verify_apk
+import verify_native_graph
+
+BADGING = """package: name='com.monolith.monolink' versionCode='1' versionName='0.1.0'
+application-label:'MonoLink'
+launchable-activity: name='com.monolith.monolink.MainActivity'
+"""
+LAN_BADGING = BADGING + """uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
+"""
+
+
+def elf(machine, alignment=16384):
+    header = bytearray(64)
+    header[:7] = b"\x7fELF\x02\x01\x01"
+    struct.pack_into("<HH", header, 16, 3, machine)
+    struct.pack_into("<Q", header, 32, 64)
+    struct.pack_into("<HH", header, 54, 56, 1)
+    return header + struct.pack("<IIQQQQQQ", 1, 0, 0, 0, 0, 1, 1, alignment)
+
+
+class PackageTests(unittest.TestCase):
+    def test_package_and_strict_permissions(self):
+        self.assertEqual(verify_apk.verify_badging(BADGING, "shell"), ("1", "0.1.0"))
+        self.assertEqual(verify_apk.verify_badging(LAN_BADGING, "lan"), ("1", "0.1.0"))
+        for line in ("uses-permission-sdk-23: name='android.permission.RECORD_AUDIO'",
+                     "uses-permission: name='android.permission.CAMERA'",
+                     "uses-permission: name='android.permission.READ_MEDIA_AUDIO'",
+                     "application-debuggable"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                verify_apk.verify_badging(LAN_BADGING + line, "lan")
+        with self.assertRaisesRegex(ValueError, "not interchangeable"):
+            verify_apk.verify_badging(BADGING.replace("com.monolith.monolink", "com.monolith.daw"), "shell")
+
+    def test_false_only_cleartext(self):
+        verify_apk.verify_cleartext("A: android:usesCleartextTraffic(0x010104ec)=(type 0x12)0x0")
+        with self.assertRaises(ValueError):
+            verify_apk.verify_cleartext("A: android:usesCleartextTraffic(0x010104ec)=(type 0x12)0xffffffff")
+
+    def test_archive_isolates_daw_and_requires_both_abis(self):
+        with TemporaryDirectory() as directory:
+            apk = Path(directory) / "MonoLink.apk"
+            lib = "libmonolink_lib.so"
+            for extra, align in ((None, 16384), ("lib/x86_64/libmonolith_daw_lib.so", 16384),
+                                 ("assets/logic-reader.exe", 16384), (None, 4096)):
+                with ZipFile(apk, "w") as output:
+                    output.writestr("AndroidManifest.xml", "synthetic")
+                    output.writestr("classes.dex", b"Lcom/monolith/monolink/MainActivity;")
+                    for abi, machine in verify_apk.ABIS.items():
+                        output.writestr(f"lib/{abi}/{lib}", elf(machine, align))
+                    if extra:
+                        output.writestr(extra, "synthetic")
+                if extra or align != 16384:
+                    with self.assertRaises(ValueError):
+                        verify_apk.verify_archive(apk, lib)
+                else:
+                    verify_apk.verify_archive(apk, lib)
+
+    def test_signer_and_authenticated_signature_scheme(self):
+        hex_pin = "12" * 32
+        good = f"Verified using v2 scheme (APK Signature Scheme v2): true\nSigner #1 certificate SHA-256 digest: {hex_pin}"
+        self.assertEqual(verify_apk.verify_signer(good, hex_pin), hex_pin)
+        for data, pin in ((good, "34" * 32), (good.replace("true", "false"), hex_pin)):
+            with self.assertRaises(ValueError):
+                verify_apk.verify_signer(data, pin)
+
+    def test_dependency_gate(self):
+        good = "monolink v0.1.0\nmonolith-lan-transport v0.1.0\ntauri v2.0.0\n"
+        verify_native_graph.verify(good, "lan")
+        for forbidden in ("monolith-daw", "cpal", "oboe-sys", "symphonia-core"):
+            with self.subTest(forbidden=forbidden), self.assertRaises(ValueError):
+                verify_native_graph.verify(good + f"{forbidden} v1.0\n", "lan")
+
+    def test_installed_view_needs_correct_phase_and_real_webview(self):
+        node = installed_smoke.smoke.Node
+        webview = node((0, 0, 640, 800), "", "", "android.webkit.WebView", False, True, False)
+        def control(label):
+            return node((10, 10, 40, 40), label, "", "android.widget.Button", True, True, True)
+        nodes = [webview, control("MonoLink"), control("Not connected"), control("Pair with Windows")]
+        self.assertTrue(installed_smoke.view_state(nodes, "lan"))
+        self.assertFalse(installed_smoke.view_state(nodes, "shell"))
+        with self.assertRaises(installed_smoke.smoke.Failure):
+            installed_smoke.view_state(nodes + [control("Save Project")], "lan")
+
+
+if __name__ == "__main__":
+    unittest.main()
