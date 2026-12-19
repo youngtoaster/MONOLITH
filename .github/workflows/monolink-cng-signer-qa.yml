@@ -1,0 +1,46 @@
+name: MonoLink Windows CNG signer persistence (QA only)
+
+on:
+  push:
+    branches: [qa/monolink-cng-signer]
+    paths:
+      - .github/workflows/monolink-cng-signer-qa.yml
+      - tests/windows/monolink-cng-signer.ps1
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  signer:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/monolink-cng-signer'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prove CNG signer persists across independent Windows processes
+        shell: pwsh
+        run: |
+          $test = Join-Path $PWD 'tests/windows/monolink-cng-signer.ps1'
+          $aliasName = 'MonoLinkQa-Cng-' + [Guid]::NewGuid().ToString('N')
+          $scratch = Join-Path $env:RUNNER_TEMP $aliasName
+          $null = New-Item -Path $scratch -ItemType Directory
+          $ownsAlias = $false
+          try {
+            pwsh -NoLogo -NoProfile -NonInteractive -File $test -Mode Create -Alias $aliasName -EvidenceRoot $scratch
+            if ($LASTEXITCODE -ne 0) { throw 'CNG creation subprocess failed.' }
+            $ownsAlias = $true
+            pwsh -NoLogo -NoProfile -NonInteractive -File $test -Mode OpenAndSign -Alias $aliasName -EvidenceRoot $scratch
+            if ($LASTEXITCODE -ne 0) { throw 'CNG reopen subprocess failed.' }
+          } finally {
+            try {
+              if ($ownsAlias) {
+                pwsh -NoLogo -NoProfile -NonInteractive -File $test -Mode Cleanup -Alias $aliasName -EvidenceRoot $scratch
+                if ($LASTEXITCODE -ne 0) { throw 'CNG cleanup subprocess failed.' }
+              }
+            } finally {
+              Remove-Item -LiteralPath $scratch -Recurse -Force
+            }
+          }
