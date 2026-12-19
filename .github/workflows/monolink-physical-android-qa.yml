@@ -32,6 +32,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Pass the explicit QA opt-in in the Gradle project as well as the
+          # job env, so an SDK/CLI process cannot drop the selected identity.
+          printf '\nmonolinkPhysicalQa=true\n' >> apps/monolink/src-tauri/gen/android/gradle.properties
           (
             cd apps/monolink
             npm run tauri -- android build --debug --apk --target aarch64 x86_64 --ci \
@@ -43,6 +46,7 @@ jobs:
           apk="$RUNNER_TEMP/MonoLink-0.1.0-LOCAL-PAIRING-QA-DEBUG.apk"
           cp "${apks[0]}" "$apk"
           "$MONOLITH_ANDROID_TOOLS/zipalign" -c -P 16 4 "$apk"
+          "$MONOLITH_ANDROID_TOOLS/aapt2" dump badging "$apk" | grep -E '^(package:|application-label:|application-debuggable|uses-permission:)'
           python3 tests/monolink/verify_apk.py --phase lan --allow-debug --physical-qa --apk "$apk" \
             --aapt2 "$MONOLITH_ANDROID_TOOLS/aapt2" --apksigner "$MONOLITH_ANDROID_TOOLS/apksigner" | tee "$RUNNER_TEMP/monolink-apk-receipt.json"
           printf 'MONOLINK_QA_APK=%s\n' "$apk" >> "$GITHUB_ENV"

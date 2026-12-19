@@ -17,14 +17,22 @@ val tauriProperties = Properties().apply {
 val monolinkPhysicalQa = providers.gradleProperty("monolinkPhysicalQa")
     .map { it.toBooleanStrict() }.orElse(false).get()
 
+if (monolinkPhysicalQa) {
+    check(gradle.startParameter.taskNames.isNotEmpty() &&
+          gradle.startParameter.taskNames.all { it.endsWith("Debug", ignoreCase = true) }) {
+        "MonoLink physical tester packaging only accepts explicit Debug tasks."
+    }
+}
+println("MonoLink physical tester identity selected: $monolinkPhysicalQa")
+
 android {
     compileSdk = 36
     namespace = "com.monolith.monolink"
     ndkVersion = "27.2.12479018"
     buildToolsVersion = "36.0.0"
     defaultConfig {
-        applicationId = "com.monolith.monolink"
-        manifestPlaceholders["monoLinkLauncherLabel"] = "MonoLink"
+        applicationId = if (monolinkPhysicalQa) "com.monolith.monolink.lanqa" else "com.monolith.monolink"
+        manifestPlaceholders["monoLinkLauncherLabel"] = if (monolinkPhysicalQa) "MonoLink QA" else "MonoLink"
         minSdk = 26
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
@@ -32,10 +40,6 @@ android {
     }
     buildTypes {
         getByName("debug") {
-            if (monolinkPhysicalQa) {
-                applicationIdSuffix = ".lanqa"
-                manifestPlaceholders["monoLinkLauncherLabel"] = "MonoLink QA"
-            }
             isDebuggable = true
             isJniDebuggable = true
             isMinifyEnabled = false
