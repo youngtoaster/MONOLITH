@@ -1,0 +1,123 @@
+name: Verify exact Android preview renders the Studio (non-publishing)
+
+on:
+  push:
+    branches: [qa/android-preview-studio-proof]
+    paths: [.github/workflows/android-preview-studio-proof.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  installed-studio:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/android-preview-studio-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SOURCE: cd35f3c3ff167858f12385d92bb5bc0c79d648d3
+      QA_RUN: '50512113855'
+      UI_FIXTURE: ef699266b3c313c71577efc0119f501c2f809519
+      APK: Monolith-Setup-3.3.59-android-preview.1-android.apk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cd35f3c3ff167858f12385d92bb5bc0c79d648d3
+          persist-credentials: false
+      - uses: ./.github/actions/setup-monolith-android
+      - name: Retrieve the exact signed preview APK without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN" | jq -e --arg source "$SOURCE" '.head_sha == $source and .head_branch == "qa/android-preview-release"' >/dev/null
+          root="$RUNNER_TEMP/monolith-proof"
+          mkdir "$root"
+          name="monolith-android-preview-$SOURCE"
+          found=false
+          for n in {1..90}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN/artifacts" | jq -ec --arg name "$name" '[(.artifacts[] | select(.name == $name and .expired == false))] | select(length == 1) | .[0]' > "$root/meta.json"; then
+              found=true
+              break
+            fi
+            sleep 15
+          done
+          test "$found" = true
+          jq -e --arg source "$SOURCE" --argjson run "$QA_RUN" '.workflow_run.id == $run and .workflow_run.head_sha == $source and (.digest | test("^sha256:[0-9a-f]{64}$"))' "$root/meta.json" >/dev/null
+          artifact="$(jq -r .id "$root/meta.json")"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 180 \
+            -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" -o "$root/artifact.zip"
+          printf '%s  %s\n' "$(jq -r '.digest | sub("^sha256:"; "")' "$root/meta.json")" "$root/artifact.zip" | sha256sum --check --strict
+          cd "$root"
+          python3 - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          from zipfile import ZipFile
+          import json
+          import os
+
+          name = os.environ["APK"]
+          with ZipFile("artifact.zip") as source:
+              assert sorted(source.namelist()) == sorted([name, "receipt.json"])
+              receipt = json.loads(source.read("receipt.json"))
+              payload = source.read(name)
+          assert receipt["asset"] == name and receipt["gitSha"] == os.environ["SOURCE"]
+          assert receipt["appId"] == "com.monolith.daw.preview" and receipt["sha256"] == sha256(payload).hexdigest()
+          Path(name).write_bytes(payload)
+          Path("receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+          PY
+      - name: Verify installed preview renders Studio, runs transport and edits tempo
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin "$UI_FIXTURE"
+          git show "$UI_FIXTURE:tests/android/installed-smoke.py" > "$RUNNER_TEMP/installed-smoke.py"
+          export PREVIEW_STUDIO_SMOKE="$RUNNER_TEMP/installed-smoke.py"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+
+          script = Path("tests/preview/android-preview-launch.sh").read_text()
+          marker = "\npkg=com.monolith.daw.preview\n"
+          assert script.count(marker) == 1
+          prefix = script.split(marker, 1)[0]
+          body = """
+          fixture_package=com.google.android.apps.messaging
+          if adb -s "$device" shell pm path "$fixture_package" | grep -q '^package:'; then
+            timeout 15 adb -s "$device" shell am force-stop --user 0 "$fixture_package"
+          fi
+          python3 "$PREVIEW_STUDIO_SMOKE" --apk "$apk" --serial "$device" \
+            --package com.monolith.daw.preview --profile phone \
+            --artifacts "$RUNNER_TEMP/monolith-preview-ui"
+          """
+          Path(os.environ["RUNNER_TEMP"], "studio-proof.sh").write_text(prefix + "\n" + body, encoding="utf-8")
+          PY
+          bash "$RUNNER_TEMP/studio-proof.sh" "$RUNNER_TEMP/monolith-proof/$APK"
+          python3 - <<'PY'
+          from pathlib import Path
+          import json
+          import os
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "monolith-proof"
+          built = json.loads((root / "receipt.json").read_text(encoding="utf-8"))
+          proof = {"gitSha": built["gitSha"], "asset": built["asset"], "sha256": built["sha256"],
+                   "test": "installed-studio-transport-and-tempo", "qaRun": os.environ["QA_RUN"], "status": "passed"}
+          (root / "studio-proof.json").write_text(json.dumps(proof) + "\n", encoding="utf-8")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: monolith-preview-studio-diagnostics-${{ env.SOURCE }}
+          path: |
+            ${{ runner.temp }}/monolith-preview-ui/
+            ${{ runner.temp }}/monolith-android-emulator-*.log
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monolith-preview-studio-proof-${{ env.SOURCE }}
+          path: ${{ runner.temp }}/monolith-proof/studio-proof.json
+          if-no-files-found: error
+          retention-days: 7
