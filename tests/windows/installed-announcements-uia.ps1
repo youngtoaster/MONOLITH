@@ -14,6 +14,24 @@ public static class AnnouncementsWindow {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int cmd);
+  [StructLayout(LayoutKind.Sequential)] private struct Point { public int x; public int y; }
+  [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point p);
+  [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+  [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+  public static bool ClickWithinOwnedRoot(IntPtr root, uint owner, int x, int y) {
+    uint ownerCheck;
+    if (GetWindowThreadProcessId(root, out ownerCheck) == 0 || ownerCheck != owner || !IsWindowVisible(root) || GetForegroundWindow() != root)
+      return false;
+    var point = new Point { x = x, y = y };
+    if (GetAncestor(WindowFromPoint(point), 2) != root || !SetCursorPos(x, y) ||
+        GetAncestor(WindowFromPoint(point), 2) != root) return false;
+    mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+    mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+    return true;
+  }
 }
 '@
 $profile = Join-Path $env:RUNNER_TEMP ('app-qr-' + [Guid]::NewGuid().ToString('N'))
@@ -35,7 +53,7 @@ function Wait-For([scriptblock]$Condition, [int]$Seconds, [string]$Reason) {
   } while ($clock.Elapsed.TotalSeconds -lt $Seconds)
   throw $Reason
 }
-function Find-Named([string]$Label, $Root, [switch]$Prefix) {
+function Find-Named([string]$Label, $Root, [switch]$Prefix, [switch]$Button) {
   $scope = [System.Windows.Automation.TreeScope]::Descendants
   $predicate = [System.Windows.Automation.Condition]::TrueCondition
   if (!$Prefix) {
@@ -45,6 +63,7 @@ function Find-Named([string]$Label, $Root, [switch]$Prefix) {
   foreach ($item in $Root.FindAll($scope, $predicate)) {
     $prop = $item.Current
     if (!$prop.IsOffscreen -and $prop.IsEnabled -and
+      (!$Button -or $prop.ControlType -eq [System.Windows.Automation.ControlType]::Button) -and
       (!$Prefix -or ($prop.Name -and $prop.Name.StartsWith($Label, [StringComparison]::Ordinal)))) {
       return $item
     }
@@ -53,11 +72,29 @@ function Find-Named([string]$Label, $Root, [switch]$Prefix) {
 function Root { [System.Windows.Automation.AutomationElement]::FromHandle($window) }
 function Invoke-Control($Element) {
   $pattern = $null
-  if (!$Element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
-    throw "Missing Invoke UIA pattern: $($Element.Current.Name)"
+  if ($Element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+    $pattern.Invoke()
+    return
   }
-  $pattern.Invoke()
+  $pattern = $null
+  if ($Element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+    if ($pattern.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) { $pattern.Toggle() }
+    return
+  }
+  [void][AnnouncementsWindow]::SetForegroundWindow($window)
+  try { $Element.SetFocus() } catch {}
+  if ([AnnouncementsWindow]::GetForegroundWindow() -eq $window -and $Element.Current.HasKeyboardFocus) {
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    return
+  }
+  $bounds = $Element.Current.BoundingRectangle
+  if ($bounds.IsEmpty -or $bounds.Width -lt 10 -or $bounds.Height -lt 10 -or
+      ![AnnouncementsWindow]::ClickWithinOwnedRoot($window, [uint32]$app.Id,
+        [int]($bounds.X + $bounds.Width/2), [int]($bounds.Y + $bounds.Height/2))) {
+    throw "Cannot activate app control within the owned, foreground WebView2 root: $($Element.Current.Name)"
+  }
 }
+
 function Save-QrCrop($Element) {
   $b = $Element.Current.BoundingRectangle
   if ($b.IsEmpty -or $b.Width -lt 140 -or $b.Height -lt 140 -or $b.Width -gt 450 -or $b.Height -gt 450) {
@@ -109,10 +146,11 @@ try {
   $window = Wait-For { $app.Refresh(); if ($app.MainWindowTitle -ceq 'MONOLITH') { $app.MainWindowHandle } } 30 'No actual app HWND'
   [void][AnnouncementsWindow]::ShowWindow($window, 3)
   [void][AnnouncementsWindow]::SetForegroundWindow($window)
-  $announcements = Wait-For { Find-Named 'Announcements' (Root) } 40 'No actual startup Announcements tab (WebView2 UIA)'
+  $announcements = Wait-For { Find-Named 'Announcements' (Root) -Button } 40 'No actual startup Announcements tab (WebView2 UIA)'
   Invoke-Control $announcements
-  $card = Wait-For { Find-Named 'MONOLITH download' (Root) } 20 'No MONOLITH Android release card in Announcements'
+  $card = Wait-For { Find-Named 'MONOLITH download' (Root) -Button } 20 'No MONOLITH Android release card in Announcements'
   Invoke-Control $card
+  Write-Host 'Opened actual WebView2 MONOLITH download card.'
   $dialog = Wait-For { Find-Named $qrTitle (Root) } 10 'No MONOLITH Android download dialog'
   $asset = Wait-For { Find-Named 'QR code for the MONOLITH APK' (Root) } 25 'Live GitHub metadata did not produce a visible public Android QR'
   $null = Wait-For { Find-Named 'Android preview' (Root) } 8 'Installed WebView2 did not identify preview channel'
@@ -122,7 +160,8 @@ try {
   if (!$link.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$value) -or
       $value.Current.Value -cne $expected) { throw 'Actual WebView2 APK link differs from exact public preview asset' }
   Save-QrCrop $asset
-  $close = Wait-For { Find-Named 'Close' (Root) } 6 'No Close control to focus for Escape'
+  Write-Host 'Decoded exact public URL directly from the foreground native WebView2 QR.'
+  $close = Wait-For { Find-Named 'Close' (Root) -Button } 6 'No Close control to focus for Escape'
   [void][AnnouncementsWindow]::SetForegroundWindow($window)
   $close.SetFocus()
   if ([AnnouncementsWindow]::GetForegroundWindow() -ne $window -or !$close.Current.HasKeyboardFocus) {
@@ -130,7 +169,7 @@ try {
   }
   [Windows.Forms.SendKeys]::SendWait('{ESC}')
   $null = Wait-For { !(Find-Named $qrTitle (Root)) } 6 'Escape did not close the QR dialog'
-  $companion = Wait-For { Find-Named 'MONOLINK download' (Root) } 6 'Announcements or MONOLINK card disappeared after Escape'
+  $companion = Wait-For { Find-Named 'MONOLINK download' (Root) -Button } 6 'Announcements or MONOLINK card disappeared after Escape'
   Invoke-Control $companion
   $null = Wait-For { Find-Named $companionTitle (Root) } 8 'MONOLINK Android dialog did not open'
   $null = Wait-For { Find-Named 'No verified public MONOLINK APK' (Root) -Prefix } 10 'No honest unavailable message for MONOLINK'
