@@ -16,6 +16,36 @@ sys.modules[spec.name] = smoke
 spec.loader.exec_module(smoke)
 
 
+def launcher_anr_close_control(raw):
+    # Only the Android-owned Pixel Launcher prompt may be dismissed. Never
+    # dismiss an ANR for MONOLINK (or another process) and count the app as healthy.
+    system = smoke.nodes_from_dump(raw, "android")
+    if not any(node.exact("Pixel Launcher isn't responding") for node in system):
+        return None
+    buttons = [node for node in system if node.class_name == "android.widget.Button"
+               and node.enabled and node.clickable and node.exact("Close app")]
+    return buttons[0] if len(buttons) == 1 else None
+
+
+class PreviewEmulator(smoke.Emulator):
+    launcher_anr_dismissals = 0
+
+    def trees(self):
+        reply = self.run("shell", "uiautomator", "dump", "--compressed", self.remote, timeout=15)
+        if "dumped to:" not in reply.lower():
+            raise smoke.Failure("Android accessibility did not return a fresh hierarchy")
+        raw = self.run("exec-out", "cat", self.remote)
+        nodes = smoke.nodes_from_dump(raw, self.package)
+        if nodes:
+            return nodes
+        button = launcher_anr_close_control(raw)
+        if self.launcher_anr_dismissals < 2 and button is not None:
+            self.tap(button)
+            self.launcher_anr_dismissals += 1
+            print("Dismissed disposable emulator's Pixel Launcher ANR; retrying the MONOLINK UI.")
+        raise smoke.Failure("MONOLINK is not visible to Android accessibility")
+
+
 def view_state(nodes, phase, pairing_open=False):
     labels = {value for item in nodes for value in [item.text, item.description] if value}
     if "Save Project" in labels or "Export / Bounce Mix & Stems..." in labels:
@@ -112,7 +142,7 @@ def main():
         parser.error("APK path not found")
     report = None
     try:
-        report = smoke.Emulator(args)
+        report = PreviewEmulator(args) if args.public_preview else smoke.Emulator(args)
         # This gate proves it launches without needing any DAW (stable or
         # co-installable preview). Coexistence is a separate hardware gate.
         excluded = [DAW_ID, DAW_ID + ".preview"]

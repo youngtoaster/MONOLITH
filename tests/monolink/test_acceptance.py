@@ -160,6 +160,21 @@ class PackageTests(unittest.TestCase):
             with self.subTest(forbidden=forbidden), self.assertRaises(ValueError):
                 verify_native_graph.verify(good + f"{forbidden} v1.0\n", "lan")
 
+    def test_preview_dismisses_only_the_system_pixel_launcher_anr(self):
+        raw = """<hierarchy>
+          <node package="android" text="Pixel Launcher isn't responding" bounds="[0,0][200,100]" />
+          <node package="android" text="Close app" class="android.widget.Button"
+                enabled="true" clickable="true" bounds="[0,101][200,180]" />
+        </hierarchy>"""
+        button = installed_smoke.launcher_anr_close_control(raw)
+        self.assertIsNotNone(button)
+        self.assertEqual(button.center, (100, 140))
+        for wrong in (raw.replace("Pixel Launcher", "MONOLINK"),
+                      raw.replace('package="android"', 'package="com.monolith.monolink.preview"'),
+                      raw.replace('clickable="true"', 'clickable="false"'),
+                      raw.replace("Close app", "Wait")):
+            self.assertIsNone(installed_smoke.launcher_anr_close_control(wrong))
+
     def test_installed_view_needs_correct_phase_and_real_webview(self):
         node = installed_smoke.smoke.Node
         webview = node((0, 0, 640, 800), "", "", "android.webkit.WebView", False, True, False)
