@@ -314,7 +314,10 @@ pub struct MonitoredHost {
 impl MonitoredHost {
     pub fn try_accept(&self) -> io::Result<Option<crate::PendingHost>> {
         if self.monitor.is_revoked() {
-            return Err(denied());
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionRefused,
+                "Windows LAN route was revoked",
+            ));
         }
         self.host.try_accept()
     }

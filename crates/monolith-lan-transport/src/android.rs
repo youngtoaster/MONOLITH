@@ -1,6 +1,6 @@
 //! Android direct Wi-Fi route proof provided by the app-owned Kotlin probe.
 use crate::{
-    connect_pending, denied, monitor::LinkMonitor, PairingCode, PendingGuest, PrivateInterface,
+    denied, monitor::LinkMonitor, DialControl, PairingCode, PendingGuest, PrivateInterface,
 };
 use serde::Deserialize;
 use std::{io, net::Ipv4Addr, os::fd::AsRawFd};
@@ -46,10 +46,19 @@ impl WifiRoute {
         device_name: &str,
         latest: impl Fn() -> io::Result<WifiRoute> + Send + 'static,
     ) -> io::Result<(PendingGuest, LinkMonitor)> {
+        self.connect_monitored_controlled(&DialControl::new(), code, device_name, latest)
+    }
+    pub(crate) fn connect_monitored_controlled(
+        &self,
+        dial: &DialControl,
+        code: &PairingCode,
+        device_name: &str,
+        latest: impl Fn() -> io::Result<WifiRoute> + Send + 'static,
+    ) -> io::Result<(PendingGuest, LinkMonitor)> {
         if !self.same_route(&latest()?) {
             return Err(denied());
         }
-        let pending = self.connect_pending(code, device_name)?;
+        let pending = self.connect_pending(dial, code, device_name)?;
         let close = pending.revoker();
         let expected = self.clone();
         let monitor = LinkMonitor::start(
@@ -65,9 +74,14 @@ impl WifiRoute {
         Ok((pending, monitor))
     }
 
-    fn connect_pending(&self, code: &PairingCode, device_name: &str) -> io::Result<PendingGuest> {
+    fn connect_pending(
+        &self,
+        dial: &DialControl,
+        code: &PairingCode,
+        device_name: &str,
+    ) -> io::Result<PendingGuest> {
         let (handle, iface) = self.checked_handle(*code.address().ip())?;
-        connect_pending(iface, code, device_name, |socket| {
+        dial.connect(iface, code, device_name, |socket| {
             // Borrowed descriptor from the just-created, unconnected socket.
             // libandroid neither takes its ownership nor retargets the process.
             if unsafe { android_setsocknetwork(handle, socket.as_raw_fd()) } == 0 {

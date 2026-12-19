@@ -29,6 +29,7 @@ use subtle::ConstantTimeEq;
 
 #[cfg(target_os = "android")]
 pub mod android;
+pub mod lifecycle;
 pub mod monitor;
 #[cfg(target_os = "windows")]
 pub mod windows;
@@ -313,6 +314,35 @@ impl WireStream {
         let deadline = Instant::now() + limit;
         let mut len = [0u8; 4];
         self.read_exact_bounded(&mut len, deadline)?;
+        self.frame_body(len, deadline)
+    }
+    #[cfg_attr(not(any(windows, target_os = "android", test)), allow(dead_code))]
+    fn try_frame(&mut self, idle: Duration) -> io::Result<Option<Wire>> {
+        let mut len = [0u8; 4];
+        self.socket().set_read_timeout(Some(idle))?;
+        let result = match self {
+            Self::Host(s) => s.read(&mut len[..1]),
+            Self::Guest(s) => s.read(&mut len[..1]),
+        };
+        match result {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Ok(None)
+            }
+            Ok(0) => return Err(stopped()),
+            Err(e) => return Err(e),
+            Ok(_) => (),
+        }
+        // A timeout after the first plaintext framing byte is a failure.
+        let deadline = Instant::now() + IO_LIMIT;
+        self.read_exact_bounded(&mut len[1..], deadline)?;
+        self.frame_body(len, deadline).map(Some)
+    }
+    fn frame_body(&mut self, len: [u8; 4], deadline: Instant) -> io::Result<Wire> {
         let len = u32::from_be_bytes(len) as usize;
         if len == 0 || len > MAX_FRAME {
             return Err(invalid("LAN frame too large"));
@@ -611,53 +641,80 @@ pub fn connect_pending(
     device_name: &str,
     bind_platform_network: impl FnOnce(&Socket) -> io::Result<()>,
 ) -> io::Result<PendingGuest> {
-    let device_name = check_name(device_name)?;
-    if !interface.permits(*code.addr.ip()) {
-        return Err(denied());
+    DialControl::new().connect(interface, code, device_name, bind_platform_network)
+}
+
+#[derive(Clone)]
+pub(crate) struct DialControl(Arc<Life>);
+impl DialControl {
+    pub(crate) fn new() -> Self {
+        Self(Life::new())
     }
-    let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
-    bind_platform_network(&socket)?;
-    socket.bind(&SocketAddrV4::new(interface.ip(), 0).into())?;
-    socket.connect_timeout(&code.addr.into(), IO_LIMIT)?;
-    let socket: TcpStream = socket.into();
-    socket.set_nonblocking(false)?;
-    if socket.local_addr()?.ip() != interface.ip()
-        || socket.peer_addr()? != SocketAddr::V4(code.addr)
-    {
-        return Err(denied());
+    #[cfg_attr(not(any(windows, target_os = "android", test)), allow(dead_code))]
+    pub(crate) fn cancel(&self) {
+        self.0.stop();
     }
-    let provider = provider();
-    let verifier = Arc::new(PinnedCertificate {
-        fingerprint: code.fingerprint,
-        algorithms: provider.signature_verification_algorithms,
-    });
-    let mut tls = ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(tls_err)?
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth();
-    tls.alpn_protocols.push(ALPN.to_vec());
-    tls.resumption = rustls::client::Resumption::disabled();
-    let name = ServerName::try_from(TLS_NAME).map_err(|_| denied())?;
-    let mut stream = WireStream::Guest(StreamOwned::new(
-        ClientConnection::new(Arc::new(tls), name).map_err(tls_err)?,
-        socket,
-    ));
-    stream.handshake()?;
-    stream.send(&Wire::Hello {
-        token: URL_SAFE_NO_PAD.encode(code.token),
-        device_name,
-    })?;
-    if !matches!(stream.frame(IO_LIMIT)?, Wire::Pending) {
-        return Err(denied());
+    pub(crate) fn connect(
+        &self,
+        interface: PrivateInterface,
+        code: &PairingCode,
+        device_name: &str,
+        bind_platform_network: impl FnOnce(&Socket) -> io::Result<()>,
+    ) -> io::Result<PendingGuest> {
+        let life = self.0.clone();
+        life.active()?;
+        let device_name = check_name(device_name)?;
+        if !interface.permits(*code.addr.ip()) {
+            return Err(denied());
+        }
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
+        bind_platform_network(&socket)?;
+        socket.bind(&SocketAddrV4::new(interface.ip(), 0).into())?;
+        let interrupt: TcpStream = socket.try_clone()?.into();
+        life.attach(&interrupt)?;
+        life.active()?;
+        socket.connect_timeout(&code.addr.into(), IO_LIMIT)?;
+        life.active()?;
+        let socket: TcpStream = socket.into();
+        socket.set_nonblocking(false)?;
+        if socket.local_addr()?.ip() != interface.ip()
+            || socket.peer_addr()? != SocketAddr::V4(code.addr)
+        {
+            return Err(denied());
+        }
+        let provider = provider();
+        let verifier = Arc::new(PinnedCertificate {
+            fingerprint: code.fingerprint,
+            algorithms: provider.signature_verification_algorithms,
+        });
+        let mut tls = ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(tls_err)?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth();
+        tls.alpn_protocols.push(ALPN.to_vec());
+        tls.resumption = rustls::client::Resumption::disabled();
+        let name = ServerName::try_from(TLS_NAME).map_err(|_| denied())?;
+        let mut stream = WireStream::Guest(StreamOwned::new(
+            ClientConnection::new(Arc::new(tls), name).map_err(tls_err)?,
+            socket,
+        ));
+        stream.handshake()?;
+        life.active()?;
+        stream.send(&Wire::Hello {
+            token: URL_SAFE_NO_PAD.encode(code.token),
+            device_name,
+        })?;
+        if !matches!(stream.frame(IO_LIMIT)?, Wire::Pending) {
+            return Err(denied());
+        }
+        life.active()?;
+        Ok(PendingGuest {
+            stream: Some(stream),
+            life,
+        })
     }
-    let life = Life::new();
-    life.attach(stream.socket())?;
-    Ok(PendingGuest {
-        stream: Some(stream),
-        life,
-    })
 }
 pub struct PendingGuest {
     stream: Option<WireStream>,
@@ -722,6 +779,21 @@ impl Session {
                 payload,
             })
             .inspect_err(|_| self.life.stop())
+    }
+    #[cfg_attr(not(any(windows, target_os = "android", test)), allow(dead_code))]
+    pub(crate) fn try_receive(&mut self, idle: Duration) -> io::Result<Option<serde_json::Value>> {
+        self.life.active()?;
+        let parsed = self.stream.try_frame(idle).and_then(|frame| match frame {
+            None => Ok(None),
+            Some(Wire::Payload { channel, payload })
+                if payload.is_object()
+                    && decode32(&channel).is_ok_and(|got| bool::from(got.ct_eq(&self.channel))) =>
+            {
+                Ok(Some(payload))
+            }
+            _ => Err(denied()),
+        });
+        parsed.inspect_err(|_| self.life.stop())
     }
     /// Bounded receive. On timeout or malformed/partial frame, close instead of
     /// attempting to resynchronize against an ambiguous offset.
