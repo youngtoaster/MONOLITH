@@ -52,8 +52,8 @@ export function MonoLink({ adapter, wordmarkUrl }: { adapter?: MonoLinkAdapter; 
         <div>
           <span className="monolink-eyebrow">MONOLITH / STUDIO REMOTE</span>
           {wordmarkUrl ? <h1 className="monolink-wordmark">
-            <img src={wordmarkUrl} alt="MonoLink" decoding="async" />
-          </h1> : <h1>MonoLink</h1>}
+            <img src={wordmarkUrl} alt="MONOLINK" decoding="async" />
+          </h1> : <h1>MONOLINK</h1>}
         </div>
       </div>
       <span className={`monolink-status${connected ? ' monolink-status-live' : ''}`} role="status">
@@ -67,7 +67,7 @@ export function MonoLink({ adapter, wordmarkUrl }: { adapter?: MonoLinkAdapter; 
 
     <main className="monolink-main">
       {connected && adapter ? <>
-        <nav className="monolink-nav" aria-label="MonoLink view">
+        <nav className="monolink-nav" aria-label="MONOLINK view">
           <button type="button" aria-pressed={mode === 'controls'} onClick={() => setMode('controls')}>
             <SlidersHorizontal size={20} aria-hidden="true" /> Companion
           </button>

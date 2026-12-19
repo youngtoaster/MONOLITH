@@ -36,7 +36,7 @@ android {
     buildToolsVersion = "36.0.0"
     defaultConfig {
         applicationId = if (monolinkPhysicalQa) "com.monolith.monolink.lanqa" else "com.monolith.monolink"
-        manifestPlaceholders["monoLinkLauncherLabel"] = if (monolinkPhysicalQa) "MonoLink QA" else "MonoLink"
+        manifestPlaceholders["monoLinkLauncherLabel"] = if (monolinkPhysicalQa) "MONOLINK QA" else "@string/monolink_app_name"
         minSdk = 26
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

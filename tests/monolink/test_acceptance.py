@@ -9,8 +9,8 @@ import verify_apk
 import verify_native_graph
 
 BADGING = """package: name='com.monolith.monolink' versionCode='1' versionName='0.1.0'
-application-label:'MonoLink'
-launchable-activity: name='com.monolith.monolink.MainActivity'
+application-label:'MONOLINK'
+launchable-activity: name='com.monolith.monolink.MainActivity'  label='MONOLINK' icon=''
 """
 LAN_BADGING = BADGING + """uses-permission: name='android.permission.INTERNET'
 uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
@@ -38,6 +38,22 @@ class PackageTests(unittest.TestCase):
                 verify_apk.verify_badging(LAN_BADGING + line, "lan")
         with self.assertRaisesRegex(ValueError, "not interchangeable"):
             verify_apk.verify_badging(BADGING.replace("com.monolith.monolink", "com.monolith.daw"), "shell")
+
+    def test_application_and_launcher_labels_and_aapt_padding_are_exact(self):
+        self.assertEqual(verify_apk.verify_badging(BADGING.replace("  label=", " label="), "shell"),
+                         ("1", "0.1.0"))
+        self.assertEqual(verify_apk.verify_badging(BADGING.replace("  label=", "\tlabel="), "shell"),
+                         ("1", "0.1.0"))
+        with self.assertRaisesRegex(ValueError, "exactly one launcher"):
+            verify_apk.verify_badging(BADGING + "launchable-activity: name='malformed'\n", "shell")
+        for wrong in (
+            BADGING.replace("application-label:'MONOLINK'", "application-label:'MonoLink'"),
+            BADGING.replace(" label='MONOLINK'", " label='MonoLink'"),
+            BADGING.replace(" label='MONOLINK'", " label=''"),
+            BADGING.replace("application-label:'MONOLINK'", "application-label:'MONOLINK QA'"),
+        ):
+            with self.subTest(badging=wrong), self.assertRaisesRegex(ValueError, "label MONOLINK"):
+                verify_apk.verify_badging(wrong, "shell")
 
     def test_receiver_permission_is_exact_and_signature_only(self):
         permission = verify_apk.ANDROIDX_RECEIVER_PERMISSION
@@ -88,7 +104,8 @@ class PackageTests(unittest.TestCase):
         qa = verify_apk.PHYSICAL_QA_APP_ID
         qa_receiver = qa + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
         badge = LAN_BADGING.replace("package: name='com.monolith.monolink'", f"package: name='{qa}'")
-        badge = badge.replace("application-label:'MonoLink'", "application-label:'MonoLink QA'")
+        badge = badge.replace("application-label:'MONOLINK'", "application-label:'MONOLINK QA'")
+        badge = badge.replace(" label='MONOLINK'", " label='MONOLINK QA'")
         badge += f"\napplication-debuggable\nuses-permission: name='{qa_receiver}'\n"
         tree = (f'  E: manifest\n    E: permission\n      A: android:name(0x01010003)="{qa_receiver}"\n'
                 '      A: android:protectionLevel(0x01010009)=0x00000002\n')
@@ -151,7 +168,7 @@ class PackageTests(unittest.TestCase):
         webview = node((0, 0, 640, 800), "", "", "android.webkit.WebView", False, True, False)
         def control(label):
             return node((10, 10, 40, 40), label, "", "android.widget.Button", True, True, True)
-        nodes = [webview, control("MonoLink"), control("Not connected"), control("Pair with Windows")]
+        nodes = [webview, control("MONOLINK"), control("Not connected"), control("Pair with Windows")]
         self.assertTrue(installed_smoke.view_state(nodes, "lan"))
         self.assertFalse(installed_smoke.view_state(nodes, "shell"))
         with self.assertRaises(installed_smoke.smoke.Failure):

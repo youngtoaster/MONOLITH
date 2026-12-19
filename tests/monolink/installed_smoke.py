@@ -5,7 +5,7 @@ import importlib.util
 from pathlib import Path
 import sys
 
-from verify_apk import APP_ID, DAW_ID, PHYSICAL_QA_APP_ID
+from verify_apk import APP_ID, APP_LABEL, DAW_ID, PHYSICAL_QA_APP_ID
 
 spec = importlib.util.spec_from_file_location(
     "shared_android_smoke", Path(__file__).parents[1] / "android" / "installed-smoke.py")
@@ -22,7 +22,7 @@ def view_state(nodes, phase, pairing_open=False):
         if {"Studio Link", "Windows pairing code", "Connect"} <= labels and smoke.app_view(nodes):
             return True
         return False
-    baseline = "MonoLink" in labels and smoke.app_view(nodes)
+    baseline = APP_LABEL in labels and smoke.app_view(nodes)
     if phase == "shell":
         return baseline and "Pairing unavailable" in labels
     return (baseline and "Not connected" in labels and

@@ -11,6 +11,8 @@ import sys
 from zipfile import BadZipFile, ZipFile
 
 APP_ID = "com.monolith.monolink"
+APP_LABEL = "MONOLINK"
+PHYSICAL_QA_LABEL = "MONOLINK QA"
 PHYSICAL_QA_APP_ID = APP_ID + ".lanqa"
 DAW_ID = "com.monolith.daw"
 ABIS = {"arm64-v8a": 183, "x86_64": 62}
@@ -31,12 +33,18 @@ def verify_badging(text, phase, allow_debug=False, *, manifest_tree=None, physic
     _, code, version = packages[0]
     if not re.fullmatch(r"[1-9][0-9]{0,9}", code) or not version.strip():
         raise ValueError("Expected a nonzero versionCode and an explicit versionName.")
+    expected_label = PHYSICAL_QA_LABEL if physical_qa else APP_LABEL
     labels = re.findall(r"^application-label:'([^']+)'", text, re.M)
-    if labels != ["MonoLink QA" if physical_qa else "MonoLink"]:
-        raise ValueError("APK launcher label does not match its expected identity.")
-    launchers = re.findall(r"^launchable-activity: name='([^']+)'", text, re.M)
-    if len(launchers) != 1 or not launchers[0].startswith(APP_ID + "."):
-        raise ValueError("Expected one launcher in MonoLink's own namespace.")
+    if labels != [expected_label]:
+        raise ValueError(f"Expected the application label {expected_label}.")
+    launchers = re.findall(r"^launchable-activity:[^\r\n]*", text, re.M)
+    if len(launchers) != 1:
+        raise ValueError("Expected exactly one launcher activity.")
+    launcher = re.match(r"^launchable-activity:[ \t]+name='([^']+)'[ \t]+label='([^']*)'", launchers[0])
+    if not launcher or not launcher.group(1).startswith(APP_ID + "."):
+        raise ValueError("Expected one launcher in MONOLINK's own namespace.")
+    if launcher.group(2) != expected_label:
+        raise ValueError(f"Expected the resolved launcher activity label {expected_label}.")
     if not allow_debug and re.search(r"^application-debuggable\s*$", text, re.M):
         raise ValueError("Debuggable APK refused; pass --allow-debug only for isolated QA.")
     requests = re.findall(r"^uses-permission[^:]*: name='([^']+)'", text, re.M)
@@ -194,7 +202,10 @@ def main():
         ], text=True, timeout=25), args.signer_sha256)
         with args.apk.open("rb") as apk:
             digest = hashlib.file_digest(apk, "sha256").hexdigest()
-        print(json.dumps({"package": PHYSICAL_QA_APP_ID if args.physical_qa else APP_ID, "phase": args.phase, "abi": sorted(ABIS),
+        app_label = PHYSICAL_QA_LABEL if args.physical_qa else APP_LABEL
+        print(json.dumps({"package": PHYSICAL_QA_APP_ID if args.physical_qa else APP_ID,
+                          "applicationLabel": app_label, "launcherLabel": app_label,
+                          "phase": args.phase, "abi": sorted(ABIS),
                           "versionName": version, "versionCode": int(code), "sha256": digest,
                           "signerSha256": signer}, sort_keys=True))
         return 0

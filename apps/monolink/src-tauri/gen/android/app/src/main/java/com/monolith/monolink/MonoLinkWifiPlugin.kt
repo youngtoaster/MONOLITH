@@ -44,7 +44,7 @@ class MonoLinkWifiPlugin(private val owner: Activity) : Plugin(owner) {
             val peer = numericIpv4(args.peerIpv4) ?: throw IOException(denied)
             if (Build.VERSION.SDK_INT >= 37 && owner.applicationInfo.targetSdkVersion >= 37 &&
                 ContextCompat.checkSelfPermission(owner, "android.permission.ACCESS_LOCAL_NETWORK") != PackageManager.PERMISSION_GRANTED) {
-                throw IOException("Allow local network access to pair MonoLink.")
+                throw IOException("Allow local network access to pair MONOLINK.")
             }
             val cm = owner.getSystemService(ConnectivityManager::class.java) ?: throw IOException(denied)
             val active = cm.activeNetwork ?: throw IOException(denied)
