@@ -1,4 +1,7 @@
 //! Exact Windows interface and routing checks. No firewall modification.
+#[cfg(all(feature = "windows-discovery-qa", debug_assertions))]
+#[path = "windows_announcement.rs"]
+pub(crate) mod announcement;
 use crate::{denied, monitor::LinkMonitor, Host, PairingCode, PrivateInterface};
 use std::sync::Arc;
 use std::{
@@ -225,7 +228,12 @@ impl Selection {
             },
             move || stop.stop(),
         )?;
-        Ok((MonitoredHost { host, monitor }, code))
+        Ok((MonitoredHost {
+            host,
+            monitor,
+            #[cfg(all(feature = "windows-discovery-qa", debug_assertions))]
+            selected: self.clone(),
+        }, code))
     }
 }
 
@@ -310,6 +318,8 @@ pub fn interfaces() -> io::Result<Vec<Selection>> {
 pub struct MonitoredHost {
     host: Arc<Host>,
     monitor: LinkMonitor,
+    #[cfg(all(feature = "windows-discovery-qa", debug_assertions))]
+    selected: Selection,
 }
 impl MonitoredHost {
     pub fn try_accept(&self) -> io::Result<Option<crate::PendingHost>> {

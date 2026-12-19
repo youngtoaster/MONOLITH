@@ -31,9 +31,13 @@ late success using its original exact scope; mirror teardown for a completed
 registration. If cleanup cannot be confirmed, mark discovery unavailable and do not launch
 another announcement. Retain the exact lease needed to remove a late success. The independent transport must still reject
 commands and stop when eligibility changes. Handle process exit separately
-using the OS lifetime guarantee and retained callback ownership. No Win32
-bindings, socket, credential, advertisement or product wiring are included in
-this inert prototype.
+using the OS lifetime guarantee and retained callback ownership. The initial platform-independent prototype does not itself call Win32.
+The separate `windows-discovery-qa` crate feature now compiles the scoped
+Windows adapter in debug builds only, with no product caller or feature
+forwarder. Its adapter attests an already monitored host, exact socket's
+current bound IPv4/port, and current private hardware Wi-Fi index. Windows CI
+compiles the FFI and executes only fabricated callback/lease tests. It never
+calls native registration in CI.
 
 Before activation, verify the synthetic target actually resolves to exactly
 the Windows Wi-Fi IPv4 from Android (with no machine hostname), and capture
@@ -55,3 +59,14 @@ Run the isolated adapter policy tests with
 `cargo test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --test windows_discovery_policy`.
 The test target imports the mock policy only; the normal transport library
 does not link it.
+
+The QA adapter requires an exact, non-wildcard callback echo before reporting
+availability. Missing address, zero/wrong interface, replaced name, expanded
+TXT or an unproven cancellation are not accepted. Microsoft's documentation
+does not establish that all Windows versions echo every requested address
+field, or that the custom SRV target really resolves as intended on a second
+device. A fail-closed mismatch must remain unavailable pending physical
+verification, not be bypassed by accepting the real hostname or broadening
+the bind. Each operation retains the request and pointer storage; callback
+dispatch uses a monotonically allocated opaque cookie. A lease without a
+confirmed terminal event is not freed or replaced mid-process.

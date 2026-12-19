@@ -6,6 +6,7 @@ publish = false
 
 [features]
 physical-device-qa = []
+windows-discovery-qa = ["windows-sys/Win32_NetworkManagement_Dns"]
 
 [dependencies]
 base64 = "0.22"

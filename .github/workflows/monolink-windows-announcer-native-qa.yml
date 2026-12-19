@@ -1,0 +1,24 @@
+name: MonoLink Windows DNS-SD adapter mock-only QA
+on:
+  push:
+    branches: [qa/monolink-windows-announcer-native]
+    paths:
+      - .github/workflows/monolink-windows-announcer-native-qa.yml
+      - crates/monolith-lan-transport/**
+permissions:
+  contents: read
+jobs:
+  windows-compile-and-mocks:
+    if: github.repository == 'youngtoaster/MONOLITH'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check the locked Windows-only QA FFI without invoking DNS or opening sockets
+        run: cargo check --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --features windows-discovery-qa --lib
+      - name: Check only fabricated callback data and ownership retirement
+        run: cargo test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --features windows-discovery-qa --lib windows_discovery_mock
+      - name: Exercise mocked DNS-SD effect lifecycle
+        run: cargo test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --test windows_discovery_policy

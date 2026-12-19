@@ -29,6 +29,10 @@ use subtle::ConstantTimeEq;
 
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(all(windows, feature = "windows-discovery-qa", not(debug_assertions)))]
+compile_error!("Windows discovery is reserved for isolated debug QA.");
+#[cfg(all(windows, feature = "windows-discovery-qa", debug_assertions))]
+mod announcement;
 pub mod lifecycle;
 pub mod monitor;
 pub mod product_wire;
