@@ -1,0 +1,28 @@
+name: MonoLink RFC 9266 full display compatibility (QA only)
+
+on:
+  push:
+    branches: [qa/monolink-rfc9266-decimal]
+    paths:
+      - .github/workflows/monolink-rfc9266-decimal-qa.yml
+      - crates/monolith-lan-transport/tests/rfc9266_decimal_compat.rs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inert-mtls:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/monolink-rfc9266-decimal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test in-memory mutual TLS and full decimal display only
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --test rfc9266_decimal_compat
