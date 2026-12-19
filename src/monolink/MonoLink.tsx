@@ -3,6 +3,7 @@ import { Cable, Laptop, ListMusic, Radio, SlidersHorizontal, Wifi, WifiOff } fro
 import { LanCompanion } from '../components/LanCompanion';
 import { LanPairingDialog, type LanPairingAction } from '../components/LanPairingDialog';
 import type { MonoLinkAdapter, MonoLinkState } from './contract';
+import { MonoLinkRiff } from './MonoLinkRiff';
 import './monolink.css';
 
 const unavailable: MonoLinkState = {
@@ -12,7 +13,7 @@ const unavailable: MonoLinkState = {
 const noSubscription = () => () => {};
 const noState = () => unavailable;
 
-export function MonoLink({ adapter }: { adapter?: MonoLinkAdapter }) {
+export function MonoLink({ adapter, wordmarkUrl }: { adapter?: MonoLinkAdapter; wordmarkUrl?: string }) {
   const subscribe = useCallback((listener: () => void) => adapter ? adapter.subscribe(listener) : noSubscription(),
     [adapter]);
   const getState = useCallback(() => adapter ? adapter.getState() : unavailable, [adapter]);
@@ -36,8 +37,14 @@ export function MonoLink({ adapter }: { adapter?: MonoLinkAdapter }) {
   return <div className="monolink-shell">
     <header className="monolink-header">
       <div className="monolink-identity">
-        <span className="monolink-glyph" aria-hidden="true"><Cable size={25} /></span>
-        <div><span className="monolink-eyebrow">MONOLITH / STUDIO REMOTE</span><h1>MonoLink</h1></div>
+        {!wordmarkUrl && <span className="monolink-glyph" aria-hidden="true"><Cable size={25} /></span>}
+        <div>
+          <span className="monolink-eyebrow">MONOLITH / STUDIO REMOTE</span>
+          {wordmarkUrl ? <h1 className="monolink-wordmark">
+            <span className="monolink-wordmark-text">MonoLink</span>
+            <img src={wordmarkUrl} alt="" aria-hidden="true" decoding="async" />
+          </h1> : <h1>MonoLink</h1>}
+        </div>
       </div>
       <span className={`monolink-status${connected ? ' monolink-status-live' : ''}`} role="status">
         {connected ? <Wifi size={16} aria-hidden="true" /> : <WifiOff size={16} aria-hidden="true" />}
@@ -87,6 +94,7 @@ export function MonoLink({ adapter }: { adapter?: MonoLinkAdapter }) {
         {capable
           ? <p className="monolink-note">On Windows, open Studio Link to get a code. Both devices must be on the same trusted Wi-Fi.</p>
           : <p className="monolink-note">This build can’t pair with Windows. No project data or controls are available offline.</p>}
+        {!dialogOpen && !pairing && state.pairing.phase !== 'connected' && <MonoLinkRiff />}
       </section>}
     </main>
     <footer className="monolink-footer"><span>LOCAL WI-FI ONLY</span><span>No cloud relay · Windows keeps your project</span></footer>

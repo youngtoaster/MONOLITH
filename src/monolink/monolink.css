@@ -39,6 +39,33 @@ body { margin: 0; }
   color: #08171e; background: #a2ecf3;
 }
 .monolink-identity h1 { margin: .05rem 0 0; font-size: 1.5rem; line-height: 1.05; }
+.monolink-wordmark {
+  position: relative;
+  width: clamp(9.75rem, 50vw, 16rem);
+  max-width: 100%;
+  height: clamp(1.45rem, 6.6vw, 2.2rem);
+  overflow: hidden;
+  border-radius: .3rem;
+  background: #101114;
+}
+.monolink-wordmark img {
+  display: block;
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: 50%;
+  width: 100%;
+  height: auto;
+  transform: translateY(-50%);
+}
+.monolink-wordmark-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .monolink-eyebrow, .monolink-footer span:first-child {
   font: 750 .66rem/1.4 system-ui, sans-serif; color: #a2ecf3; letter-spacing: .14em;
 }
@@ -77,3 +104,58 @@ body { margin: 0; }
   .monolink-shell { gap: .9rem; }
   .monolink-welcome { margin-top: .25rem; }
 }
+
+.monolink-riff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .35rem .75rem;
+  margin: 1rem auto 0;
+  max-width: 26rem;
+  padding: .5rem .65rem;
+  border: 1px solid #354c5a;
+  border-radius: .75rem;
+  background: #111e28;
+  text-align: start;
+}
+.monolink-riff-content {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-items: center;
+  gap: 0 .55rem;
+  min-width: 0;
+  flex: 1 1 12rem;
+}
+.monolink-riff .riff-avatar { display: contents; }
+.monolink-riff .riff-avatar[data-preview='true'] .riff-avatar-button {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  inline-size: 52px;
+  block-size: 52px;
+}
+.monolink-riff-copy { grid-column: 2; grid-row: 1; min-width: 0; }
+.monolink-riff-copy strong, .monolink-riff-copy small { display: block; }
+.monolink-riff-copy strong { color: #a2ecf3; }
+.monolink-riff-copy small { color: #b5cdd4; overflow-wrap: anywhere; }
+.monolink-riff .riff-avatar[data-preview='true'] .riff-avatar-announcement {
+  position: static;
+  grid-column: 2;
+  grid-row: 2;
+  min-width: 0;
+}
+.monolink-riff .riff-avatar-reply { width: auto; max-width: none; padding: .25rem .35rem; }
+.monolink-riff-toggle {
+  appearance: none;
+  min-height: 44px;
+  margin-left: auto;
+  padding: .25rem .6rem;
+  border: 1px solid #44616d;
+  border-radius: .55rem;
+  background: #182c38;
+  color: #d7f0f3;
+  cursor: pointer;
+  font: 650 .77rem/1.1 system-ui, sans-serif;
+}
+.monolink-riff-toggle:focus-visible { outline: 2px solid #9be9f3; outline-offset: 2px; }

@@ -1,7 +1,7 @@
 name: MonoLink standalone Android QA
 on:
   push:
-    branches: [qa/monolink-integration, qa/monolink-wired-integrated]
+    branches: [qa/monolink-integration, qa/monolink-wired-integrated, qa/monolink-official-art-riff]
     paths:
       - .github/workflows/monolink-integrated-qa.yml
       - apps/monolink/**
@@ -44,6 +44,9 @@ jobs:
           "$MONOLITH_ANDROID_TOOLS/zipalign" -c -P 16 4 "$apk"
           python3 tests/monolink/verify_apk.py --phase lan --allow-debug --apk "$apk" \
             --aapt2 "$MONOLITH_ANDROID_TOOLS/aapt2" --apksigner "$MONOLITH_ANDROID_TOOLS/apksigner"
+          if [[ -f src/monolink/assets/monolink-official-wordmark.jpg ]]; then
+            python3 tests/monolink/verify_brand_assets.py "$apk" "$MONOLITH_ANDROID_TOOLS/aapt2" "apps/monolink/dist"
+          fi
           printf 'MONOLINK_QA_APK=%s\n' "$apk" >> "$GITHUB_ENV"
       - name: Launch the exact APK without any DAW installed on the emulator
         shell: bash

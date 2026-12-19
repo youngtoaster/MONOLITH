@@ -22,9 +22,28 @@ def exercise(page, url, width, height, touch):
                else (external.append(route.request.url), route.abort()))
     page.goto(url)
     expect(page.get_by_role("heading", name="MonoLink", exact=True)).to_be_visible()
+    wordmark = page.locator(".monolink-wordmark img")
+    expect(wordmark).to_be_visible()
+    assert wordmark.evaluate("(node) => node.complete && node.naturalWidth === 2048")
+    assert wordmark.bounding_box()["width"] >= 150
     expect(page.locator(".monolink-status")).to_have_text("Pairing unavailable")
     expect(page.get_by_role("button", name="Pair with Windows")).to_be_disabled()
     expect(page.get_by_role("navigation", name="MonoLink view")).to_have_count(0)
+    riff = page.get_by_role("complementary", name="RIFF studio companion")
+    greet = riff.get_by_role("button", name="Say hi to RIFF")
+    expect(greet).to_be_visible()
+    assert greet.bounding_box()["height"] >= 44
+    assert riff.locator(".riff-avatar-figure").evaluate("(node) => getComputedStyle(node).animationName") == "none"
+    activate(greet)
+    expect(riff.get_by_text("Let’s make some noise!")).to_be_visible()
+    expect(page.get_by_role("button", name="Pair with Windows")).to_be_disabled()
+    activate(riff.get_by_role("button", name="Hide RIFF"))
+    expect(greet).to_have_count(0)
+    page.reload()
+    expect(riff.get_by_role("button", name="Show RIFF")).to_be_visible()
+    expect(greet).to_have_count(0)
+    activate(riff.get_by_role("button", name="Show RIFF"))
+    expect(greet).to_be_visible()
     no_overflow(page)
 
     page.goto(url + 'fixture.html')
@@ -34,11 +53,15 @@ def exercise(page, url, width, height, touch):
     dialog.get_by_label("Windows pairing code").fill(page.evaluate("monoLinkFixture.code"))
     activate(dialog.get_by_role("button", name="Connect"))
     expect(dialog.get_by_role("heading", name="Waiting for Windows approval")).to_be_visible()
+    expect(page.get_by_role("complementary", name="RIFF studio companion")).to_have_count(0)
     expect(page.get_by_text("Windows session", exact=True)).to_have_count(0)
-    activate(dialog.get_by_role("button", name="Close"))
     expect(page.get_by_role("navigation", name="MonoLink view")).to_have_count(0)
+    # Closing a pending dialog cancels its run. Receive host approval
+    # before dismissing the now-connected dialog.
     page.evaluate("monoLinkFixture.approve()")
     expect(page.locator(".monolink-status")).to_have_text("Connected to Windows")
+    activate(dialog.get_by_role("button", name="Close"))
+    expect(page.get_by_role("complementary", name="RIFF studio companion")).to_have_count(0)
     nav = page.get_by_role("navigation", name="MonoLink view")
     controls = nav.get_by_role("button", name="Companion")
     assert controls.bounding_box()["height"] >= 44
