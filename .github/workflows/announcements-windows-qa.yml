@@ -82,9 +82,10 @@ jobs:
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/windows/installed-announcements-uia.ps1 -InstalledExe "$env:QA_INSTALLED_APP" -Evidence "$env:RUNNER_TEMP/announcements-proof"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload proof only (not installer or executable)
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: windows-announcements-proof-${{ github.sha }}
           path: ${{ runner.temp }}/announcements-proof/
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 5

@@ -53,7 +53,7 @@ function Wait-For([scriptblock]$Condition, [int]$Seconds, [string]$Reason) {
   } while ($clock.Elapsed.TotalSeconds -lt $Seconds)
   throw $Reason
 }
-function Find-Named([string]$Label, $Root, [switch]$Prefix, [switch]$Button) {
+function Find-Named([string]$Label, $Root, [switch]$Prefix, [switch]$Button, [switch]$Edit) {
   $scope = [System.Windows.Automation.TreeScope]::Descendants
   $predicate = [System.Windows.Automation.Condition]::TrueCondition
   if (!$Prefix) {
@@ -64,6 +64,7 @@ function Find-Named([string]$Label, $Root, [switch]$Prefix, [switch]$Button) {
     $prop = $item.Current
     if (!$prop.IsOffscreen -and $prop.IsEnabled -and
       (!$Button -or $prop.ControlType -eq [System.Windows.Automation.ControlType]::Button) -and
+      (!$Edit -or $prop.ControlType -eq [System.Windows.Automation.ControlType]::Edit) -and
       (!$Prefix -or ($prop.Name -and $prop.Name.StartsWith($Label, [StringComparison]::Ordinal)))) {
       return $item
     }
@@ -155,12 +156,21 @@ try {
   $asset = Wait-For { Find-Named 'QR code for the MONOLITH APK' (Root) } 25 'Live GitHub metadata did not produce a visible public Android QR'
   $null = Wait-For { Find-Named 'Android preview' (Root) } 8 'Installed WebView2 did not identify preview channel'
   $null = Wait-For { Find-Named 'v3.3.59-android-preview.1' (Root) } 8 'Installed WebView2 did not expose the expected preview version'
-  $link = Wait-For { Find-Named 'Direct GitHub APK link' (Root) } 8 'Installed WebView2 did not expose the direct APK URL'
-  $value = $null
-  if (!$link.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$value) -or
-      $value.Current.Value -cne $expected) { throw 'Actual WebView2 APK link differs from exact public preview asset' }
   Save-QrCrop $asset
   Write-Host 'Decoded exact public URL directly from the foreground native WebView2 QR.'
+  $null = Wait-For { Find-Named 'Download MONOLITH Android APK from GitHub' (Root) } 8 'No accessible direct-download link in the installed app'
+  $link = Find-Named 'Direct GitHub APK link' (Root) -Edit
+  $value = $null
+  if ($link -and $link.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$value)) {
+    if ($value.Current.Value -cne $expected) { throw 'Installed WebView2 returned an unexpected APK URL from the named editable UIA control.' }
+    Write-Host 'Actual read-only URL field ValuePattern matches the independently decoded QR.'
+  } else {
+    Set-Clipboard -Value 'MONOLITH QA waiting for the app Copy link action'
+    $copy = Wait-For { Find-Named 'Copy link' (Root) -Button } 5 'No scoped Copy button when UIA ValuePattern is unavailable'
+    Invoke-Control $copy
+    $null = Wait-For { (Get-Clipboard -Raw) -ceq $expected } 8 'Actual app Copy link did not place the exact public APK URL on the disposable clipboard.'
+    Write-Host 'Actual app clipboard action matches the independently decoded QR.'
+  }
   $close = Wait-For { Find-Named 'Close' (Root) -Button } 6 'No Close control to focus for Escape'
   [void][AnnouncementsWindow]::SetForegroundWindow($window)
   $close.SetFocus()
