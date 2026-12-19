@@ -35,6 +35,7 @@ import {
   Undo2,
   Users,
   VolumeX,
+  Wifi,
   Youtube,
   Zap,
 } from 'lucide-react';
@@ -45,7 +46,7 @@ import { projectImportFormats } from '../engine/projectImportFormats';
 import { useDawStore } from '../store/useDawStore';
 import { NOTE_NAMES, beatsToBarBeatTick, secondsToTimecode } from '../utils/dawMath';
 
-export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) => {
+export const TopControlBar: React.FC<{ riff?: React.ReactNode; openLanHost?: () => void }> = ({ riff, openLanHost }) => {
   const projectTitle = useDawStore((s) => s.projectTitle);
   const bpm = useDawStore((s) => s.bpm);
   const timeSigNum = useDawStore((s) => s.timeSigNum);
@@ -614,6 +615,18 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                   <RefreshCw className="w-3.5 h-3.5 text-[#38B2C4]" />
                   <span>Check for Updates (GitHub)...</span>
                 </button>
+                {openLanHost && <button
+                  type="button"
+                  role="menuitem" tabIndex={-1}
+                  onClick={() => {
+                    closeFileMenuAndFocus();
+                    openLanHost();
+                  }}
+                  className="text-[#EEF1F6] hover:bg-white/[0.07]"
+                >
+                  <Wifi className="w-3.5 h-3.5 text-[#38B2C4]" aria-hidden="true" />
+                  <span>MonoLink Studio Link...</span>
+                </button>}
                 <button
                   type="button"
                   role="menuitem" tabIndex={-1}
