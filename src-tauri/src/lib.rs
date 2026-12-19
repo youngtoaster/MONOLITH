@@ -1578,9 +1578,27 @@ fn get_lan_native_capability() -> bool {
     false
 }
 
+#[cfg(feature = "studio-link-native-qa")]
+mod lan_ipc;
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_monolith_daw_MainActivity_nativeStudioLinkForeground(
+    _env: *mut std::ffi::c_void,
+    _activity: *mut std::ffi::c_void,
+    foreground: u8,
+) {
+    #[cfg(feature = "studio-link-native-qa")]
+    lan_ipc::android_foreground(foreground != 0);
+    #[cfg(not(feature = "studio-link-native-qa"))]
+    let _ = foreground;
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
+    #[cfg(feature = "studio-link-native-qa")]
+    let builder = builder.plugin(lan_ipc::init());
     #[cfg(not(target_os = "android"))]
     let builder = builder.manage(create_app_state());
     #[cfg(target_os = "android")]
@@ -1663,6 +1681,11 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(feature = "studio-link-native-qa")]
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                use tauri::Manager;
+                lan_ipc::app_close(window.app_handle());
+            }
             #[cfg(target_os = "android")]
             let _ = (window, event);
             #[cfg(not(target_os = "android"))]
@@ -1777,6 +1800,8 @@ pub fn run() {
         .expect("error while building Monolith DAW")
         .run(|app, event| {
             use tauri::Manager;
+            #[cfg(feature = "studio-link-native-qa")]
+            if matches!(event, tauri::RunEvent::Exit) { lan_ipc::app_close(app); }
             if matches!(event, tauri::RunEvent::Exit) {
                 let presence = app.state::<discord_daw_presence::DawDiscordPresence>();
                 tauri::async_runtime::block_on(presence.shutdown());

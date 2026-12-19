@@ -6,5 +6,16 @@ fn main() {
         println!("cargo:rustc-link-arg-cdylib=-Wl,-z,max-page-size=16384");
         println!("cargo:rustc-link-arg-cdylib=-Wl,-z,common-page-size=16384");
     }
-    tauri_build::build();
+    let studio_link = tauri_build::InlinedPlugin::new().commands(&[
+        "get_lan_native_capability",
+        "lan_list_private_interfaces",
+        "lan_start_host",
+        "lan_connect",
+        "lan_approve_peer",
+        "lan_poll",
+        "lan_send",
+        "lan_stop",
+    ]);
+    tauri_build::try_build(tauri_build::Attributes::new().plugin("studio-link", studio_link))
+        .expect("build Tauri application permissions");
 }

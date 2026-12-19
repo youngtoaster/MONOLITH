@@ -31,6 +31,8 @@ use subtle::ConstantTimeEq;
 pub mod android;
 pub mod lifecycle;
 pub mod monitor;
+pub mod product_wire;
+pub mod registry;
 #[cfg(target_os = "windows")]
 pub mod windows;
 

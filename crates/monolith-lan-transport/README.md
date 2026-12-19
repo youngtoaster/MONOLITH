@@ -91,3 +91,37 @@ bounded event page. Poll advances acknowledgments only to a cursor returned
 by that run; invalid cursors, queue overflow, protocol failure and revoked
 routes close the sockets and tell the client to discard pending events.
 One can only replace a stopped worker after it has actually exited.
+
+## Tauri QA registry (hard disabled)
+
+The isolated app feature `studio-link-native-qa` compiles an IPC plugin, but
+the installed-platform capability remains hard-coded false, including when
+that feature is selected. The normal build does not link this optional crate
+or install its IPC handlers. No UI mount, local HTTP service, tunnel, relay,
+or localhost fallback is provided. Do not change the hard gate until the
+approved installed-device matrix passes.
+
+The `studio-link` plugin ACL only allows bundled `main` on Windows/Android.
+The plugin independently checks the trusted URL and rejects detached/remote
+windows. Each selector is a native remapped, expiring one-use token; application
+IPC never accepts a renderer-chosen interface address, LUID, prefix, or Android
+network handle. Only a valid pairing code may specify a remote private peer,
+and the transport/platform checks still apply before the socket connects.
+Windows origin must retain the same received run ID to approve exactly the
+pending peer and retrieve a lease; declining simply stops that run and voids
+the code. Native approves an action, not the renderer.
+
+The QA IPC surface is `plugin:studio-link|{get_lan_native_capability,
+lan_list_private_interfaces,lan_start_host,lan_connect,lan_approve_peer,lan_poll,
+lan_send,lan_stop}`. All JS keys use camelCase. Start/connect return opaque
+`runId`; host start additionally returns the private `pairingCode` and expiry.
+Poll takes `{runId,afterSeq}` and returns the event batch, next acknowledged
+cursor, and an opaque `leaseId` only while host-approved. Send requires both
+`runId` and `leaseId`. Approval requires its exact opaque `peerId`.
+Push and poll both validate the product schema (allowed host/session fields,
+qualified aliases, five guest operations and valid revisions/receipts).
+The pathless view and product edit authority are not mounted by this branch.
+
+Native window navigation, close, process exit, and Android Activity stop
+revoke the run independently of the renderer. Re-entering the foreground
+cannot resume a link: start a new pairing.
