@@ -16,6 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(all(feature = "physical-device-qa", not(debug_assertions)))]
+compile_error!("The physical-device-qa transport is restricted to debug tester artifacts.");
+
 const VERIFIED_NATIVE_PLATFORM: bool = false;
 const OUTBOUND_LIMIT: usize = 16;
 const EVENT_LIMIT: usize = 64;
@@ -365,6 +368,15 @@ impl StudioLink {
             validate,
         )
     }
+    /// Separate debug artifacts only. This selects the same driver and
+    /// safety checks as the normal actor; only the QA capability differs.
+    #[cfg(feature = "physical-device-qa")]
+    pub fn new_physical_qa(
+        validate: impl Fn(LinkRole, Direction, &Value) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self::configured(cfg!(any(windows, target_os = "android")), validate)
+    }
+
     fn configured(
         verified: bool,
         validate: impl Fn(LinkRole, Direction, &Value) -> bool + Send + Sync + 'static,
