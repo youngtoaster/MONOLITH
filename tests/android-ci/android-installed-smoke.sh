@@ -63,4 +63,13 @@ adb -s "$device" shell input keyevent 82
 if [[ "$profile" = phone ]]; then
   ANDROID_SERIAL="$device" bash tests/android-stock-dsp/run.sh --android
 fi
-python3 tests/android/installed-smoke.py --apk "$apk" --serial "$device" --profile "$profile"   --save-reopen --artifacts "$RUNNER_TEMP/monolith-android-ui-$profile" "${extra[@]}"
+# Google Messages on this stock Google APIs image produced an OS ANR dialog
+# during cold boot (confirmed in the preceding failed smoke screenshot).
+# Stop only that known unrelated fixture package, and only on this fresh CI
+# AVD. Do not turn off Android ANR dialogs or dismiss any MONOLITH dialog.
+fixture_package=com.google.android.apps.messaging
+if adb -s "$device" shell pm path "$fixture_package" | grep -q '^package:'; then
+  timeout 15 adb -s "$device" shell am force-stop --user 0 "$fixture_package"
+fi
+python3 tests/android/installed-smoke.py --apk "$apk" --serial "$device" --profile "$profile" \
+  --save-reopen --artifacts "$RUNNER_TEMP/monolith-android-ui-$profile" "${extra[@]}"

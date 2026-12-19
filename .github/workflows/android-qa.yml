@@ -5,6 +5,7 @@ on:
     branches: ['qa/android-*']
     paths:
       - src-tauri/gen/android/**
+      - src-tauri/build.rs
       - tests/android/**
       - tests/android-ci/**
       - tests/android-stock-dsp/**
@@ -44,6 +45,24 @@ jobs:
           "$MONOLITH_ANDROID_TOOLS/zipalign" -c -P 16 4 "${apks[0]}"
           cp "${apks[0]}" "$RUNNER_TEMP/Monolith-$version-ANDROID-QA-DEBUG.apk"
           printf 'ANDROID_QA_APK=%s\n' "$RUNNER_TEMP/Monolith-$version-ANDROID-QA-DEBUG.apk" >> "$GITHUB_ENV"
+      - name: Check Android JNI link requirements for both ABIs
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          for abi in arm64-v8a x86_64; do
+            lib="$scratch/$abi.so"
+            unzip -p "$ANDROID_QA_APK" "lib/$abi/libmonolith_daw_lib.so" > "$lib"
+            readelf -dW "$lib" | tee "$scratch/$abi.needed"
+            readelf --dyn-syms -W "$lib" > "$scratch/$abi.symbols"
+            if grep -Eq 'NEEDED.*libc\+\+_shared\.so' "$scratch/$abi.needed" ||
+               grep -Eq '[[:space:]]UND[[:space:]]+__cxa_pure_virtual([@[:space:]]|$)' "$scratch/$abi.symbols"; then
+              echo "$abi JNI library has an unexpected Android C++ runtime dependency." >&2
+              exit 1
+            fi
+            echo "PASS $abi JNI library has no unresolved __cxa_pure_virtual or shared libc++ dependency"
+          done
       - name: Exercise the exact QA APK on separate phone and real fold AVD profiles
         run: |
           bash tests/android-ci/android-installed-smoke.sh "$ANDROID_QA_APK" phone

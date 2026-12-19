@@ -120,6 +120,7 @@ class Emulator:
         self.command = [options.adb, "-s", options.serial]
         self.package = options.package
         self.artifacts = options.artifacts
+        self.last_launch = ""
         self.remote = f"/data/local/tmp/monolith-qa-{uuid4().hex}.xml"
 
     def run(self, *args: str, timeout: int = 20, binary: bool = False, permit_error: bool = False):
@@ -158,6 +159,64 @@ class Emulator:
         self.artifacts.mkdir(parents=True, exist_ok=True)
         (self.artifacts / f"{name}.png").write_bytes(image)
 
+    def collect_failure(self) -> None:
+        if not self.artifacts:
+            return
+        self.artifacts.mkdir(parents=True, exist_ok=True)
+
+        def capture(name, get):
+            # Preserve independent evidence if one signal (such as UIAutomator)
+            # fails because a process is hung or the emulator is shutting down.
+            try:
+                (self.artifacts / name).write_text(get()[-180_000:], encoding="utf-8")
+            except (Failure, OSError):
+                pass
+
+        try:
+            self.snapshot("failure")
+        except (Failure, OSError):
+            pass
+        capture("launcher.txt", lambda: self.last_launch)
+        capture("foreground.txt", lambda: self.foreground_diagnostic())
+        capture("app-logcat.txt", lambda: self.app_log_diagnostic())
+        capture("accessibility.txt", lambda: self.accessibility_diagnostic())
+
+    def foreground_diagnostic(self) -> str:
+        details = []
+        for service, scope in (("activity", "activities"), ("window", "windows")):
+            raw = self.run("shell", "dumpsys", service, scope, timeout=8, permit_error=True)
+            details.extend(line.strip() for line in raw.splitlines() if any(
+                marker in line for marker in (
+                    "mResumedActivity", "topResumedActivity", "mCurrentFocus", "mFocusedApp"
+                )))
+        return "\n".join(details) + "\n"
+
+    def app_log_diagnostic(self) -> str:
+        # Package UID captures native/Chromium diagnostics across process
+        # death; lifecycle/crash events are emitted by the system, so filter
+        # those separately by exact app package (not all emulator log contents).
+        listing = self.run("shell", "pm", "list", "packages", "-U", self.package,
+                           timeout=8, permit_error=True)
+        match = re.search(r"^package:" + re.escape(self.package) + r" uid:(\d+)\s*$", listing, re.M)
+        app_log = self.run("logcat", "-d", "-b", "main,system,crash", "--uid", match.group(1),
+                           "-t", "500", timeout=8, permit_error=True) if match else "No app UID found.\n"
+        events = self.run("logcat", "-d", "-b", "events", "-t", "1600", timeout=8, permit_error=True)
+        token = re.compile(r"(?<![A-Za-z0-9_.])" + re.escape(self.package) + r"(?![A-Za-z0-9_.])")
+        app_events = [line for line in events.splitlines() if token.search(line)]
+        return app_log + "\nPackage-matched lifecycle events:\n" + "\n".join(app_events) + "\n"
+
+    def accessibility_diagnostic(self) -> str:
+        reply = self.run("shell", "uiautomator", "dump", "--compressed", self.remote, timeout=10)
+        if "dumped to:" not in reply.lower():
+            return "No fresh Android accessibility hierarchy.\n"
+        raw = self.run("exec-out", "cat", self.remote, timeout=8)
+        nodes = nodes_from_dump(raw, self.package)
+        packages = sorted(set(re.findall(r' package="([A-Za-z0-9_.]+)"', raw)))
+        lines = ["Packages in visible hierarchy: " + ", ".join(packages)]
+        lines.extend(f"{n.class_name} {n.bounds} enabled={n.enabled} "
+                     f"label={n.text or n.description!r}" for n in nodes[:300])
+        return "\n".join(lines) + "\n"
+
     def install(self, apk: Path, reinstall: bool) -> None:
         if self.run("get-state").strip() != "device":
             raise Failure("The selected emulator is not online")
@@ -181,6 +240,7 @@ class Emulator:
         if not launch:
             raise Failure("Could not resolve the APK's own launcher Activity")
         output = self.run("shell", "am", "start", "-W", "-n", launch, timeout=40)
+        self.last_launch = output
         if "Status: ok" not in output:
             raise Failure("Android did not start MONOLITH's launcher Activity")
 
@@ -351,11 +411,8 @@ def main() -> int:
         return 0
     except Failure as error:
         print(f"ANDROID SMOKE FAILED: {error}", file=sys.stderr)
-        if target and args.artifacts:
-            try:
-                target.snapshot("failure")
-            except Failure:
-                pass
+        if target:
+            target.collect_failure()
         return 1
     finally:
         if target:
