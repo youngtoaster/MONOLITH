@@ -1,11 +1,15 @@
 /** A LAN companion grants only these five explicit, absolute operations. */
-export const LAN_COMMAND_KINDS = ['select-track', 'set-tempo', 'set-track-mute', 'set-track-solo', 'set-track-volume'] as const;
+export const LAN_EDIT_KINDS = ['select-track', 'set-tempo', 'set-track-mute', 'set-track-solo', 'set-track-volume'] as const;
+export const LAN_COMMAND_KINDS = [...LAN_EDIT_KINDS, 'play', 'pause', 'stop', 'seek'] as const;
+export const LAN_MAX_SEEK_BEAT = 1_000_000;
 export type LanCommandKind = typeof LAN_COMMAND_KINDS[number];
 export type LanCommand =
   | { kind: 'select-track'; trackId: string }
   | { kind: 'set-tempo'; bpm: number }
   | { kind: 'set-track-mute' | 'set-track-solo'; trackId: string; value: boolean }
-  | { kind: 'set-track-volume'; trackId: string; db: number };
+  | { kind: 'set-track-volume'; trackId: string; db: number }
+  | { kind: 'play' | 'pause' | 'stop' }
+  | { kind: 'seek'; beat: number };
 type TrackKind = 'audio' | 'midi' | 'aux' | 'vca' | 'master';
 type RegionKind = 'audio' | 'midi';
 export interface LanTrack {
@@ -26,7 +30,7 @@ const MAX_TRACKS = 64;
 const MAX_REGIONS = 128;
 const MAX_ALIASES = 4096;
 const MAX_COMMANDS = 4096;
-const MAX_BEAT = 1_000_000;
+const MAX_BEAT = LAN_MAX_SEEK_BEAT;
 const label = (v: unknown, fallback: string) =>
   typeof v !== 'string' || /[\\/:\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f]/u.test(v)
     ? fallback : v.trim().slice(0, 48) || fallback;
@@ -70,6 +74,11 @@ export function readLanSessionCommand(raw: unknown): LanCommandMessage | null {
   } else if (c.kind === 'set-track-volume' && keys(c, ['kind', 'trackId', 'db']) && trackId(c.trackId) && within(c.db, -72, 6)) {
     command = { kind: c.kind, trackId: c.trackId, db: Math.round(c.db * 10) / 10 };
   }
+  if ((c.kind === 'play' || c.kind === 'pause' || c.kind === 'stop') && keys(c, ['kind'])) {
+    command = { kind: c.kind };
+  } else if (c.kind === 'seek' && keys(c, ['kind', 'beat']) && within(c.beat, 0, LAN_MAX_SEEK_BEAT)) {
+    command = { kind: c.kind, beat: c.beat };
+  }
   return command ? { version: 1, type: 'command', sessionId: m.sessionId, revision: m.revision, commandId: m.commandId, command } : null;
 }
 
@@ -81,11 +90,12 @@ export interface LanSessionSource {
   title: string; bpm: number; timeSigNum: number; timeSigDen: number; totalBars: number; playing: boolean;
   selectedTrackId: string | null;
   tracks: readonly TrackSource[]; regions: readonly RegionSource[]; writable: boolean;
+  capabilities?: readonly LanCommandKind[];
 }
 export interface LanSessionAdapter {
   read(): LanSessionSource;
   /** Command's trackId is resolved to the host's private ID, not the alias. */
-  apply(generation: number, command: LanCommand): boolean;
+  apply(generation: number, command: LanCommand): boolean | Promise<boolean>;
 }
 
 /** Create only after explicit host approval; reconnect creates a new authority/session ID. */
@@ -98,6 +108,7 @@ export class LanSessionAuthority {
   private regionAliases = new Map<string, string>();
   private visibleTrackIds = new Map<string, string>();
   private commands = new Set<string>();
+  private inFlight = false;
 
   constructor(private readonly adapter: LanSessionAdapter, readonly sessionId: string) {
     if (!id(sessionId)) throw new TypeError('Invalid LAN session ID.');
@@ -154,13 +165,13 @@ export class LanSessionAuthority {
       timeSigNum: integer(src.timeSigNum, 1, 64) ? src.timeSigNum : 4, timeSigDen: integer(src.timeSigDen, 1, 64) ? src.timeSigDen : 4,
       totalBars: integer(src.totalBars, 1, MAX_BEAT) ? src.totalBars : 1, playing: src.playing === true,
       selectedTrackId: selected && this.visibleTrackIds.has(selected) ? selected : null, tracks, regions,
-      writable, truncated: src.tracks.length > MAX_TRACKS || src.regions.length > MAX_REGIONS, capabilities: [...LAN_COMMAND_KINDS] };
+      writable, truncated: src.tracks.length > MAX_TRACKS || src.regions.length > MAX_REGIONS, capabilities: [...(src.capabilities ?? LAN_EDIT_KINDS)] };
     const digest = JSON.stringify(session);
     if (digest !== this.digest) { this.digest = digest; this.revision += 1; }
     return { version: 1, type: 'session', sessionId: this.sessionId, revision: this.revision, session };
   }
 
-  execute(raw: unknown): { result: LanResultMessage; snapshot: LanSessionMessage } | null {
+  async execute(raw: unknown): Promise<{ result: LanResultMessage; snapshot: LanSessionMessage } | null> {
     const msg = readLanSessionCommand(raw);
     if (!msg || this.stopped || msg.sessionId !== this.sessionId) return null;
     const before = this.snapshot();
@@ -171,7 +182,7 @@ export class LanSessionAuthority {
     });
     if (this.commands.has(msg.commandId)) return make('rejected');
     if (msg.revision !== before.revision) return make('stale');
-    if (!before.session.writable) return make('rejected');
+    if (this.inFlight || !before.session.writable || !before.session.capabilities.includes(msg.command.kind)) return make('rejected');
     let command = msg.command;
     if ('trackId' in command) {
       const localId = this.visibleTrackIds.get(command.trackId);
@@ -180,10 +191,15 @@ export class LanSessionAuthority {
     }
     // Record the request before running it; exceptions cannot cause double-apply.
     this.commands.add(msg.commandId);
+    this.inFlight = true;
     let applied = false;
-    try { applied = this.adapter.apply(this.generation, command); } catch { /* no private exceptions cross the link */ }
+    try { applied = await this.adapter.apply(this.generation, command); } catch { /* no private exceptions cross the link */ }
+    finally { this.inFlight = false; }
     const after = this.snapshot();
     if (!after) return null;
+    // Advance even for transport receipts that do not affect the projection
+    // (e.g. seek while stopped). Other events from the old revision are stale.
+    if (applied && after.revision === before.revision) after.revision = ++this.revision;
     return make(applied ? 'applied' : 'rejected', after);
   }
 }

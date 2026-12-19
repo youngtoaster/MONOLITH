@@ -26,7 +26,7 @@ use ringbuf::HeapRb;
 use rustfft::{num_complex::Complex, Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -373,6 +373,23 @@ pub enum StopRecordingResult {
     Pending { pending: bool },
 }
 
+#[derive(Clone, Copy)]
+pub enum CompanionTransport {
+    Play,
+    Pause,
+    Stop,
+    Seek(f64),
+}
+
+// One callback receipt at a time, reserved by AppState::graph_update.
+// The callback never owns heap storage or locks for this receipt.
+pub(crate) static COMPANION_RECEIPT: AtomicU64 = AtomicU64::new(0);
+pub(crate) static COMPANION_SEQUENCE: AtomicU64 = AtomicU64::new(8);
+pub(crate) const COMPANION_CLAIMED: u64 = 1;
+pub(crate) const COMPANION_APPLIED: u64 = 2;
+pub(crate) const COMPANION_REJECTED: u64 = 3;
+pub(crate) const COMPANION_CANCELLED: u64 = 4;
+
 pub enum EngineCommand {
     Play,
     Stop,
@@ -419,6 +436,12 @@ pub enum EngineCommand {
     },
     SwapGraph(PreparedGraph),
     ConfirmSession(Arc<AtomicU32>),
+    CompanionTransport {
+        operation: CompanionTransport,
+        expected_playing: bool,
+        ticket: u64,
+        expires_at: Instant,
+    },
     SetDirectMonitoring(bool),
 }
 
@@ -851,6 +874,34 @@ impl RtProcessor {
                 self.playing = true;
             }
             EngineCommand::Stop => self.stop_transport(),
+            EngineCommand::CompanionTransport { operation, expected_playing, ticket, expires_at } => {
+                if COMPANION_RECEIPT.compare_exchange(
+                    ticket, ticket | COMPANION_CLAIMED, Ordering::AcqRel, Ordering::Acquire,
+                ).is_err() { return; }
+                let permitted = Instant::now() < expires_at && emit_sound && self.playing == expected_playing
+                    && !self.recording && self.count_in_samples_left == 0
+                    && self.record_gate.is_none() && self.record_tx.is_none()
+                    && match operation {
+                        CompanionTransport::Seek(beat) => !self.playing && beat.is_finite() && (0.0..=1_000_000.0).contains(&beat),
+                        _ => true,
+                    };
+                if permitted {
+                    match operation {
+                        CompanionTransport::Play if !self.playing => self.apply_command(EngineCommand::Play, emit_sound),
+                        CompanionTransport::Pause if self.playing => self.stop_transport(),
+                        CompanionTransport::Stop => {
+                            if self.playing { self.stop_transport(); }
+                            self.apply_command(EngineCommand::Rewind, emit_sound);
+                        }
+                        CompanionTransport::Seek(beat) => self.apply_command(EngineCommand::SeekBeats(beat), emit_sound),
+                        _ => {}
+                    }
+                }
+                COMPANION_RECEIPT.store(
+                    ticket | if permitted { COMPANION_APPLIED } else { COMPANION_REJECTED },
+                    Ordering::Release,
+                );
+            }
             EngineCommand::Rewind => {
                 self.reset_monitor_measurement();
                 self.playhead_samples = 0;
@@ -2672,6 +2723,52 @@ mod tests {
     use crate::dsp::plugins::{EqBandConfig, StockPluginKind};
     use hound::{SampleFormat, WavSpec, WavWriter};
     use std::collections::HashMap;
+
+    #[test]
+    fn companion_transport_never_stops_a_take_or_replays_an_expired_action() {
+        let (_, cmd_rx) = bounded(8);
+        let (_, midi_rx) = bounded(4);
+        let (telemetry_tx, _) = HeapRb::new(8).split();
+        let (reaper_tx, _) = bounded(1);
+        let mut rt = RtProcessor::new(48_000, 32, cmd_rx, midi_rx, telemetry_tx,
+            Arc::new(Mutex::new(None)), reaper_tx);
+        // A disjoint test ticket range keeps the production sequence untouched.
+        let mut ticket = 1_u64 << 60;
+        let mut next = |rt: &mut RtProcessor, operation, expected_playing, lifetime: Duration, emit_sound, cancelled| {
+            ticket += 8;
+            COMPANION_RECEIPT.store(ticket | if cancelled { COMPANION_CANCELLED } else { 0 }, Ordering::Release);
+            rt.apply_command(EngineCommand::CompanionTransport {
+                operation, expected_playing, ticket, expires_at: Instant::now() + lifetime,
+            }, emit_sound);
+            COMPANION_RECEIPT.load(Ordering::Acquire) & 7
+        };
+        let ttl = Duration::from_secs(10);
+        rt.playing = true;
+        rt.recording = true;
+        rt.count_in_samples_left = 100;
+        rt.playhead_samples = 7;
+        assert_eq!(next(&mut rt, CompanionTransport::Stop, true, ttl, true, false), COMPANION_REJECTED);
+        assert!(rt.playing && rt.recording);
+        assert_eq!(rt.count_in_samples_left, 100);
+        assert_eq!(rt.playhead_samples, 7);
+        rt.recording = false;
+        assert_eq!(next(&mut rt, CompanionTransport::Pause, true, ttl, true, false), COMPANION_REJECTED);
+        rt.count_in_samples_left = 0;
+        assert_eq!(next(&mut rt, CompanionTransport::Seek(8.0), true, ttl, true, false), COMPANION_REJECTED);
+        assert_eq!(next(&mut rt, CompanionTransport::Pause, false, ttl, true, false), COMPANION_REJECTED);
+        assert_eq!(next(&mut rt, CompanionTransport::Pause, true, Duration::ZERO, true, false), COMPANION_REJECTED);
+        assert_eq!(next(&mut rt, CompanionTransport::Pause, true, ttl, true, true), COMPANION_CANCELLED);
+        assert_eq!(next(&mut rt, CompanionTransport::Pause, true, ttl, false, false), COMPANION_REJECTED);
+        assert!(rt.playing);
+        assert_eq!(next(&mut rt, CompanionTransport::Pause, true, ttl, true, false), COMPANION_APPLIED);
+        assert!(!rt.playing); assert_eq!(rt.playhead_samples, 7);
+        assert_eq!(next(&mut rt, CompanionTransport::Seek(8.5), false, ttl, true, false), COMPANION_APPLIED);
+        assert!(rt.playhead_samples > 7);
+        assert_eq!(next(&mut rt, CompanionTransport::Play, false, ttl, true, false), COMPANION_APPLIED);
+        assert!(rt.playing && !rt.recording);
+        assert_eq!(next(&mut rt, CompanionTransport::Stop, true, ttl, true, false), COMPANION_APPLIED);
+        assert!(!rt.playing); assert_eq!(rt.playhead_samples, 0);
+    }
 
     #[test]
     fn failed_or_duplicate_record_starts_do_not_lose_the_current_take() {

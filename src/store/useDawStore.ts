@@ -1,5 +1,5 @@
 import { loadRiffPreference, saveRiffPreference } from '../utils/riffPreference';
-import type { LanCommand, LanSessionSource } from '../utils/lanSessionProtocol';
+import { LAN_EDIT_KINDS, LAN_MAX_SEEK_BEAT, type LanCommand, type LanCommandKind, type LanSessionSource } from '../utils/lanSessionProtocol';
 import { manifestUsesMedia, readProjectManifest, sameBundlePath } from '../engine/manifestImport';
 import { canMoveWorkspaceItem, workspacePath } from '../engine/workspaceRemoval';
 import { referenceGainDb, sameReferenceSource, withReferenceGain } from '../engine/referenceLevels';
@@ -333,7 +333,7 @@ interface DawState {
 
   // Explicitly shared LAN companion; no direct remote invoke or project I/O.
   readLanSessionSource: () => LanSessionSource;
-  applyLanSessionCommand: (generation: number, command: LanCommand) => boolean;
+  applyLanSessionCommand: (generation: number, command: LanCommand) => boolean | Promise<boolean>;
 
   // Actions — Real-time Multiplayer Session
   setCollabDisplayName: (name: string) => void;
@@ -702,9 +702,10 @@ export const useDawStore = create<DawState>((set, get) => {
     if (reason) throw new Error(reason);
   };
 
+  let lanTransportPending = false;
   const canWriteFromLan = () => {
     const s = get();
-    return s.bootReady && !bundleLoads && !foreignImportRunning() && !historyDepth &&
+    return s.bootReady && !lanTransportPending && !bundleLoads && !foreignImportRunning() && !historyDepth &&
       retiringGeneration === undefined && !s.commandHistory.activeTransaction &&
       !recordingBlocker() && !importBlocker() && !saveBlocker() && !s.editRecoveryBusy &&
       !s.sessionAudio && !s.logicPlaybackBusy && !s.audioConfigBusy && !s.updatingNow &&
@@ -3010,14 +3011,41 @@ export const useDawStore = create<DawState>((set, get) => {
 
   readLanSessionSource: () => {
     const s = get();
+    const writable = canWriteFromLan();
+    const capabilities: LanCommandKind[] = [...LAN_EDIT_KINDS];
+    if (writable && !syncTimer && engineBridge.canCompanionTransport(s.isPlaying)) {
+      capabilities.push(s.isPlaying ? 'pause' : 'play', 'stop');
+      if (!s.isPlaying) capabilities.push('seek');
+    }
     return { generation: projectGeneration, title: s.projectTitle, bpm: s.bpm, timeSigNum: s.timeSigNum,
       timeSigDen: s.timeSigDen, totalBars: s.totalBars, playing: s.isPlaying,
-      selectedTrackId: s.selectedTrackId, tracks: s.tracks, regions: s.regions, writable: canWriteFromLan() };
+      selectedTrackId: s.selectedTrackId, tracks: s.tracks, regions: s.regions, writable, capabilities };
   },
 
   applyLanSessionCommand: (generation, command) => {
     if (generation !== projectGeneration || !canWriteFromLan()) return false;
     const state = get();
+    if (command.kind === 'play' || command.kind === 'pause' || command.kind === 'stop' || command.kind === 'seek') {
+      const playing = state.isPlaying;
+      if (syncTimer || !engineBridge.canCompanionTransport(playing) ||
+          (command.kind === 'play' && playing) || (command.kind === 'pause' && !playing)) return false;
+      const beat = command.kind === 'seek' ? command.beat : undefined;
+      if (command.kind === 'seek' && (playing || !Number.isFinite(beat) || beat! < 0 ||
+          beat! > Math.min(LAN_MAX_SEEK_BEAT, state.totalBars * state.timeSigNum))) return false;
+      lanTransportPending = true;
+      return engineBridge.applyCompanionTransport(command.kind, playing, beat).then(applied => {
+        if (!applied || generation !== projectGeneration || get().isPlaying !== playing ||
+            recordingBlocker() || get().recordingStopAwaitingRetry) return false;
+        if (command.kind === 'play') {
+          set({ isPlaying: true });
+        } else if (command.kind === 'pause' || command.kind === 'stop') {
+          set(s => ({ isPlaying: false, pianoAuditionStopRevision: s.pianoAuditionStopRevision + 1 }));
+        } else {
+          midiKeys.clock.reset();
+        }
+        return true;
+      }).finally(() => { lanTransportPending = false; });
+    }
     if (command.kind === 'set-tempo') {
       if (!Number.isFinite(command.bpm) || command.bpm < 40 || command.bpm > 260) return false;
       if (state.bpm !== command.bpm) {
@@ -3026,6 +3054,7 @@ export const useDawStore = create<DawState>((set, get) => {
       }
       return true;
     }
+    if (!('trackId' in command)) return false;
     const track = state.tracks.find(t => t.id === command.trackId);
     if (!track) return false;
     if (command.kind === 'select-track') {

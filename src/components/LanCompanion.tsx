@@ -1,13 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Laptop2, ListMusic, SlidersHorizontal, Wifi } from 'lucide-react';
+import { LAN_MAX_SEEK_BEAT, type LanCommand } from '../utils/lanSessionProtocol';
 import './lan-companion.css';
 
 /** Local presentation port. A verified LAN adapter is required to mount a paired surface. */
-export type LanCompanionCommand =
-  | { kind: 'select-track'; trackId: string }
-  | { kind: 'set-tempo'; bpm: number }
-  | { kind: 'set-track-mute' | 'set-track-solo'; trackId: string; value: boolean }
-  | { kind: 'set-track-volume'; trackId: string; db: number };
+export type LanCompanionCommand = LanCommand;
 
 export interface LanCompanionTrack {
   id: string;
@@ -93,6 +90,7 @@ function ConnectedPanel({
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState('');
   const [tempoDraft, setTempoDraft] = useState<Draft | null>(null);
+  const [seekDraft, setSeekDraft] = useState<Draft | null>(null);
   const [volumeDraft, setVolumeDraft] = useState<(Draft & { trackId: string }) | null>(null);
   const inFlight = useRef(false);
   const alive = useRef(true);
@@ -134,6 +132,11 @@ function ConnectedPanel({
   const tempoInput = tempoDraft?.revision === revision ? tempoDraft.value : String(session.bpm);
   const validTempo = tempoInput.trim().length > 0 && Number.isFinite(Number(tempoInput)) &&
     Number(tempoInput) >= minimumTempo && Number(tempoInput) <= maximumTempo && tenthStep(Number(tempoInput));
+  const seekInput = seekDraft?.revision === revision ? seekDraft.value : '';
+  const maximumSeek = Math.min(session.totalBars * session.timeSigNum, LAN_MAX_SEEK_BEAT);
+  const seekValue = Number(seekInput);
+  const canSeek = can('seek') && !session.playing;
+  const validSeek = seekInput.trim().length > 0 && Number.isFinite(seekValue) && seekValue >= 0 && seekValue <= maximumSeek;
   const volume = selectedDraft?.revision === revision ? Number(selectedDraft.value) : selected?.faderDb ?? 0;
 
   return <>
@@ -159,11 +162,15 @@ function ConnectedPanel({
         <h4>Transport</h4>
         <p className="lan-companion-transport-status">{session.playing ? 'Playing on Windows' : 'Not playing on Windows'}</p>
         <div className="lan-companion-actions" aria-label="Transport controls">
-          <button type="button" disabled>Play</button>
-          <button type="button" disabled>Pause</button>
-          <button type="button" disabled>Stop</button>
+          <button type="button" disabled={pending || session.playing || !can('play')}
+            onClick={() => void send({kind:'play'})}>Play</button>
+          <button type="button" disabled={pending || !session.playing || !can('pause')}
+            onClick={() => void send({kind:'pause'})}>Pause</button>
+          <button type="button" disabled={pending || !can('stop')}
+            onClick={() => void send({kind:'stop'})}>Stop</button>
         </div>
-        <p className="lan-companion-note">This Windows host does not offer remote playback controls.</p>
+        {!['play', 'pause', 'stop'].some(kind => session.capabilities.includes(kind as LanCommand['kind'])) &&
+          <p className="lan-companion-note">Playback controls are unavailable until Windows is ready.</p>}
         <form className="lan-companion-tempo" onSubmit={event => {
           event.preventDefault();
           if (!tempoDraft || !validTempo || tempoDraft.revision !== revision) return;
@@ -240,11 +247,24 @@ function ConnectedPanel({
           <p className="lan-companion-note">{session.totalBars} bars · {session.timeSigNum}/{session.timeSigDen} · {session.bpm} BPM</p>
         </div>
         <div className="lan-companion-actions">
-          <button type="button" disabled>Seek</button>
+          <form className="lan-companion-tempo" onSubmit={event => {
+            event.preventDefault();
+            if (!canSeek || !validSeek || !seekDraft || seekDraft.revision !== revision) return;
+            setSeekDraft(null);
+            void send({kind:'seek',beat:seekValue},seekDraft.revision);
+          }}>
+            <label>
+              <span>Seek to beat</span>
+              <input type="number" inputMode="decimal" min={0} max={maximumSeek} step="any"
+                disabled={pending || !canSeek} value={seekInput}
+                onChange={event => setSeekDraft({value:event.currentTarget.value, revision})} />
+            </label>
+            <button type="submit" disabled={pending || !canSeek || !validSeek}>Seek</button>
+          </form>
           <button type="button" disabled>Add marker</button>
         </div>
       </div>
-      <p className="lan-companion-note">Select a track in Windows from this view. Clip, marker, and project edits are not available over this connection.</p>
+      <p className="lan-companion-note">Select a track or seek while Windows is stopped. Clip, marker, and project edits are not available over this connection.</p>
       {session.tracks.length ? <ul className="lan-companion-tracks">
         {session.tracks.map(track => {
           const totalBeats = Math.max(1, session.totalBars * session.timeSigNum);
