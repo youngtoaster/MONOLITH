@@ -104,10 +104,10 @@ def write_pass_receipt(apk, folder):
     if sha256 != os.environ["APK_EXPECTED_SHA256"]:
         raise smoke.Failure("Unexpected exact signed APK digest after test")
     data = {
-        "sourceCommit": os.environ["GITHUB_SHA"],
+        "sourceCommit": os.environ["APK_SOURCE_SHA"],
         "apkSha256": sha256,
         "asset": apk.name,
-        "originalQaRun": int(os.environ["GITHUB_RUN_ID"]),
+        "originalQaRun": int(os.environ["ANDROID_SIGNED_RUN_ID"]),
         "originalArtifact": int(os.environ["ANDROID_SIGNED_ARTIFACT_ID"]),
         "test": "exact-installed-studio-tempo-transport",
         "status": "passed",

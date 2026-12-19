@@ -15,9 +15,9 @@ candidate="$RUNNER_TEMP/existing-signed-apk"
 mapfile -t matches < <(find "$candidate" -name 'Monolith-Setup-3.3.60-android-preview.2-android.apk' -type f)
 test "${#matches[@]}" = 1
 apk="${matches[0]}"
-apk_sha="$(jq -er --arg git "$GITHUB_SHA" '. | select(.gitSha==$git and .appId=="com.monolith.daw.preview2" and .versionCode==3003060 and .version=="3.3.60" and .preview=="3.3.60-android-preview.2" and .emulatorLaunch=="awaiting-exact-studio-proof" and .asset=="Monolith-Setup-3.3.60-android-preview.2-android.apk") | .sha256 | select(test("^[0-9a-f]{64}$"))' "$candidate/receipt.json")"
+apk_sha="$(jq -er --arg git "$APK_SOURCE_SHA" '. | select(.gitSha==$git and .appId=="com.monolith.daw.preview2" and .versionCode==3003060 and .version=="3.3.60" and .preview=="3.3.60-android-preview.2" and .emulatorLaunch=="awaiting-exact-studio-proof" and .asset=="Monolith-Setup-3.3.60-android-preview.2-android.apk") | .sha256 | select(test("^[0-9a-f]{64}$"))' "$candidate/receipt.json")"
 printf '%s  %s\n' "$apk_sha" "$apk" | sha256sum -c
-printf '%s\n' "APK source: $GITHUB_SHA" "APK SHA-256: $apk_sha" > "$scratch/candidate.txt"
+printf '%s\n' "APK source: $APK_SOURCE_SHA" "APK SHA-256: $apk_sha" > "$scratch/candidate.txt"
 export APK_EXPECTED_SHA256="$apk_sha"
 export ANDROID_USER_HOME="$RUNNER_TEMP/exact-studio-emulator"
 export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
