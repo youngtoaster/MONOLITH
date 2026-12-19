@@ -15,14 +15,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      SOURCE: 7327e7b7ef5b6cda05ddd99aadaccd6ae5457c70
-      QA_RUN: '50513605974'
+      SOURCE: e36a12c48a7a55200bfd761b03240e8b9e54c89f
+      QA_RUN: '50516046292'
       UI_FIXTURE: 1a3fcc2cebdd37b305c0765d57ec89344999b5a0
       APK: Monolith-Setup-3.3.59-android-preview.1-android.apk
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 7327e7b7ef5b6cda05ddd99aadaccd6ae5457c70
+          ref: e36a12c48a7a55200bfd761b03240e8b9e54c89f
           persist-credentials: false
       - uses: ./.github/actions/setup-monolith-android
       - name: Retrieve the exact signed preview APK without rebuilding
