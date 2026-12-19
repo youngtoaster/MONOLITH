@@ -1,0 +1,8 @@
+{
+  "identifier": "monolink-local",
+  "description": "Bundled MonoLink main view can only read the disabled native pairing capability.",
+  "local": true,
+  "windows": ["main"],
+  "platforms": ["android"],
+  "permissions": ["studio-link:allow-get-lan-native-capability"]
+}

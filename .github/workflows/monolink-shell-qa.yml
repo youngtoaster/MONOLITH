@@ -1,0 +1,64 @@
+name: MonoLink Android standalone shell (non-publishing)
+on:
+  push:
+    branches: ['qa/monolink-shell']
+permissions:
+  contents: read
+jobs:
+  shell:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-monolith-android
+      - name: Build standalone (no DAW binary)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd apps/monolink
+          mkdir -p dist
+          cp qa-fixture/* dist/
+          npm run tauri -- android build --debug --apk --target aarch64 x86_64 --ci
+          git diff --exit-code -- src-tauri/Cargo.lock
+          mapfile -t apks < <(find src-tauri/gen/android/app/build/outputs/apk -type f -path '*/debug/*.apk' -print)
+          test "${#apks[@]}" = 1
+          "$MONOLITH_ANDROID_TOOLS/zipalign" -c -P 16 4 "${apks[0]}"
+          "$MONOLITH_ANDROID_TOOLS/apksigner" verify "${apks[0]}"
+          "$MONOLITH_ANDROID_TOOLS/aapt2" dump badging "${apks[0]}" | tee "$RUNNER_TEMP/monolink-badging.txt"
+          grep -F "package: name='com.monolith.monolink' versionCode='1' versionName='0.1.0'" "$RUNNER_TEMP/monolink-badging.txt"
+          grep -Fx "application-label:'MonoLink'" "$RUNNER_TEMP/monolink-badging.txt"
+          test "$(sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p" "$RUNNER_TEMP/monolink-badging.txt" | sort)" = "$(printf '%s\n' android.permission.ACCESS_NETWORK_STATE android.permission.INTERNET)"
+          unzip -Z1 "${apks[0]}" | grep '^lib/' | sort | diff -u <(printf '%s\n' lib/arm64-v8a/libmonolink_lib.so lib/x86_64/libmonolink_lib.so) -
+          cp "${apks[0]}" "$RUNNER_TEMP/MonoLink-0.1.0-shell-QA.apk"
+      - name: Launch exact APK on Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+          emulator -accel-check
+          echo no | avdmanager create avd -n monolink-shell-qa -k 'system-images;android-35;google_apis;x86_64' -d pixel_6 --force
+          emulator -avd monolink-shell-qa -no-window -no-boot-anim -no-snapshot -gpu swiftshader_indirect -no-audio >"$RUNNER_TEMP/monolink-shell-emulator.log" 2>&1 &
+          trap 'adb emu kill || true' EXIT
+          timeout 300 adb wait-for-device
+          for attempt in $(seq 1 90); do [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]] && break; sleep 3; done
+          [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]
+          adb install "$RUNNER_TEMP/MonoLink-0.1.0-shell-QA.apk"
+          adb shell am start -W -n com.monolith.monolink/.MainActivity
+          for attempt in $(seq 1 15); do
+            adb shell uiautomator dump /sdcard/monolink-ui.xml
+            adb shell cat /sdcard/monolink-ui.xml > "$RUNNER_TEMP/monolink-shell-ui.xml"
+            if grep -F 'MonoLink QA: capability off; pairing IPC denied' "$RUNNER_TEMP/monolink-shell-ui.xml"; then exit 0; fi
+            sleep 2
+          done
+          adb logcat -d -t 400
+          exit 1
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: monolink-shell-diagnostics
+          path: ${{ runner.temp }}/monolink-*
+          if-no-files-found: ignore
+          retention-days: 5
