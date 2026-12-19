@@ -11,6 +11,14 @@ fn main() {
         "lan_send",
         "lan_stop",
     ]);
-    tauri_build::try_build(tauri_build::Attributes::new().plugin("studio-link", guest))
+    // Generate ACL permission definitions for validation, but the runtime
+    // plugin is absent without the debug-only feature and the stock ACL
+    // never selects it.
+    let nearby = tauri_build::InlinedPlugin::new().commands(&[
+        "nearby_capability", "nearby_start", "nearby_poll", "nearby_stop",
+    ]);
+    tauri_build::try_build(tauri_build::Attributes::new()
+        .plugin("studio-link", guest)
+        .plugin("studio-nearby", nearby))
         .expect("build MonoLink application permissions");
 }

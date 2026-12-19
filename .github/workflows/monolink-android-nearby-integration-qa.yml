@@ -1,0 +1,51 @@
+name: MonoLink Android nearby listing app QA (no APK upload)
+on:
+  push:
+    branches: [qa/monolink-android-nearby-integration]
+permissions:
+  contents: read
+jobs:
+  apk:
+    if: github.repository == 'youngtoaster/MONOLITH'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-monolith-android
+      - name: Verify default gates and scoped adapter behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=c7e71d41165f8b83a219d555ca17fff993794821
+          git fetch --no-tags --depth=1 origin "$base"
+          git diff --exit-code "$base" HEAD -- src-tauri crates/monolith-lan-transport \
+            apps/monolink/src-tauri/tauri.conf.json \
+            apps/monolink/src-tauri/capabilities/monolink-local.json \
+            apps/monolink/src-tauri/gen/android/app/src/main/AndroidManifest.xml
+          npm run lint
+          npm test
+          npm run build:monolink
+          python3 -m unittest discover -s tests/monolink -p 'test_*.py'
+          python3 tests/monolink/verify_native_graph.py --phase lan
+      - name: Build, verify and install the scoped debug-only nearby emulator fixture
+        env:
+          ORG_GRADLE_PROJECT_monolinkPhysicalQa: 'true'
+          ORG_GRADLE_PROJECT_monolinkNearbyQa: 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '\nmonolinkPhysicalQa=true\nmonolinkNearbyQa=true\n' >> apps/monolink/src-tauri/gen/android/gradle.properties
+          (
+            cd apps/monolink
+            npm run tauri -- android build --debug --apk --target aarch64 x86_64 --ci \
+              --features monolink-nearby-qa --config src-tauri/tauri.nearby-qa.conf.json
+          )
+          git diff --exit-code -- package-lock.json apps/monolink/src-tauri/Cargo.lock
+          mapfile -t apks < <(find apps/monolink/src-tauri/gen/android/app/build/outputs/apk -type f -path '*/debug/*.apk' -print)
+          test "${#apks[@]}" = 1
+          "$MONOLITH_ANDROID_TOOLS/zipalign" -c -P 16 4 "${apks[0]}"
+          python3 tests/monolink/verify_apk.py --phase lan --allow-debug --physical-qa --apk "${apks[0]}" \
+            --aapt2 "$MONOLITH_ANDROID_TOOLS/aapt2" --apksigner "$MONOLITH_ANDROID_TOOLS/apksigner"
+          bash tests/monolink/run_avd.sh "${apks[0]}" nearby-qa

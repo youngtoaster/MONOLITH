@@ -17,6 +17,10 @@ val tauriProperties = Properties().apply {
 val monolinkPhysicalQa = providers.gradleProperty("monolinkPhysicalQa")
     .map { it.toBooleanStrict() }.orElse(false).get()
 
+val monolinkNearbyQa = providers.gradleProperty("monolinkNearbyQa")
+    .map { it.toBooleanStrict() }.orElse(false).get()
+check(!monolinkNearbyQa || monolinkPhysicalQa) { "Nearby QA requires the isolated debug tester." }
+
 if (monolinkPhysicalQa) {
     check(gradle.startParameter.taskNames.isNotEmpty() &&
           gradle.startParameter.taskNames.all { it.endsWith("Debug", ignoreCase = true) }) {
@@ -61,6 +65,9 @@ android {
                 }.files.toTypedArray()
             )
         }
+    }
+    if (monolinkNearbyQa) {
+        sourceSets.getByName("main").java.srcDirs("../../../../discovery-qa/src", "src/nearbyQa/java")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_1_8

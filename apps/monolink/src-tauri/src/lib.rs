@@ -5,6 +5,8 @@ compile_error!("MonoLink physical pairing is restricted to debug tester packages
 
 mod android;
 mod lan_ipc;
+#[cfg(feature = "monolink-nearby-qa")]
+mod nearby_qa;
 
 #[no_mangle]
 pub extern "system" fn Java_com_monolith_monolink_MainActivity_nativeStudioLinkForeground(
@@ -18,16 +20,20 @@ pub extern "system" fn Java_com_monolith_monolink_MainActivity_nativeStudioLinkF
 
 #[tauri::mobile_entry_point]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(android::init())
-        .plugin(lan_ipc::init())
-        .build(tauri::generate_context!())
+        .plugin(lan_ipc::init());
+    #[cfg(feature = "monolink-nearby-qa")]
+    let builder = builder.plugin(nearby_qa::init());
+    let app = builder.build(tauri::generate_context!())
         .expect("MonoLink bootstrap failed");
     app.run(|app, event| {
         if matches!(
             event,
             tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
         ) {
+            #[cfg(feature = "monolink-nearby-qa")]
+            nearby_qa::stop_owner(app);
             lan_ipc::app_close(app);
         }
     });

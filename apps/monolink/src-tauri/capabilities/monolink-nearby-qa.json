@@ -1,0 +1,17 @@
+{
+  "identifier": "monolink-nearby-qa",
+  "description": "Local bundled main-frame discovery listing only on the isolated debug tester.",
+  "local": true,
+  "platforms": [
+    "android"
+  ],
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "studio-nearby:allow-nearby-capability",
+    "studio-nearby:allow-nearby-start",
+    "studio-nearby:allow-nearby-poll",
+    "studio-nearby:allow-nearby-stop"
+  ]
+}

@@ -37,9 +37,12 @@ def main():
     parser.add_argument("--artifacts", type=Path)
     parser.add_argument("--phase", required=True, choices=("shell", "lan"))
     parser.add_argument("--physical-qa", action="store_true")
+    parser.add_argument("--nearby-qa", action="store_true")
     args = parser.parse_args()
     if args.physical_qa and args.phase != "lan":
         parser.error("--physical-qa requires --phase lan")
+    if args.nearby_qa and not args.physical_qa:
+        parser.error("--nearby-qa requires --physical-qa")
     args.package = PHYSICAL_QA_APP_ID if args.physical_qa else APP_ID
     if not args.apk.is_file():
         parser.error("APK path not found")
@@ -53,10 +56,26 @@ def main():
                 raise smoke.Failure("Run the independent-install gate on an emulator without the DAW")
         report.install(args.apk, reinstall=False)
         report.launch()
-        smoke.wait(lambda: view_state(report.trees(), args.phase), "standalone MonoLink entry page", 90)
+        if args.nearby_qa:
+            smoke.wait(lambda: smoke.app_view(report.trees()) and smoke.control(report.trees(), "Connect"),
+                       "discovery QA entry", 90)
+        else:
+            smoke.wait(lambda: view_state(report.trees(), args.phase), "standalone MonoLink entry page", 90)
         report.snapshot("monolink-home")
         if args.phase == "lan":
-            report.tap_control("Pair with Windows")
+            if args.nearby_qa:
+                report.tap_control("Connect")
+                smoke.wait(lambda: smoke.control(report.trees(), "Enter code manually"), "nearby-to-manual action", 35)
+                nodes = report.trees()
+                labels = {v for n in nodes for v in (n.text, n.description) if v}
+                if not any("Nearby listing test only" in value for value in labels):
+                    raise smoke.Failure("Expected explicit no-enrollment nearby QA notice")
+                report.tap_control("Close")
+                smoke.wait(lambda: not smoke.control(report.trees(), "Enter code manually"), "native scan explicit close", 15)
+                report.tap_control("Connect")
+                report.tap_control("Enter code manually")
+            else:
+                report.tap_control("Pair with Windows")
             smoke.wait(lambda: view_state(report.trees(), args.phase, True), "native pairing entry", 35)
             report.snapshot("monolink-pairing-entry")
         print(f"PASS independent MonoLink installed APK {args.phase} entry; no DAW installed")

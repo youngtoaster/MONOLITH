@@ -46,6 +46,7 @@ fi
 # The emulator proves launch and local consent entry, not physical Wi-Fi.
 case "${2:-shell}" in
   physical-qa) shape=(--phase lan --physical-qa) ;;
+  nearby-qa) shape=(--phase lan --physical-qa --nearby-qa) ;;
   shell) shape=(--phase shell) ;;
   *) echo "Unexpected MonoLink AVD gate" >&2; exit 2 ;;
 esac
