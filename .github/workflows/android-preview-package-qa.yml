@@ -193,8 +193,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $version = $env:MONOLITH_VERSION
-          $peVersion = (Get-Item -LiteralPath $env:MONOLITH_INSTALLER).VersionInfo.FileVersion
-          if ($peVersion -notin @("$version.0", $version)) { throw "Unexpected Windows installer PE version." }
+          $resource = (Get-Item -LiteralPath $env:MONOLITH_INSTALLER).VersionInfo
+          $peVersion = '{0}.{1}.{2}.{3}' -f $resource.FileMajorPart, $resource.FileMinorPart, $resource.FileBuildPart, $resource.FilePrivatePart
+          $expectedPe = '{0}.0' -f $version
+          if ($peVersion -cne $expectedPe) { throw "Unexpected Windows installer PE version: $peVersion (expected $expectedPe)." }
           $stage = Join-Path $env:RUNNER_TEMP 'monolith-windows'
           New-Item -ItemType Directory -Path $stage | Out-Null
           $leaf = Split-Path -Leaf $env:MONOLITH_INSTALLER
