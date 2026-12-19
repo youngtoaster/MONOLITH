@@ -21,7 +21,16 @@ sudo chmod 666 /dev/kvm
 emulator="$ANDROID_HOME/emulator/emulator"
 test -x "$emulator"
 "$emulator" -accel-check
-printf 'no\n' | avdmanager create avd --force --name "$avd" --package 'system-images;android-35;google_apis;x86_64' --device "$hardware"
+# Both tools must resolve the same AVD registry on a runner with a preexisting SDK.
+# Keep it outside ~/.android so setup-java or the runner image cannot shadow it.
+export ANDROID_USER_HOME="$RUNNER_TEMP/monolith-android-user-$profile"
+export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+avdmanager create avd --force --name "$avd" --package 'system-images;android-35;google_apis;x86_64' --device "$hardware" --path "$ANDROID_AVD_HOME/$avd.avd" <<< 'no'
+test -s "$ANDROID_AVD_HOME/$avd.ini"
+test -r "$ANDROID_AVD_HOME/$avd.avd/config.ini"
+"$emulator" -list-avds | grep -Fx "$avd"
 log="$RUNNER_TEMP/monolith-android-emulator-$profile.log"
 "$emulator" -avd "$avd" -port 5554 -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$log" 2>&1 &
 pid=$!
