@@ -1,9 +1,10 @@
 param(
   [Parameter(Mandatory=$true)][string]$RecipientPem,
-  [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$RecipientFingerprint
+  [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$RecipientFingerprint,
+  [switch]$ToolPreflight
 )
 $ErrorActionPreference = 'Stop'
-$branch = 'refs/heads/qa/monolink-windows-private-delivery'
+$branch = 'refs/heads/qa/monolink-windows-private-delivery-openssl'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:GITHUB_REPOSITORY -ne 'youngtoaster/MONOLITH' -or $env:GITHUB_REF -ne $branch) {
@@ -13,6 +14,8 @@ if ($env:GITHUB_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Missing validated QA co
 
 # Do not resolve through PATH, download an executable, or fall back to plaintext.
 $candidates = @(
+  # actions/runner-images Install-OpenSSL.ps1 pins this system install root.
+  (Join-Path $env:ProgramFiles 'OpenSSL/bin/openssl.exe'),
   (Join-Path $env:ProgramFiles 'Git/mingw64/bin/openssl.exe'),
   (Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe'),
   (Join-Path $env:ProgramFiles 'OpenSSL-Win64/bin/openssl.exe')
@@ -30,6 +33,26 @@ if (!$openssl) { throw 'No supported OpenSSL 3 executable found in the trusted r
 Write-Host "Using trusted installed OpenSSL: $description"
 
 $recipient = (Resolve-Path -LiteralPath $RecipientPem).Path
+if ($ToolPreflight) {
+  $ciphers = & $openssl list -cipher-algorithms
+  if ($LASTEXITCODE -ne 0 -or ($ciphers -join " ") -notmatch '(?i)\baes-256-gcm\b') {
+    throw 'Trusted runner OpenSSL is missing AES-256-GCM; no packaging can proceed.'
+  }
+  $probe = Join-Path $env:RUNNER_TEMP ('monolink-recipient-' + [guid]::NewGuid().ToString('N') + '.der')
+  try {
+    & $openssl x509 -in $recipient -outform DER -out $probe
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $probe) -or
+        (Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash -ine $RecipientFingerprint) {
+      throw 'Preflight rejected the recipient SHA-256 DER fingerprint.'
+    }
+    & $openssl x509 -in $recipient -checkend 0 -noout
+    if ($LASTEXITCODE -ne 0) { throw 'Preflight recipient certificate expired.' }
+    Write-Host 'PASS trusted OpenSSL AES-256-GCM and exact pinned public recipient.'
+  } finally {
+    if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Force }
+  }
+  return
+}
 $source = Join-Path $env:GITHUB_WORKSPACE 'src-tauri/target/debug/monolith-daw.exe'
 if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw 'Freshly tested host executable missing.' }
 $plain = Join-Path $env:RUNNER_TEMP ('monolink-windows-plain-' + [guid]::NewGuid().ToString('N'))
