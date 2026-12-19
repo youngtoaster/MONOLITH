@@ -6,6 +6,9 @@ on:
     paths:
       - src-tauri/gen/android/**
       - tests/android/**
+      - tests/android-ci/**
+      - .github/workflows/android-qa.yml
+      - .github/actions/setup-monolith-android/**
   workflow_dispatch:
 
 permissions:
