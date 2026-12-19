@@ -91,6 +91,12 @@ export function MonoLink({ adapter }: { adapter?: MonoLinkAdapter }) {
     </main>
     <footer className="monolink-footer"><span>LOCAL WI-FI ONLY</span><span>No cloud relay · Windows keeps your project</span></footer>
     <LanPairingDialog open={capable && dialogOpen} capable={capable} state={state.pairing}
-      onClose={() => setDialogOpen(false)} onAction={pairingAction} />
+      onClose={() => {
+        setDialogOpen(false);
+        const phase = adapter?.getState().pairing.phase;
+        if (phase === 'connecting' || phase === 'waiting-approval') {
+          void adapter?.pairingAction({kind:'cancel'});
+        }
+      }} onAction={pairingAction} />
   </div>;
 }
