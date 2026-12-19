@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  Megaphone,
   FolderOpen,
   HardDrive,
   Layers,
@@ -21,6 +22,7 @@ import type { WorkspaceBundleSummary } from '../types/daw';
 import { WorkspaceTrashPanel } from './WorkspaceTrashPanel';
 import { EditRecoveryPanel } from './EditRecoveryPanel';
 import { StudioModalShell } from './StudioModalShell';
+import { StudioNews } from './StudioNews';
 import { RiffCommunity } from './RiffCommunity';
 
 type HubFilter = 'projects' | 'templates' | 'recovery' | 'trash';
@@ -62,6 +64,7 @@ export const WorkspaceSetupModal: React.FC = () => {
   const [selectedTemplateDir, setSelectedTemplateDir] = useState<string | null>(null);
   const [newProjectName, setNewProjectName] = useState('Untitled Session');
   const [templateSaveName, setTemplateSaveName] = useState('');
+  const [news, setNews] = useState(false);
   const [filter, setFilter] = useState<HubFilter>('projects');
   const [cardView, setCardView] = useState(() => {
     try { return localStorage.getItem('monolith.libraryLayout') === 'cards'; } catch { return false; }
@@ -90,7 +93,7 @@ export const WorkspaceSetupModal: React.FC = () => {
 
   useEffect(() => {
     setConfirmTrash(null);
-  }, [open, mode, currentBundleDir, workspace, filter, searchQuery, sortBy, cardView]);
+  }, [news, open, mode, currentBundleDir, workspace, filter, searchQuery, sortBy, cardView]);
 
   useEffect(() => {
     if (!open || !workspace) return;
@@ -104,6 +107,7 @@ export const WorkspaceSetupModal: React.FC = () => {
   useEffect(() => {
     if (!open) return;
     let active = true;
+    setNews(false);
     setFilter('projects');
     setMoveNotice(null);
     setSearchQuery('');
@@ -351,7 +355,7 @@ export const WorkspaceSetupModal: React.FC = () => {
           <img src={brandWordmark} alt="MONOLITH" className="h-3 w-auto object-contain" />
           <span className="h-3.5 w-px bg-white/[0.12]" />
           <span className="text-[#D4DAE4] tracking-[0.06em]">
-            {isSetupView ? 'Projects folder' : 'Project library'}
+            {news ? 'Community' : isSetupView ? 'Projects folder' : 'Project library'}
           </span>
         </span>
       }
@@ -361,8 +365,8 @@ export const WorkspaceSetupModal: React.FC = () => {
           : undefined
       }
       headerRight={
-        !isSetupView ? (
-          <div className="flex gap-2"><button type="button" disabled={busy || !isTauriRuntime()} onClick={() => void handleBrowseAnyBundle(true)} className="hw-well rounded-md px-2 text-xs">Open folder…</button>
+        news ? null : !isSetupView ? (
+          <div className="flex gap-2 library-file-actions"><button type="button" disabled={busy || !isTauriRuntime()} onClick={() => void handleBrowseAnyBundle(true)} className="hw-well rounded-md px-2 text-xs">Open folder…</button>
           <button
             type="button"
             onClick={() => void handleBrowseAnyBundle()}
@@ -401,7 +405,15 @@ export const WorkspaceSetupModal: React.FC = () => {
         </div>
       )}
 
-      {isSetupView ? (
+      <nav className="launch-pages" aria-label="Startup pages">
+        <button disabled={busy} aria-pressed={!news} onClick={() => setNews(false)}>
+          <FolderOpen size={15}/>{isSetupView ? 'Setup' : 'My studio'}
+        </button>
+        <button disabled={busy} aria-pressed={news} onClick={() => setNews(true)}>
+          <Megaphone size={15}/>Announcements
+        </button>
+      </nav>
+      {news ? <StudioNews/> : isSetupView ? (
         <div className="space-y-5">
           {restartAction}
           <RiffCommunity busy={busy} />

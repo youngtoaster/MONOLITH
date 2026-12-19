@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.58
+
+- Open Announcements beside My studio in the startup window to read studio news, browse recent release notes and join Discord.
+- See known bugs and recent reports. Draft a bug report in MONOLITH, then review and submit it on GitHub.
+- News refreshes automatically while the tab is visible. Saved news and bundled release notes remain available offline.
+
 ## 3.3.57
 
 - Choose **Vector** in **Studio Settings → Appearance** for a midnight navy workspace with lime controls, cyan details, square faders and high-contrast meters.

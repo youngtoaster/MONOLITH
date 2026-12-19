@@ -2,7 +2,7 @@
   <img src="./docs/brand/monolith-lockup.png" alt="MONOLITH DAW" width="640" />
 </div>
 
-# MONOLITH DAW `v3.3.57`
+# MONOLITH DAW `v3.3.58`
 
 **MONOLITH** is an offline-first, standalone Windows desktop Digital Audio Workstation built with **Rust** (real-time audio mixing, synthesis, DSP, EBU R128 loudness metering, multi-format decoding & offline bounce), **Tauri v2**, and **React / TypeScript**.
 
@@ -13,6 +13,15 @@ Select an audio track and open **Track presets…** in the inspector to save its
 Choose Arrange, Record, Mix or Master from Commands in the toolbar (Ctrl+K). Sections saves named cycle or clip ranges, and Mix versions captures channel faders, pans, mutes and solos in the project. In the piano roll, Alt+Up/Down transposes by a semitone, and Alt+Shift+Up/Down transposes by an octave. Audio recording supports one-, two- and four-bar count-ins.
 
 Every transport control, MIDI instrument, WASAPI audio stream, insert processor, project bundle, and export renderer works **100% locally with zero internet required**. Optional online features (such as importing YouTube backing tracks via `yt-dlp`) live behind explicit manual triggers.
+
+### Startup announcements
+
+Choose **Announcements** at startup or reopen the project library from File. **My studio** returns to the project picker. The tab checks GitHub while visible, and **Refresh** requests all three sources immediately. The project picker itself never waits for this feed.
+
+- **Post news** — [edit ANNOUNCEMENTS.md](https://github.com/youngtoaster/MONOLITH/edit/main/ANNOUNCEMENTS.md) on main. Put the newest post first. Use a line starting with `## ` followed by the headline, then a plain text paragraph on the next line. The first post is featured. Keep at least one post. Up to 10 posts are shown. No new installer is needed.
+- **Update the changelog** — publish or edit stable GitHub Releases with version tags like `v3.3.58`. The tab shows up to five releases and links to the full history.
+- **Manage reports** — users select **Report a bug**, enter a summary and steps, then sign in and submit the public issue on GitHub. The draft URL includes their text and application version. No session data or attachments are collected. Keep the `[Bug]` title prefix for new reports. Add the `bug` label to confirm a known issue. Close it to remove it. The board shows up to 20 matches from the 100 most recently updated open issues and pull requests, excluding pull requests.
+- **Refresh timing** — posts refresh every two minutes, releases and issues every six. Public GitHub API limits, caching or offline periods may delay changes. Saved content is used if a request fails. Without saved data the app includes the news and changelog from its build.
 
 ---
 
