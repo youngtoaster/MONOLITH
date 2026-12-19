@@ -15,14 +15,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      SOURCE: cd35f3c3ff167858f12385d92bb5bc0c79d648d3
-      QA_RUN: '50512113855'
-      UI_FIXTURE: ef699266b3c313c71577efc0119f501c2f809519
+      SOURCE: 7327e7b7ef5b6cda05ddd99aadaccd6ae5457c70
+      QA_RUN: '50513605974'
+      UI_FIXTURE: 1a3fcc2cebdd37b305c0765d57ec89344999b5a0
       APK: Monolith-Setup-3.3.59-android-preview.1-android.apk
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: cd35f3c3ff167858f12385d92bb5bc0c79d648d3
+          ref: 7327e7b7ef5b6cda05ddd99aadaccd6ae5457c70
           persist-credentials: false
       - uses: ./.github/actions/setup-monolith-android
       - name: Retrieve the exact signed preview APK without rebuilding
@@ -34,7 +34,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN" | jq -e --arg source "$SOURCE" '.head_sha == $source and .head_branch == "qa/android-preview-release"' >/dev/null
           root="$RUNNER_TEMP/monolith-proof"
           mkdir "$root"
-          name="monolith-android-preview-$SOURCE"
+          name="monolith-android-preview-qa-only-$SOURCE"
           found=false
           for n in {1..90}; do
             if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN/artifacts" | jq -ec --arg name "$name" '[(.artifacts[] | select(.name == $name and .expired == false))] | select(length == 1) | .[0]' > "$root/meta.json"; then
@@ -64,6 +64,7 @@ jobs:
               receipt = json.loads(source.read("receipt.json"))
               payload = source.read(name)
           assert receipt["asset"] == name and receipt["gitSha"] == os.environ["SOURCE"]
+          assert receipt["emulatorLaunch"] == "not-run-qa-only"
           assert receipt["appId"] == "com.monolith.daw.preview" and receipt["sha256"] == sha256(payload).hexdigest()
           Path(name).write_bytes(payload)
           Path("receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
