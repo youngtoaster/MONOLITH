@@ -1,0 +1,82 @@
+name: Windows Studio Host kit QA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [qa/studio-sessions, qa/studio-discord-presence, qa/studio-host-pilot]
+    paths:
+      - .github/workflows/windows-studio-host-kit-qa.yml
+      - scripts/package-studio-host.mjs
+      - scripts/start-studio-host*
+      - scripts/build-studio-host.mjs
+      - tests/package/studio-host-*
+      - docs/studio-host*.md
+      - server.ts
+      - src/**
+      - package*.json
+      - vite.config.ts
+      - public/**
+
+permissions:
+  contents: read
+
+jobs:
+  package-and-test:
+    if: contains(fromJSON('["refs/heads/qa/studio-sessions","refs/heads/qa/studio-discord-presence","refs/heads/qa/studio-host-pilot"]'), github.ref)
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Build portable host folder and ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run studio:host:test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test tests/package/studio-host-package-environment.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $kit = Join-Path $env:RUNNER_TEMP 'MONOLITH Studio Host'
+          node scripts/package-studio-host.mjs $kit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = (Get-Content (Join-Path $kit 'build.json') -Raw | ConvertFrom-Json).version
+          if ($version -notmatch '^\d+\.\d+\.\d+(?:-[A-Za-z0-9.\-]+)?$') { throw 'Unexpected version string.' }
+          $release = Join-Path $env:RUNNER_TEMP 'studio-host-release'
+          New-Item -ItemType Directory -Path $release | Out-Null
+          $name = "MONOLITH-Studio-Host-$version-windows.zip"
+          $zip = Join-Path $release $name
+          Compress-Archive -LiteralPath $kit -DestinationPath $zip -CompressionLevel Optimal
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          "$hash  $name" | Out-File -Encoding ascii -FilePath "$zip.sha256"
+          "MONOLITH_STUDIO_QA_ZIP=$zip" >> $env:GITHUB_ENV
+      - name: Verify the exact extracted ZIP via the Windows double-click entry
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'Studio Host QA extracted fresh'
+          Expand-Archive -LiteralPath $env:MONOLITH_STUDIO_QA_ZIP -DestinationPath $out
+          $kit = Join-Path $out 'MONOLITH Studio Host'
+          node tests/package/studio-host-bundle.mjs $kit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install playwright==1.56.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:MONOLITH_STUDIO_TEST_DIST = Join-Path $kit 'dist'
+          python tests/layout/studio-browser-host-pilot.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monolith-studio-host-kit-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/studio-host-release/*.zip
+            ${{ runner.temp }}/studio-host-release/*.sha256
+          if-no-files-found: error
+          retention-days: 7

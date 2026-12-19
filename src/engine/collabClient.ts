@@ -1,5 +1,5 @@
 import { CollabPeerMesh } from '../utils/collabPeerMesh';
-import { STUDIO_SESSION_ORIGIN, STUDIO_WAV_ENABLED } from '../utils/features';
+import { STUDIO_BROWSER_HOST_ENABLED, STUDIO_SESSION_ORIGIN, STUDIO_WAV_ENABLED } from '../utils/features';
 import { isTauri } from '@tauri-apps/api/core';
 import { StudioAudioExchange, type StudioAudioProgress } from './studioAudioExchange';
 import type { LocalStudioWavDraft } from './studioWavBridge';
@@ -111,21 +111,27 @@ export class RealtimeCollabClient {
     return this.origin;
   }
 
-  async createSession(name: string, input: DawHistorySnapshot, guard: () => boolean = () => true) {
+  async createSession(name: string, input: DawHistorySnapshot, guard: () => boolean = () => true, hostKey?: string) {
     const origin = this.requireOrigin();
     const snapshot = makePortableStudioDraft(input);
     if (!snapshot) throw new Error(UNSUPPORTED);
     const generation = ++this.generation;
     this.starting = true;
     try {
+      const browserHostKey = STUDIO_BROWSER_HOST_ENABLED && typeof window !== 'undefined' &&
+        origin.origin === window.location.origin && typeof hostKey === 'string' && hostKey.length <= 256
+        ? hostKey : '';
       const reply = await fetch(new URL('/api/collab/sessions', origin), {
         method: 'POST', cache: 'no-store', redirect: 'error', credentials: 'omit',
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ snapshot }),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(browserHostKey ? { snapshot, hostKey: browserHostKey } : { snapshot }),
         signal: AbortSignal.timeout(12000),
       });
       const body = await reply.json().catch(() => null);
       if (!reply.ok || !isValidRoomCode(body?.roomCode)) {
-        throw new Error(reply.status === 429 ? 'Too many new rooms. Try again in a minute.' : 'Could not create a Studio Session.');
+        throw new Error(reply.status === 429 ? 'Too many new rooms. Try again in a minute.' :
+          STUDIO_BROWSER_HOST_ENABLED && (reply.status === 401 || reply.status === 403)
+            ? 'Enter the correct Studio host key to start a session.' : 'Could not create a Studio Session.');
       }
       if (this.generation !== generation || !guard()) throw new Error('The project changed. Your edits stayed open.');
       return await this.enter(body.roomCode, name, guard);
@@ -271,7 +277,9 @@ export class RealtimeCollabClient {
             inviteUrl: code ? studioInvitationUrl(this.origin!, code) : null,
           }, first); }
           finally { this.applying = false; }
-          if (msg.type === 'room:init') this.openPresenceMesh(msg);
+          // Browser pilot uses one same-origin WSS connection; no ICE
+          // candidate gathering/relay configuration is assumed in this kit.
+          if (msg.type === 'room:init' && !STUDIO_BROWSER_HOST_ENABLED) this.openPresenceMesh(msg);
           else {
             this.selfPeerId = msg.peerId;
             this.updatePresenceMembers(msg.peers);

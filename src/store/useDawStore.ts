@@ -344,7 +344,7 @@ interface DawState {
   // Actions — Real-time Multiplayer Session
   setCollabDisplayName: (name: string) => void;
   setCollabMultiplayerView: (enabled: boolean) => void;
-  createMultiplayerSession: (displayName?: string) => Promise<{ roomCode: string; inviteUrl: string }>;
+  createMultiplayerSession: (displayName?: string, hostKey?: string) => Promise<{ roomCode: string; inviteUrl: string }>;
   joinMultiplayerSession: (roomOrUrl: string, displayName?: string) => Promise<{ roomCode: string; inviteUrl: string }>;
   joinDiscordMultiplayerSession: (request: DiscordJoinRequest, displayName?: string) => Promise<void>;
   leaveMultiplayerSession: () => void;
@@ -3040,7 +3040,7 @@ export const useDawStore = create<DawState>((set, get) => {
 
   setCollabMultiplayerView: (enabled) => set({ collabMultiplayerView: enabled }),
 
-  createMultiplayerSession: async (displayName) => {
+  createMultiplayerSession: async (displayName, hostKey) => {
     const name = sanitizeDisplayName(displayName ?? get().collabDisplayName, 'Host');
     const generation = projectGeneration;
     const changed = trackDocumentEdits();
@@ -3056,7 +3056,7 @@ export const useDawStore = create<DawState>((set, get) => {
     set({ collabDisplayName: name, collabError: null, collabStatus: 'connecting' });
     try {
       if (!get().bootReady || !canStart()) throw new Error('Wait for the studio to finish its current work.');
-      const res = await collabClient.createSession(name, collabSnapshot(), canStart);
+      const res = await collabClient.createSession(name, collabSnapshot(), canStart, hostKey);
       get().showToast('Studio Session created. Copy an invite to share it.');
       return res;
     } catch (err) {

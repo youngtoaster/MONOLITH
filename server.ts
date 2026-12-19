@@ -4,7 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import express from 'express';
+import express, { type ErrorRequestHandler } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import { StudioDiscordTickets } from './src/utils/studioDiscordTickets.ts';
 import type { DawHistorySnapshot } from './src/utils/commandHistory.ts';
@@ -29,6 +29,31 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const STUDIO_ENABLED = process.env.MONOLITH_STUDIO_ENABLED === '1';
+const SELF_HOST_CREATE_ERROR = 'A valid host key is required.';
+const SELF_HOST_CREATE_ROUTE = /^\/api\/collab\/sessions\/?$/i;
+function isHostCreateKey(value: unknown): value is string {
+  return typeof value === 'string' && value.length >= 32 && value.length <= 128 && !/[^A-Za-z0-9_-]/.test(value);
+}
+function readHostCreateDigest(): Buffer | null {
+  const key = process.env.MONOLITH_SELF_HOST_CREATE_KEY;
+  if (key === undefined) return null;
+  // Keep the digest only and avoid inheriting the configured credential in subprocesses.
+  delete process.env.MONOLITH_SELF_HOST_CREATE_KEY;
+  if (!isHostCreateKey(key)) {
+    throw new Error('MONOLITH_SELF_HOST_CREATE_KEY must contain 32–128 base64url characters.');
+  }
+  return crypto.createHash('sha256').update(key).digest();
+}
+const hostCreateDigest = readHostCreateDigest();
+function authorizeHostCreate(body: unknown): boolean {
+  if (!hostCreateDigest) return true;
+  const data = objectValue(body);
+  if (!data || !Object.hasOwn(data, 'hostKey')) return false;
+  const key = data.hostKey;
+  delete data.hostKey;
+  if (!isHostCreateKey(key)) return false;
+  return crypto.timingSafeEqual(hostCreateDigest, crypto.createHash('sha256').update(key).digest());
+}
 const DISCORD_INVITES_ENABLED = STUDIO_ENABLED && process.env.MONOLITH_STUDIO_DISCORD_INVITES === '1';
 const PENDING_JOIN_LIMIT = 120;
 const RESUME_TTL_MS = 120_000;
@@ -278,14 +303,29 @@ async function startServer(): Promise<void> {
     next();
   });
   app.use(express.json({ limit: '2mb' }));
+  // The standard parser error handler may print a fragment of malformed JSON.
+  // Respond generically instead for the gated endpoint without logging the body.
+  const selfHostCreateParserError: ErrorRequestHandler = (error, req, res, next) => {
+    if (STUDIO_ENABLED && hostCreateDigest && req.method === 'POST' && SELF_HOST_CREATE_ROUTE.test(req.path)) {
+      res.status(403).json({ error: SELF_HOST_CREATE_ERROR });
+      return;
+    }
+    next(error);
+  };
+  app.use(selfHostCreateParserError);
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, rooms: rooms.size });
+    if (hostCreateDigest) res.set('Cache-Control', 'no-store');
+    res.json({ ok: true, rooms: rooms.size, ...(STUDIO_ENABLED && hostCreateDigest ? { hostCreateKeyRequired: true } : {}) });
   });
 
   // Create a new server-authoritative multiplayer studio session room
   if (!STUDIO_ENABLED) app.use('/api/collab', (_req,res)=>{ res.sendStatus(404); });
   app.post('/api/collab/sessions', (req, res) => {
+    if (!authorizeHostCreate(req.body)) {
+      res.status(403).json({ error: SELF_HOST_CREATE_ERROR });
+      return;
+    }
     if (!allowCreate(req.ip ?? req.socket.remoteAddress ?? 'unknown', Date.now())) {
       res.set('Retry-After', '60').status(429).json({ error: 'Too many new rooms. Try again in a minute.' });
       return;

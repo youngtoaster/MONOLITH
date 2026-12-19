@@ -12,7 +12,10 @@
     "test": "node scripts/run-tests.mjs",
     "tauri": "tauri",
     "studio:package": "node scripts/build-studio-beta.mjs",
-    "studio:package:test": "node --test scripts/build-studio-beta.test.mjs"
+    "studio:package:test": "node --test scripts/build-studio-beta.test.mjs",
+    "studio:host": "node scripts/start-studio-host.mjs",
+    "studio:host:build": "node scripts/build-studio-host.mjs",
+    "studio:host:test": "node --test scripts/start-studio-host.test.mjs"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^5.2.8",

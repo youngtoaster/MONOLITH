@@ -21,6 +21,18 @@
     link.hidden = true;
     status.textContent = 'Opening MONOLITH from a link requires HTTPS. Copy the invitation instead.';
   }
+  const browserKit = !!document.querySelector('meta[name="monolith-browser-host"][content="enabled"]');
+  const browserOrigin = location.hostname !== 'tauri.localhost' && !window.__TAURI_INTERNALS__ &&
+    (location.protocol === 'https:' || (location.protocol === 'http:' &&
+      ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)));
+  if (browserKit && browserOrigin) {
+    const browserLink = document.getElementById('open-browser');
+    const browserInvite = new URL('/', location.origin);
+    browserInvite.hash = invite.hash;
+    browserLink.href = browserInvite.href;
+    browserLink.hidden = false;
+    status.textContent = 'Open MONOLITH to review the invite in your browser. You won’t join until you confirm.';
+  }
   document.getElementById('invite-controls').hidden = false;
   document.getElementById('copy-button').addEventListener('click', async () => {
     const copyStatus = document.getElementById('copy-status');

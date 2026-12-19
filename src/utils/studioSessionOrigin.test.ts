@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveStudioSessionOrigin, studioInvitationUrl, studioSocketUrl } from './studioSessionOrigin';
+import { resolveStudioBrowserHostOrigin, resolveStudioSessionOrigin, studioInvitationUrl, studioSocketUrl } from './studioSessionOrigin';
 import { extractRoomCode } from './collabProtocol';
 
 test('Studio Sessions use only the configured HTTPS origin in a production install', () => {
@@ -24,4 +24,19 @@ test('Studio invite bearer stays in the fragment, not in the HTTP request or web
   assert.equal(invite.pathname, '/studio-join.html');
   assert.equal(extractRoomCode(invite.href), key);
   assert.equal(studioSocketUrl(origin).href, 'wss://studio.example.com/ws/collab');
+});
+
+
+test('the explicit browser pilot accepts only its own HTTPS or HTTP loopback origin, never in Tauri', () => {
+  const resolveCurrent = (current: unknown) => resolveStudioBrowserHostOrigin(current, true, false);
+  assert.equal(resolveCurrent('https://studio.example.com:8443')?.origin, 'https://studio.example.com:8443');
+  assert.equal(resolveCurrent('http://127.0.0.1:3000')?.origin, 'http://127.0.0.1:3000');
+  assert.equal(resolveCurrent('http://[::1]:3000')?.origin, 'http://[::1]:3000');
+  for (const unsafe of ['http://studio.example.com', 'https://tauri.localhost', 'file://example', 'null',
+    'https://example.com/#origin=https://wrong.example.com', 'https://example.com/?origin=x',
+    'https://example.com/a', 'https://a:b@example.com', 'http://192.168.0.1:3000']) {
+    assert.equal(resolveCurrent(unsafe), null, unsafe);
+  }
+  assert.equal(resolveStudioBrowserHostOrigin('https://studio.example.com',false,false), null);
+  assert.equal(resolveStudioBrowserHostOrigin('https://studio.example.com',true,true), null);
 });

@@ -1,5 +1,5 @@
 import { StudioWavShare } from './StudioWavShare';
-import { STUDIO_WAV_ENABLED } from '../utils/features';
+import { STUDIO_BROWSER_HOST_ENABLED, STUDIO_WAV_ENABLED } from '../utils/features';
 import { isTauri } from '@tauri-apps/api/core';
 import { useRef, useState, type FormEvent } from 'react';
 import { Clipboard, Eye, Link2, LogOut, Radio, Users, Plus } from 'lucide-react';
@@ -12,6 +12,8 @@ const capacity = 6;
 const copyHelp = 'Clipboard unavailable. Select the text and copy it manually.';
 
 function studioSessionMessage(error: string): string {
+  if (STUDIO_BROWSER_HOST_ENABLED && error === 'Enter the correct Studio host key to start a session.')
+    return error;
   if (/full|capacity|already has (?:six|6)|too many (?:participants|members)/i.test(error))
     return 'This studio is full. Ask the host to tell you when a spot opens.';
   if (/configured Studio server/i.test(error))
@@ -76,6 +78,7 @@ export function StudioSessionPanel({ initialInvite }: { initialInvite?: string }
   const [localError, setLocalError] = useState<string | null>(null);
   const [copyResult, setCopyResult] = useState<{ value: string; text: string } | null>(null);
   const actionLock = useRef(false);
+  const hostKeyField = useRef<HTMLInputElement>(null);
   const name = nameDraft ?? displayName;
   const invite = inviteDraft ?? (initialInvite ?? fragmentInvite);
   const active = status === 'connected' || status === 'reconnecting';
@@ -108,7 +111,15 @@ export function StudioSessionPanel({ initialInvite }: { initialInvite?: string }
       if (kind === 'join') {
         await joinSession(invite.trim(), name);
       } else {
-        await createSession(name);
+        if (STUDIO_BROWSER_HOST_ENABLED && hostKeyField.current?.value) {
+          const hostKey = hostKeyField.current.value;
+          // Read on explicit Create only. Never put this key in React/store state,
+          // the invite, browser storage, or a guest connection.
+          hostKeyField.current.value = '';
+          await createSession(name, hostKey);
+        } else {
+          await createSession(name);
+        }
       }
     } catch (cause) {
       setLocalError(cause instanceof Error ? cause.message : 'Connection failed');
@@ -199,6 +210,13 @@ export function StudioSessionPanel({ initialInvite }: { initialInvite?: string }
           <section className="studio-session-card">
             <h3>Start a studio</h3>
             <p>Share an invite to work on the project you have open.</p>
+            {STUDIO_BROWSER_HOST_ENABLED && (
+              <label className="studio-session-field">
+                <span>Studio host key</span>
+                <input ref={hostKeyField} type="password" autoComplete="off" spellCheck={false}
+                  maxLength={256} disabled={busy} placeholder="Ask the host operator if required" />
+              </label>
+            )}
             <button type="button" data-testid="create-session-btn" className="studio-session-primary"
               disabled={busy} onClick={() => void connect('create')}>
               <Plus aria-hidden="true" size={15} />{action === 'create' ? 'Starting…' : 'Create session'}

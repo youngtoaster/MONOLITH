@@ -17,6 +17,11 @@ export function resolveStudioSessionOrigin(value: unknown, allowLocal = false): 
   }
 }
 
+/** The browser host kit never uses a launch argument or build-time remote override. */
+export function resolveStudioBrowserHostOrigin(currentOrigin: unknown, enabled: boolean, tauri: boolean): URL | null {
+  return enabled && !tauri ? resolveStudioSessionOrigin(currentOrigin, true) : null;
+}
+
 export function studioSocketUrl(origin: URL): URL {
   const url = new URL('/ws/collab', origin);
   url.protocol = origin.protocol === 'https:' ? 'wss:' : 'ws:';
