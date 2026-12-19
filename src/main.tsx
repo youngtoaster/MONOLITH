@@ -9,14 +9,16 @@ import '@fontsource/jetbrains-mono/500.css';
 import '@fontsource/jetbrains-mono/600.css';
 import App from './App';
 import { startDiscordDawPresence } from './engine/discordDawPresence';
+import { windowsLanHost } from './engine/windowsLanHost';
 import './index.css';
 import './studio-black.css';
 import './vector.css';
 
 void startDiscordDawPresence();
+const lanHostAdapter = windowsLanHost();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <App lanHostAdapter={lanHostAdapter} />
   </StrictMode>
 );

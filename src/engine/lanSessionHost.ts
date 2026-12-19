@@ -1,10 +1,15 @@
 import { useDawStore } from '../store/useDawStore';
-import { LanSessionAuthority } from '../utils/lanSessionProtocol';
+import { LanSessionAuthority, type LanCommandKind } from '../utils/lanSessionProtocol';
 
 /** Call once when host approves a peer. Never recreate automatically on project replacement. */
-export function createLanSessionHost(): LanSessionAuthority {
+export function createLanSessionHost(wireKinds?: ReadonlySet<LanCommandKind>): LanSessionAuthority {
   return new LanSessionAuthority({
-    read: () => useDawStore.getState().readLanSessionSource(),
-    apply: (generation, command) => useDawStore.getState().applyLanSessionCommand(generation, command),
+    read: () => {
+      const source = useDawStore.getState().readLanSessionSource();
+      return wireKinds ? { ...source,
+        capabilities: source.capabilities?.filter(kind => wireKinds.has(kind)) ?? [] } : source;
+    },
+    apply: (generation, command) => (!wireKinds || wireKinds.has(command.kind))
+      && useDawStore.getState().applyLanSessionCommand(generation, command),
   }, globalThis.crypto.randomUUID());
 }

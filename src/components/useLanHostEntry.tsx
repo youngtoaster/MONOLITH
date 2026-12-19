@@ -14,6 +14,8 @@ export interface LanHostAdapter {
   subscribe(listener: () => void): () => void;
   /** Optional local status/interface refresh. Never starts or shares a link. */
   open?(): void;
+  /** No hidden pairing or live remote editing after dismissing this panel. */
+  close?(): void;
   pairingAction(action: LanHostPairingAction): Promise<LanPairingResult>;
 }
 
@@ -78,6 +80,6 @@ export function useLanHostEntry(adapter?: LanHostAdapter) {
   return {
     openHost,
     dialog: available && <LanPairingDialog open={open} capable={true} state={state}
-      onClose={() => setOpen(false)} onAction={dispatch} />,
+      onClose={() => { allowedAdapter?.close?.(); setOpen(false); }} onAction={dispatch} />,
   };
 }
