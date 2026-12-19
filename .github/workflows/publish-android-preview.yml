@@ -1,0 +1,173 @@
+name: Publish exact verified Android preview 0.1
+
+on:
+  push:
+    branches: [release/android-preview-3.3.59-1]
+    paths: [.github/workflows/publish-android-preview.yml]
+
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: monolith-v3.3.59-android-preview.1
+  cancel-in-progress: false
+
+jobs:
+  exact-preview:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/release/android-preview-3.3.59-1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE: 358701d90d7edb95ab4c620b7eba52a15497a933
+      QA_RUN: '50526459735'
+      WINDOWS_ID: '17325812921'
+      ANDROID_ID: '17325449033'
+      PROOF_RUN: '50528298921'
+      PROOF_SOURCE: 9c41807e5834c2b12a868524a349a8c358de77a0
+      PROOF_ID: '17326037318'
+      PROOF_JOB: '155908824632'
+      PROOF_BRANCH: 'qa/android-exact-studio-proof'
+      PROOF_WORKFLOW: '.github/workflows/android-exact-studio-proof.yml'
+      PROOF_JOB_NAME: 'studio (swangle, google_apis)'
+      PROOF_ARTIFACT_NAME: 'exact-android-studio-proof-swangle'
+      APK_SHA: 2f9cfc1d6461b1699d34ebc448bac53a7a56f6c783c9f521a624b4bc24e94ad0
+      PRODUCT_TREE: fe68436f34d7c0d53d46a3657bc1392ceb657804
+      VERSION: 3.3.59
+      PREVIEW: 3.3.59-android-preview.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 358701d90d7edb95ab4c620b7eba52a15497a933
+          persist-credentials: false
+      - name: Verify exact green QA, release notes and platform artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/verified-preview"
+          mkdir "$root"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$PRODUCT_TREE"
+          python3 scripts/check-release.py "$root/changelog.md"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN" > "$root/run.json"
+          jq -e --arg source "$SOURCE" '.head_sha == $source and .conclusion == "success" and .head_branch == "qa/android-preview-release"' "$root/run.json" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN/jobs" > "$root/jobs.json"
+          jq -e 'any(.jobs[]; .name == "android" and .conclusion == "success" and any(.steps[]; .name == "Upload QA-only Android APK (not a release candidate without separate Studio proof)" and .conclusion == "success")) and any(.jobs[]; .name == "windows" and .conclusion == "success" and any(.steps[]; .name == "Verify detached workspace in installed Windows app" and .conclusion == "success"))' "$root/jobs.json" >/dev/null
+          for platform in windows android; do
+            case "$platform" in
+              windows) id="$WINDOWS_ID"; artifact="monolith-windows-preview-$SOURCE" ;;
+              android) id="$ANDROID_ID"; artifact="monolith-android-preview-qa-only-$SOURCE" ;;
+            esac
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" > "$root/$platform-meta.json"
+            jq -e --arg name "$artifact" --arg source "$SOURCE" --argjson run "$QA_RUN" '.name == $name and .expired == false and .workflow_run.id == $run and .workflow_run.head_sha == $source and (.digest | test("^sha256:[0-9a-f]{64}$"))' "$root/$platform-meta.json" >/dev/null
+            url="https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
+            curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 180 \
+              -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+              "$url" -o "$root/$platform.zip"
+            printf '%s  %s\n' "$(jq -r '.digest | sub("^sha256:"; "")' "$root/$platform-meta.json")" "$root/$platform.zip" | sha256sum --check --strict
+          done
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PROOF_RUN" > "$root/proof-run.json"
+          # This proof is a matrix: the selected successful job is mandatory,
+          # while another emulator configuration can fail independently.
+          jq -e --arg sha "$PROOF_SOURCE" --arg branch "$PROOF_BRANCH" --arg path "$PROOF_WORKFLOW" '.head_sha == $sha and .head_branch == $branch and .path == $path and .status == "completed" and .conclusion == "success"' "$root/proof-run.json" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PROOF_RUN/jobs?per_page=100" > "$root/proof-jobs.json"
+          jq -e --argjson id "$PROOF_JOB" --arg name "$PROOF_JOB_NAME" --argjson run "$PROOF_RUN" 'any(.jobs[]; .id == $id and .run_id == $run and .name == $name and .conclusion == "success" and any(.steps[]; .name == "Download existing exact signed APK, never build or resign" and .conclusion == "success") and any(.steps[]; .name == "Exercise installed Studio UI and exact before/after behavior" and .conclusion == "success"))' "$root/proof-jobs.json" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$PROOF_ID" > "$root/proof-meta.json"
+          jq -e --arg name "$PROOF_ARTIFACT_NAME" --arg branch "$PROOF_BRANCH" --arg sha "$PROOF_SOURCE" --argjson run "$PROOF_RUN" '.name == $name and .expired == false and .workflow_run.id == $run and .workflow_run.head_branch == $branch and .workflow_run.head_sha == $sha and (.digest | test("^sha256:[0-9a-f]{64}$"))' "$root/proof-meta.json" >/dev/null
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 60 \
+            -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$PROOF_ID/zip" -o "$root/proof.zip"
+          printf '%s  %s\n' "$(jq -r '.digest | sub("^sha256:"; "")' "$root/proof-meta.json")" "$root/proof.zip" | sha256sum --check --strict
+          cd "$root"
+          python3 - <<'PY'
+          from hashlib import sha256
+          import json
+          import os
+          from pathlib import Path
+          import re
+          from zipfile import ZipFile
+
+          screens = ["01-immediately-after-launch.png", "01b-first-run-workspace.png",
+                     "02-studio-transport-ready.png", "03-tempo-edited-and-playing.png",
+                     "04-stopped-and-tempo-retained.png"]
+          with ZipFile("proof.zip") as evidence:
+              names = evidence.namelist()
+              assert len(set(names)) == len(names)
+              assert all(name in names for name in ["studio-proof.json", *screens])
+              proof = json.loads(evidence.read("studio-proof.json"))
+              assert proof["screenshots"] == screens
+              for name in screens:
+                  shot = evidence.read(name)
+                  assert shot[:8] == bytes.fromhex("89504e470d0a1a0a")
+                  assert shot[12:16] == b"IHDR" and len(shot) > 1000
+          assert proof["status"] == "passed" and proof["test"] == "exact-installed-studio-tempo-transport"
+          assert proof["sourceCommit"] == os.environ["SOURCE"]
+          assert proof["originalQaRun"] == int(os.environ["QA_RUN"])
+          assert proof["originalArtifact"] == int(os.environ["ANDROID_ID"])
+          for platform, ext in [("windows", "exe"), ("android", "apk")]:
+              file = f"Monolith-Setup-{os.environ['PREVIEW']}-{platform}.{ext}"
+              with ZipFile(f"{platform}.zip") as archive:
+                  assert sorted(archive.namelist()) == sorted([file, "receipt.json"])
+                  receipt = json.loads(archive.read("receipt.json").decode("utf-8-sig"))
+                  data = archive.read(file)
+              assert receipt["asset"] == file and receipt["platform"] == platform
+              assert receipt["gitSha"] == os.environ["SOURCE"]
+              assert receipt["version"] == os.environ["VERSION"] and receipt["preview"] == os.environ["PREVIEW"]
+              assert receipt["sha256"] == sha256(data).hexdigest()
+              if platform == "windows":
+                  assert data.startswith(b"MZ")
+              else:
+                  assert data.startswith(b"PK")
+                  assert receipt["appId"] == "com.monolith.daw.preview"
+                  assert receipt["versionCode"] == 3003059 and receipt["emulatorLaunch"] == "not-run-qa-only"
+                  assert re.fullmatch(r"[0-9a-f]{64}", receipt["signerSha256"])
+                  assert proof["asset"] == file and proof["apkSha256"] == receipt["sha256"] == os.environ["APK_SHA"]
+              Path(file).write_bytes(data)
+              print("Verified", file, receipt["sha256"])
+          PY
+      - name: Publish a non-latest prerelease after validating both draft assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/verified-preview"
+          tag="v$PREVIEW"
+          status=0
+          git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$tag" >/dev/null || status=$?
+          test "$status" = 2 || { echo 'Release tag already exists or could not be checked.' >&2; exit 1; }
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > existing-tags.txt
+          if grep -Fxq "$tag" existing-tags.txt; then echo 'Release or draft already exists; will not overwrite.' >&2; exit 1; fi
+          windows="Monolith-Setup-$PREVIEW-windows.exe"
+          android="Monolith-Setup-$PREVIEW-android.apk"
+          {
+            echo '## Android test preview'
+            echo
+            echo 'The Android APK is displayed as MONOLITH and uses a separate preview package (com.monolith.daw.preview). It does not replace a stable installation. This preview uses a temporary signing identity, so a later preview may require uninstalling this one first. Use disposable projects and back up anything you want to keep.'
+            echo
+            echo 'The Windows installer puts MONOLITH in a separate MONOLITH Preview Start menu folder and preview installation, leaving the normal Windows DAW unchanged. This prerelease contains only the MONOLITH DAW, not MonoLink.'
+            echo
+            echo 'The exact Android APK installed, rendered the Studio and passed accessible transport and tempo checks on the Google APIs Android 35 emulator using SwANGLE. This preview has not been verified across emulator configurations. This did not test a physical Galaxy or Fold, hardware audio, or every Windows feature.'
+            echo
+            echo '## Changes'
+            echo
+            cat changelog.md
+          } > release-notes.md
+          gh release create "$tag" "$windows" "$android" --repo "$GITHUB_REPOSITORY" --target "$SOURCE" \
+            --title "MONOLITH $tag" --notes-file release-notes.md --draft --prerelease --latest=false
+          id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .id")"
+          [[ "$id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" > draft.json
+          jq -e --arg target "$SOURCE" '.draft and .prerelease and .target_commitish == $target and (.assets | length == 2)' draft.json >/dev/null
+          for file in "$windows" "$android"; do
+            hash="$(sha256sum "$file" | cut -d' ' -f1)"
+            jq -e --arg f "$file" --arg digest "sha256:$hash" 'any(.assets[]; .name == $f and .state == "uploaded" and .digest == $digest)' draft.json >/dev/null
+          done
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=true --latest=false
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$SOURCE"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" != "$tag"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" | jq -e '.draft == false and .prerelease == true and (.assets | length == 2)' >/dev/null
+          for file in "$windows" "$android"; do
+            url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$file"
+            curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 2 --max-time 180 "$url" -o "public-$file"
+            cmp "$file" "public-$file"
+            echo "Verified public $url"
+          done
