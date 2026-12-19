@@ -5,12 +5,13 @@
 #define MyAppVersion "3.3.59"
 #define MyAppPublisher "Monolith Audio"
 #define MyAppURL "https://github.com/youngtoaster/MONOLITH"
+#define MyAppName "MONOLITH"
 #ifdef MonolithAndroidPreview
-  #define MyAppName "MONOLITH Preview"
   #define MyAppExeName "Monolith Preview.exe"
+  #define MyAppGroup "MONOLITH Preview"
 #else
-  #define MyAppName "MONOLITH"
   #define MyAppExeName "Monolith.exe"
+  #define MyAppGroup "MONOLITH"
 #endif
 
 #ifndef MyAppReleaseDir
@@ -25,7 +26,11 @@ AppId={{D9C8F5C4-4A72-4E81-9F60-8C12E5B74002}
 #endif
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+#ifdef MonolithAndroidPreview
+AppVerName={#MyAppName} {#MyAppVersion} (Android Test Preview)
+#else
 AppVerName={#MyAppName} {#MyAppVersion}
+#endif
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
@@ -34,7 +39,7 @@ DefaultDirName={localappdata}\Programs\MONOLITH Preview
 #else
 DefaultDirName={autopf}\MONOLITH
 #endif
-DefaultGroupName={#MyAppName}
+DefaultGroupName={#MyAppGroup}
 AllowNoIcons=yes
 LicenseFile=
 OutputDir=..\..\release
@@ -73,8 +78,10 @@ ChangesAssociations=yes
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+#ifndef MonolithAndroidPreview
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+#endif
 
 [Files]
 Source: "{#MyAppReleaseDir}\monolith-logic-reader.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -105,7 +112,10 @@ Root: HKA; Subkey: "Software\Classes\Directory\shell\MonolithLogic\command"; Val
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
+; Keep the identically named stable desktop shortcut isolated.
+#ifndef MonolithAndroidPreview
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+#endif
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

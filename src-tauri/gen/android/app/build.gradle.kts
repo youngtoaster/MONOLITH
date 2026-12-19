@@ -30,8 +30,8 @@ android {
         if (monolithAndroidPreview) {
             applicationIdSuffix = ".preview"
         }
-        manifestPlaceholders["monolithAppLabel"] = if (monolithAndroidPreview) "MONOLITH Preview" else "@string/app_name"
-        manifestPlaceholders["monolithActivityLabel"] = if (monolithAndroidPreview) "MONOLITH Preview" else "@string/main_activity_title"
+        manifestPlaceholders["monolithAppLabel"] = "@string/app_name"
+        manifestPlaceholders["monolithActivityLabel"] = "@string/main_activity_title"
         minSdk = 26
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

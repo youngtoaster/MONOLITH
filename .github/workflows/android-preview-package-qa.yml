@@ -166,10 +166,14 @@ jobs:
             }) | ConvertTo-Json -Compress -Depth 4
           }
           $priorAssociations = Snapshot-StableAssociations
-          $argsLine = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS `"/DIR=$dest`""
+          $argsLine = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART `"/DIR=$dest`""
           $setup = Start-Process -FilePath $env:MONOLITH_INSTALLER -ArgumentList $argsLine -PassThru -Wait
           if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)" }
           if ((Snapshot-StableAssociations) -cne $priorAssociations) { throw 'The preview changed a stable file association.' }
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'MONOLITH Preview\MONOLITH.lnk'
+          if (!(Test-Path -LiteralPath $shortcut)) { throw 'Expected MONOLITH launcher under the isolated preview group.' }
+          $target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
+          if ($target -ine (Join-Path $dest 'Monolith Preview.exe')) { throw "MONOLITH launcher is not isolated: $target" }
           $payload = @{
             'monolith-daw.exe' = 'Monolith Preview.exe'
             'monolith-logic-reader.exe' = 'monolith-logic-reader.exe'
@@ -202,8 +206,6 @@ jobs:
           $leaf = Split-Path -Leaf $env:MONOLITH_INSTALLER
           Copy-Item -LiteralPath $env:MONOLITH_INSTALLER -Destination (Join-Path $stage $leaf)
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $stage $leaf)).Hash.ToLowerInvariant()
-          $assoc = (Get-ItemProperty 'Registry::HKEY_CURRENT_USER\Software\Classes\.monolith' -ErrorAction SilentlyContinue)
-          if ($assoc -and $assoc.'(default)' -eq 'MONOLITH Preview') { throw 'Preview must not own project file associations.' }
           @{ version=$version; preview='3.3.59-android-preview.1'; platform='windows'; gitSha=$env:GITHUB_SHA; asset=$leaf; sha256=$hash } |
             ConvertTo-Json -Compress | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $stage 'receipt.json')
       - uses: actions/upload-artifact@v4

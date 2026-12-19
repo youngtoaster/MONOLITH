@@ -23,8 +23,11 @@ def verify_preview_manifest(badging):
         raise ValueError("Invalid preview package ID, versionName or versionCode. Never test-sign the stable package.")
     if re.search(r"^application-debuggable\s*$", badging, re.M):
         raise ValueError("Preview shipping requires the release variant, not a debuggable APK.")
-    if re.findall(r"^application-label:'([^']+)'", badging, re.M) != ["MONOLITH Preview"]:
-        raise ValueError("Preview Android application name must be distinct.")
+    if re.findall(r"^application-label:'([^']+)'", badging, re.M) != ["MONOLITH"]:
+        raise ValueError("Android application label must be exactly MONOLITH.")
+    launch = re.findall(r"^launchable-activity: name='([^']+)' label='([^']*)'", badging, re.M)
+    if launch != [("com.monolith.daw.MainActivity", "MONOLITH")]:
+        raise ValueError("Android launcher activity must display exactly MONOLITH.")
 
 
 def main():

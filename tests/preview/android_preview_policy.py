@@ -10,11 +10,13 @@ spec.loader.exec_module(preview)
 
 class Policy(unittest.TestCase):
     def test_only_isolated_preview_identity(self):
-        good = "package: name='com.monolith.daw.preview' versionCode='3003059' versionName='3.3.59'\napplication-label:'MONOLITH Preview'\n"
+        good = "package: name='com.monolith.daw.preview' versionCode='3003059' versionName='3.3.59'\napplication-label:'MONOLITH'\nlaunchable-activity: name='com.monolith.daw.MainActivity' label='MONOLITH' icon=''\n"
         preview.verify_preview_manifest(good)
         for bad in [
             good.replace(".preview", ""), good.replace("3003059", "3003058"),
-            good.replace("3.3.59", "3.3.58"), good.replace("MONOLITH Preview", "MONOLITH"),
+            good.replace("3.3.59", "3.3.58"), good.replace("application-label:'MONOLITH'", "application-label:'MONOLITH Preview'"),
+            good.replace(" label='MONOLITH'", " label='MONOLITH Preview'"),
+            good.replace("com.monolith.daw.MainActivity", "com.monolith.daw.preview.MainActivity"),
             good + "application-debuggable\n",
         ]:
             with self.assertRaises(ValueError):
