@@ -14,9 +14,9 @@ mkdir -p "$scratch"
 mapfile -t matches < <(find "$RUNNER_TEMP/existing-signed-apk" -name 'Monolith-Setup-3.3.59-android-preview.1-android.apk' -type f)
 test "${#matches[@]}" = 1
 apk="${matches[0]}"
-apk_sha=2eaab39371d55e1dc2d1b743fce534c9fd0c0a08f63052fbbdfe13ac41de9e66
+apk_sha=2f9cfc1d6461b1699d34ebc448bac53a7a56f6c783c9f521a624b4bc24e94ad0
 printf '%s  %s\n' "$apk_sha" "$apk" | sha256sum -c
-printf '%s\n' "APK source: e36a12c48a7a55200bfd761b03240e8b9e54c89f" "APK SHA-256: $apk_sha" > "$scratch/candidate.txt"
+printf '%s\n' "APK source: 358701d90d7edb95ab4c620b7eba52a15497a933" "APK SHA-256: $apk_sha" > "$scratch/candidate.txt"
 export ANDROID_USER_HOME="$RUNNER_TEMP/exact-studio-emulator"
 export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
 export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"

@@ -100,14 +100,14 @@ def write_pass_receipt(apk, folder):
             raise smoke.Failure("Required installed UI evidence screenshot is missing")
     with apk.open("rb") as file:
         sha256 = hashlib.file_digest(file, "sha256").hexdigest()
-    if sha256 != "2eaab39371d55e1dc2d1b743fce534c9fd0c0a08f63052fbbdfe13ac41de9e66":
+    if sha256 != "2f9cfc1d6461b1699d34ebc448bac53a7a56f6c783c9f521a624b4bc24e94ad0":
         raise smoke.Failure("Unexpected exact signed APK digest after test")
     data = {
-        "sourceCommit": "e36a12c48a7a55200bfd761b03240e8b9e54c89f",
+        "sourceCommit": "358701d90d7edb95ab4c620b7eba52a15497a933",
         "apkSha256": sha256,
         "asset": apk.name,
-        "originalQaRun": 50516046292,
-        "originalArtifact": 17320969620,
+        "originalQaRun": 50526459735,
+        "originalArtifact": 17325449033,
         "test": "exact-installed-studio-tempo-transport",
         "status": "passed",
         "screenshots": evidence,

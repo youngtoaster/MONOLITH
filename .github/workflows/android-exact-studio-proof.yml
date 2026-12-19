@@ -30,8 +30,8 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 50516046292
-          artifact-ids: 17320969620
+          run-id: 50526459735
+          artifact-ids: 17325449033
           path: ${{ runner.temp }}/existing-signed-apk
       - uses: actions/setup-java@v4
         with:
