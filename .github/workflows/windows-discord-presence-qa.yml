@@ -43,6 +43,16 @@ jobs:
         run: |
           cargo test --locked --lib discord_social:: -- --nocapture
 
+      - name: Verify the direct Discord launch command with the Windows shell parser
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'monolith-discord-direct-launch'
+          cmake -S tests/windows/discord-direct-launch -B $dir -G 'Visual Studio 17 2022' -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build $dir --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir $dir -C Release --output-on-failure --no-tests=error
+
   scoped-studio-invite:
     if: github.ref == 'refs/heads/qa/studio-discord-presence'
     runs-on: ubuntu-24.04

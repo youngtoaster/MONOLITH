@@ -41,6 +41,13 @@ installer must remain independent of the Discord SDK and must not package it.
 - In the ordinary opt-out package, the two SDK DLLs and their Notices must be
   absent. For the private opt-in package, compare exact installed resources
   against the installer and check the x64 bridge and official SDK bits.
+- Verify Discord cold starts the exact installed Windows executable. The SDK
+  registers this application's executable and a fixed launch marker, not the
+  separate `monolith-studio` URI or the invite itself. Check coexistence with
+  another install or a foreign URI handler, and ensure the regular private
+  link registration is not overwritten. This is Discord's documented
+  [executable launch command](https://discord.com/developers/docs/social-sdk/classdiscordpp_1_1Client.html),
+  not a second custom Windows URL handler.
 - Start with no Discord running, a fresh app profile and generic Rich Presence
   off. MONOLITH must remain usable. No activity should appear by default.
 - Use two authorized separate Discord test accounts with Discord desktop

@@ -1,4 +1,5 @@
 #include "join_contract.hpp"
+#include "launch_command.hpp"
 #define DISCORDPP_IMPLEMENTATION
 #include "discordpp.h"
 #include <chrono>
@@ -8,6 +9,9 @@
 #include <memory>
 #include <optional>
 #include <string>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 using namespace std::chrono_literals;
 using monolith::discord::join_ticket;
@@ -18,7 +22,28 @@ constexpr std::uint64_t app_id = 1583610062252015788ULL;
 #ifdef MONOLITH_DISCORD_APPLICATION_ID
 static_assert(MONOLITH_DISCORD_APPLICATION_ID == app_id, "Discord App ID does not match MONOLITH");
 #endif
-constexpr std::string_view launch_uri = "monolith-studio://discord-join/";
+// Discord documents a quoted Windows executable followed by fixed arguments.
+// Do not dispatch through an OS URI association that another app can own.
+std::optional<std::string> current_launch_command() {
+#if defined(_WIN32)
+    std::wstring image(32768, L'\0');
+    const auto chars = GetModuleFileNameW(nullptr, image.data(), static_cast<DWORD>(image.size()));
+    if (chars == 0 || chars >= image.size()) return std::nullopt;
+    image.resize(chars);
+    const auto command = monolith::discord::make_native_launch_command(image);
+    if (!command) return std::nullopt;
+    const auto wide_length = static_cast<int>(command->size());
+    const auto bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, command->data(), wide_length,
+                                          nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0 || bytes >= 32767) return std::nullopt;
+    std::string utf8(static_cast<std::size_t>(bytes), '\0');
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, command->data(), wide_length,
+                            utf8.data(), bytes, nullptr, nullptr) != bytes) return std::nullopt;
+    return utf8;
+#else
+    return std::nullopt;
+#endif
+}
 struct State {
     discordpp::Client client;
     std::optional<std::string> pending;
@@ -72,6 +97,8 @@ void clear(State &state) {
 // The application must still gate its use, and Begin must require consent.
 MONOLITH_EXPORT bool MonolithDiscordPrepareV1() noexcept try {
     if (current) return !current->failed;
+    const auto launch_command = current_launch_command();
+    if (!launch_command) return false;
     auto state = std::make_shared<State>();
     current = state;
     auto weak = std::weak_ptr<State>(state);
@@ -82,7 +109,7 @@ MONOLITH_EXPORT bool MonolithDiscordPrepareV1() noexcept try {
             s->pending_until = Clock::now() + 90s;
         }
     });
-    if (!state->client.RegisterLaunchCommand(app_id, std::string(launch_uri))) {
+    if (!state->client.RegisterLaunchCommand(app_id, *launch_command)) {
         current.reset();
         return false;
     }

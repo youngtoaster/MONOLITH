@@ -8,6 +8,9 @@ on:
       - .github/workflows/windows-studio-package-qa.yml
       - tests/windows/studio-beta-package.ps1
       - scripts/build-studio-beta*
+      - scripts/studio-discord-sdk.mjs
+      - src-tauri/discord-social/**
+      - src-tauri/src/discord_social.rs
       - src-tauri/installer/studio-invite-hooks.nsh
       - src-tauri/src/lib.rs
       - src/utils/studioInviteLaunch*

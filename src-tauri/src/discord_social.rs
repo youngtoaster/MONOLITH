@@ -6,7 +6,7 @@ use serde::Serialize;
 const UNAVAILABLE: &str = "Discord Social SDK is unavailable.";
 const REJECTED: &str = "Discord activity could not be updated.";
 const EXPECTED_APP_ID: &str = "1583610062252015788";
-const LAUNCH: &str = "monolith-studio://discord-join/";
+pub(crate) const LAUNCH_MARKER: &str = "--discord-studio-join";
 
 const fn target_supported() -> bool {
     cfg!(all(windows, target_arch = "x86_64"))
@@ -20,7 +20,7 @@ pub(crate) fn requested() -> bool {
 
 fn is_launch(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
     let mut args = args.into_iter();
-    args.next().as_deref() == Some(std::ffi::OsStr::new(LAUNCH)) && args.next().is_none()
+    args.next().as_deref() == Some(std::ffi::OsStr::new(LAUNCH_MARKER)) && args.next().is_none()
 }
 
 fn opaque(value: &str, prefix: &str) -> bool {
@@ -719,10 +719,13 @@ mod tests {
     use super::*;
     #[test]
     fn strict_marker_is_not_invite_or_arbitrary_launch_input() {
-        assert!(is_launch([LAUNCH.into()]));
-        assert!(!is_launch([LAUNCH.into(), "extra".into()]));
-        assert!(!is_launch([format!("{LAUNCH}#dj1.abcd").into()]));
+        assert!(is_launch([LAUNCH_MARKER.into()]));
+        assert!(!is_launch([LAUNCH_MARKER.into(), "extra".into()]));
+        assert!(!is_launch([format!("{LAUNCH_MARKER}=dj1.abcd").into()]));
         assert!(!is_launch(["monolith-studio://join/#session=x".into()]));
+        assert!(!is_launch(["monolith-studio://discord-join/".into()]));
+        assert!(!is_launch(["--Discord-studio-join".into()]));
+        assert!(!is_launch([" --discord-studio-join".into()]));
         assert!(!is_launch(["https://example.com/".into()]));
     }
 

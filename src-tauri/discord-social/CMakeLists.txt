@@ -30,6 +30,11 @@ set_property(TARGET monolith_discord_social PROPERTY MSVC_RUNTIME_LIBRARY MultiT
 option(BUILD_TESTING "Build the opt-in offline Discord SDK smoke test" OFF)
 if(BUILD_TESTING)
   enable_testing()
+  add_executable(monolith_discord_launch_command_smoke launch-command-smoke.cpp)
+  target_compile_features(monolith_discord_launch_command_smoke PRIVATE cxx_std_20)
+  set_property(TARGET monolith_discord_launch_command_smoke PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
+  target_link_libraries(monolith_discord_launch_command_smoke PRIVATE Shell32)
+  add_test(NAME monolith_discord_launch_command_smoke COMMAND monolith_discord_launch_command_smoke)
   add_executable(monolith_discord_offline_smoke offline-smoke.cpp)
   set_target_properties(monolith_discord_offline_smoke PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/offline-smoke"

@@ -625,7 +625,7 @@ fn logic_picker_handles_multiple_projects_and_finder_sidecars() {
 #[tauri::command]
 fn launch_project_path() -> Option<String> {
     let arg = std::env::args_os().nth(1)?;
-    if arg.to_str().is_some_and(|value| value.starts_with("monolith-studio:")) {
+    if arg == std::ffi::OsStr::new(discord_social::LAUNCH_MARKER) || arg.to_str().is_some_and(|value| value.starts_with("monolith-studio:")) {
         return None;
     }
     let path = PathBuf::from(arg);
