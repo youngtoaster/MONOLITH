@@ -1,4 +1,5 @@
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { invoke } from '@tauri-apps/api/core';
+import { isTauriRuntime } from './tauriBridge';
 import { createStore, useStore } from 'zustand';
 
 export const DAW_PRESENCE_PREF = 'monolith.discord.daw-presence.v1';
@@ -77,7 +78,7 @@ export function createDiscordDawPresence(driver: DiscordPresenceDriver, storage:
 }
 
 const presence = createDiscordDawPresence({
-  supported: () => isTauri() ? invoke('get_discord_daw_presence_capability') : Promise.resolve(false),
+  supported: () => isTauriRuntime() ? invoke('get_discord_daw_presence_capability') : Promise.resolve(false),
   setActive: active => invoke('set_discord_daw_presence', { active }),
 }, () => window.localStorage);
 
