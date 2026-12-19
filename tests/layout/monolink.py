@@ -1,0 +1,95 @@
+"""Exercise the standalone production build and a separate synthetic-native fixture."""
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Thread
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def no_overflow(page):
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+
+
+def exercise(page, url, width, height, touch):
+    activate = lambda item: item.tap() if touch else item.click()
+    external = []
+    page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(url)
+               else (external.append(route.request.url), route.abort()))
+    page.goto(url)
+    expect(page.get_by_role("heading", name="MonoLink", exact=True)).to_be_visible()
+    expect(page.locator(".monolink-status")).to_have_text("Pairing unavailable")
+    expect(page.get_by_role("button", name="Pair with Windows")).to_be_disabled()
+    expect(page.get_by_role("navigation", name="MonoLink view")).to_have_count(0)
+    no_overflow(page)
+
+    page.goto(url + 'fixture.html')
+    expect(page.locator(".monolink-status")).to_have_text("Not connected")
+    activate(page.get_by_role("button", name="Pair with Windows"))
+    dialog = page.get_by_role("dialog", name="Studio Link")
+    dialog.get_by_label("Windows pairing code").fill(page.evaluate("monoLinkFixture.code"))
+    activate(dialog.get_by_role("button", name="Connect"))
+    expect(dialog.get_by_role("heading", name="Waiting for Windows approval")).to_be_visible()
+    expect(page.get_by_text("Windows session", exact=True)).to_have_count(0)
+    activate(dialog.get_by_role("button", name="Close"))
+    expect(page.get_by_role("navigation", name="MonoLink view")).to_have_count(0)
+    page.evaluate("monoLinkFixture.approve()")
+    expect(page.locator(".monolink-status")).to_have_text("Connected to Windows")
+    nav = page.get_by_role("navigation", name="MonoLink view")
+    controls = nav.get_by_role("button", name="Companion")
+    assert controls.bounding_box()["height"] >= 44
+    expect(controls).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_role("navigation", name="Companion mode")).to_have_count(0)
+    expect(page.get_by_role("button", name="Play", exact=True)).to_be_disabled()
+    activate(nav.get_by_role("button", name="Session"))
+    expect(page.get_by_role("region", name="Windows timeline")).to_be_visible()
+    expect(page.get_by_text("Vox take", exact=True)).to_be_visible()
+    if touch:
+        page.set_viewport_size({"width": 720 if width < 720 else 360, "height": height})
+        expect(page.get_by_role("region", name="Windows timeline")).to_be_visible()
+    no_overflow(page)
+    activate(controls)
+    activate(page.get_by_role("button", name="Mute", exact=True))
+    assert page.evaluate("monoLinkFixture.commands") == [{"sessionId":"demo","revision":1,
+        "command":{"kind":"set-track-mute","trackId":"t1","value":True}}]
+    page.evaluate("monoLinkFixture.lose()")
+    expect(page.locator(".monolink-status")).to_have_text("Needs attention")
+    expect(nav).to_have_count(0)
+    expect(page.get_by_text("Windows session", exact=True)).to_have_count(0)
+    activate(page.get_by_role("button", name="Resume setup"))
+    expect(dialog.get_by_role("alert")).to_contain_text("network changed")
+    assert page.evaluate("monoLinkFixture.actions.length") == 1
+    assert not external
+
+
+with TemporaryDirectory(prefix="monolink-web-ui-") as directory:
+    assets = Path(directory)
+    shutil.copytree("apps/monolink/dist", assets, dirs_exist_ok=True)
+    (assets / "fixture.html").write_text("""<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
+      <link rel="stylesheet" href="fixture.css"><div id="root"></div><script src="fixture.js"></script></html>""",
+      encoding="utf-8")
+    subprocess.run(["node", "--input-type=module", "-e", '''
+      import { build } from "esbuild";
+      await build({entryPoints:["tests/layout/monolink-fixture.tsx"], bundle:true,
+        jsx:"automatic", minify:true, define:{"process.env.NODE_ENV":'"production"'},
+        outfile:process.argv[1]});
+    ''', str(assets / "fixture.js")], check=True)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=assets))
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with sync_playwright() as api:
+            executable = os.getenv("MONOLITH_CHROMIUM")
+            browser = api.chromium.launch(executable_path=executable) if executable else api.chromium.launch(channel="msedge")
+            for width, height, touch in [(412, 861, True), (360, 840, True), (720, 800, True), (1440, 900, False)]:
+                page = browser.new_page(viewport={"width":width,"height":height}, has_touch=touch,
+                    is_mobile=touch, reduced_motion="reduce")
+                exercise(page, f"http://127.0.0.1:{server.server_port}/", width, height, touch)
+                print(f"PASS {width}x{height}: production boot, gated pairing/session, controls, live resize, loss")
+                page.close()
+            browser.close()
+    finally:
+        server.shutdown()

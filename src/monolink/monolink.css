@@ -1,0 +1,79 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  color: #e9f4f7;
+  background: #0a1118;
+  font-synthesis: none;
+  --theme-base: #0a1118;
+  --theme-surface: #131e29;
+  --theme-raised: #1b2a38;
+  --theme-border: #364853;
+  --theme-text: #e9f4f7;
+  --theme-text-muted: #b5cdd4;
+  --theme-accent: #a2ecf3;
+}
+body { margin: 0; }
+.monolink-shell {
+  box-sizing: border-box;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 1.3rem;
+  padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+    max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  background: radial-gradient(ellipse at 74% 0%, #172c39 0%, transparent 48%), #0a1118;
+}
+.monolink-header, .monolink-footer, .monolink-main { width: min(100%, 70rem); margin-inline: auto; min-width: 0; }
+.monolink-header, .monolink-footer {
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: .65rem 1.2rem;
+}
+.monolink-identity { display: flex; align-items: center; gap: .75rem; }
+.monolink-glyph {
+  display: grid; place-items: center; width: 3rem; height: 3rem; border-radius: .9rem;
+  color: #08171e; background: #a2ecf3;
+}
+.monolink-identity h1 { margin: .05rem 0 0; font-size: 1.5rem; line-height: 1.05; }
+.monolink-eyebrow, .monolink-footer span:first-child {
+  font: 750 .66rem/1.4 system-ui, sans-serif; color: #a2ecf3; letter-spacing: .14em;
+}
+.monolink-status {
+  display: inline-flex; align-items: center; gap: .45rem; width: fit-content;
+  background: #172531; border: 1px solid #39525f; color: #d7e7ec;
+  font-size: .8rem; padding: .42rem .65rem; border-radius: 5rem;
+}
+.monolink-status-live { color: #b5ffed; border-color: #337c74; }
+.monolink-welcome {
+  box-sizing: border-box; max-width: 42rem; margin: min(8vh, 3rem) auto 0;
+  border: 1px solid #394f5d; border-radius: 1.35rem; text-align: center;
+  padding: clamp(1rem, 5vw, 2.6rem); background: linear-gradient(145deg, #15232f, #101922 70%);
+}
+.monolink-welcome h2 { margin: .5rem auto .8rem; max-width: 15ch; font-size: clamp(1.8rem, 6vw, 3.15rem); line-height: 1.05; }
+.monolink-welcome p:not(.monolink-eyebrow) { margin: .8rem auto; line-height: 1.5; max-width: 32rem; color: #bed4dc; }
+.monolink-welcome .monolink-note { font-size: .83rem; }
+.monolink-remote-art { margin: 0 auto 1.6rem; display: flex; align-items: center; justify-content: center; color: #9be9f3; }
+.monolink-remote-art span { display: grid; flex-shrink: 0; place-items: center; width: 4rem; height: 4rem; border-radius: .9rem; border: 1px solid #42616f; background: #192d3c; }
+.monolink-remote-art span.monolink-signal { width: 2.3rem; height: 2.3rem; border-radius: 50%; }
+.monolink-remote-art i { background: #42616f; width: clamp(.45rem, 4vw, 2rem); height: 1px; }
+.monolink-main .lan-companion { box-sizing: border-box; }
+.monolink-primary, .monolink-nav button, .monolink-connection {
+  box-sizing: border-box; min-height: 48px; padding: .55rem .95rem; cursor: pointer;
+  border-radius: .66rem; border: 1px solid #537682; font: 680 .95rem/1.2 system-ui, sans-serif;
+}
+.monolink-primary { background: #a2ecf3; color: #10252d; margin: .7rem 0 .2rem; }
+.monolink-primary:disabled { cursor: not-allowed; background: #233542; color: #bdcbd1; border-color: #3a5360; }
+.monolink-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; margin-bottom: 1rem; }
+.monolink-connection { background: #162532; color: #e9f4f7; }
+.monolink-nav button { display: flex; align-items: center; justify-content: center; gap: .5rem; background: #162532; color: #e9f4f7; }
+.monolink-nav button[aria-pressed="true"] { background: #a2ecf3; color: #0e2027; }
+.monolink-primary:focus-visible, .monolink-nav button:focus-visible, .monolink-connection:focus-visible { outline: 2px solid #9be9f3; outline-offset: 3px; }
+.monolink-footer { font-size: .75rem; color: #b5cdd4; border-top: 1px solid #283e4a; padding-top: .8rem; }
+@media (max-width: 379px) {
+  .monolink-shell { gap: .9rem; }
+  .monolink-welcome { margin-top: .25rem; }
+}

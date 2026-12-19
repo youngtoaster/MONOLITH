@@ -52,6 +52,8 @@ export interface LanCompanionRequest {
 }
 
 export interface LanCompanionProps {
+  /** Optional mode controlled by the standalone shell; omit for the existing internal tabs. */
+  viewMode?: 'controls' | 'session';
   connection?: LanCompanionConnection;
   /** Starts the host-controlled local pairing UI. Never sends an edit itself. */
   onPair?: () => void;
@@ -79,14 +81,16 @@ type Paired = Extract<LanCompanionConnection, { status: 'paired' }>;
 type Draft = { value: string; revision: number };
 
 function ConnectedPanel({
-  connection, onCommand, onDisconnect,
+  connection, onCommand, onDisconnect, viewMode,
 }: {
   connection: Paired;
   onCommand?: LanCompanionProps['onCommand'];
   onDisconnect?: LanCompanionProps['onDisconnect'];
+  viewMode?: LanCompanionProps['viewMode'];
 }) {
   const { session, sessionId, revision, peerName } = connection;
-  const [mode, setMode] = useState<'controls' | 'session'>('controls');
+  const [localMode, setMode] = useState<'controls' | 'session'>('controls');
+  const mode = viewMode ?? localMode;
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState('');
   const [tempoDraft, setTempoDraft] = useState<Draft | null>(null);
@@ -147,14 +151,14 @@ function ConnectedPanel({
       </div>
       {onDisconnect && <button type="button" onClick={onDisconnect}>Disconnect</button>}
     </div>
-    <nav className="lan-companion-modes" aria-label="Companion mode">
+    {viewMode === undefined && <nav className="lan-companion-modes" aria-label="Companion mode">
       <button type="button" aria-pressed={mode === 'controls'} onClick={() => setMode('controls')}>
         <SlidersHorizontal aria-hidden="true" size={18} /> Quick controls
       </button>
       <button type="button" aria-pressed={mode === 'session'} onClick={() => setMode('session')}>
         <ListMusic aria-hidden="true" size={18} /> Windows session
       </button>
-    </nav>
+    </nav>}
     {!session.writable && <p className="lan-companion-note">The Windows operator is sharing this session read-only.</p>}
     {session.truncated && <p className="lan-companion-note">This summary shows the first tracks and clips. Open the full project on Windows for the rest.</p>}
     {mode === 'controls' ? <div className="lan-companion-controls">
@@ -297,7 +301,7 @@ function ConnectedPanel({
   </>;
 }
 
-export function LanCompanion({ connection = { status: 'unavailable' }, onPair, onCommand, onDisconnect }: LanCompanionProps) {
+export function LanCompanion({ connection = { status: 'unavailable' }, onPair, onCommand, onDisconnect, viewMode }: LanCompanionProps) {
   const heading = useId();
   return <section className="lan-companion" aria-labelledby={heading}>
     <header>
@@ -305,7 +309,7 @@ export function LanCompanion({ connection = { status: 'unavailable' }, onPair, o
       <div><span className="lan-companion-kicker">MONOLITH · Local Wi-Fi</span><h2 id={heading}>Wi-Fi Companion</h2></div>
     </header>
     {connection.status === 'paired' ?
-      <ConnectedPanel key={connection.sessionId} connection={connection} onCommand={onCommand} onDisconnect={onDisconnect} /> :
+      <ConnectedPanel key={connection.sessionId} connection={connection} onCommand={onCommand} onDisconnect={onDisconnect} viewMode={viewMode} /> :
       <div className="lan-companion-card lan-companion-locked" role="status">
         <Laptop2 aria-hidden="true" size={30} />
         <h3>{disabledStates[connection.status][0]}</h3>
