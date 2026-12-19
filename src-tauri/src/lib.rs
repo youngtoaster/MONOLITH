@@ -245,46 +245,46 @@ async fn sync_daw_session(state: State<'_, AppState>, payload: MixSessionSyncPay
 #[tauri::command]
 async fn companion_transport_command(
     state: State<'_, AppState>, operation: String, beat: Option<f64>, expected_playing: bool, graph_epoch: u32,
-) -> bool {
+) -> Result<bool, String> {
     use std::time::{Duration, Instant};
-    if !cfg!(windows) || graph_epoch == 0 { return false; }
+    if !cfg!(windows) || graph_epoch == 0 { return Ok(false); }
     let operation = match (operation.as_str(), beat) {
         ("play", None) => CompanionTransport::Play,
         ("pause", None) => CompanionTransport::Pause,
         ("stop", None) => CompanionTransport::Stop,
         ("seek", Some(beat)) if !expected_playing && beat.is_finite() && (0.0..=1_000_000.0).contains(&beat) =>
             CompanionTransport::Seek(beat),
-        _ => return false,
+        _ => return Ok(false),
     };
-    let Ok(_guard) = state.graph_update.try_lock() else { return false; };
-    if state.graph_epoch.load(Ordering::Acquire) != graph_epoch { return false; }
+    let Ok(_guard) = state.graph_update.try_lock() else { return Ok(false); };
+    if state.graph_epoch.load(Ordering::Acquire) != graph_epoch { return Ok(false); }
     let ticket = COMPANION_SEQUENCE.fetch_add(8, Ordering::Relaxed);
-    if ticket == 0 { return false; }
+    if ticket == 0 { return Ok(false); }
     let expires_at = Instant::now() + Duration::from_millis(220);
     COMPANION_RECEIPT.store(ticket, Ordering::Release);
     if state.engine.cmd_tx.try_send(EngineCommand::CompanionTransport {
         operation, expected_playing, ticket, expires_at,
     }).is_err() {
         COMPANION_RECEIPT.store(ticket | COMPANION_CANCELLED, Ordering::Release);
-        return false;
+        return Ok(false);
     }
     loop {
         let receipt = COMPANION_RECEIPT.load(Ordering::Acquire);
-        if receipt == (ticket | COMPANION_APPLIED) { return true; }
+        if receipt == (ticket | COMPANION_APPLIED) { return Ok(true); }
         if receipt != ticket && receipt != (ticket | COMPANION_CLAIMED) {
             debug_assert_eq!(receipt, ticket | COMPANION_REJECTED);
-            return false;
+            return Ok(false);
         }
         if Instant::now() >= expires_at {
             if COMPANION_RECEIPT.compare_exchange(
                 ticket, ticket | COMPANION_CANCELLED, Ordering::AcqRel, Ordering::Acquire,
-            ).is_ok() { return false; }
+            ).is_ok() { return Ok(false); }
             // The short, nonblocking callback already claimed this ticket.
             // Wait for its result; don't report rejection of an applied action.
         }
         // A suspended host must not hold the graph lock indefinitely. A
         // pending (not claimed) ticket was already canceled above.
-        if Instant::now() > expires_at + Duration::from_millis(200) { return false; }
+        if Instant::now() > expires_at + Duration::from_millis(200) { return Ok(false); }
         tokio::time::sleep(Duration::from_millis(4)).await;
     }
 }
