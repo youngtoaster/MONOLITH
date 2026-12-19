@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.56
+
+- Show **Using MONOLITH** in Discord while you work solo. Turn on **Studio Settings → Appearance → Discord Rich Presence** with Discord desktop running. This is off by default and remembers your choice.
+- Shares only a generic activity, not project names, files, or invite links. Turn it off in Settings to clear it; closing MONOLITH also clears the activity.
+
 ## 3.3.55
 
 - Refreshed Studio Settings with clearer Audio, MIDI, Appearance, and Updates sections, theme-matched controls, and room to navigate on smaller screens.

@@ -26,6 +26,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
+import { setDiscordDawPresence, useDiscordDawPresence } from '../engine/discordDawPresence';
 import { UpdatesPage } from './UpdatesPage';
 import { auxFeedbackTrack } from '../engine/auxRouting';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
@@ -484,6 +485,7 @@ export const AudioSettingsModal: React.FC = () => {
   const themeMode = useDawStore((s) => s.themeMode);
   const studioTheme = useDawStore((s) => s.studioTheme);
   const riffEnabled = useDawStore(s => s.riffEnabled);
+  const discordPresence = useDiscordDawPresence();
   const setRiffEnabled = useDawStore(s => s.setRiffEnabled);
   const setThemeMode = useDawStore((s) => s.setThemeMode);
   const setStudioTheme = useDawStore((s) => s.setStudioTheme);
@@ -791,6 +793,33 @@ export const AudioSettingsModal: React.FC = () => {
           </section>
       </>}
       {page === 'Appearance' && <>
+          {discordPresence.supported && (
+            <section className="studio-preferences-card" aria-labelledby="studio-discord-daw-heading">
+              <h3 id="studio-discord-daw-heading">Discord</h3>
+              <label className="studio-preferences-toggle">
+                <span>
+                  <span className="block text-sm font-semibold">Discord Rich Presence</span>
+                  <span className="studio-preferences-help">
+                    Show that you’re using MONOLITH when Discord desktop is running, even when you’re working solo.
+                    Project names and invite links aren’t shared.
+                  </span>
+                </span>
+                <input type="checkbox" className="studio-preferences-check" aria-label="Discord Rich Presence"
+                  checked={discordPresence.enabled}
+                  onChange={event => { void setDiscordDawPresence(event.currentTarget.checked); }} />
+              </label>
+              {discordPresence.error && (
+                <div className="studio-preferences-help" role="status">
+                  Couldn’t update Discord activity.{' '}
+                  <button type="button" className="underline"
+                    onClick={() => { void setDiscordDawPresence(discordPresence.enabled); }}>Try again</button>
+                </div>
+              )}
+              {!discordPresence.storageAvailable && (
+                <p className="studio-preferences-help" role="status">This preference may not be remembered after restart.</p>
+              )}
+            </section>
+          )}
           <section className="studio-preferences-card" aria-labelledby="studio-companion-heading">
             <h3 id="studio-companion-heading">Studio companion</h3>
             <label className="studio-preferences-toggle">

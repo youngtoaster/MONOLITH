@@ -2,6 +2,7 @@
 import os
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Thread
 
 from playwright.sync_api import expect, sync_playwright
@@ -14,7 +15,20 @@ try:
         browser = api.chromium.launch(executable_path=exe) if exe else api.chromium.launch(channel='msedge')
         for width, height in [(390, 520), (640, 480), (1440, 900)]:
             page = browser.new_page(viewport={'width': width, 'height': height}, reduced_motion='reduce')
-            page.add_init_script(path='tests/layout/recording-ipc.js')
+            page.add_init_script(Path('tests/layout/recording-ipc.js').read_text(encoding='utf-8') + r'''
+(() => {
+  const previous = window.__TAURI_INTERNALS__.invoke;
+  window.soloPresenceCalls = [];
+  window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+    if (command === 'get_discord_daw_presence_capability') return true;
+    if (command === 'set_discord_daw_presence') {
+      window.soloPresenceCalls.push(args);
+      return;
+    }
+    return previous(command, args);
+  };
+})();
+''')
             page.goto(f'http://127.0.0.1:{server.server_port}/')
             page.locator('.launch-stage').wait_for(state='detached')
             page.get_by_role('dialog', name='MONOLITH Projects & Templates').get_by_role('button', name='Close modal').click()
@@ -56,6 +70,17 @@ try:
             expect(midi.get_by_role('heading', name='Detected MIDI Controllers', exact=False)).to_be_visible()
 
             appearance = pick('Appearance')
+            presence = appearance.get_by_role('checkbox', name='Discord Rich Presence')
+            expect(presence).not_to_be_checked()
+            assert page.evaluate('soloPresenceCalls') == []
+            presence.check()
+            page.wait_for_function('soloPresenceCalls.length === 1')
+            assert page.evaluate('soloPresenceCalls') == [{'active': True}]
+            assert page.evaluate("localStorage.getItem('monolith.discord.daw-presence.v1')") == 'true'
+            presence.uncheck()
+            page.wait_for_function('soloPresenceCalls.length === 2')
+            assert page.evaluate('soloPresenceCalls') == [{'active': True}, {'active': False}]
+            assert page.evaluate("localStorage.getItem('monolith.discord.daw-presence.v1')") == 'false'
             mascot = appearance.get_by_role('checkbox', name='RIFF mascot')
             mascot.check()
             assert page.evaluate("localStorage.getItem('monolith.riff-enabled')") == 'true'
@@ -77,7 +102,7 @@ try:
             expect(updates.get_by_role('switch', name='Check on startup')).to_be_visible()
             page.keyboard.press('Escape')
             expect(settings).to_have_count(0)
-            print(f'PASS Studio Settings {width}×{height}: keyboard categories, scroll bounds, Audio, MIDI, Appearance/RIFF and Updates')
+            print(f'PASS Studio Settings {width}×{height}: keyboard categories, scroll bounds, Audio, MIDI, Appearance/RIFF, solo Discord consent and Updates')
             page.close()
         browser.close()
 finally:

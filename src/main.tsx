@@ -8,8 +8,11 @@ import '@fontsource/jetbrains-mono/400.css';
 import '@fontsource/jetbrains-mono/500.css';
 import '@fontsource/jetbrains-mono/600.css';
 import App from './App';
+import { startDiscordDawPresence } from './engine/discordDawPresence';
 import './index.css';
 import './studio-black.css';
+
+void startDiscordDawPresence();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
