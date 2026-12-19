@@ -57,14 +57,6 @@ body { margin: 0; }
   height: auto;
   transform: translateY(-50%);
 }
-.monolink-wordmark-text {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
 
 .monolink-eyebrow, .monolink-footer span:first-child {
   font: 750 .66rem/1.4 system-ui, sans-serif; color: #a2ecf3; letter-spacing: .14em;

@@ -29,6 +29,32 @@ def view_state(nodes, phase, pairing_open=False):
             smoke.control(nodes, "Pair with Windows"))
 
 
+def capture(report, name):
+    """Preserve the real foreground and accessibility tree, without weakening the gate."""
+    if not report.artifacts:
+        return
+    report.artifacts.mkdir(parents=True, exist_ok=True)
+    try:
+        report.snapshot(name)
+    except smoke.Failure as exc:
+        print(f"MonoLink screenshot unavailable: {exc}", file=sys.stderr)
+    try:
+        output = report.run("shell", "uiautomator", "dump", "--compressed",
+                            report.remote, timeout=15, permit_error=True)
+        raw = report.run("exec-out", "cat", report.remote, permit_error=True, binary=True)
+        if "dumped to:" in output.lower() and raw.startswith(b"<?xml"):
+            (report.artifacts / f"{name}.xml").write_bytes(raw)
+    except smoke.Failure as exc:
+        print(f"MonoLink hierarchy unavailable: {exc}", file=sys.stderr)
+    try:
+        window = report.run("shell", "dumpsys", "activity", "activities", timeout=10, permit_error=True)
+        (report.artifacts / f"{name}-foreground.txt").write_text(
+            "\n".join(line for line in window.splitlines()
+                      if "mResumedActivity" in line or "topResumedActivity" in line), encoding="utf-8")
+    except smoke.Failure as exc:
+        print(f"MonoLink foreground diagnostics unavailable: {exc}", file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apk", required=True, type=Path)
@@ -51,7 +77,7 @@ def main():
         report.install(args.apk, reinstall=False)
         report.launch()
         smoke.wait(lambda: view_state(report.trees(), args.phase), "standalone MonoLink entry page", 90)
-        report.snapshot("monolink-home")
+        capture(report, "monolink-home")
         if args.phase == "lan":
             report.tap_control("Pair with Windows")
             smoke.wait(lambda: view_state(report.trees(), args.phase, True), "native pairing entry", 35)
@@ -60,8 +86,10 @@ def main():
         return 0
     except smoke.Failure as exc:
         print(f"MONOLINK INSTALLED SMOKE FAILED: {exc}", file=sys.stderr)
-        if report and hasattr(report, "collect_failure"):
-            report.collect_failure()
+        if report:
+            capture(report, "monolink-entry-failure")
+            if hasattr(report, "collect_failure"):
+                report.collect_failure()
         return 1
     finally:
         if report:

@@ -41,8 +41,7 @@ export function MonoLink({ adapter, wordmarkUrl }: { adapter?: MonoLinkAdapter; 
         <div>
           <span className="monolink-eyebrow">MONOLITH / STUDIO REMOTE</span>
           {wordmarkUrl ? <h1 className="monolink-wordmark">
-            <span className="monolink-wordmark-text">MonoLink</span>
-            <img src={wordmarkUrl} alt="" aria-hidden="true" decoding="async" />
+            <img src={wordmarkUrl} alt="MonoLink" decoding="async" />
           </h1> : <h1>MonoLink</h1>}
         </div>
       </div>
