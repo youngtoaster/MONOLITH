@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.MonoLink" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowBackground">#0C0C0E</item>
+    </style>
+</resources>

@@ -1,0 +1,3 @@
+-keep class com.monolith.monolink.MonoLinkWifiPlugin { *; }
+-keep class com.monolith.monolink.LanWifiArgs { *; }
+-keepclasseswithmembernames class com.monolith.monolink.MainActivity { native <methods>; }
