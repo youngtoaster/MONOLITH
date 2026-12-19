@@ -22,7 +22,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git diff --exit-code HEAD^ HEAD -- apps/monolink/src-tauri src/monolink src-tauri crates/monolith-lan-transport
+          base=b8ba7c957029363531d8bd1c837ef62291df77ea
+          git fetch --no-tags --depth=1 origin "$base"
+          git diff --exit-code "$base" HEAD -- apps/monolink/src-tauri src/monolink src-tauri crates/monolith-lan-transport
           android_sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK is not installed}}"
           android_jar="$android_sdk/platforms/android-36/android.jar"
           if [[ ! -f "$android_jar" ]]; then

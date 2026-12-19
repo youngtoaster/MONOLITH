@@ -260,9 +260,18 @@ final class NearbyWifiDiscovery {
         if (selected == null || selected.getNetworkHandle() == 0 || !selected.equals(connectivity.getActiveNetwork())) return null;
         NetworkCapabilities caps = connectivity.getNetworkCapabilities(selected);
         LinkProperties links = connectivity.getLinkProperties(selected);
-        if (caps == null || links == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return null;
-        int[] transports = caps.getTransportTypes();
-        if (transports.length != 1 || transports[0] != NetworkCapabilities.TRANSPORT_WIFI) return null;
+        if (caps == null || links == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_WIFI_P2P)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_USB)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI_AWARE)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_LOWPAN)
+                || caps.hasTransport(NetworkCapabilities.TRANSPORT_THREAD)
+                || Build.VERSION.SDK_INT >= 35 && caps.hasTransport(NetworkCapabilities.TRANSPORT_SATELLITE)) return null;
         String iface = links.getInterfaceName();
         if (iface == null || iface.isEmpty()) return null;
         LinkAddress local = null;
