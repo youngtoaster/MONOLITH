@@ -116,6 +116,38 @@ jobs:
           if-no-files-found: error
           retention-days: 2
       - uses: actions/upload-artifact@v4
+        if: steps.seal.outputs.parts != '' && steps.seal.outputs.parts >= 7
+        with:
+          name: monolink-android-sealed-part-06
+          path: ${{ runner.temp }}/monolink-sealed/tester.zip.cms.part-06
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outputs.parts != '' && steps.seal.outputs.parts >= 8
+        with:
+          name: monolink-android-sealed-part-07
+          path: ${{ runner.temp }}/monolink-sealed/tester.zip.cms.part-07
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outputs.parts != '' && steps.seal.outputs.parts >= 9
+        with:
+          name: monolink-android-sealed-part-08
+          path: ${{ runner.temp }}/monolink-sealed/tester.zip.cms.part-08
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outputs.parts != '' && steps.seal.outputs.parts >= 10
+        with:
+          name: monolink-android-sealed-part-09
+          path: ${{ runner.temp }}/monolink-sealed/tester.zip.cms.part-09
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: monolink-launch-diagnostics-${{ github.sha }}

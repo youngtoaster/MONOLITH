@@ -34,7 +34,7 @@ cp "$apk" "$work/MonoLink-LOCAL-PAIRING-QA.apk"
 cp "$receipt" "$work/APK-VERIFICATION.json"
 cp docs/monolink-physical-device-qa.md "$work/START-HERE.md"
 printf '%s\n' "$GITHUB_SHA" > "$work/SOURCE-COMMIT.txt"
-(cd "$work" && zip -0 -q tester.zip MonoLink-LOCAL-PAIRING-QA.apk APK-VERIFICATION.json START-HERE.md SOURCE-COMMIT.txt)
+(cd "$work" && zip -6 -q tester.zip MonoLink-LOCAL-PAIRING-QA.apk APK-VERIFICATION.json START-HERE.md SOURCE-COMMIT.txt)
 openssl cms -encrypt -binary -aes-256-gcm -in "$work/tester.zip" -outform DER -out "$work/tester.zip.cms" "$recipient"
 split -d -a 2 -b 24M "$work/tester.zip.cms" "$sealed/tester.zip.cms.part-"
 export work sealed
@@ -43,7 +43,8 @@ import hashlib, json, os, pathlib
 out = pathlib.Path(os.environ["sealed"])
 src = pathlib.Path(os.environ["work"]) / "tester.zip.cms"
 parts = sorted(out.glob("tester.zip.cms.part-*"))
-assert 1 <= len(parts) <= 6
+if not 1 <= len(parts) <= 10:
+    raise SystemExit(f"Unexpected sealed tester payload: {src.stat().st_size} bytes in {len(parts)} parts")
 manifest = {
     "kind": "monolink-android-sealed-test-delivery",
     "source": os.environ["GITHUB_SHA"],
@@ -64,4 +65,5 @@ assert sum(p["size"] for p in manifest["parts"]) == manifest["ciphertext"]["size
 print(len(parts))
 PY
 )"
+printf 'Sealed tester archive: %s ciphertext parts (maximum 24 MiB each).\n' "$parts"
 printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
