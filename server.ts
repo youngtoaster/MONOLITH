@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
+import { StudioDiscordTickets } from './src/utils/studioDiscordTickets.ts';
 import type { DawHistorySnapshot } from './src/utils/commandHistory.ts';
 import { inspectPortableStudioDraft } from './src/utils/studioSessionDraft.ts';
 import { inspectSharedWavDraft, type SharedWavDraft } from './src/utils/studioSharedWav.ts';
@@ -28,6 +29,7 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const STUDIO_ENABLED = process.env.MONOLITH_STUDIO_ENABLED === '1';
+const DISCORD_INVITES_ENABLED = STUDIO_ENABLED && process.env.MONOLITH_STUDIO_DISCORD_INVITES === '1';
 const PENDING_JOIN_LIMIT = 120;
 const RESUME_TTL_MS = 120_000;
 const MAX_RESUMABLE_PEERS = 48;
@@ -137,11 +139,13 @@ interface ConnectedPeer {
   relayCount: number;
   cursorSequence: number;
   alive: boolean;
-  resumeToken: string;
+  resumeToken: string | null;
+  discordGuest: boolean;
 }
 
 interface CollabRoom {
   code: string;
+  discordRoomId: string;
   epoch: string;
   createdAt: number;
   lastActivityAt: number;
@@ -155,6 +159,8 @@ interface CollabRoom {
 }
 
 const rooms = new Map<string, CollabRoom>();
+// The internal key never leaves the server. The opaque public room ID is separate.
+const discordTickets = new StudioDiscordTickets<WebSocket>();
 
 function pruneAssetOffers(room: CollabRoom, now: number, closing?: WebSocket): void {
   for (const [id, offer] of room.assetOffers) {
@@ -193,6 +199,10 @@ function pickPeerColor(room: CollabRoom): string {
 }
 
 type ServerExtension =
+  | { type: 'room:init-discord'; roomId: string; peerId: string; version: number; peers: CollabPeer[]; snapshot: DawHistorySnapshot | null }
+  | { type: 'room:discord-ticket'; requestId: string; ticket: string; issuedAt: number; expiresAt: number }
+  | { type: 'room:discord-ticket-denied'; requestId: string; message: string }
+  | { type: 'room:discord-ticket-revoked' }
   | (Extract<ServerToClientMessage, { type: 'room:init' }> & { iceServers: RTCIceServer[]; resumeToken: string; roomEpoch: string })
   | { type: 'asset:offer'; fromPeerId: string; grant: { ref: StudioWavOfferRef; expiresAt: number; draft: SharedWavDraft } }
   | { type: 'asset:answer'; fromPeerId: string; ref: StudioWavOfferRef; decision: AssetAnswer }
@@ -298,6 +308,7 @@ async function startServer(): Promise<void> {
     const now = Date.now();
     const room: CollabRoom = {
       code,
+      discordRoomId: 'studio_' + crypto.randomBytes(12).toString('hex'),
       epoch: crypto.randomBytes(16).toString('hex'),
       createdAt: now,
       lastActivityAt: now,
@@ -366,6 +377,21 @@ async function startServer(): Promise<void> {
       if (isBinary || raw.toString().length > 512) { ws.close(1008, 'Invalid join'); return; }
       let hello: Record<string, unknown> | null = null;
       try { hello = objectValue(JSON.parse(raw.toString())); } catch { /* reject below */ }
+      if (hello?.type === 'room:join-discord') {
+        if (!DISCORD_INVITES_ENABLED || Object.keys(hello).length !== 3 ||
+            typeof hello.displayName !== 'string' || !Object.hasOwn(hello, 'ticket')) {
+          ws.close(1008, 'Invalid join'); return;
+        }
+        const grant = discordTickets.take(hello.ticket, Date.now());
+        const room = grant && rooms.get(grant.roomId);
+        const liveHost = room && [...room.peers.values()].find(peer => peer.info.isHost && !peer.discordGuest);
+        if (!grant || !room || !liveHost || liveHost.ws !== grant.owner || liveHost.ws.readyState !== WebSocket.OPEN) {
+          sendJson(ws, { type: 'error', message: 'The Discord invitation has expired or was already used.' });
+          ws.close(1008, 'Discord invitation unavailable'); return;
+        }
+        joinRoom(ws, room.code, sanitizeDisplayName(hello.displayName, 'Studio Guest'), undefined, undefined, true);
+        return;
+      }
       if (hello?.type !== 'room:join' || typeof hello.roomCode !== 'string') {
         ws.close(1008, 'Invalid join'); return;
       }
@@ -379,7 +405,7 @@ async function startServer(): Promise<void> {
   });
 
   function joinRoom(ws: WebSocket, roomCode: string, displayName: string, resume?: string,
-    assetProtocol?: typeof ASSET_PROTOCOL_VERSION): void {
+    assetProtocol?: typeof ASSET_PROTOCOL_VERSION, discordGuest = false): void {
     if (!ROOM_CODE_PATTERN.test(roomCode)) {
       sendJson(ws, { type: 'error', message: 'Invalid session code.' });
       ws.close(1008, 'Invalid session code');
@@ -413,10 +439,11 @@ async function startServer(): Promise<void> {
     }
     const resumedInfo = activeResume?.info ?? offlineResume?.info;
     const peerId = resumedInfo?.id ?? ('peer_' + crypto.randomBytes(6).toString('hex'));
-    const resumeToken = resume ?? crypto.randomBytes(24).toString('base64url');
+    const resumeToken = discordGuest ? null : (resume ?? crypto.randomBytes(24).toString('base64url'));
     if (activeResume) {
       pruneAssetOffers(room, now, activeResume.ws);
       room.peers.delete(peerId);
+      if (activeResume.info.isHost) revokeDiscordHost(room, activeResume.ws);
       broadcast(room, { type: 'peer:left', peerId, peers: getRoomPeerList(room) });
       activeResume.ws.close(4000, 'Connection replaced');
     }
@@ -426,16 +453,16 @@ async function startServer(): Promise<void> {
       id: peerId,
       name: displayName,
       color: resumedInfo && !colorOccupied ? resumedInfo.color : pickPeerColor(room),
-      isHost: activeResume?.info.isHost || room.peers.size === 0,
+      isHost: !discordGuest && (activeResume?.info.isHost || room.peers.size === 0),
       joinedAt: resumedInfo?.joinedAt ?? now,
-      ...(assetProtocol === ASSET_PROTOCOL_VERSION ? { assetProtocol } : {}),
+      ...(!discordGuest && assetProtocol === ASSET_PROTOCOL_VERSION ? { assetProtocol } : {}),
       cursor: null,
       selectedTrackId: null,
       lastActiveAt: now,
     };
 
     room.peers.set(peerId, {
-      info: peerInfo, ws, relayWindow: now, relayCount: 0, cursorSequence: 0, alive: true, resumeToken,
+      info: peerInfo, ws, relayWindow: now, relayCount: 0, cursorSequence: 0, alive: true, resumeToken, discordGuest,
     });
     ws.on('pong', () => {
       const peer = room.peers.get(peerId);
@@ -444,7 +471,12 @@ async function startServer(): Promise<void> {
     room.lastActivityAt = now;
 
     // 1) Initial authoritative room sync to the joining client
-    sendJson(ws, {
+    if (discordGuest) {
+      sendJson(ws, {
+        type: 'room:init-discord', roomId: room.discordRoomId, peerId, version: room.version,
+        peers: getRoomPeerList(room), snapshot: room.snapshot,
+      });
+    } else if (resumeToken) sendJson(ws, {
       type: 'room:init',
       roomCode: room.code,
       roomEpoch: room.epoch,
@@ -476,6 +508,8 @@ async function startServer(): Promise<void> {
       let msg: Exclude<ClientToServerMessage, {type: 'cursor:move'}> |
         { type: 'rtc:signal'; targetPeerId?: unknown; signal?: unknown } |
         { type: 'state:sync-request' } |
+        { type: 'room:discord-ticket'; requestId?: unknown } |
+        { type: 'room:discord-ticket-revoke' } |
         { type: 'asset:offer'; targetPeerId?: unknown; offerId?: unknown; draft?: unknown } |
         { type: 'asset:answer'; ref?: unknown; decision?: unknown } |
         { type: 'cursor:move'; cursor?: unknown; selectedTrackId?: unknown; sequence?: unknown; excludePeerIds?: unknown };
@@ -491,6 +525,24 @@ async function startServer(): Promise<void> {
       self.info.lastActiveAt = currentRoom.lastActivityAt;
 
       switch (msg.type) {
+        case 'room:discord-ticket': {
+          if (typeof msg.requestId !== 'string' || !msg.requestId.length || msg.requestId.length > 48 ||
+              /[^a-zA-Z0-9_-]/.test(msg.requestId) || Object.keys(msg).length !== 2) return;
+          const grant = DISCORD_INVITES_ENABLED && self.info.isHost && !self.discordGuest &&
+            currentRoom.peers.size < MAX_PEERS_PER_ROOM
+            ? discordTickets.issue(currentRoom.code, ws, Date.now()) : null;
+          if (grant) sendJson(ws, { type: 'room:discord-ticket', requestId: msg.requestId, ...grant });
+          else sendJson(ws, { type: 'room:discord-ticket-denied', requestId: msg.requestId,
+            message: 'A Discord invitation cannot be created right now.' });
+          break;
+        }
+        case 'room:discord-ticket-revoke': {
+          if (!DISCORD_INVITES_ENABLED || !self.info.isHost || self.discordGuest ||
+              Object.keys(msg).length !== 1) return;
+          discordTickets.revoke(ws);
+          sendJson(ws, { type: 'room:discord-ticket-revoked' });
+          break;
+        }
         case 'asset:offer': {
           if (!self.info.isHost || self.info.assetProtocol !== ASSET_PROTOCOL_VERSION ||
               typeof msg.targetPeerId !== 'string' || msg.targetPeerId === peerId ||
@@ -536,9 +588,9 @@ async function startServer(): Promise<void> {
           const now = Date.now();
           if (now - self.relayWindow >= 10_000) { self.relayWindow = now; self.relayCount = 0; }
           if (++self.relayCount > 128) return;
-          if (typeof msg.targetPeerId !== 'string' || msg.targetPeerId === peerId) return;
+          if (self.discordGuest || typeof msg.targetPeerId !== 'string' || msg.targetPeerId === peerId) return;
           const target = currentRoom.peers.get(msg.targetPeerId);
-          const signal = target && sanitizeRelaySignal(msg.signal);
+          const signal = target && !target.discordGuest && sanitizeRelaySignal(msg.signal);
           if (target && signal) sendJson(target.ws, { type: 'rtc:signal', fromPeerId: peerId, signal });
           break;
         }
@@ -570,8 +622,11 @@ async function startServer(): Promise<void> {
             self.info.selectedTrackId = msg.selectedTrackId;
           }
           const skip = new Set<string>();
-          if (Array.isArray(msg.excludePeerIds) && msg.excludePeerIds.length <= MAX_PEERS_PER_ROOM - 1) {
-            for (const id of msg.excludePeerIds) if (typeof id === 'string' && currentRoom.peers.has(id)) skip.add(id);
+          if (!self.discordGuest && Array.isArray(msg.excludePeerIds) && msg.excludePeerIds.length <= MAX_PEERS_PER_ROOM - 1) {
+            for (const id of msg.excludePeerIds) {
+              const target = typeof id === 'string' ? currentRoom.peers.get(id) : undefined;
+              if (target && !target.discordGuest) skip.add(target.info.id);
+            }
           }
           broadcast(currentRoom, {
             type: 'cursor:moved',
@@ -663,7 +718,7 @@ async function startServer(): Promise<void> {
       const currentRoom = rooms.get(roomCode);
       const self = currentRoom?.peers.get(peerId);
       if (!currentRoom || self?.ws !== ws) return;
-      if (self.ws.readyState === WebSocket.CLOSED) {
+      if (self.resumeToken && self.ws.readyState === WebSocket.CLOSED) {
         const resumeNow = Date.now();
         for (const [token, item] of currentRoom.resumed) {
           if (resumeNow >= item.expiresAt) currentRoom.resumed.delete(token);
@@ -677,7 +732,8 @@ async function startServer(): Promise<void> {
       const wasHost = self.info.isHost;
       pruneAssetOffers(currentRoom, Date.now(), ws);
       currentRoom.peers.delete(peerId);
-      const nextHost = currentRoom.peers.values().next().value;
+      if (wasHost) revokeDiscordHost(currentRoom, ws);
+      const nextHost = [...currentRoom.peers.values()].find(peer => !peer.discordGuest);
       if (wasHost && nextHost) nextHost.info.isHost = true;
       currentRoom.lastActivityAt = Date.now();
       broadcast(currentRoom, {
@@ -687,6 +743,16 @@ async function startServer(): Promise<void> {
       });
     });
 
+  }
+
+  function revokeDiscordHost(room: CollabRoom, hostSocket: WebSocket): void {
+    discordTickets.revoke(hostSocket);
+    for (const [id, peer] of room.peers) {
+      if (!peer.discordGuest) continue;
+      room.peers.delete(id);
+      peer.ws.close(4003, 'Discord invitation host left');
+      broadcast(room, { type: 'peer:left', peerId: id, peers: getRoomPeerList(room) });
+    }
   }
 
   const isProd = process.env.NODE_ENV === 'production';

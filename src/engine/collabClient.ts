@@ -5,6 +5,7 @@ import { StudioAudioExchange, type StudioAudioProgress } from './studioAudioExch
 import type { LocalStudioWavDraft } from './studioWavBridge';
 import type { StudioWavOfferRef, StudioWavOfferView, StudioWavStageGrant } from '../utils/studioSharedWavOffer';
 import type { TimelineRegion } from '../types/daw';
+import { isDiscordStudioTicket, type DiscordJoinRequest } from '../utils/studioDiscordJoin';
 import { matchesStudioShareOrigin } from '../utils/studioInviteLaunch';
 import { studioInvitationUrl, studioSocketUrl } from '../utils/studioSessionOrigin';
 import { inspectPortableStudioDraft, makePortableStudioDraft } from '../utils/studioSessionDraft';
@@ -22,7 +23,7 @@ type Cursor = Extract<ServerToClientMessage, { type: 'cursor:moved' }>;
 interface ClientCallbacks {
   getLocalSnapshot: () => DawHistorySnapshot;
   onStatusChange: (status: CollabConnectionStatus, error?: string | null) => void;
-  onRoomInit: (payload: Init & { inviteUrl: string }, first: boolean) => void;
+  onRoomInit: (payload: Pick<Init, 'peerId' | 'peers' | 'snapshot'> & { roomCode: string | null; inviteUrl: string | null }, first: boolean) => void;
   onPeersChange: (peers: CollabPeer[]) => void;
   onPeerUpdated?: (peer: CollabPeer) => void;
   onCursorMoved: (payload: Cursor) => void;
@@ -34,6 +35,8 @@ interface ClientCallbacks {
 }
 
 type Pending = Extract<ClientToServerMessage, { type: 'state:patch' }>;
+export type DiscordGuestGrant = Pick<Extract<ServerToClientMessage, { type: 'room:discord-ticket' }>,
+  'ticket' | 'issuedAt' | 'expiresAt'>;
 const MAX_FRAME = 1024 * 1024;
 const MAX_RETRIES = 6;
 const CONFLICT = 'Two edits changed the same part of the session. Your version stayed open. Save a copy before rejoining.';
@@ -43,6 +46,7 @@ export class RealtimeCollabClient {
   private ws: WebSocket | null = null;
   private callbacks: ClientCallbacks | null = null;
   private code: string | null = null;
+  private scopedDiscordGuest = false;
   private name = 'Producer';
   private confirmed: DawHistorySnapshot | null = null;
   private revision = 0;
@@ -69,6 +73,11 @@ export class RealtimeCollabClient {
   private resyncing = false;
   private rejectJoin: ((error: Error) => void) | null = null;
   private firstGuard: (() => boolean) | null = null;
+  private pendingDiscordGrant: {
+    id: string;
+    timer: ReturnType<typeof setTimeout>;
+    resolve: (grant: DiscordGuestGrant | null) => void;
+  } | null = null;
 
   constructor(private readonly origin: URL | null = STUDIO_SESSION_ORIGIN) {}
 
@@ -98,7 +107,7 @@ export class RealtimeCollabClient {
 
   private requireOrigin(): URL {
     if (!this.origin) throw new Error('Studio Sessions are not available in this build.');
-    if (this.starting || this.code) throw new Error('Leave the current Studio Session before opening another.');
+    if (this.starting || this.code || this.scopedDiscordGuest) throw new Error('Leave the current Studio Session before opening another.');
     return this.origin;
   }
 
@@ -133,6 +142,51 @@ export class RealtimeCollabClient {
     return this.enter(code, name, guard);
   }
 
+  private canIssueDiscordGuestTicket(): boolean {
+    return this.connected && !this.scopedDiscordGuest && this.origin?.protocol === 'https:' &&
+      !!this.selfPeerId && this.members.get(this.selfPeerId)?.isHost === true;
+  }
+
+  /** Call only when an opted-in host explicitly requests a native invite. */
+  async requestDiscordGuestTicket(): Promise<DiscordGuestGrant | null> {
+    if (!this.canIssueDiscordGuestTicket() || this.pendingDiscordGrant) return null;
+    const id = crypto.randomUUID();
+    return new Promise(resolve => {
+      this.pendingDiscordGrant = { id, resolve, timer: setTimeout(() => this.settleDiscordGrant(null), 4000) };
+      if (!this.send({ type: 'room:discord-ticket', requestId: id })) this.settleDiscordGrant(null);
+    });
+  }
+
+  revokeDiscordGuestTickets(): void {
+    this.settleDiscordGrant(null);
+    if (this.canIssueDiscordGuestTicket()) this.send({ type: 'room:discord-ticket-revoke' });
+  }
+
+  private settleDiscordGrant(grant: DiscordGuestGrant | null): void {
+    const pending = this.pendingDiscordGrant;
+    if (!pending) return;
+    this.pendingDiscordGrant = null;
+    clearTimeout(pending.timer);
+    pending.resolve(grant);
+  }
+
+  async joinDiscordSession(request: DiscordJoinRequest, name: string): Promise<void> {
+    const origin = this.requireOrigin();
+    if (origin.protocol !== 'https:' || studioSocketUrl(origin).href !== request.socketUrl ||
+        !isDiscordStudioTicket(request.ticket) || !request.canAdopt()) {
+      throw new Error('This Discord invite is unavailable for the configured Studio server.');
+    }
+    this.scopedDiscordGuest = true;
+    this.name = sanitizeDisplayName(name, 'Guest');
+    this.firstGuard = request.canAdopt;
+    try {
+      await this.connect(request.ticket);
+    } catch (error) {
+      if (this.scopedDiscordGuest) this.finish('Could not join this Discord Studio invite.');
+      throw error;
+    }
+  }
+
   private async enter(code: string, name: string, guard: () => boolean) {
     this.code = code;
     this.name = sanitizeDisplayName(name, 'Producer');
@@ -141,8 +195,8 @@ export class RealtimeCollabClient {
     return { roomCode: code, inviteUrl: studioInvitationUrl(this.origin!, code) };
   }
 
-  private connect(): Promise<void> {
-    if (!this.code || !this.origin) return Promise.reject(new Error('No Studio Session to connect to.'));
+  private connect(discordTicket?: string): Promise<void> {
+    if ((!this.code && !discordTicket) || !this.origin) return Promise.reject(new Error('No Studio Session to connect to.'));
     const code = this.code;
     this.callbacks?.onStatusChange(this.confirmed ? 'reconnecting' : 'connecting', null);
     return new Promise<void>((resolve, reject) => {
@@ -154,22 +208,41 @@ export class RealtimeCollabClient {
         if (this.confirmed) ws.close();
         else this.finish('Connection timed out. Try the invitation again.');
       }, 12000);
-      ws.onopen = () => this.send({ type: 'room:join', roomCode: code, displayName: this.name, resumeToken: this.resumeToken,
-        assetProtocol: this.exchange ? 2 : undefined });
+      ws.onopen = () => {
+        if (discordTicket) {
+          if (!this.firstGuard?.()) {
+            this.finish('The project changed. Your edits stayed open.');
+            return;
+          }
+          this.send({ type: 'room:join-discord', ticket: discordTicket, displayName: this.name });
+          discordTicket = undefined;
+        } else if (code) {
+          this.send({ type: 'room:join', roomCode: code, displayName: this.name, resumeToken: this.resumeToken,
+            assetProtocol: this.exchange ? 2 : undefined });
+        }
+      };
       ws.onmessage = (event) => {
         if (this.ws !== ws || typeof event.data !== 'string' || event.data.length > MAX_FRAME) return;
         let msg: ServerToClientMessage;
         try { msg = JSON.parse(event.data); } catch { return; }
         if (!msg || typeof msg !== 'object') return;
         if (msg.type === 'error') {
-          this.finish(typeof msg.message === 'string' ? msg.message.slice(0, 170) : 'Studio Session disconnected.');
+          this.finish(!this.scopedDiscordGuest && typeof msg.message === 'string' ? msg.message.slice(0, 170) : 'Studio Session disconnected.');
           return;
         }
-        if (msg.type === 'room:init') {
+        if (msg.type === 'room:init' || msg.type === 'room:init-discord') {
           if (this.connected) return;
           const snapshot = inspectPortableStudioDraft(msg.snapshot);
           const version = msg.version;
-          if (!snapshot || msg.roomCode !== code || typeof msg.peerId !== 'string' ||
+          const rightRoom = msg.type === 'room:init-discord'
+            ? this.scopedDiscordGuest && typeof msg.roomId === 'string' && /^studio_[0-9a-f]{24}$/.test(msg.roomId) &&
+              !Object.hasOwn(msg, 'roomCode') && !Object.hasOwn(msg, 'resumeToken') &&
+              !Object.hasOwn(msg, 'iceServers') && !Object.hasOwn(msg, 'roomEpoch') &&
+              Array.isArray(msg.peers) &&
+              msg.peers.filter(peer => peer?.id === msg.peerId).length === 1 &&
+              msg.peers.some(peer => peer?.id === msg.peerId && peer.isHost === false && peer.assetProtocol === undefined)
+            : !this.scopedDiscordGuest && msg.roomCode === code;
+          if (!snapshot || !rightRoom || typeof msg.peerId !== 'string' ||
               !Array.isArray(msg.peers) || msg.peers.length > 6 ||
               !Number.isSafeInteger(version) || version < 1) {
             this.finish('This Studio Session sent an incompatible project. Your project stayed open.');
@@ -184,7 +257,7 @@ export class RealtimeCollabClient {
           this.attempts = 0;
           this.resyncing = false;
           this.inFlight = null;
-          this.resumeToken = typeof msg.resumeToken === 'string' ? msg.resumeToken : undefined;
+          this.resumeToken = msg.type === 'room:init' && typeof msg.resumeToken === 'string' ? msg.resumeToken : undefined;
           if (this.joinTimeout) clearTimeout(this.joinTimeout);
           this.joinTimeout = null;
           this.firstGuard = null;
@@ -193,9 +266,16 @@ export class RealtimeCollabClient {
             this.revision = version;
           } else if (!this.acceptRemote(snapshot, version, 'Studio', 'Reconnected')) return;
           this.applying = true;
-          try { this.callbacks?.onRoomInit({ ...msg, snapshot, inviteUrl: studioInvitationUrl(this.origin!, code) }, first); }
+          try { this.callbacks?.onRoomInit({
+            snapshot, peerId: msg.peerId, peers: msg.peers, roomCode: code,
+            inviteUrl: code ? studioInvitationUrl(this.origin!, code) : null,
+          }, first); }
           finally { this.applying = false; }
-          this.openPresenceMesh(msg);
+          if (msg.type === 'room:init') this.openPresenceMesh(msg);
+          else {
+            this.selfPeerId = msg.peerId;
+            this.updatePresenceMembers(msg.peers);
+          }
           this.rejectJoin = null;
           resolve();
           this.flush();
@@ -203,6 +283,18 @@ export class RealtimeCollabClient {
         }
         if (!this.connected) return;
         switch (msg.type) {
+          case 'room:discord-ticket':
+          case 'room:discord-ticket-denied':
+            if (msg.requestId === this.pendingDiscordGrant?.id) {
+              const grant = msg.type === 'room:discord-ticket' && this.canIssueDiscordGuestTicket() &&
+                isDiscordStudioTicket(msg.ticket) && Number.isSafeInteger(msg.issuedAt) &&
+                Number.isSafeInteger(msg.expiresAt) && msg.expiresAt > Date.now() &&
+                msg.expiresAt > msg.issuedAt && msg.expiresAt - msg.issuedAt <= 90_000
+                ? { ticket: msg.ticket, issuedAt: msg.issuedAt, expiresAt: msg.expiresAt }
+                : null;
+              this.settleDiscordGrant(grant);
+            }
+            break;
           case 'peer:joined':
           case 'peer:left':
             if (Array.isArray(msg.peers) && msg.peers.length <= 6) {
@@ -222,9 +314,9 @@ export class RealtimeCollabClient {
             }
             break;
           case 'rtc:signal': this.mesh?.receiveSignal(msg.fromPeerId, msg.signal); break;
-          case 'asset:offer': this.exchange?.receiveOffer(msg.fromPeerId, msg.grant); break;
+          case 'asset:offer': if (!this.scopedDiscordGuest) this.exchange?.receiveOffer(msg.fromPeerId, msg.grant); break;
           case 'asset:answer':
-            if (msg.ref && (msg.decision === 'accept' || msg.decision === 'decline')) {
+            if (!this.scopedDiscordGuest && msg.ref && (msg.decision === 'accept' || msg.decision === 'decline')) {
               void this.exchange?.receiveAnswer(msg.fromPeerId, msg.ref, msg.decision);
             }
             break;
@@ -265,6 +357,7 @@ export class RealtimeCollabClient {
       ws.onclose = (event) => {
         if (this.ws !== ws) return;
         this.ws = null;
+        this.settleDiscordGrant(null);
         this.connected = false;
         this.closePresenceMesh();
         if (event.code === 4000 || event.code === 4001) {
@@ -275,7 +368,7 @@ export class RealtimeCollabClient {
         this.joinTimeout = null;
         const rejectPending = this.rejectJoin;
         this.rejectJoin = null;
-        if (this.confirmed && this.attempts < MAX_RETRIES) {
+        if (!this.scopedDiscordGuest && this.confirmed && this.attempts < MAX_RETRIES) {
           rejectPending?.(new Error('Reconnecting'));
           this.callbacks?.onStatusChange('reconnecting', null);
           this.reconnectTimer = setTimeout(() => {
@@ -312,7 +405,7 @@ export class RealtimeCollabClient {
   }
 
   broadcastLocalState(_snapshot: DawHistorySnapshot, label: string): void {
-    if (!this.code || this.applying || !this.confirmed) return;
+    if ((!this.code && !this.scopedDiscordGuest) || this.applying || !this.confirmed) return;
     this.label = label;
     this.flush();
   }
@@ -416,9 +509,11 @@ export class RealtimeCollabClient {
   }
 
   private finish(error: string | null): void {
+    this.settleDiscordGrant(null);
     ++this.generation;
     this.starting = false;
     this.code = null;
+    this.scopedDiscordGuest = false;
     this.connected = false;
     this.firstGuard = null;
     this.confirmed = null;

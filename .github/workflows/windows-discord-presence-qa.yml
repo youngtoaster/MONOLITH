@@ -36,3 +36,26 @@ jobs:
           if (!(Select-String -LiteralPath $log -SimpleMatch 'PASS isolated Discord RPC pipe' -Quiet)) {
             throw 'The native test runner did not prove the actual isolated Windows named-pipe path.'
           }
+
+  scoped-studio-invite:
+    if: github.ref == 'refs/heads/qa/studio-discord-presence'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Check consent, signal scope and parity with existing rooms
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run lint
+          npm test
+          node --import tsx tests/collab/studio-discord-guest.test.mjs
+          node --import tsx tests/collab/studio-discord-client-fixture.ts
+          node tests/collab/service.test.mjs
+          node tests/collab/studio-audio-signaling.test.mjs

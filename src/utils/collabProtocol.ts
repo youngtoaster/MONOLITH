@@ -48,6 +48,9 @@ export type CollabSnapshotDelta = Partial<DawHistorySnapshot>;
 export type ClientToServerMessage =
   | { type: 'asset:offer'; targetPeerId: string; offerId: string; draft: SharedWavDraft }
   | { type: 'asset:answer'; ref: StudioWavOfferRef; decision: 'accept' | 'decline' }
+  | { type: 'room:join-discord'; ticket: string; displayName: string }
+  | { type: 'room:discord-ticket'; requestId: string }
+  | { type: 'room:discord-ticket-revoke' }
   | { type: 'room:join'; roomCode: string; displayName: string; resumeToken?: string; assetProtocol?: 2 }
   | { type: 'state:sync-request' }
   | { type: 'rtc:signal'; targetPeerId: string; signal: CollabRtcSignal }
@@ -75,10 +78,21 @@ export type ClientToServerMessage =
     };
 
 export type ServerToClientMessage =
+  | { type: 'room:discord-ticket'; requestId: string; ticket: string; issuedAt: number; expiresAt: number }
+  | { type: 'room:discord-ticket-denied'; requestId: string }
+  | { type: 'room:discord-ticket-revoked' }
   | { type: 'asset:offer'; fromPeerId: string; grant: { ref: StudioWavOfferRef; expiresAt: number; draft: SharedWavDraft } }
   | { type: 'asset:answer'; fromPeerId: string; ref: StudioWavOfferRef; decision: 'accept' | 'decline' }
   | { type: 'state:resync'; version: number; snapshot: DawHistorySnapshot | null; operationId?: string; reason: 'version-conflict' | 'requested' }
   | { type: 'rtc:signal'; fromPeerId: string; signal: CollabRtcSignal }
+  | {
+      type: 'room:init-discord';
+      roomId: string;
+      peerId: string;
+      version: number;
+      peers: CollabPeer[];
+      snapshot: DawHistorySnapshot | null;
+    }
   | {
       type: 'room:init';
       roomEpoch?: string;

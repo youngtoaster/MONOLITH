@@ -1,6 +1,7 @@
 import { STUDIO_WAV_ENABLED } from '../utils/features';
 import type { StudioAudioProgress } from '../engine/studioAudioExchange';
 import type { StudioWavOfferRef, StudioWavOfferView } from '../utils/studioSharedWavOffer';
+import type { DiscordJoinRequest } from '../utils/studioDiscordJoin';
 import { studioJoinBlocker } from '../utils/studioSessionDraft';
 import { loadRiffPreference, saveRiffPreference } from '../utils/riffPreference';
 import { manifestUsesMedia, readProjectManifest, sameBundlePath } from '../engine/manifestImport';
@@ -345,6 +346,7 @@ interface DawState {
   setCollabMultiplayerView: (enabled: boolean) => void;
   createMultiplayerSession: (displayName?: string) => Promise<{ roomCode: string; inviteUrl: string }>;
   joinMultiplayerSession: (roomOrUrl: string, displayName?: string) => Promise<{ roomCode: string; inviteUrl: string }>;
+  joinDiscordMultiplayerSession: (request: DiscordJoinRequest, displayName?: string) => Promise<void>;
   leaveMultiplayerSession: () => void;
   sendCollabCursor: (cursor: CollabCursorPayload | null) => void;
 
@@ -3089,6 +3091,29 @@ export const useDawStore = create<DawState>((set, get) => {
       }
       get().showToast('Joined Studio Session in a separate draft.');
       return res;
+    } catch (err) {
+      collabMode = null;
+      set({ collabStatus: 'disconnected', collabError: err instanceof Error ? err.message : String(err) });
+      throw err;
+    }
+  },
+
+  joinDiscordMultiplayerSession: async (request, displayName) => {
+    const name = sanitizeDisplayName(displayName ?? get().collabDisplayName, 'Guest');
+    const generation = projectGeneration;
+    const changed = trackDocumentEdits();
+    const blocker = () => studioJoinBlocker(get(), !!get().commandHistory.activeTransaction) ||
+      recordingBlocker() || importBlocker() || saveBlocker();
+    if (get().collabStatus !== 'disconnected') throw new Error('Leave the current session first.');
+    const blocked = blocker();
+    if (blocked || !request.canAdopt()) throw new Error(blocked || 'The Discord invite is no longer pending.');
+    collabMode = 'guest';
+    set({ collabDisplayName: name, collabError: null, collabStatus: 'connecting' });
+    try {
+      await collabClient.joinDiscordSession({ ...request,
+        canAdopt: () => request.canAdopt() && generation === projectGeneration && !changed() && !blocker(),
+      }, name);
+      get().showToast('Joined Studio Session in a separate draft.');
     } catch (err) {
       collabMode = null;
       set({ collabStatus: 'disconnected', collabError: err instanceof Error ? err.message : String(err) });
