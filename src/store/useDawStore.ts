@@ -1,4 +1,5 @@
 import { loadRiffPreference, saveRiffPreference } from '../utils/riffPreference';
+import type { LanCommand, LanSessionSource } from '../utils/lanSessionProtocol';
 import { manifestUsesMedia, readProjectManifest, sameBundlePath } from '../engine/manifestImport';
 import { canMoveWorkspaceItem, workspacePath } from '../engine/workspaceRemoval';
 import { referenceGainDb, sameReferenceSource, withReferenceGain } from '../engine/referenceLevels';
@@ -329,6 +330,10 @@ interface DawState {
   setVerticalZoom: (scale: number) => void;
   resetTimelineZoom: () => void;
   toggleTempoTrack: () => void;
+
+  // Explicitly shared LAN companion; no direct remote invoke or project I/O.
+  readLanSessionSource: () => LanSessionSource;
+  applyLanSessionCommand: (generation: number, command: LanCommand) => boolean;
 
   // Actions — Real-time Multiplayer Session
   setCollabDisplayName: (name: string) => void;
@@ -695,6 +700,17 @@ export const useDawStore = create<DawState>((set, get) => {
   const requireIdleProjectFiles = (insideSave = false) => {
     const reason = recordingBlocker() ?? importBlocker() ?? (insideSave ? null : saveBlocker());
     if (reason) throw new Error(reason);
+  };
+
+  const canWriteFromLan = () => {
+    const s = get();
+    return s.bootReady && !bundleLoads && !foreignImportRunning() && !historyDepth &&
+      retiringGeneration === undefined && !s.commandHistory.activeTransaction &&
+      !recordingBlocker() && !importBlocker() && !saveBlocker() && !s.editRecoveryBusy &&
+      !s.sessionAudio && !s.logicPlaybackBusy && !s.audioConfigBusy && !s.updatingNow &&
+      !s.workspaceModalOpen && !s.saveModalOpen && !s.bundleModalOpen &&
+      !s.exportModalOpen && !s.audioSettingsModalOpen && !s.pluginManagerModalOpen &&
+      !s.youtubeModalOpen && !s.updateModalOpen && s.collabStatus === 'disconnected';
   };
 
   // A manual Save pressed mid-batch must include all successful files.
@@ -2991,6 +3007,62 @@ export const useDawStore = create<DawState>((set, get) => {
       verticalZoom: DEFAULT_VERTICAL_ZOOM,
     }),
   toggleTempoTrack: () => set((s) => ({ showTempoTrack: !s.showTempoTrack })),
+
+  readLanSessionSource: () => {
+    const s = get();
+    return { generation: projectGeneration, title: s.projectTitle, bpm: s.bpm, timeSigNum: s.timeSigNum,
+      timeSigDen: s.timeSigDen, totalBars: s.totalBars, playing: s.isPlaying,
+      selectedTrackId: s.selectedTrackId, tracks: s.tracks, regions: s.regions, writable: canWriteFromLan() };
+  },
+
+  applyLanSessionCommand: (generation, command) => {
+    if (generation !== projectGeneration || !canWriteFromLan()) return false;
+    const state = get();
+    if (command.kind === 'set-tempo') {
+      if (!Number.isFinite(command.bpm) || command.bpm < 40 || command.bpm > 260) return false;
+      if (state.bpm !== command.bpm) {
+        state.setBpm(command.bpm);
+        if (generation === projectGeneration) set({ hasUnsavedChanges: true });
+      }
+      return true;
+    }
+    const track = state.tracks.find(t => t.id === command.trackId);
+    if (!track) return false;
+    if (command.kind === 'select-track') {
+      // Companion selection changes the timeline focus only, not the MIDI device route or arm states.
+      const region = state.regions.find(r => r.trackId === track.id);
+      set({ selectedTrackId: track.id, selectedTrackIds: [track.id], selectedRegionId: region?.id ?? null,
+        selectedRegionIds: region ? [region.id] : [], beatInfoRegionId: null });
+      return true;
+    }
+    if (track.kind === 'master' || track.kind === 'vca') return false;
+    let patch: Partial<Track>;
+    let label: string;
+    let coalesceKey: string | undefined;
+    switch (command.kind) {
+      case 'set-track-mute':
+        if (typeof command.value !== 'boolean') return false;
+        if (track.mute === command.value) return true;
+        patch = { mute: command.value }; label = command.value ? 'Mute' : 'Unmute'; break;
+      case 'set-track-solo':
+        if (typeof command.value !== 'boolean') return false;
+        if (track.solo === command.value) return true;
+        patch = { solo: command.value }; label = command.value ? 'Solo' : 'Unsolo'; break;
+      case 'set-track-volume':
+        if (!Number.isFinite(command.db) || command.db < -72 || command.db > 6) return false;
+        const faderDb = Math.round(command.db * 10) / 10;
+        if (track.faderDb === faderDb) return true;
+        patch = { faderDb }; label = 'Adjust Fader'; coalesceKey = `lan-fader:${track.id}`; break;
+      default: return false;
+    }
+    // Do not call linked/grouped mixer helpers: a remote slider names exactly one channel.
+    const updated = { ...track, ...patch };
+    withHistory(`Companion: ${label} (${track.name})`, () => {
+      set(s => ({ tracks: s.tracks.map(t => t === track ? updated : t), hasUnsavedChanges: true }));
+      engineBridge.sendTrackChannel(updated);
+    }, coalesceKey ? { coalesceKey } : undefined);
+    return true;
+  },
 
   setCollabDisplayName: (name) => {
     const clean = sanitizeDisplayName(name, 'Producer');

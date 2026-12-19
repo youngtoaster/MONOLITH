@@ -1,0 +1,46 @@
+# MONOLITH LAN transport — isolated QA component
+
+Not wired into the app or the preview release. No port is open in an ordinary
+MONOLITH build. Run `cargo test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml`
+from the repository checkout; loopback addresses are accepted only by a
+private test constructor. The crate does not read or accept commands addressed
+to project files. The product session bridge must whitelist and validate its own
+payload schema; never forward raw project/session storage or local paths.
+
+Pairing uses an `ML1|IPv4:port|certFingerprint|oneUseCredential` QR/manual code.
+The fingerprint pins the exact ephemeral TLS server certificate; rustls still
+validates the peer's handshake signatures, negotiates only TLS 1.3, and
+does not resume. A 256-bit credential expires after 90 seconds and is consumed
+before host approval, not returned in later events. Approval mints a separate
+session nonce, so pre-approval pipelined payloads are rejected. One guest only.
+Treat QR/manual code as a password; show it only on the host, share in person,
+do not log or put it in Discord/history, and do not expose pins or tokens in
+ordinary status events. Both endpoints require RFC1918 same-subnet addresses
+and source binding. Listener is bound to a single selected interface, never
+all interfaces; it closes on connection claim, expiry detection, or stop.
+No public addresses, discovery, NAT traversal, UPnP, or relay.
+
+## App integration gates before exposing IPC
+
+- Windows: choose a current/up physical Wi-Fi or ethernet interface; verify the
+  address and prefix against Windows IP Helper, not renderer values. Never open
+  firewall rules automatically, never use a public profile or broad scope.
+  Stop on interface/address changes; keep LAN opt-in and disabled on restart.
+- Android: require current default Wi-Fi, no VPN, a matching on-link IPv4
+  prefix, and local network access. Bind each new socket, not the process,
+  to the validated `android.net.Network.getNetworkHandle()` via the NDK
+  `android_setsocknetwork` callback supplied to `connect_pending`.
+  Recheck network identity and revoke on network/route/background changes.
+  Android 17 apps targeting API 37+ must handle the runtime
+  `ACCESS_LOCAL_NETWORK` permission. The current preview targets API 36.
+- Native command ownership: keep one bounded worker per role off the UI thread,
+  explicit approval/deny, fail closed on any expired or partial frame.
+  Do not reuse a disconnected authorization; restart host to rotate credentials.
+- Working IPC proposal: `lan_list_private_interfaces`, `lan_start_host`,
+  `lan_connect`, `lan_approve_peer`, `lan_poll`, `lan_send`, `lan_disconnect`,
+  `lan_stop_host`. Events carry peer/status/validated payload, not secrets. Cap
+  serialized product payloads at 60 KiB under the 64 KiB wire limit.
+- Required device tests: exact Windows+Android builds on private Wi-Fi,
+  approved remote view/commands, denial/replay/revocation on device, network
+  change, VPN/mobile data, and when permissions are denied. Tests here prove
+  local transport primitives only, not device, firewall, UI or Android Wi-Fi gate.
