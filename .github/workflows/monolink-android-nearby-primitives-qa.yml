@@ -33,7 +33,7 @@ jobs:
           classes="$(mktemp -d "$RUNNER_TEMP/monolink-nearby-classes.XXXXXX")"
           trap 'rm -rf "$classes"' EXIT
           package=apps/monolink/discovery-qa
-          javac --release 8 -Xlint:all -Werror -cp "$android_jar" -d "$classes" \
+          javac --release 8 -Xlint:all,-options -Werror -cp "$android_jar" -d "$classes" \
             "$package"/src/com/monolith/monolink/nearbyqa/*.java \
             "$package"/test/com/monolith/monolink/nearbyqa/*.java
           java -cp "$classes" com.monolith.monolink.nearbyqa.NearbyHintsSmoke
