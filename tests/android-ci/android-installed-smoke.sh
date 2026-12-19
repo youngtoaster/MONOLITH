@@ -32,7 +32,14 @@ test -s "$ANDROID_AVD_HOME/$avd.ini"
 test -r "$ANDROID_AVD_HOME/$avd.avd/config.ini"
 "$emulator" -list-avds | grep -Fx "$avd"
 log="$RUNNER_TEMP/monolith-android-emulator-$profile.log"
-"$emulator" -avd "$avd" -port 5554 -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$log" 2>&1 &
+# The deprecated swiftshader_indirect backend segfaulted in QEMU in two
+# cold-launch runs on a headless GitHub runner. Use its supported replacement
+# and only expose GLES: Android's documented Vulkan compatibility workaround.
+"$emulator" -version
+ulimit -c 0
+echo "Android $profile graphics: SwiftShader GLES (Vulkan disabled)"
+"$emulator" -avd "$avd" -port 5554 -no-window -noaudio -no-boot-anim -no-snapshot \
+  -gpu swiftshader -feature -Vulkan >"$log" 2>&1 &
 pid=$!
 device=emulator-5554
 cleanup() {
@@ -41,6 +48,11 @@ cleanup() {
     printf '%s\n' "Android emulator $profile verification exited with status $rc."
     tail -120 "$log" || true
     adb devices -l || true
+    if ! kill -0 "$pid" 2>/dev/null; then
+      local emulator_rc=0
+      wait "$pid" || emulator_rc=$?
+      echo "Android host emulator exited independently (status $emulator_rc); this is not an in-app verdict." >&2
+    fi
   fi
   adb -s "$device" emu kill >/dev/null 2>&1 || kill "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
