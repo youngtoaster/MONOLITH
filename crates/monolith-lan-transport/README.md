@@ -71,3 +71,23 @@ bounded session projection, add Windows private-profile/link cases and Android
 real Wi-Fi/route/permission changes (API 26 through 37), then prove the exact
 installed Windows + Android endpoints. A private address/proximity check is
 not a guarantee about physical adjacency in centrally routed networks.
+
+## Offline-by-default lifecycle worker
+
+`lifecycle::StudioLink::new` requires an application payload validator, but its
+reviewed native capability is explicitly false. The optional OS-native
+host/dial entry points are source groundwork only; no Tauri commands call them.
+Windows accepts only an opaque device selector looked up again by IP Helper.
+Android accepts a trusted Rust callback that queries the app-owned Wi-Fi probe;
+the renderer cannot choose a handle, local address, prefix or fallback.
+
+When enabled after installed-device QA, the native owner must manage a single
+run generation and call `app_closing()` at app shutdown (and stop when required
+on Android lifecycle changes). Approved role, peer ID, replay cursor and queued
+payloads are generation-bound. Host offers are retrieved from a separate
+one-time native result, never the event log. Tauri should pass only
+run-scoped approved JSON payloads from the pure product protocol and display a
+bounded event page. Poll advances acknowledgments only to a cursor returned
+by that run; invalid cursors, queue overflow, protocol failure and revoked
+routes close the sockets and tell the client to discard pending events.
+One can only replace a stopped worker after it has actually exited.
