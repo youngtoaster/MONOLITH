@@ -29,6 +29,35 @@ def view_state(nodes, phase, pairing_open=False):
             smoke.control(nodes, "Pair with Windows"))
 
 
+def record_failure(report, artifacts):
+    # This process runs only on the disposable emulator and never enters a
+    # real pairing code. Keep evidence scoped to launcher readiness.
+    if not artifacts:
+        return
+    artifacts.mkdir(parents=True, exist_ok=True)
+    try:
+        report.snapshot("monolink-launch-failure")
+    except smoke.Failure:
+        pass
+    try:
+        report.run("shell", "rm", "-f", report.remote, permit_error=True)
+        reply = report.run("shell", "uiautomator", "dump", "--compressed", report.remote,
+                           timeout=15, permit_error=True)
+        if "dumped to:" in reply.lower():
+            xml = report.run("exec-out", "cat", report.remote, binary=True, permit_error=True)
+            if 0 < len(xml) <= 512 * 1024:
+                (artifacts / "monolink-launch-failure.xml").write_bytes(xml)
+    except smoke.Failure:
+        pass
+    try:
+        current = report.run("shell", "dumpsys", "activity", "activities", permit_error=True)
+        resumed = [line.strip() for line in current.splitlines()
+                   if "mResumedActivity" in line or "topResumedActivity" in line]
+        (artifacts / "monolink-foreground.txt").write_text("\n".join(resumed[:12]) + "\n")
+    except smoke.Failure:
+        pass
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apk", required=True, type=Path)
@@ -63,8 +92,8 @@ def main():
         return 0
     except smoke.Failure as exc:
         print(f"MONOLINK INSTALLED SMOKE FAILED: {exc}", file=sys.stderr)
-        if report and hasattr(report, "collect_failure"):
-            report.collect_failure()
+        if report:
+            record_failure(report, args.artifacts)
         return 1
     finally:
         if report:
