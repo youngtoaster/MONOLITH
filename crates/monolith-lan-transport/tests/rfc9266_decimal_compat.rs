@@ -211,3 +211,233 @@ fn display_is_lossless_and_never_drops_leading_zero_groups() {
         assert!(decimal_groups(bytes)!=decimal_groups([0;32]));
     }
 }
+
+// Everything below is a fixture-provisioned post-enrollment compatibility test.
+// Never offer these approvals or provisioning paths to the UI or LAN.
+mod reconnect {
+    use super::*;
+    use ring::digest::{digest, SHA256};
+    use std::io::{Read, Write};
+
+    type Pin = [u8; 32];
+    const ROOM: [u8; 16] = [13; 16];
+    const ENROLLMENT: [u8; 16] = [37; 16];
+    const LEASE_MS: u64 = 15_000;
+    const PAYLOAD: &[u8] = b"synthetic studio state (QA only)";
+
+    fn leaf_pin(cert: &Cert) -> Pin {
+        digest(&SHA256, cert.as_ref()).as_ref().try_into().unwrap()
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct Trust {
+        enrollment: [u8; 16],
+        host: Pin,
+        guest: Pin,
+    }
+
+    impl Trust {
+        // No TOFU: these records are provisioned independently before testing,
+        // not derived from the handshake we are about to authorize.
+        fn provision_fixture(f: &Fixtures) -> Self {
+            Self{enrollment:ENROLLMENT,host:leaf_pin(&f.server_cert),guest:leaf_pin(&f.client_cert)}
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct NativeLink {
+        active: bool,
+        foreground: bool,
+        direct_selected_wifi: bool,
+    }
+
+    impl NativeLink {
+        const GOOD: Self = Self{active:true,foreground:true,direct_selected_wifi:true};
+        fn allows(self) -> bool { self.active && self.foreground && self.direct_selected_wifi }
+    }
+
+    struct PinnedTransport {
+        guest: TestChannel,
+        host: TestChannel,
+        trust: Trust,
+    }
+
+    impl PinnedTransport {
+        fn connect(f: &Fixtures, guest_record: Trust, host_record: Trust) -> Option<Self> {
+            if guest_record != host_record || host_record.host == host_record.guest {
+                return None;
+            }
+            let (mut guest,mut host)=f.pair();
+            handshake(&mut guest,&mut host);
+            // Initial TLS certificate authentication plus exact native leaf pins.
+            // A valid synthetic CA certificate by itself is not sufficient.
+            let host_cert=guest.tls.peer_certificates()?.first()?;
+            let guest_cert=host.tls.peer_certificates()?.first()?;
+            if guest.role != Endpoint::Guest || host.role != Endpoint::Host ||
+                leaf_pin(host_cert) != guest_record.host || leaf_pin(guest_cert) != host_record.guest {
+                return None;
+            }
+            Some(Self{guest,host,trust:host_record})
+        }
+
+        fn prove_no_pending_data(&mut self) {
+            let mut buffer=[0u8; 1];
+            assert_eq!(self.guest.tls.reader().read(&mut buffer).unwrap_err().kind(),
+                       std::io::ErrorKind::WouldBlock);
+        }
+
+        fn transfer(&mut self) {
+            self.prove_no_pending_data();
+            self.host.tls.writer().write_all(PAYLOAD).unwrap();
+            pass(&mut self.host.tls,&mut self.guest.tls);
+            let mut bytes=vec![0; PAYLOAD.len()];
+            self.guest.tls.reader().read_exact(&mut bytes).unwrap();
+            assert!(bytes == PAYLOAD);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct NativeLease {
+        enrollment: [u8; 16],
+        room: [u8; 16],
+        connection: u64,
+        revision: u64,
+        issued: u64,
+    }
+
+    struct Runtime {
+        link: NativeLink,
+        revision: u64,
+        serial: u64,
+        room: [u8; 16],
+        trust: Option<Trust>,
+        pending: Option<PinnedTransport>,
+        live: Option<(PinnedTransport,NativeLease)>,
+    }
+
+    impl Runtime {
+        fn fixture(trust: Trust) -> Self {
+            Self{link:NativeLink::GOOD,revision:0,serial:0,room:ROOM,trust:Some(trust),pending:None,live:None}
+        }
+        fn prepare(&mut self, mut io: PinnedTransport) -> bool {
+            if !self.link.allows() || self.trust != Some(io.trust) ||
+               self.pending.is_some() || self.live.is_some() {
+                return false;
+            }
+            io.prove_no_pending_data();
+            self.serial=self.serial.checked_add(1).unwrap();
+            self.pending=Some(io);
+            true
+        }
+        // Deterministic native fixture: only the current host attempt issues a
+        // one-shot grant. No actual issuance transport or persisted key runs here.
+        fn issue(&self, now: u64) -> Option<NativeLease> {
+            let pending=self.pending.as_ref()?;
+            self.link.allows().then_some(NativeLease{
+                enrollment:pending.trust.enrollment,room:self.room,connection:self.serial,
+                revision:self.revision,issued:now,
+            })
+        }
+        fn admit(&mut self, lease: NativeLease, now:u64) -> bool {
+            let Some(mut pending)=self.pending.take() else { return false };
+            pending.prove_no_pending_data();
+            if !self.link.allows() || self.trust != Some(pending.trust) ||
+               lease.enrollment != pending.trust.enrollment || lease.room != self.room ||
+               lease.connection != self.serial || lease.revision != self.revision ||
+               now.checked_sub(lease.issued).is_none_or(|age|age>=LEASE_MS) {
+                return false; // Drop failed channel; can't retry old evidence.
+            }
+            self.live=Some((pending,lease));
+            true
+        }
+        fn deliver(&mut self, now:u64) -> bool {
+            if !self.link.allows() { self.live=None; return false; }
+            let Some((io,lease))=self.live.as_mut() else { return false; };
+            if Some(io.trust)!=self.trust || lease.revision!=self.revision || lease.room!=self.room ||
+               now.checked_sub(lease.issued).is_none_or(|age|age>=LEASE_MS) {
+                self.live=None;
+                return false;
+            }
+            io.transfer();
+            true
+        }
+        fn set_link(&mut self, link: NativeLink) {
+            self.revision=self.revision.checked_add(1).unwrap();
+            self.link=link;
+            self.live=None;
+            self.pending=None;
+        }
+        fn revoke(&mut self) {
+            self.trust=None;
+            self.set_link(self.link);
+        }
+    }
+
+    #[test]
+    fn provisioned_native_pins_before_transport_and_fresh_exact_lease_before_project_bytes() {
+        let f=fixtures(); let trust=Trust::provision_fixture(&f);
+        let mut s=Runtime::fixture(trust);
+        assert!(!s.deliver(0));
+        assert!(s.prepare(PinnedTransport::connect(&f,trust,trust).unwrap()));
+        assert!(!s.deliver(1));
+        let lease=s.issue(2).unwrap();
+        assert!(s.admit(lease,3));
+        assert!(!s.admit(lease,4)); // Only one admission.
+        assert!(s.deliver(4));
+        assert!(!s.deliver(2+LEASE_MS)); // No renewed project access from expired lease.
+    }
+
+    #[test]
+    fn valid_synthetic_ca_cannot_replace_either_preprovisioned_identity() {
+        let f=fixtures(); let trust=Trust::provision_fixture(&f);
+        let wrong_host=Trust{host:[9;32],..trust};
+        let wrong_guest=Trust{guest:[9;32],..trust};
+        for wrong in [wrong_host,wrong_guest] {
+            assert!(PinnedTransport::connect(&f,wrong,wrong).is_none());
+            assert!(PinnedTransport::connect(&f,trust,wrong).is_none());
+        }
+        assert!(PinnedTransport::connect(&f,trust,Trust{enrollment:[1;16],..trust}).is_none());
+    }
+
+    #[test]
+    fn cannot_replay_lease_across_fresh_mtls_or_changed_room_and_link_revision() {
+        let f=fixtures();let trust=Trust::provision_fixture(&f);
+        let mut s=Runtime::fixture(trust);
+        assert!(s.prepare(PinnedTransport::connect(&f,trust,trust).unwrap()));
+        let old=s.issue(1).unwrap();
+        s.set_link(NativeLink::GOOD); // New selected link, even if still eligible.
+        assert!(s.prepare(PinnedTransport::connect(&f,trust,trust).unwrap()));
+        assert!(!s.admit(old,2));
+        assert!(!s.deliver(3));
+        assert!(s.prepare(PinnedTransport::connect(&f,trust,trust).unwrap()));
+        let current=s.issue(3).unwrap();
+        assert!(!s.admit(NativeLease{room:[1;16],..current},4));
+        assert!(!s.deliver(5));
+        assert!(s.prepare(PinnedTransport::connect(&f,trust,trust).unwrap()));
+        let next=s.issue(6).unwrap();
+        assert!(s.admit(next,7));
+        assert!(s.deliver(7));
+    }
+
+    #[test]
+    fn revoked_or_backgrounded_device_cannot_promote_pending_or_deliver_live() {
+        let f=fixtures();let trust=Trust::provision_fixture(&f);
+        let mut s=Runtime::fixture(trust);
+        assert!(s.prepare(PinnedTransport::connect(&f,trust,trust).unwrap()));
+        let formerly=s.issue(0).unwrap();
+        s.revoke();
+        assert!(!s.admit(formerly,1));
+        assert!(!s.prepare(PinnedTransport::connect(&f,trust,trust).unwrap()));
+        for denied in [NativeLink{active:false,..NativeLink::GOOD},
+                       NativeLink{foreground:false,..NativeLink::GOOD},
+                       NativeLink{direct_selected_wifi:false,..NativeLink::GOOD}] {
+            let mut s=Runtime::fixture(trust);
+            assert!(s.prepare(PinnedTransport::connect(&f,trust,trust).unwrap()));
+            let lease=s.issue(1).unwrap();
+            assert!(s.admit(lease,2));
+            s.set_link(denied);
+            assert!(!s.deliver(3));
+            assert!(!s.prepare(PinnedTransport::connect(&f,trust,trust).unwrap()));
+        }
+    }
+}

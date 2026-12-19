@@ -1,0 +1,31 @@
+name: MonoLink trusted reconnect reference QA (no product activation)
+on:
+  push:
+    branches: [qa/monolink-pinned-reconnect]
+    paths:
+      - .github/workflows/monolink-pinned-reconnect-qa.yml
+      - crates/monolith-lan-transport/tests/rfc9266_decimal_compat.rs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rustls-in-memory:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/monolink-pinned-reconnect'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run the existing dependency-lock synthetic reconnect proofs
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --test rfc9266_decimal_compat
