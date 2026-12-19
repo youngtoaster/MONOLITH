@@ -1,5 +1,5 @@
 import { mountMonoLink } from '../../src/monolink/mount';
-import type { GuestPairingAction, MonoLinkAdapter, MonoLinkState } from '../../src/monolink/contract';
+import type { GuestPairingAction, MonoLinkAdapter, MonoLinkState, StudioDiscoveryAdapter, StudioDiscoveryState } from '../../src/monolink/contract';
 import type { LanCompanionConnection, LanCompanionRequest } from '../../src/components/LanCompanion';
 
 type Live = Extract<LanCompanionConnection, {status: 'paired'}>;
@@ -41,4 +41,60 @@ Object.assign(window, { monoLinkFixture: {
   lose: () => update({ pairing: { role: 'guest', phase: 'error', issue: 'network-loss' }, companion: live }),
   actions, commands,
 } });
-mountMonoLink(document.getElementById('root')!, adapter);
+const discoveryEvents: string[] = [];
+const listenerSet = new Set<() => void>();
+let scanResult: 'permission' | 'none' | 'results' = 'permission';
+let discoveryState: StudioDiscoveryState = { phase: 'idle', autoReconnect: false, trusted: [] };
+function scanUpdate(phase: StudioDiscoveryState) {
+  discoveryState = phase;
+  listenerSet.forEach(listener => listener());
+}
+const candidate = () => ({ candidateId: 'hint-1', label: 'MONOLITH Studio B7X', expiresAt: Date.now() + 30000 });
+const discovery: StudioDiscoveryAdapter = {
+  getState: () => discoveryState,
+  subscribe(listener) { listenerSet.add(listener); return () => { listenerSet.delete(listener); }; },
+  async search() {
+    discoveryEvents.push('search');
+    scanUpdate({ ...discoveryState, phase: 'searching' });
+    const result = scanResult;
+    setTimeout(() => {
+      if (discoveryState.phase !== 'searching') return;
+      if (result === 'results') scanUpdate({ ...discoveryState, phase: 'results', candidates: [candidate(),
+        { ...candidate(), candidateId: 'expired', label: 'MONOLITH Studio OLD', expiresAt: Date.now() - 1 }] });
+      else scanUpdate({ ...discoveryState, phase: result });
+    }, 150);
+  },
+  async select(id) {
+    discoveryEvents.push('select:' + id);
+    scanUpdate({ ...discoveryState, phase: 'confirm', attemptId: 'enrollment-1', code: '238051', expiresAt: Date.now() + 30000 });
+    update({ ...seed, companion: live }); // unapproved snapshot must never render
+  },
+  async approve(id) {
+    discoveryEvents.push('approve:' + id);
+    if (discoveryState.phase === 'confirm') scanUpdate({ ...discoveryState, phase: 'waiting' });
+  },
+  async cancel(id) { discoveryEvents.push('cancel:' + id); scanUpdate({ ...discoveryState, phase: 'idle' }); update(seed); },
+  async stop() { discoveryEvents.push('stop'); scanUpdate({ ...discoveryState, phase: 'idle' }); update(seed); },
+  async setAutoReconnect(enabled) {
+    discoveryEvents.push('auto:' + enabled);
+    scanUpdate({ ...discoveryState, autoReconnect: enabled });
+  },
+  async forget(id) {
+    discoveryEvents.push('forget:' + id);
+    scanUpdate({ ...discoveryState, trusted: [] });
+  },
+};
+Object.assign(window, { discoveryFixture: {
+  discoveryEvents, setResult: (result: typeof scanResult) => { scanResult = result; },
+  expire: () => {
+    if (discoveryState.phase === 'confirm') scanUpdate({ ...discoveryState, expiresAt: Date.now() - 1 });
+  },
+  approveOnWindows: () => {
+    if (discoveryState.phase !== 'waiting') return;
+    scanUpdate({ phase: 'idle', autoReconnect: true, trusted: [{deviceId: 'pc1', label: 'MONOLITH Studio B7X'}] });
+    update({ pairing: { role: 'guest', phase: 'connected' }, companion: live });
+  },
+  offline: () => update(seed),
+} });
+mountMonoLink(document.getElementById('root')!, new URLSearchParams(location.search).has('discovery')
+  ? { ...adapter, discovery } : adapter);

@@ -28,6 +28,7 @@ def exercise(page, url, width, height, touch):
     assert wordmark.bounding_box()["width"] >= 150
     expect(page.locator(".monolink-status")).to_have_text("Pairing unavailable")
     expect(page.get_by_role("button", name="Pair with Windows")).to_be_disabled()
+    expect(page.get_by_role("button", name="Connect", exact=True)).to_have_count(0)
     expect(page.get_by_role("navigation", name="MonoLink view")).to_have_count(0)
     riff = page.get_by_role("complementary", name="RIFF studio companion")
     greet = riff.get_by_role("button", name="Say hi to RIFF")
@@ -91,6 +92,67 @@ def exercise(page, url, width, height, touch):
     assert not external
 
 
+def exercise_discovery(page, url, width, height, touch):
+    activate = lambda item: item.tap() if touch else item.click()
+    page.goto(url + 'fixture.html?discovery=1')
+    connect = page.get_by_role("button", name="Connect", exact=True)
+    if touch:
+        activate(connect)
+    else:
+        connect.focus()
+        page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name="Connect to Windows")
+    expect(dialog.get_by_text("Looking for MONOLITH studios…")).to_be_visible()
+    expect(dialog.get_by_text("Allow MonoLink local-network access", exact=False)).to_be_visible()
+    expect(page.get_by_role("complementary", name="RIFF studio companion")).to_have_count(0)
+    page.evaluate("discoveryFixture.setResult('none')")
+    activate(dialog.get_by_role("button", name="Search again"))
+    expect(dialog.get_by_text("No open studios found on this Wi-Fi.")).to_be_visible()
+    page.evaluate("discoveryFixture.setResult('results')")
+    activate(dialog.get_by_role("button", name="Search again"))
+    studio = dialog.get_by_role("button", name="MONOLITH Studio B7X")
+    expect(studio).to_be_visible()
+    expect(dialog.get_by_role("button", name="MONOLITH Studio OLD")).to_have_count(0)
+    assert studio.bounding_box()["height"] >= 44
+    no_overflow(page)
+    activate(studio)
+    expect(dialog.get_by_text("238051", exact=True)).to_be_visible()
+    expect(page.get_by_role("navigation", name="MonoLink view")).to_have_count(0)
+    pair = dialog.get_by_role("button", name="Codes match · Pair")
+    page.evaluate("discoveryFixture.expire()")
+    expect(pair).to_be_disabled()
+    expect(dialog.get_by_text("238051", exact=True)).to_have_count(0)
+    activate(dialog.get_by_role("button", name="Cancel pairing"))
+    expect(studio).to_be_visible()
+    activate(studio)
+    if touch:
+        page.set_viewport_size({"width": 360 if width == 720 else 720, "height": height})
+        no_overflow(page)
+    activate(pair)
+    expect(dialog.get_by_text("Waiting for approval on Windows", exact=False)).to_be_visible()
+    assert page.evaluate("monoLinkFixture.commands.length") == 0
+    expect(page.get_by_role("navigation", name="MonoLink view")).to_have_count(0)
+    page.evaluate("discoveryFixture.approveOnWindows()")
+    expect(dialog).to_have_count(0)
+    expect(page.get_by_role("navigation", name="MonoLink view")).to_be_visible()
+    page.evaluate("discoveryFixture.offline()")
+    activate(connect)
+    expect(dialog.get_by_role("checkbox", name="Reconnect automatically", exact=False)).to_be_checked()
+    activate(dialog.get_by_role("checkbox", name="Reconnect automatically", exact=False))
+    expect(dialog.get_by_role("checkbox", name="Reconnect automatically", exact=False)).not_to_be_checked()
+    activate(dialog.get_by_role("button", name="Forget MONOLITH Studio B7X"))
+    expect(dialog.get_by_text("No trusted studios yet.")).to_be_visible()
+    if not touch:
+        page.keyboard.press("Escape")
+        expect(dialog).to_have_count(0)
+        activate(connect)
+    activate(dialog.get_by_role("button", name="Enter code manually"))
+    expect(page.get_by_role("dialog", name="Studio Link")).to_be_visible()
+    assert page.evaluate("discoveryFixture.discoveryEvents.filter(x => x.startsWith('approve:'))") == ["approve:enrollment-1"]
+    assert page.evaluate("discoveryFixture.discoveryEvents.includes('forget:pc1')")
+    assert page.evaluate("monoLinkFixture.actions.length") == 0
+
+
 with TemporaryDirectory(prefix="monolink-web-ui-") as directory:
     assets = Path(directory)
     shutil.copytree("apps/monolink/dist", assets, dirs_exist_ok=True)
@@ -114,6 +176,8 @@ with TemporaryDirectory(prefix="monolink-web-ui-") as directory:
                     is_mobile=touch, reduced_motion="reduce")
                 exercise(page, f"http://127.0.0.1:{server.server_port}/", width, height, touch)
                 print(f"PASS {width}x{height}: production boot, gated pairing/session, controls, live resize, loss")
+                exercise_discovery(page, f"http://127.0.0.1:{server.server_port}/", width, height, touch)
+                print(f"PASS {width}x{height}: capability-injected discovery, compare/expiry, both approvals, trusted roster, manual fallback")
                 page.close()
             moving = browser.new_page(viewport={"width":412,"height":861},
                                       has_touch=True, is_mobile=True, reduced_motion="no-preference")
