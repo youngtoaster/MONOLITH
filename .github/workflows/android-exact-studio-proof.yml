@@ -1,0 +1,53 @@
+name: Exact signed preview Studio UI proof (non-publishing)
+on:
+  push:
+    branches: [qa/android-exact-studio-proof]
+    paths: ['.github/workflows/android-exact-studio-proof.yml', 'tests/preview/android-exact-studio-proof.*']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  studio:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/android-exact-studio-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - graphics: software
+            image: default
+          - graphics: swangle
+            image: google_apis
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download existing exact signed APK, never build or resign
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50516046292
+          artifact-ids: 17320969620
+          path: ${{ runner.temp }}/existing-signed-apk
+      - name: Install emulator-only tools
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          test -x "$ANDROID_HOME/emulator/emulator"
+          sdkmanager --sdk_root="$ANDROID_HOME" --install 'platform-tools' 'emulator' "system-images;android-35;$IMAGE;x86_64"
+      - name: Exercise installed Studio UI and exact before/after behavior
+        env:
+          GRAPHICS: ${{ matrix.graphics }}
+          IMAGE: ${{ matrix.image }}
+        run: bash tests/preview/android-exact-studio-proof.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: exact-android-studio-proof-${{ matrix.graphics }}
+          path: ${{ runner.temp }}/exact-studio-evidence/
+          retention-days: 7
+          if-no-files-found: ignore
