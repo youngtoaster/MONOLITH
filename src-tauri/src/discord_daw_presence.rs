@@ -142,7 +142,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Wire<S> {
             let (op, data) = self.read().await?;
             if let Some(reply) = self.step(op, &data).await? {
                 if reply["nonce"] != nonce { continue; }
-                return if reply["cmd"] == "SET_ACTIVITY" && reply.get("evt") == Some(&Value::Null) {
+                return if reply["cmd"] == "SET_ACTIVITY" && reply.get("evt").is_none_or(Value::is_null) {
                     Ok(())
                 } else {
                     // Do not try to authenticate or find another route when a
@@ -267,7 +267,7 @@ mod tests {
             "args":{"pid":std::process::id(),"activity":{"type":0,"details":"Using MONOLITH"}}}));
         fixture.write(PING,b"loopalive").await.unwrap();
         assert_eq!(fixture.read().await.unwrap(), (PONG,b"loopalive".to_vec()));
-        fixture.send(FRAME,json!({"cmd":"SET_ACTIVITY","evt":null,"nonce":nonce})).await.unwrap();
+        fixture.send(FRAME,json!({"cmd":"SET_ACTIVITY","nonce":nonce})).await.unwrap();
         handle.send_replace(clear_with);
 
         let (op, body) = fixture.read().await.unwrap();
