@@ -4,12 +4,17 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 const SAFE_MAX: u64 = 9_007_199_254_740_991;
-const COMMANDS: [&str; 5] = [
+const MAX_SEEK_BEAT: f64 = 1_000_000.;
+const COMMANDS: [&str; 9] = [
     "select-track",
     "set-tempo",
     "set-track-mute",
     "set-track-solo",
     "set-track-volume",
+    "play",
+    "pause",
+    "stop",
+    "seek",
 ];
 
 fn fields(v: &Value, names: &[&str]) -> bool {
@@ -73,6 +78,8 @@ fn command(v: &Value) -> bool {
                 && alias(&v["trackId"], 't')
                 && number(&v["db"], -72., 6.)
         }
+        Some("play" | "pause" | "stop") => fields(v, &["kind"]),
+        Some("seek") => fields(v, &["kind", "beat"]) && number(&v["beat"], 0., MAX_SEEK_BEAT),
         _ => false,
     }
 }
@@ -247,6 +254,57 @@ mod tests {
         malicious["command"]["kind"] = json!("seek");
         assert!(!allowed(LinkRole::Host, Direction::Inbound, &malicious));
     }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixture {
+        command_base: Value,
+        command_cases: Vec<(String, bool, Value)>,
+        session_base: Value,
+        capability_cases: Vec<(String, bool, Vec<String>)>,
+    }
+
+    #[test]
+    fn shares_absolute_transport_fixture_with_typescript() {
+        let fixture: Fixture =
+            serde_json::from_str(include_str!("../tests/fixtures/transport-wire-v1.json")).unwrap();
+        for (name, expected, command) in fixture.command_cases {
+            let mut message = fixture.command_base.clone();
+            message["command"] = command;
+            assert_eq!(
+                allowed(LinkRole::Guest, Direction::Outbound, &message),
+                expected,
+                "{name} on guest"
+            );
+            assert_eq!(
+                allowed(LinkRole::Host, Direction::Inbound, &message),
+                expected,
+                "{name} on host"
+            );
+            assert!(
+                !allowed(LinkRole::Host, Direction::Outbound, &message),
+                "{name} in wrong direction"
+            );
+        }
+        for (name, expected, capabilities) in fixture.capability_cases {
+            let mut message = fixture.session_base.clone();
+            message["session"]["capabilities"] = json!(capabilities);
+            assert_eq!(
+                allowed(LinkRole::Host, Direction::Outbound, &message),
+                expected,
+                "{name} on host"
+            );
+            assert_eq!(
+                allowed(LinkRole::Guest, Direction::Inbound, &message),
+                expected,
+                "{name} on guest"
+            );
+            assert!(
+                !allowed(LinkRole::Guest, Direction::Outbound, &message),
+                "{name} in wrong direction"
+            );
+        }
+    }
+
     #[test]
     fn rejects_raw_paths_metadata_limits_and_ambiguous_aliases() {
         let mut raw = snapshot();

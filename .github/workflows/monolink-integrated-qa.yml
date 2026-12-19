@@ -1,7 +1,7 @@
 name: MonoLink standalone Android QA
 on:
   push:
-    branches: [qa/monolink-integration]
+    branches: [qa/monolink-integration, qa/monolink-wired-integrated]
     paths:
       - .github/workflows/monolink-integrated-qa.yml
       - apps/monolink/**
