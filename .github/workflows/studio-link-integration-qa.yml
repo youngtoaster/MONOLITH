@@ -1,14 +1,13 @@
 name: Studio Link disabled integration QA
 on:
   push:
-    branches: [qa/studio-link-integration, qa/monolink-windows-native-smoke, qa/monolink-windows-physical-test, qa/monolink-windows-physical-wifi-qa]
+    branches: [qa/studio-link-integration, qa/monolink-windows-native-smoke, qa/monolink-windows-physical-test, qa/monolink-windows-physical-wifi-uia]
     paths:
       - .github/workflows/studio-link-integration-qa.yml
       - crates/monolith-lan-transport/**
       - src-tauri/**
       - src/**
       - tests/windows/installed-editor-uia.ps1
-      - tests/windows/monolink-webview.py
 permissions:
   contents: read
 jobs:
@@ -33,21 +32,18 @@ jobs:
       - name: Compile disabled in-app routing and test guarded Windows transport
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --features studio-link-native-qa companion_transport_never_stops_a_take_or_replays_an_expired_action
 
-      - name: Install pinned local WebView2 automation
-        if: github.ref == 'refs/heads/qa/monolink-windows-physical-wifi-qa'
-        run: python -m pip install playwright==1.56.0
       - name: Build and launch the QA-feature Windows app with public host still unavailable
-        if: github.ref == 'refs/heads/qa/monolink-windows-physical-wifi-qa'
+        if: github.ref == 'refs/heads/qa/monolink-windows-physical-wifi-uia'
         shell: pwsh
         timeout-minutes: 15
         run: |
           npm run tauri -- build --debug --no-bundle --features studio-link-native-qa
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/windows/monolink-webview.py src-tauri/target/debug/monolith-daw.exe
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/windows/installed-editor-uia.ps1 -InstalledExe src-tauri/target/debug/monolith-daw.exe -AssertMonoLinkUnavailable
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build separate debug Windows tester and check explicit local host entry
-        if: github.ref == 'refs/heads/qa/monolink-windows-physical-wifi-qa'
+        if: github.ref == 'refs/heads/qa/monolink-windows-physical-wifi-uia'
         shell: pwsh
         timeout-minutes: 18
         run: |
@@ -55,5 +51,5 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run tauri -- build --debug --no-bundle --features monolink-windows-physical-qa --config src-tauri/tauri.windows-lanqa.conf.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/windows/monolink-webview.py src-tauri/target/debug/monolith-daw.exe --tester
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/windows/installed-editor-uia.ps1 -InstalledExe src-tauri/target/debug/monolith-daw.exe -AssertMonoLinkAvailable -MainTitle "Monolith DAW - MonoLink QA"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

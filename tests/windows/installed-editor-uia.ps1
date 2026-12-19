@@ -17,6 +17,21 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class MonolithWindowProbe {
+  [StructLayout(LayoutKind.Sequential)] private struct Point { public int x; public int y; }
+  [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point p);
+  [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+  [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+  public static bool ClickWithinOwnedRoot(IntPtr root, uint owner, int x, int y) {
+    uint ownerCheck;
+    if (GetWindowThreadProcessId(root, out ownerCheck) == 0 || ownerCheck != owner || !IsWindowVisible(root)) return false;
+    var point = new Point { x = x, y = y };
+    if (GetAncestor(WindowFromPoint(point), 2) != root || !SetCursorPos(x, y) ||
+        GetAncestor(WindowFromPoint(point), 2) != root) return false;
+    mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+    mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+    return true;
+  }
   private delegate bool Callback(IntPtr hwnd, IntPtr state);
   [DllImport("user32.dll")] private static extern bool EnumWindows(Callback cb, IntPtr state);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
@@ -117,6 +132,23 @@ function Activate([IntPtr]$Window, $Element, [switch]$Keyboard) {
   }
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
 }
+# WebView2 exposes the HTML File menu trigger as a menu button in some
+# runtime versions. Its text element need not offer Invoke/keyboard focus.
+# Click only a point verified by Windows to be inside the exact app HWND.
+function Activate-LanQaControl([IntPtr]$Root, $Element) {
+  if (!$Element) { throw 'The expected native QA control was unavailable.' }
+  $bounds = $Element.Current.BoundingRectangle
+  if ($bounds.IsEmpty -or $bounds.Width -lt 1 -or $bounds.Height -lt 1) {
+    throw 'Native QA control had no clickable screen bounds.'
+  }
+  $x = [int][Math]::Round($bounds.Left + $bounds.Width / 2)
+  $y = [int][Math]::Round($bounds.Top + $bounds.Height / 2)
+  [void][MonolithWindowProbe]::SetForegroundWindow($Root)
+  Trace "Native QA hit-test: HWND=$Root, type=$($Element.Current.ControlType.ProgrammaticName), center=($x,$y)."
+  if (![MonolithWindowProbe]::ClickWithinOwnedRoot($Root, [uint32]$app.Id, $x, $y)) {
+    throw 'Native QA pointer target was not inside the owned visible Windows app.'
+  }
+}
 function Verify-TabSelection([IntPtr]$Window, [string]$Label) {
   $tab = Wait-For { Find-Control $Window $Label } 4 "Missing editor control in actual native child: $Label"
   $pattern = $null
@@ -168,7 +200,8 @@ try {
   }
   # This profile is disposable. Use the production preference, not a fake
   # updater endpoint or a change to global Windows/app settings.
-  $appSettings = Join-Path $profile 'roaming/com.monolith.daw'
+  $identifier = if ($AssertMonoLinkAvailable) { 'com.monolith.daw.lanqa' } else { 'com.monolith.daw' }
+  $appSettings = Join-Path $profile ('roaming/' + $identifier)
   New-Item -ItemType Directory -Path $appSettings -Force | Out-Null
   Set-Content -LiteralPath (Join-Path $appSettings 'app_settings.json') -Encoding Ascii -Value '{"auto_check_updates":false}'
   $app = [Diagnostics.Process]::Start($settings)
@@ -191,21 +224,29 @@ try {
   Trace 'PASS installed native WebView2 RIFF first-launch choice and live avatar.'
   if ($AssertMonoLinkUnavailable -or $AssertMonoLinkAvailable) {
     $file = Wait-For { Find-Control $main 'File' } 8 'Native File menu button not found'
-    Activate $main $file
-    $null = Wait-For { Find-Control $main 'File menu' } 8 'Native File menu did not open'
+    Activate-LanQaControl $main $file
+    $library = 'Project library' + [char]0x2026
+    $null = Wait-For {
+      $menu = Find-Control $main 'File menu'
+      if ($menu) { return $menu }
+      Find-Control $main $library
+    } 8 'Native File menu did not open'
     $hostEntry = Find-Control $main 'MonoLink Studio Link...'
     if ($AssertMonoLinkAvailable) {
       if (!$hostEntry) { throw 'Separate tester app did not expose MonoLink hosting' }
-      Activate $main $hostEntry
+      Activate-LanQaControl $main $hostEntry
       $dialog = Wait-For { Find-Control $main 'Studio Link' } 8 'Native MonoLink pairing dialog did not open'
       if (Find-Named $dialog 'Private pairing code') { throw 'Opening the panel unexpectedly started a host link' }
-      Activate $main (Find-Named $dialog 'Close')
+      $closeHost = Wait-For { Find-Control $main 'Close' } 5 'Native Studio Link close control missing'
+      Activate-LanQaControl $main $closeHost
+      $null = Wait-For { !(Find-Control $main 'Studio Link') } 5 'Native Studio Link dialog did not close'
       Trace 'PASS tester displays the native host panel but does not start a link automatically.'
     } else {
       if ($hostEntry) { throw 'Disabled Windows app exposed MonoLink hosting' }
-      [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+      Activate-LanQaControl $main (Find-Control $main 'File')
       Trace 'PASS native WebView2 File menu keeps public MonoLink hosting unavailable.'
     }
+    return
   }
   $null = Wait-For {
     if (!(Dismiss-BlockingDialog)) { Find-Control $main 'Pop out editors' }
