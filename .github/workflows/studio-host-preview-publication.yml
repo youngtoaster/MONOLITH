@@ -1,0 +1,126 @@
+name: Publish verified Studio Host preview 0.1.0-preview.1
+
+on:
+  push:
+    branches: [release/studio-host-v0.1.0-preview.1]
+    paths: [.github/workflows/studio-host-preview-publication.yml]
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: studio-host-v0.1.0-preview.1-publication
+  cancel-in-progress: false
+
+jobs:
+  publish-exact-archive:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/release/studio-host-v0.1.0-preview.1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: youngtoaster/MONOLITH
+      TAG: studio-host-v0.1.0-preview.1
+      SOURCE_SHA: a5219677afe7f8949c7bf9f026f526980d960b14
+      QA_RUN: '50479865129'
+      QA_JOB: '155759367324'
+      ARTIFACT: '17306821230'
+      OUTER_SHA: 795fc452dd53334ea4d516ddeb223095b8dffb72eef5bd5c4279853faf953ef7
+      ZIP: MONOLITH-Studio-Host-3.3.55-windows.zip
+    steps:
+      - name: Validate exact Windows QA and portable artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh api "repos/$REPO/actions/runs/$QA_RUN" > run.json
+          jq -e --arg sha "$SOURCE_SHA" '.head_sha == $sha and .conclusion == "success" and .head_branch == "qa/studio-host-pilot"' run.json >/dev/null
+          gh api "repos/$REPO/actions/jobs/$QA_JOB" > job.json
+          jq -e --argjson run "$QA_RUN" '.run_id == $run and .conclusion == "success" and any(.steps[]; .name == "Verify the exact extracted ZIP via the Windows double-click entry" and .conclusion == "success")' job.json >/dev/null
+          gh api "repos/$REPO/actions/artifacts/$ARTIFACT" > artifact.json
+          jq -e --arg sha "$SOURCE_SHA" --arg digest "sha256:$OUTER_SHA" --argjson run "$QA_RUN" '.expired == false and .name == ("monolith-studio-host-kit-" + $sha) and .digest == $digest and .workflow_run.id == $run and .workflow_run.head_sha == $sha' artifact.json >/dev/null
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 60 \
+            -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/$REPO/actions/artifacts/$ARTIFACT/zip" -o actions-artifact.zip
+          printf '%s  actions-artifact.zip\n' "$OUTER_SHA" | sha256sum --check --strict
+          python3 - <<'PY'
+          from hashlib import sha256
+          import io
+          import json
+          import os
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          name = os.environ["ZIP"]
+          with ZipFile("actions-artifact.zip") as artifact:
+              assert sorted(artifact.namelist()) == sorted([name, name + ".sha256"])
+              zip_data = artifact.read(name)
+              checksum = artifact.read(name + ".sha256")
+          digest = sha256(zip_data).hexdigest()
+          assert checksum.decode("ascii").split() == [digest, name]
+          root = "MONOLITH Studio Host/"
+          require = ["START HERE.md", "Start MONOLITH Studio.cmd", "THIRD-PARTY-NOTICES.txt",
+                     "build.json", "dist/index.html", "dist/studio-browser-pilot.txt",
+                     "scripts/start-studio-host.mjs", "server.mjs"]
+          with ZipFile(io.BytesIO(zip_data)) as kit:
+              stored_paths = kit.namelist()
+              paths = {name.replace("\\", "/"): name for name in stored_paths}
+              assert len(paths) == len(stored_paths)
+              assert all(path.startswith(root) and ".." not in path.split("/") for path in paths)
+              assert all(root + item in paths for item in require)
+              assert not any(path.lower().endswith((".exe", ".dll", ".lib")) for path in paths)
+              assert not any("node_modules" in path.split("/") or "discord-social" in path.split("/") for path in paths)
+              manifest = json.loads(kit.read(paths[root + "build.json"]))
+              assert manifest["channel"] == "studio-host-pilot" and manifest["nodeMajor"] == 24
+              assert manifest["version"] == "3.3.55"
+              assert manifest["serverSha256"] == sha256(kit.read(paths[root + "server.mjs"])).hexdigest()
+              assert kit.testzip() is None
+          Path(name).write_bytes(zip_data)
+          Path(name + ".sha256").write_bytes(checksum)
+          print("Verified Windows-tested ZIP contents and SHA-256:", digest)
+          PY
+      - name: Publish separate prerelease and verify the direct download
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git_result=0
+          git ls-remote --exit-code --tags "https://github.com/$REPO.git" "refs/tags/$TAG" >/dev/null || git_result=$?
+          test "$git_result" = 2
+          gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[].tag_name' > existing-tags.txt
+          if grep -Fxq "$TAG" existing-tags.txt; then echo 'Release tag already exists, not overwriting.'; exit 1; fi
+          cat > release-notes.md <<'EOF'
+          ## MONOLITH Studio Host v0.1.0-preview.1
+
+          - Start a private Studio room from a Windows PC. Guests open the private invite in their browser and explicitly join. Up to six people, including the host, can see live edits and named cursors.
+          - The ZIP contains the host launcher, browser Studio and setup guide. Install Node.js 24 LTS on the host once; friends need no MONOLITH installation.
+          - The host starts on localhost. For internet guests, use your own trusted HTTPS tunnel or reverse proxy; only expose the Studio port, never the separate host-control port or host key.
+          - This is a separate browser preview, not an update to the normal Windows DAW. Native Discord Join, Rich Presence, native plug-ins, WAV sharing, and native audio recording/export are not included. Discord can carry the private invite link.
+          - [Windows package QA](https://github.com/youngtoaster/MONOLITH/actions/runs/50479865129) tested the exact extracted kit via the Windows launcher, protected room creation, live tempo and named cursors between local participants. This was not a live internet or native Discord test.
+
+          Extract the ZIP and open **START HERE.md**. The pilot is version **0.1.0-preview.1**; the ZIP name carries the underlying DAW source version **3.3.55**. The companion SHA-256 file verifies the ZIP.
+          EOF
+          gh release create "$TAG" "$ZIP" "$ZIP.sha256" --repo "$REPO" --target "$SOURCE_SHA" \
+            --title 'MONOLITH Studio Host v0.1.0-preview.1' --notes-file release-notes.md --draft --prerelease --latest=false
+          release_id="$(gh api --paginate "repos/$REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id")"
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          gh api "repos/$REPO/releases/$release_id" > draft.json
+          zip_sha="$(sha256sum "$ZIP" | cut -d' ' -f1)"
+          sums_sha="$(sha256sum "$ZIP.sha256" | cut -d' ' -f1)"
+          jq -e --arg tag "$TAG" --arg src "$SOURCE_SHA" --arg zip "$ZIP" --arg digest "sha256:$zip_sha" --arg sums "sha256:$sums_sha" '
+            .tag_name == $tag and .target_commitish == $src and .draft and .prerelease and (.assets | length == 2) and
+            any(.assets[]; .name == $zip and .digest == $digest and .state == "uploaded") and
+            any(.assets[]; .name == ($zip + ".sha256") and .digest == $sums and .state == "uploaded")' draft.json >/dev/null
+          gh release edit "$TAG" --repo "$REPO" --draft=false --prerelease=true --latest=false
+          sha="$(gh api "repos/$REPO/commits/$TAG" --jq .sha)"
+          test "$sha" = "$SOURCE_SHA"
+          gh api "repos/$REPO/releases/tags/$TAG" > published.json
+          jq -e '.draft == false and .prerelease == true and (.assets | length == 2)' published.json >/dev/null
+          test "$(gh api "repos/$REPO/releases/latest" --jq .tag_name)" != "$TAG"
+          url="https://github.com/$REPO/releases/download/$TAG/$ZIP"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 2 --max-time 30 "$url" -o verified-public.zip
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 2 --max-time 30 "$url.sha256" -o verified-public.sha256
+          cmp "$ZIP" verified-public.zip
+          cmp "$ZIP.sha256" verified-public.sha256
+          printf 'Verified public prerelease ZIP: %s\nSHA-256: %s\n' "$url" "$zip_sha"
