@@ -1,9 +1,14 @@
-name: Windows release
+name: Paired Windows and Android release
 
 on:
   push:
     branches: [main]
     paths:
+      - CHANGELOG.md
+      - package.json
+      - package-lock.json
+      - src/**
+      - src-tauri/**
       - tools/logic-reader/**
       - src-tauri/Cargo.toml
       - src-tauri/examples/**
@@ -11,6 +16,11 @@ on:
       - tests/windows/installed-editor-uia.ps1
       - .github/workflows/windows-release.yml
   workflow_dispatch:
+    inputs:
+      publish_paired:
+        description: Publish one stable release only after both Windows and Android pass
+        type: boolean
+        default: false
 
 concurrency:
   group: monolith-windows-release
@@ -20,12 +30,45 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      publish: ${{ steps.eligibility.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: eligibility
+        env:
+          AUTO_PAIRED: ${{ vars.MONOLITH_ENABLE_PAIRED_RELEASE }}
+          MANUAL_PAIRED: ${{ inputs.publish_paired }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'publish=false' >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REPOSITORY" != youngtoaster/MONOLITH ]]; then exit 0; fi
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            if [[ "$AUTO_PAIRED" != 1 ]]; then exit 0; fi
+          elif [[ "$MANUAL_PAIRED" != true ]]; then
+            exit 0
+          fi
+          python3 scripts/check-release.py
+          tag="v$(jq -er .version package.json)"
+          status=0
+          git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$tag" >/dev/null || status=$?
+          if [[ "$status" == 0 && "$GITHUB_EVENT_NAME" == push ]]; then
+            echo "$tag is already tagged. No previous update will be replaced."
+            exit 0
+          fi
+          test "$status" = 2
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
+
   installer:
+    needs: plan
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: windows-latest
     timeout-minutes: 45
-    permissions:
-      contents: write
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}\target
     steps:
@@ -179,22 +222,106 @@ jobs:
           $app = Join-Path $env:RUNNER_TEMP 'MONOLITH install smoke\Monolith.exe'
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/windows/installed-editor-uia.ps1 -InstalledExe "$app"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Publish installer and source release
+      - name: Stage the exact tested Windows installer and verification receipt
+        if: needs.plan.outputs.publish == 'true'
         shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:MONOLITH_VERSION
+          $peVersion = (Get-Item -LiteralPath $env:MONOLITH_INSTALLER).VersionInfo.FileVersion
+          if ($peVersion -notin @("$version.0", $version)) { throw "Unexpected Windows installer PE version." }
+          $stage = Join-Path $env:RUNNER_TEMP 'monolith-windows'
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          $leaf = Split-Path -Leaf $env:MONOLITH_INSTALLER
+          Copy-Item -LiteralPath $env:MONOLITH_INSTALLER -Destination (Join-Path $stage $leaf)
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $stage $leaf)).Hash.ToLowerInvariant()
+          @{ version=$version; gitSha=$env:GITHUB_SHA; asset=$leaf; sha256=$hash } |
+            ConvertTo-Json -Compress | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $stage 'receipt.json')
+      - uses: actions/upload-artifact@v4
+        if: needs.plan.outputs.publish == 'true'
+        with:
+          name: monolith-windows-release-${{ github.sha }}
+          path: ${{ runner.temp }}/monolith-windows/
+          if-no-files-found: error
+          retention-days: 7
+
+  android:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    uses: ./.github/workflows/android-release-build.yml
+    with:
+      signer_sha256: ${{ vars.MONOLITH_ANDROID_SIGNER_SHA256 }}
+    secrets:
+      keystore_base64: ${{ secrets.MONOLITH_ANDROID_KEYSTORE_BASE64 }}
+      keystore_password: ${{ secrets.MONOLITH_ANDROID_KEYSTORE_PASSWORD }}
+      key_alias: ${{ secrets.MONOLITH_ANDROID_KEY_ALIAS }}
+      key_password: ${{ secrets.MONOLITH_ANDROID_KEY_PASSWORD }}
+
+  publish:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/main' && needs.plan.outputs.publish == 'true'
+    needs: [plan, installer, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: monolith-windows-release-${{ github.sha }}
+          path: ${{ runner.temp }}/monolith-windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: monolith-android-release-${{ github.sha }}
+          path: ${{ runner.temp }}/monolith-android
+      - name: Verify both receipts before any release mutation
+        env:
+          SIGNER_PIN: ${{ vars.MONOLITH_ANDROID_SIGNER_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check-release.py "$RUNNER_TEMP/monolith-release-notes.md"
+          python3 tests/android-ci/paired_release_checks.py
+          version="$(jq -er .version package.json)"
+          python3 scripts/check-paired-release.py "$version" "$GITHUB_SHA" "$SIGNER_PIN" "$RUNNER_TEMP/monolith-windows" "$RUNNER_TEMP/monolith-android"
+      - name: Stage one complete draft, verify both assets, then publish
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          $tag = "v$env:MONOLITH_VERSION"
-          $existing = gh release view $tag --repo $env:GITHUB_REPOSITORY --json assets,isDraft,isPrerelease 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            $release = $existing | ConvertFrom-Json
-            $sha = gh api "repos/$env:GITHUB_REPOSITORY/commits/$tag" --jq .sha
-            if ($sha -ne $env:GITHUB_SHA) { throw "$tag is already taken by another commit. Bump the release version." }
-            $name = Split-Path -Leaf $env:MONOLITH_INSTALLER
-            if ($release.isDraft -or $release.isPrerelease -or $name -notin $release.assets.name) {
-              throw "Existing $tag is not a complete public installer release."
-            }
-            exit 0
-          }
-          gh release create $tag $env:MONOLITH_INSTALLER monolith-studio.png monolith-settings.png monolith-updates.png --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "MONOLITH DAW $tag" --notes-file "$env:RUNNER_TEMP/release-notes.md"
-          exit $LASTEXITCODE
+          set -euo pipefail
+          version="$(jq -er .version package.json)"
+          tag="v$version"
+          tag_status=0
+          git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$tag" >/dev/null || tag_status=$?
+          test "$tag_status" = 2 || { echo "$tag already exists or GitHub could not verify it. No release was changed." >&2; exit 1; }
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/existing-release-tags.txt"
+          if grep -Fxq "$tag" "$RUNNER_TEMP/existing-release-tags.txt"; then
+            echo "$tag already has a release or draft. No release was changed." >&2
+            exit 1
+          fi
+          windows="$RUNNER_TEMP/monolith-windows/Monolith-Setup-$version.exe"
+          android="$RUNNER_TEMP/monolith-android/Monolith-Setup-$version-android.apk"
+          assets=("$windows" "$android" monolith-studio.png monolith-settings.png monolith-updates.png)
+          gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
+            --title "MONOLITH DAW $tag" --notes-file "$RUNNER_TEMP/monolith-release-notes.md"
+          draft="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .id")"
+          [[ "$draft" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$draft" > "$RUNNER_TEMP/monolith-release-draft.json"
+          jq -e --arg target "$GITHUB_SHA" '.draft == true and .prerelease == false and .target_commitish == $target and (.assets | length == 5)' "$RUNNER_TEMP/monolith-release-draft.json" >/dev/null
+          for file in "${assets[@]}"; do
+            expected="$(sha256sum "$file" | cut -d' ' -f1)"
+            jq -e --arg leaf "$(basename "$file")" --arg hash "sha256:$expected" \
+              'any(.assets[]; .name == $leaf and .digest == $hash and .state == "uploaded")' "$RUNNER_TEMP/monolith-release-draft.json" >/dev/null
+          done
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest=true
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          for file in "$windows" "$android"; do
+            leaf="$(basename "$file")"
+            curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 2 --max-time 120 \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$leaf" -o "$RUNNER_TEMP/verified-$leaf"
+            cmp "$file" "$RUNNER_TEMP/verified-$leaf"
+          done
+          echo "Verified both public platform downloads for $tag."

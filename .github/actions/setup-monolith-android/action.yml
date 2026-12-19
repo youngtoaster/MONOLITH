@@ -1,0 +1,22 @@
+name: Set up MONOLITH Android CI
+description: Set up pinned SDK components and native targets for the checked-out Tauri project
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '24'
+        cache: npm
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+    - run: |
+        set -euo pipefail
+        test -f src-tauri/gen/android/gradlew
+        sdkmanager --install 'platform-tools' 'emulator' 'platforms;android-35' 'platforms;android-36' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'system-images;android-35;google_apis;x86_64'
+        rustup target add aarch64-linux-android x86_64-linux-android
+        printf 'NDK_HOME=%s\n' "$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+        printf 'MONOLITH_ANDROID_TOOLS=%s\n' "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_ENV"
+        npm ci
+      shell: bash

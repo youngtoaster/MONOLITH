@@ -1,0 +1,49 @@
+name: Android installable QA (non-publishing)
+
+on:
+  push:
+    branches: ['qa/android-*']
+    paths:
+      - src-tauri/gen/android/**
+      - tests/android/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    if: startsWith(github.ref, 'refs/heads/qa/android-') || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: '-C link-arg=-Wl,-z,max-page-size=16384'
+      CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS: '-C link-arg=-Wl,-z,max-page-size=16384'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-monolith-android
+      - name: Run offline APK policy checks and build a debug universal APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/android-ci/android_apk_checks.py
+          npm run tauri -- android build --debug --apk --target aarch64 x86_64 --ci
+          git diff --exit-code -- package-lock.json src-tauri/Cargo.lock
+          mapfile -t apks < <(find src-tauri/gen/android/app/build/outputs/apk -type f -path '*/debug/*.apk' -print)
+          test "${#apks[@]}" = 1
+          version="$(node -p "require('./package.json').version")"
+          python3 scripts/check-android-apk.py --qa-only --apk "${apks[0]}" --version "$version" --config src-tauri/tauri.conf.json --aapt2 "$MONOLITH_ANDROID_TOOLS/aapt2" --apksigner "$MONOLITH_ANDROID_TOOLS/apksigner"
+          cp "${apks[0]}" "$RUNNER_TEMP/Monolith-$version-ANDROID-QA-DEBUG.apk"
+          printf 'ANDROID_QA_APK=%s\n' "$RUNNER_TEMP/Monolith-$version-ANDROID-QA-DEBUG.apk" >> "$GITHUB_ENV"
+      - name: Exercise the exact QA APK on separate phone and real fold AVD profiles
+        run: |
+          bash tests/android-ci/android-installed-smoke.sh "$ANDROID_QA_APK" phone
+          bash tests/android-ci/android-installed-smoke.sh "$ANDROID_QA_APK" fold
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monolith-android-qa-debug-${{ github.sha }}
+          path: ${{ env.ANDROID_QA_APK }}
+          if-no-files-found: error
+          retention-days: 7
