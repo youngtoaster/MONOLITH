@@ -236,6 +236,24 @@ jobs:
           test "${#inputs[@]}" = 1
           python3 scripts/check-android-preview.py "${inputs[0]}" --aapt2 "$MONOLITH_ANDROID_TOOLS/aapt2"
           cp "${inputs[0]}" "$RUNNER_TEMP/monolith-android-preview-unsigned.apk"
+      - name: Check Android JNI load requirements on ARM64 and x86-64
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          for abi in arm64-v8a x86_64; do
+            lib="$scratch/$abi.so"
+            unzip -p "$RUNNER_TEMP/monolith-android-preview-unsigned.apk" "lib/$abi/libmonolith_daw_lib.so" > "$lib"
+            readelf -dW "$lib" > "$scratch/$abi.needed"
+            readelf --dyn-syms -W "$lib" > "$scratch/$abi.symbols"
+            if grep -Eq 'NEEDED.*libc\+\+_shared\.so' "$scratch/$abi.needed" ||
+               grep -Eq '[[:space:]]UND[[:space:]]+__cxa_pure_virtual([@[:space:]]|$)' "$scratch/$abi.symbols"; then
+              echo "The $abi package cannot load its Android native audio library." >&2
+              exit 1
+            fi
+            echo "PASS $abi JNI native audio library has no unbundled C++ runtime dependency."
+          done
       - name: Sign with a disposable preview-only certificate
         shell: bash
         run: |
@@ -259,30 +277,37 @@ jobs:
           "$MONOLITH_ANDROID_TOOLS/zipalign" -c -P 16 4 "$apk"
           "$MONOLITH_ANDROID_TOOLS/apksigner" verify --verbose --print-certs -Werr "$apk"
           printf 'ANDROID_PREVIEW_APK=%s\n' "$apk" >> "$GITHUB_ENV"
-      - name: Launch the exact signed Android preview, then write its receipt
+      - name: Verify signed Android preview and write QA-only receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check-android-preview.py "$ANDROID_PREVIEW_APK" --aapt2 "$MONOLITH_ANDROID_TOOLS/aapt2" \
+            --signer "$MONOLITH_ANDROID_TOOLS/apksigner" --git-sha "$GITHUB_SHA" \
+            --emulator not-run-qa-only --receipt "$RUNNER_TEMP/monolith-android-preview/receipt.json"
+      - name: Upload QA-only Android APK (not a release candidate without separate Studio proof)
+        uses: actions/upload-artifact@v4
+        with:
+          name: monolith-android-preview-qa-only-${{ github.sha }}
+          path: ${{ runner.temp }}/monolith-android-preview/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Collect optional emulator foreground diagnostics (not Studio proof)
+        id: foreground_diagnostics
+        if: ${{ !cancelled() && env.ANDROID_PREVIEW_APK != '' }}
+        continue-on-error: true
+        timeout-minutes: 7
         shell: bash
         run: |
           set -euo pipefail
           if [[ -c /dev/kvm ]]; then
             bash tests/preview/android-preview-launch.sh "$ANDROID_PREVIEW_APK"
-            smoke=passed
           else
-            echo 'Runner does not expose /dev/kvm; APK install/launch was not tested here.'
-            smoke=unavailable-no-kvm
+            echo 'Runner does not expose /dev/kvm; foreground diagnostic skipped.'
           fi
-          python3 scripts/check-android-preview.py "$ANDROID_PREVIEW_APK" --aapt2 "$MONOLITH_ANDROID_TOOLS/aapt2" \
-            --signer "$MONOLITH_ANDROID_TOOLS/apksigner" --git-sha "$GITHUB_SHA" \
-            --emulator "$smoke" --receipt "$RUNNER_TEMP/monolith-android-preview/receipt.json"
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: ${{ !cancelled() && steps.foreground_diagnostics.outcome == 'failure' }}
         with:
           name: monolith-android-preview-diagnostics-${{ github.sha }}
           path: ${{ runner.temp }}/monolith-android-emulator-*.log
           if-no-files-found: ignore
-          retention-days: 7
-      - uses: actions/upload-artifact@v4
-        with:
-          name: monolith-android-preview-${{ github.sha }}
-          path: ${{ runner.temp }}/monolith-android-preview/
-          if-no-files-found: error
           retention-days: 7

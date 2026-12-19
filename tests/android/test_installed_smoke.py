@@ -71,6 +71,21 @@ class SmokeUnitTests(unittest.TestCase):
             with self.assertRaisesRegex(smoke.Failure, "narrower cover"):
                 probe.fold_roundtrip("127")
 
+    def test_diagnostic_uses_app_uid_and_only_matching_lifecycle_events(self):
+        flags = SimpleNamespace(package=PACKAGE, serial="emulator-5554", adb="adb", artifacts=None)
+        probe = smoke.Emulator(flags)
+        probe.run = Mock(side_effect=[
+            f"package:{PACKAGE} uid:10475\npackage:{PACKAGE}.other uid:10476\n",
+            "App runtime evidence",
+            f"am_crash [{PACKAGE},broken]\nam_anr [{PACKAGE}.other,unrelated]\n"
+            "am_anr [com.google.android.apps.messaging,unrelated]\n",
+        ])
+        details = probe.app_log_diagnostic()
+        self.assertIn("App runtime evidence", details)
+        self.assertIn(f"am_crash [{PACKAGE},broken]", details)
+        self.assertNotIn("unrelated", details)
+        self.assertIn("10475", probe.run.call_args_list[1].args)
+
     def test_emulator_process_refusal_is_not_hidden(self):
         flags = SimpleNamespace(package=PACKAGE, serial="emulator-5554", adb="adb", artifacts=None)
         probe = smoke.Emulator(flags)
