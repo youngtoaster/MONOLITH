@@ -1,0 +1,107 @@
+name: MONOLINK Android public preview package QA (non-publishing)
+on:
+  push:
+    branches: [qa/monolink-public-preview-1]
+    paths:
+      - .github/workflows/monolink-public-preview-qa.yml
+      - apps/monolink/**
+      - tests/monolink/**
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/monolink-public-preview-1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-monolith-android
+      - name: Verify exact companion source, tests and independent native graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run lint
+          npm test
+          npm run build:monolink
+          python3 -B -m unittest discover -s tests/monolink -p 'test_*.py'
+          python3 tests/monolink/verify_native_graph.py --phase lan
+          grep -Fq 'const MONOLINK_PAIRING_VERIFIED: bool = false;' apps/monolink/src-tauri/src/lan_ipc.rs
+          python3 -c 'import json; assert json.load(open("apps/monolink/src-tauri/capabilities/monolink-local.json"))["permissions"] == ["studio-link:allow-get-lan-native-capability"]'
+      - name: Build the independently installable Android release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd apps/monolink; npm run tauri -- android build --apk --target aarch64 x86_64 --ci)
+          git diff --exit-code -- package-lock.json apps/monolink/src-tauri/Cargo.lock
+          mapfile -t apks < <(find apps/monolink/src-tauri/gen/android/app/build/outputs/apk -type f -path '*/release/*-unsigned.apk' -print)
+          test "${#apks[@]}" = 1
+          cp "${apks[0]}" "$RUNNER_TEMP/monolink-public-preview-unsigned.apk"
+      - name: Use a disposable preview-only signer and verify the exact signed APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/monolink-public-preview-signer.XXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          stage="$RUNNER_TEMP/monolink-public-preview"
+          mkdir -p "$stage"
+          apk="$stage/MONOLINK-0.1.0-preview.1-android.apk"
+          export PREVIEW_KEY_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$PREVIEW_KEY_PASSWORD"
+          keytool -genkeypair -alias monolink-preview -keyalg RSA -keysize 2048 -validity 3650 \
+            -dname 'CN=MONOLINK Android Preview 0.1.0' -storetype PKCS12 -keystore "$work/preview.p12" \
+            -storepass:env PREVIEW_KEY_PASSWORD -keypass:env PREVIEW_KEY_PASSWORD >/dev/null
+          "$MONOLITH_ANDROID_TOOLS/zipalign" -f -P 16 4 "$RUNNER_TEMP/monolink-public-preview-unsigned.apk" "$work/aligned.apk"
+          "$MONOLITH_ANDROID_TOOLS/apksigner" sign --ks "$work/preview.p12" --ks-key-alias monolink-preview \
+            --ks-pass env:PREVIEW_KEY_PASSWORD --key-pass env:PREVIEW_KEY_PASSWORD \
+            --v4-signing-enabled false --out "$apk" "$work/aligned.apk"
+          unset PREVIEW_KEY_PASSWORD
+          "$MONOLITH_ANDROID_TOOLS/zipalign" -c -P 16 4 "$apk"
+          python3 tests/monolink/verify_apk.py --phase lan --public-preview --apk "$apk" \
+            --aapt2 "$MONOLITH_ANDROID_TOOLS/aapt2" --apksigner "$MONOLITH_ANDROID_TOOLS/apksigner" | tee "$stage/receipt.json"
+          python3 tests/monolink/verify_brand_assets.py "$apk" "$MONOLITH_ANDROID_TOOLS/aapt2" "apps/monolink/dist"
+          printf 'MONOLINK_PREVIEW_APK=%s\n' "$apk" >> "$GITHUB_ENV"
+      - name: Install and run the same signed release APK with pairing disabled
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash tests/monolink/run_avd.sh "$MONOLINK_PREVIEW_APK" --public-preview --verify-riff-lap
+          python3 - "$MONOLINK_PREVIEW_APK" <<'PY'
+          import hashlib
+          import json
+          import os
+          import sys
+          from pathlib import Path
+          apk = Path(sys.argv[1])
+          receipt = apk.with_name("receipt.json")
+          data = json.loads(receipt.read_text())
+          with apk.open("rb") as source:
+              assert data["sha256"] == hashlib.file_digest(source, "sha256").hexdigest()
+          data.update(gitSha=os.environ["GITHUB_SHA"], appId=data["package"],
+                      tag="monolink-v0.1.0-preview.1",
+                      asset=apk.name, bytes=apk.stat().st_size, preview=True,
+                      prerelease=True, makeLatest=False, pairingAvailable=False,
+                      signerLifetime="one-off; in-place upgrades are not guaranteed",
+                      emulator="fresh android-35 x86_64; no DAW/test companion; MONOLINK label and RIFF verified")
+          receipt.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monolink-public-preview-1-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/monolink-public-preview/MONOLINK-0.1.0-preview.1-android.apk
+            ${{ runner.temp }}/monolink-public-preview/receipt.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: monolink-public-preview-1-emulator-proof-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/monolink-avd.log
+            ${{ runner.temp }}/monolink-ui/
+          if-no-files-found: ignore
+          retention-days: 7

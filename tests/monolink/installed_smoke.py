@@ -7,7 +7,7 @@ import sys
 import subprocess
 import time
 
-from verify_apk import APP_ID, APP_LABEL, DAW_ID
+from verify_apk import APP_ID, APP_LABEL, DAW_ID, PREVIEW_APP_ID
 
 spec = importlib.util.spec_from_file_location(
     "shared_android_smoke", Path(__file__).parents[1] / "android" / "installed-smoke.py")
@@ -101,10 +101,13 @@ def main():
     parser.add_argument("--artifacts", type=Path)
     parser.add_argument("--phase", required=True, choices=("shell", "lan"))
     parser.add_argument("--verify-riff-lap", action="store_true")
+    parser.add_argument("--public-preview", action="store_true")
     args = parser.parse_args()
     if args.verify_riff_lap and args.phase != "shell":
         parser.error("RIFF installed verification only runs with pairing disabled")
-    args.package = APP_ID
+    if args.public_preview and args.phase != "shell":
+        parser.error("Public preview verification requires the pairing-disabled shell")
+    args.package = PREVIEW_APP_ID if args.public_preview else APP_ID
     if not args.apk.is_file():
         parser.error("APK path not found")
     report = None
@@ -112,7 +115,10 @@ def main():
         report = smoke.Emulator(args)
         # This gate proves it launches without needing any DAW (stable or
         # co-installable preview). Coexistence is a separate hardware gate.
-        for package in [DAW_ID, DAW_ID + ".preview"]:
+        excluded = [DAW_ID, DAW_ID + ".preview"]
+        if args.public_preview:
+            excluded.extend([APP_ID, APP_ID + ".lanqa"])
+        for package in excluded:
             if report.run("shell", "pm", "path", package, permit_error=True).startswith("package:"):
                 raise smoke.Failure("Run the independent-install gate on an emulator without the DAW")
         report.install(args.apk, reinstall=False)

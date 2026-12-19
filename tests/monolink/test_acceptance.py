@@ -53,6 +53,29 @@ class PackageTests(unittest.TestCase):
             with self.subTest(badging=wrong), self.assertRaisesRegex(ValueError, "label MONOLINK"):
                 verify_apk.verify_badging(wrong, "shell")
 
+    def test_public_preview_requires_separate_identity_exact_version_and_release_build(self):
+        preview = LAN_BADGING.replace("name='com.monolith.monolink' versionCode",
+                                      "name='com.monolith.monolink.preview' versionCode")
+        preview = preview.replace("versionName='0.1.0'", "versionName='0.1.0-preview.1'")
+        self.assertEqual(verify_apk.verify_badging(preview, "lan", preview=True),
+                         ("1", "0.1.0-preview.1"))
+        permission = verify_apk.PREVIEW_APP_ID + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        badge = f"uses-permission: name='{permission}'\n"
+        tree = ("  E: manifest\n"
+                "    E: permission\n"
+                f'      A: android:name(0x01010003)="{permission}"\n'
+                "      A: android:protectionLevel(0x01010009)=0x00000002\n")
+        verify_apk.verify_badging(preview + badge, "lan", preview=True, manifest_tree=tree)
+        for wrong in (LAN_BADGING, preview.replace("preview.1", "preview.2"),
+                      preview.replace("versionCode='1'", "versionCode='2'"),
+                      preview + "application-debuggable\n",
+                      preview + "uses-permission: name='android.permission.ACCESS_LOCAL_NETWORK'\n",
+                      preview + f"uses-permission: name='{verify_apk.ANDROIDX_RECEIVER_PERMISSION}'\n"):
+            with self.subTest(badging=wrong), self.assertRaises(ValueError):
+                verify_apk.verify_badging(wrong, "lan", preview=True, manifest_tree=tree)
+        with self.assertRaisesRegex(ValueError, "must be non-debuggable"):
+            verify_apk.verify_badging(preview, "lan", allow_debug=True, preview=True)
+
     def test_receiver_permission_is_exact_and_signature_only(self):
         permission = verify_apk.ANDROIDX_RECEIVER_PERMISSION
         badge = f"uses-permission: name='{permission}'\n"

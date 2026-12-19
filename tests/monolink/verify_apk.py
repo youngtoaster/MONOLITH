@@ -11,6 +11,8 @@ import sys
 from zipfile import BadZipFile, ZipFile
 
 APP_ID = "com.monolith.monolink"
+PREVIEW_APP_ID = APP_ID + ".preview"
+PREVIEW_VERSION = "0.1.0-preview.1"
 APP_LABEL = "MONOLINK"
 DAW_ID = "com.monolith.daw"
 ABIS = {"arm64-v8a": 183, "x86_64": 62}
@@ -19,13 +21,19 @@ ANDROIDX_RECEIVER_PERMISSION = APP_ID + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSI
 FORBIDDEN_ASSET = re.compile(r"(?:^|[/_.-])(?:daw|cpal|oboe|logic-reader|vst3|clap)(?:[/_.-]|$)", re.I)
 
 
-def verify_badging(text, phase, allow_debug=False, *, manifest_tree=None):
+def verify_badging(text, phase, allow_debug=False, *, manifest_tree=None, preview=False):
+    app_id = PREVIEW_APP_ID if preview else APP_ID
+    receiver_permission = app_id + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+    if preview and allow_debug:
+        raise ValueError("The public preview must be non-debuggable.")
     packages = re.findall(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", text, re.M)
-    if len(packages) != 1 or packages[0][0] != APP_ID:
+    if len(packages) != 1 or packages[0][0] != app_id:
         raise ValueError("Expected MonoLink only; a MONOLITH APK is not interchangeable.")
     _, code, version = packages[0]
     if not re.fullmatch(r"[1-9][0-9]{0,9}", code) or not version.strip():
         raise ValueError("Expected a nonzero versionCode and an explicit versionName.")
+    if preview and (code, version) != ("1", PREVIEW_VERSION):
+        raise ValueError("Expected exact immutable public preview version.")
     labels = re.findall(r"^application-label:'([^']+)'", text, re.M)
     if labels != [APP_LABEL]:
         raise ValueError("Expected the application label MONOLINK.")
@@ -33,7 +41,7 @@ def verify_badging(text, phase, allow_debug=False, *, manifest_tree=None):
     if len(launchers) != 1:
         raise ValueError("Expected exactly one launcher activity.")
     launcher = re.match(r"^launchable-activity:[ \t]+name='([^']+)'[ \t]+label='([^']*)'", launchers[0])
-    if not launcher or not launcher.group(1).startswith(APP_ID + "."):
+    if not launcher or launcher.group(1) != APP_ID + ".MainActivity":
         raise ValueError("Expected one launcher in MONOLINK's own namespace.")
     if launcher.group(2) != APP_LABEL:
         raise ValueError("Expected the resolved launcher activity label MONOLINK.")
@@ -41,18 +49,18 @@ def verify_badging(text, phase, allow_debug=False, *, manifest_tree=None):
         raise ValueError("Debuggable APK refused; pass --allow-debug only for isolated QA.")
     requests = re.findall(r"^uses-permission[^:]*: name='([^']+)'", text, re.M)
     wanted = set(LAN_PERMISSIONS) if phase == "lan" else set()
-    if ANDROIDX_RECEIVER_PERMISSION in requests:
+    if receiver_permission in requests:
         ordinary = re.findall(r"^uses-permission: name='([^']+)'", text, re.M)
-        if ordinary.count(ANDROIDX_RECEIVER_PERMISSION) != 1 or not manifest_tree:
+        if ordinary.count(receiver_permission) != 1 or not manifest_tree:
             raise ValueError("AndroidX receiver permission lacks its own signature-only declaration.")
-        verify_androidx_receiver(manifest_tree)
-        wanted.add(ANDROIDX_RECEIVER_PERMISSION)
+        verify_androidx_receiver(manifest_tree, receiver_permission)
+        wanted.add(receiver_permission)
     if len(set(requests)) != len(requests) or set(requests) != wanted:
         raise ValueError("APK must request only the exact permissions for this MonoLink phase.")
     return code, version
 
 
-def verify_androidx_receiver(tree):
+def verify_androidx_receiver(tree, receiver_permission=ANDROIDX_RECEIVER_PERMISSION):
     # AndroidX uses this exact app-owned signature permission as a fallback for
     # receivers not exported to other apps. It grants no Android platform access.
     # Validate the structured declaration from the same binary manifest, not a
@@ -82,7 +90,7 @@ def verify_androidx_receiver(tree):
             if resource_id is not None and int(resource_id, 16) != expected_id:
                 value = ""
             stack[-1][2].append((name, value))
-    identity = re.escape(ANDROIDX_RECEIVER_PERMISSION)
+    identity = re.escape(receiver_permission)
     exact_name = re.compile(rf'"{identity}"(?: \(Raw: "{identity}"\))?')
     declarations = [
         fields for fields in sections if any(
@@ -177,6 +185,7 @@ def main():
     parser.add_argument("--phase", choices=("shell", "lan"), required=True)
     parser.add_argument("--lib", default="libmonolink_lib.so")
     parser.add_argument("--allow-debug", action="store_true")
+    parser.add_argument("--public-preview", action="store_true")
     parser.add_argument("--signer-sha256")
     args = parser.parse_args()
     try:
@@ -185,7 +194,7 @@ def main():
             text=True, timeout=25)
         code, version = verify_badging(subprocess.check_output(
             [args.aapt2, "dump", "badging", str(args.apk)], text=True, timeout=25),
-            args.phase, args.allow_debug, manifest_tree=manifest_tree)
+            args.phase, args.allow_debug, manifest_tree=manifest_tree, preview=args.public_preview)
         verify_cleartext(manifest_tree)
         verify_archive(args.apk, args.lib)
         signer = verify_signer(subprocess.check_output([
@@ -193,7 +202,7 @@ def main():
         ], text=True, timeout=25), args.signer_sha256)
         with args.apk.open("rb") as apk:
             digest = hashlib.file_digest(apk, "sha256").hexdigest()
-        print(json.dumps({"package": APP_ID, "applicationLabel": APP_LABEL,
+        print(json.dumps({"package": PREVIEW_APP_ID if args.public_preview else APP_ID, "applicationLabel": APP_LABEL,
                           "launcherLabel": APP_LABEL, "phase": args.phase, "abi": sorted(ABIS),
                           "versionName": version, "versionCode": int(code), "sha256": digest,
                           "signerSha256": signer}, sort_keys=True))
