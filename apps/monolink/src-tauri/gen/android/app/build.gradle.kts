@@ -24,10 +24,7 @@ android {
     buildToolsVersion = "36.0.0"
     defaultConfig {
         applicationId = "com.monolith.monolink"
-        if (monolinkPhysicalQa) {
-            applicationIdSuffix = ".lanqa"
-        }
-        manifestPlaceholders["monoLinkLauncherLabel"] = if (monolinkPhysicalQa) "MonoLink QA" else "MonoLink"
+        manifestPlaceholders["monoLinkLauncherLabel"] = "MonoLink"
         minSdk = 26
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
@@ -35,6 +32,10 @@ android {
     }
     buildTypes {
         getByName("debug") {
+            if (monolinkPhysicalQa) {
+                applicationIdSuffix = ".lanqa"
+                manifestPlaceholders["monoLinkLauncherLabel"] = "MonoLink QA"
+            }
             isDebuggable = true
             isJniDebuggable = true
             isMinifyEnabled = false
@@ -66,11 +67,6 @@ android {
     }
 }
 
-androidComponents {
-    beforeVariants(selector().withBuildType("release")) { variant ->
-        if (monolinkPhysicalQa) variant.enable = false
-    }
-}
 
 kotlin {
     compilerOptions {
