@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.57
+
+- Choose **Vector** in **Studio Settings → Appearance** for a midnight navy workspace with lime controls, cyan details, square faders and high-contrast meters.
+- Studio Black remains the default. Your saved theme, workspace layout and project track colors stay intact.
+
 ## 3.3.56
 
 - Show **Using MONOLITH** in Discord while you work solo. Turn on **Studio Settings → Appearance → Discord Rich Presence** with Discord desktop running. This is off by default and remembers your choice.

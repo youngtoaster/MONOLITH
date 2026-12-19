@@ -345,7 +345,8 @@ export const LedMeterCanvas: React.FC<LedMeterCanvasProps> = ({
     const dbToNorm = (db: number) => clamp((db + 60) / 63, 0, 1);
 
     const unsub = engineBridge.subscribe((frame) => {
-      const levelColor = document.documentElement.dataset.studioTheme === 'studio-black' ? '#52DFE6' : '#34B37E';
+      const theme = document.documentElement.dataset.studioTheme;
+      const levelColor = theme === 'vector' ? '#CCFF00' : theme === 'studio-black' ? '#52DFE6' : '#34B37E';
       const m =
         trackIndex === undefined
           ? {

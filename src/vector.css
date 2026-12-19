@@ -1,0 +1,112 @@
+/* Vector shares the studio layout. Keep project colors and record/clip warnings. */
+:root[data-studio-theme="vector"] {
+  & :is(.studio-nav, .studio-dialog, .studio-menu-surface, .studio-preferences,
+        .studio-transport, .studio-edit-bar, .studio-mixer, .studio-editor-tabs,
+        .studio-inspector, .studio-arrange, .studio-drawer, .studio-panel-bar,
+        .studio-mixer-strip, .hardware-lcd, .hw-well, [data-region-id]),
+  & :is(.monolith-shell, .studio-dialog, .studio-menu-surface) :is(button, select, input:not([type=radio]), kbd) {
+    border-radius: 2px;
+  }
+
+  & :is(.studio-transport, .studio-panel-bar, .studio-menu-heading, .studio-editor-tabs, .studio-mixer) {
+    font-variant-numeric: tabular-nums;
+  }
+  & :is(.studio-menu-heading, .studio-editor-tabs [role=tab], .studio-preferences-nav-title) {
+    font: 600 11px var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: .055em;
+  }
+
+  &[data-theme-mode="light"] {
+    --desk-base: #dbe2ec;
+    --desk-surface: #f5f8fc;
+    --desk-raised: #e5ecf5;
+    --desk-ink: #080e18;
+    --desk-line: #9baac0;
+    & .studio-preferences { --pref-accent: #006963; }
+  }
+
+  &[data-theme-mode="dark"] {
+    --desk-base: #080e18;
+    --desk-surface: #101927;
+    --desk-raised: #1c293b;
+    --desk-line: #425269;
+    --desk-ink: #f5f8ff;
+    --desk-muted: #b3c0d4;
+    --color-chassis: var(--desk-base);
+    --color-panel: var(--desk-surface);
+    --color-module: var(--desk-raised);
+    --color-elevated: #26364b;
+    --color-lcd: #050a11;
+    accent-color: var(--mono-accent);
+
+    & .monolith-shell { --frame-gap: 4px; color: var(--desk-ink); }
+    & :is(.studio-nav, .studio-transport, .studio-transport-row, .studio-edit-bar,
+          .studio-inspector, .studio-editor-tabs, .studio-mixer, .studio-arrange,
+          .studio-drawer, .studio-dialog, .studio-mixer-strip, .track-label,
+          .session-map, .create-session, .session-cards li, .studio-menu-title) {
+      background: var(--desk-surface);
+      border-color: var(--desk-line);
+      box-shadow: none;
+    }
+    & .monolith-shell :is(.hardware-lcd, .hw-well, .arrange-snap, .mixer-search) {
+      background: var(--desk-base);
+      border-color: var(--desk-line);
+      box-shadow: none;
+      text-shadow: none;
+    }
+    & [data-testid=lcd-timecode] { color: var(--mono-accent-2); }
+    & .monolith-shell .hw-keycap {
+      background: var(--desk-raised);
+      color: var(--desk-ink);
+      box-shadow: none;
+    }
+    & .studio-transport button[aria-label^="Tempo "],
+    & .studio-transport button[aria-label="Loop Cycle"][aria-pressed=true] {
+      color: var(--mono-accent);
+      background: var(--desk-base);
+      box-shadow: none;
+    }
+    & .studio-mixer-strip[data-master=true] { border-top-color: var(--mono-accent-2); }
+    & .studio-mixer-strip[data-selected=true] { border-top-color: var(--mono-accent); }
+    & [data-testid=timeline-playhead] { background: white; box-shadow: none; }
+    & .track-label[data-selected=true] {
+      background: #1b303d;
+      box-shadow: inset 3px 0 var(--mono-accent-2);
+    }
+    & [data-region-id] > :first-child {
+      background: #090f1b !important; /* Replace the inline satin fill only in Vector. */
+      box-shadow: inset 0 2px var(--mono-accent-2);
+    }
+    & .studio-preferences { --pref-accent: var(--mono-accent); }
+    & :is(.studio-nav, .studio-transport, .studio-edit-bar, .studio-editor-tabs, .studio-menu-surface)
+      button:enabled:hover { outline: 1px solid var(--mono-accent-2); outline-offset: -1px; }
+    & .studio-nav .workspace-presets button[aria-pressed=true],
+    & .studio-editor-tabs [role=tab][aria-selected=true],
+    & .studio-transport button:is([aria-label=Play], [aria-label=Pause]),
+    & .arrange-view-buttons button[aria-pressed=true] {
+      color: var(--desk-base);
+      background: var(--mono-accent);
+      box-shadow: none;
+      text-shadow: none;
+    }
+    & .studio-editor-tabs [aria-selected=true] svg,
+    & .studio-transport button:is([aria-label=Play], [aria-label=Pause]) svg { color: inherit; }
+    & .studio-transport button[aria-label=Record] { color: #ff606b; }
+    & :is(.hardware-fader-cap, .hardware-fader-cap-cyan) {
+      border-radius: 1px;
+      background: linear-gradient(var(--desk-ink) 45%, #08111c 45% 55%, var(--desk-ink) 55%);
+      box-shadow: none;
+    }
+    & input[type=range].mono-slider::-webkit-slider-runnable-track {
+      background: #677c98;
+      box-shadow: none;
+    }
+    & input[type=range].mono-slider::-webkit-slider-thumb {
+      border-radius: 1px;
+      background: var(--mono-accent);
+      box-shadow: none;
+    }
+    & :focus-visible { outline-color: var(--mono-accent-2); }
+  }
+}

@@ -259,7 +259,9 @@ test('snapToStepBeats and studio themes metadata resolve consistently', () => {
   assert.equal(snapToStepBeats('1/8', 4), 0.5);
   assert.equal(snapToStepBeats('1/16', 4), 0.25);
   assert.equal(snapToStepBeats('Off', 4), 0.25);
-  assert.equal(STUDIO_THEMES.length, 6);
+  assert.equal(new Set(STUDIO_THEMES.map(t => t.id)).size, STUDIO_THEMES.length);
+  assert.equal(STUDIO_THEMES[0].id, 'studio-black');
+  assert.equal(getStudioThemeSpec('vector').accentPrimary, '#CCFF00');
   assert.equal(getStudioThemeSpec('studio-black').name, 'Studio Black');
   assert.equal(getStudioThemeSpec('cobalt-ice').accentPrimary, '#3B82F6');
 });

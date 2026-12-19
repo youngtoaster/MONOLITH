@@ -2,6 +2,7 @@ export type ThemeMode = 'dark' | 'light';
 
 export type StudioThemeId =
   | 'studio-black'
+  | 'vector'
   | 'obsidian-amber'
   | 'cobalt-ice'
   | 'british-emerald'
@@ -29,6 +30,16 @@ export const STUDIO_THEMES: StudioThemeSpec[] = [
     accentSecondary: '#F2AA50',
     accentPrimaryRgb: '82, 223, 230',
     accentSecondaryRgb: '242, 170, 80',
+  },
+  {
+    id: 'vector',
+    name: 'Vector',
+    tagline: 'Midnight navy, sharp edges, lime controls and cyan detail',
+    accentPrimary: '#CCFF00',
+    accentPrimaryHover: '#E0FF66',
+    accentSecondary: '#25E7E0',
+    accentPrimaryRgb: '204, 255, 0',
+    accentSecondaryRgb: '37, 231, 224',
   },
   {
     id: 'obsidian-amber',

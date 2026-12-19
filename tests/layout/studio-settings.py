@@ -86,6 +86,17 @@ try:
             assert page.evaluate("localStorage.getItem('monolith.riff-enabled')") == 'true'
             mascot.uncheck()
             assert page.evaluate("localStorage.getItem('monolith.riff-enabled')") == 'false'
+            root = page.locator('html')
+            expect(root).to_have_attribute('data-studio-theme', 'studio-black')
+            vector = appearance.get_by_role('button', name='Vector', exact=False)
+            vector.click()
+            expect(vector).to_have_attribute('aria-pressed', 'true')
+            expect(root).to_have_attribute('data-studio-theme', 'vector')
+            assert page.evaluate("localStorage.getItem('monolith.theme.id')") == 'vector'
+            assert root.evaluate("el => getComputedStyle(el).getPropertyValue('--desk-base').trim()") == '#080e18'
+            appearance.get_by_role('button', name='Studio Black', exact=False).click()
+            expect(root).to_have_attribute('data-studio-theme', 'studio-black')
+            expect(vector).to_have_attribute('aria-pressed', 'false')
             graphite = appearance.get_by_role('button', name='Graphite Pro', exact=False)
             graphite.click()
             expect(graphite).to_have_attribute('aria-pressed', 'true')
