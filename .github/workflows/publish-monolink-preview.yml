@@ -1,0 +1,108 @@
+name: Publish verified MONOLINK Android preview
+on:
+  push:
+    branches: [release/monolink-0.1.0-preview-1]
+    paths: [.github/workflows/publish-monolink-preview.yml]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: monolink-v0.1.0-preview.1
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/release/monolink-0.1.0-preview-1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE: 'a91fe3e140b7a73ea4758ed84afa292d01603bc8'
+      QA_RUN: '50546786121'
+      QA_JOB: '155966647157'
+      QA_ARTIFACT: '17333692119'
+      APK_SHA: '9c7674c9a7397936e9b61a8802136b37e6ea89ff248acef1b0e249b4ebd1809c'
+      TAG: monolink-v0.1.0-preview.1
+      ASSET: MONOLINK-0.1.0-preview.1-android.apk
+    steps:
+      - name: Verify the build, installation test and exact APK artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN" \
+            | jq -e --arg source "$SOURCE" '.head_sha == $source and .head_branch == "qa/monolink-public-preview-1-emulator" and .path == ".github/workflows/monolink-public-preview-qa.yml" and .event == "push" and .status == "completed" and .conclusion == "success"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$QA_JOB" \
+            | jq -e --arg sha "$SOURCE" --argjson run "$QA_RUN" '.run_id == $run and .head_sha == $sha and .name == "preview" and .conclusion == "success"
+              and any(.steps[]; .name == "Build the independently installable Android release APK" and .conclusion == "success")
+              and any(.steps[]; .name == "Use a disposable preview-only signer and verify the exact signed APK" and .conclusion == "success")
+              and any(.steps[]; .name == "Install and run the same signed release APK with pairing disabled" and .conclusion == "success")' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$QA_ARTIFACT" > meta.json
+          jq -e --arg sha "$SOURCE" --argjson run "$QA_RUN" '.name == ("monolink-public-preview-1-" + $sha) and .expired == false and .workflow_run.id == $run and .workflow_run.head_sha == $sha and .digest == "sha256:3c72408ab8a5dc9689141d415802d33f12ccacdbc0a3133d7c147bcb848b4190"' meta.json >/dev/null
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 160 \
+            -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$QA_ARTIFACT/zip" -o package.zip
+          printf '%s  %s\n' "$(jq -r '.digest | sub("^sha256:"; "")' meta.json)" package.zip | sha256sum --check --strict
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          from zipfile import ZipFile
+          e = os.environ
+          with ZipFile("package.zip") as z:
+              assert sorted(z.namelist()) == sorted(["receipt.json", e["ASSET"]])
+              assert z.getinfo("receipt.json").file_size < 16_384
+              assert 10_000_000 < z.getinfo(e["ASSET"]).file_size < 200_000_000
+              data = z.read(e["ASSET"])
+              receipt = json.loads(z.read("receipt.json"))
+          digest = hashlib.sha256(data).hexdigest()
+          assert receipt["gitSha"] == e["SOURCE"] and receipt["tag"] == e["TAG"]
+          assert receipt["asset"] == e["ASSET"] and receipt["bytes"] == len(data)
+          assert receipt["appId"] == "com.monolith.monolink.preview"
+          assert data.startswith(b"PK") and receipt["sha256"] == digest == e["APK_SHA"]
+          assert receipt["pairingAvailable"] is False and receipt["preview"] is True
+          assert receipt["prerelease"] is True and receipt["makeLatest"] is False
+          assert receipt["emulator"].startswith("fresh android-35")
+          Path(e["ASSET"]).write_bytes(data)
+          with ZipFile(e["ASSET"]) as apk:
+              assert "AndroidManifest.xml" in apk.namelist()
+              assert any(n.startswith("lib/arm64-v8a/") for n in apk.namelist())
+              assert any(n.startswith("lib/x86_64/") for n in apk.namelist())
+          PY
+      - name: Validate a draft and publish only the exact non-latest preview
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          status=0
+          git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG" >/dev/null || status=$?
+          test "$status" = 2
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > existing-tags.txt
+          if grep -Fxq "$TAG" existing-tags.txt; then echo 'A release or draft already exists; not overwriting.' >&2; exit 1; fi
+          cat > notes.md <<'NOTES'
+          ## MONOLINK Android preview 0.1.0
+
+          This is the standalone Android companion preview, not the MONOLITH DAW. **Windows pairing, session discovery, and automatic reconnect are disabled in this build.**
+
+          ### What's included
+          - The MONOLINK launcher name, linked-waveform icon, and silver-and-cyan branding.
+          - RIFF responds to taps while disconnected and can run around the screen edges. Reduced-motion users get a static greeting.
+          - Separate preview package com.monolith.monolink.preview. The APK uses a preview-only signing identity; in-place updates are not guaranteed.
+
+          The exact release APK was tested for standalone launch and RIFF interaction on an Android emulator. No physical Galaxy/Fold or Windows-to-Android connection is claimed.
+          NOTES
+          gh release create "$TAG" "$ASSET" --repo "$GITHUB_REPOSITORY" --target "$SOURCE" \
+            --title 'MONOLINK 0.1.0 Android preview 1' --notes-file notes.md --draft --prerelease --latest=false
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id" > draft-id
+          draft_id="$(cat draft-id)"
+          [[ "$draft_id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$draft_id" \
+            | jq -e --arg asset "$ASSET" --arg digest "sha256:$APK_SHA" --arg sha "$SOURCE" '.draft and .prerelease and .target_commitish == $sha and (.assets | length == 1 and .[0].name == $asset and .[0].state == "uploaded" and .[0].digest == $digest)' >/dev/null
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=true --latest=false
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$SOURCE"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" != "$TAG"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" \
+            | jq -e --arg asset "$ASSET" --arg digest "sha256:$APK_SHA" '.draft == false and .prerelease == true and (.assets | length == 1 and .[0].name == $asset and .[0].digest == $digest)' >/dev/null
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 2 --max-time 160 \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$ASSET" -o public.apk
+          cmp "$ASSET" public.apk
