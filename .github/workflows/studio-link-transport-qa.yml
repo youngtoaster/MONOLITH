@@ -1,0 +1,46 @@
+name: Isolated Studio Link transport QA
+
+on:
+  push:
+    branches: [qa/studio-link-transport]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio-link-transport-qa
+  cancel-in-progress: true
+
+jobs:
+  guarded-commands:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/studio-link-transport'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Test synthetic frontend controls
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+      - name: Verify native realtime record and playback fences
+        shell: pwsh
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib companion_transport
+      - name: Test companion controls in Windows Edge
+        shell: pwsh
+        run: |
+          python -m pip install playwright
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/lan-companion.py

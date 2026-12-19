@@ -575,6 +575,7 @@ class NativeEngineBridge {
   private referenceCommand: Promise<void> | null = null;
 
   private lastSync: SessionEngineSnapshot | null = null;
+  private lastSyncGraphEpoch = 0;
 
   // Keys are only for the active mixer and are never serialized to a .mono
   // document. Don't reuse one after reopening even the same project.
@@ -648,6 +649,33 @@ class NativeEngineBridge {
       prev.metronomeEnabled === next.metronomeEnabled);
   }
 
+  canCompanionTransport(expectedPlaying: boolean): boolean {
+    const accepted = this.lastSync;
+    const current = this.stateProvider?.();
+    const frame = this.latestFrame;
+    return !!(isTauriRuntime() && this.lastSyncGraphEpoch && !this.syncing && !this.queuedSync &&
+      !this.retiringHosts && accepted && current && !current.isRecording && !frame.isRecording &&
+      !frame.isCountingIn && frame.isPlaying === expectedPlaying && current.isPlaying === expectedPlaying &&
+      accepted.tracks === current.tracks && accepted.regions === current.regions &&
+      accepted.bundleDir === current.bundleDir && accepted.cleanLogicPlayback === current.cleanLogicPlayback &&
+      accepted.monitoredInserts === current.monitoredInserts && accepted.referenceTrack === current.referenceTrack &&
+      accepted.bpm === current.bpm && accepted.timeSigNum === current.timeSigNum &&
+      accepted.loopEnabled === current.loopEnabled && accepted.loopStartBeat === current.loopStartBeat &&
+      accepted.loopEndBeat === current.loopEndBeat && accepted.metronomeEnabled === current.metronomeEnabled &&
+      accepted.lowLatencyMode === current.lowLatencyMode && accepted.monoCheck === current.monoCheck);
+  }
+
+  async applyCompanionTransport(
+    operation: 'play' | 'pause' | 'stop' | 'seek', expectedPlaying: boolean, beat?: number,
+  ): Promise<boolean> {
+    if (!this.canCompanionTransport(expectedPlaying)) return false;
+    try {
+      return await invoke<boolean>('companion_transport_command', {
+        operation, expectedPlaying, beat: beat ?? null, graphEpoch: this.lastSyncGraphEpoch,
+      }) === true;
+    } catch { return false; }
+  }
+
   async syncSession(reportFailure = false): Promise<void> {
     if (!isTauriRuntime() || !this.stateProvider) return;
     const start = () => {
@@ -660,9 +688,13 @@ class NativeEngineBridge {
         }
         const snapshot = this.stateProvider!();
         this.lastSync = null;
+        this.lastSyncGraphEpoch = 0;
         const payload = buildSyncPayload({ ...snapshot, tracks: this.recallLogicMix(snapshot.tracks) }, this.hostSlot);
         payload.midi_track_keys = snapshot.tracks.map(t => t.kind === 'midi' ? this.midiTrackKey(t.id) : 0);
-        return invoke<void>('sync_daw_session', { payload }).then(() => { this.lastSync = snapshot; });
+        return invoke<number>('sync_daw_session', { payload }).then(epoch => {
+          this.lastSync = snapshot;
+          this.lastSyncGraphEpoch = Number.isSafeInteger(epoch) && epoch > 0 && epoch <= 0xffffffff ? epoch : 0;
+        });
       }).finally(() => { this.syncing = null; });
       this.syncing = task;
       return task;
@@ -805,6 +837,9 @@ class NativeEngineBridge {
 
   async updateAudioConfig(settings: AudioDeviceSettings): Promise<AudioDeviceInventory | null> {
     if (!isTauriRuntime()) return null;
+    // The native output restart can replace the acknowledged realtime graph.
+    // A later ordinary sync refreshes companion capability without remote loading.
+    this.lastSyncGraphEpoch = 0;
     return invoke<AudioDeviceInventory>('update_audio_config', {
       config: {
         driver: settings.driver,

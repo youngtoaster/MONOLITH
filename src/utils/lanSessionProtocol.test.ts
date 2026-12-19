@@ -27,7 +27,7 @@ test('projection contains only bounded layout and aliases; refuses unknown incom
   assert.equal(readLanHostMessage({ ...msg, session: { ...msg.session, tracks: [{ ...msg.session.tracks[0], path: 'reject' }] } }), null);
 });
 
-test('ordered commands cannot replay, cross sessions, import, exceed bounds or mutate during host barriers', () => {
+test('ordered commands cannot replay, cross sessions, import, exceed bounds or mutate during host barriers', async () => {
   const src = fixture();
   const applied: unknown[] = [];
   const auth = new LanSessionAuthority({read: () => src, apply: (_gen, command) => {
@@ -37,12 +37,12 @@ test('ordered commands cannot replay, cross sessions, import, exceed bounds or m
   }}, 'test-session');
   const first = auth.snapshot()!;
   const req = packet(first.revision, {kind:'set-tempo',bpm:130});
-  const result = auth.execute(req)!;
+  const result = (await auth.execute(req))!;
   assert.equal(result.result.status, 'applied');
   assert.equal(result.snapshot.session.bpm, 130);
-  assert.equal(auth.execute(req)?.result.status, 'rejected');
-  assert.equal(auth.execute(packet(first.revision, {kind:'set-tempo',bpm:131}, 'other'))?.result.status, 'stale');
-  assert.equal(auth.execute(packet(result.snapshot.revision, {kind:'set-tempo',bpm:131}, 'other', 'different')), null);
+  assert.equal((await auth.execute(req))?.result.status, 'rejected');
+  assert.equal((await auth.execute(packet(first.revision, {kind:'set-tempo',bpm:131}, 'other')))?.result.status, 'stale');
+  assert.equal(await auth.execute(packet(result.snapshot.revision, {kind:'set-tempo',bpm:131}, 'other', 'different')), null);
   for (const command of [{kind:'delete-project'}, {kind:'set-tempo',bpm:300},
     {kind:'set-tempo',bpm:NaN}, {kind:'select-track',trackId:'private-host-track'},
     {kind:'set-track-mute',trackId:'t1',value:'true'}, {kind:'set-track-volume',trackId:'t1',db:-73},
@@ -50,10 +50,10 @@ test('ordered commands cannot replay, cross sessions, import, exceed bounds or m
     assert.equal(readLanSessionCommand(packet(result.snapshot.revision,command)), null);
   }
   const at = auth.snapshot()!.revision;
-  assert.equal(auth.execute(packet(at,{kind:'select-track',trackId:'t1'},'select'))?.result.status,'applied');
+  assert.equal((await auth.execute(packet(at,{kind:'select-track',trackId:'t1'},'select')))?.result.status,'applied');
   assert.deepEqual(applied[1],{kind:'select-track',trackId:'private-host-track'});
   src.writable = false;
-  assert.equal(auth.execute(packet(auth.snapshot()!.revision,{kind:'set-tempo',bpm:98},'busy'))?.result.status,'rejected');
+  assert.equal((await auth.execute(packet(auth.snapshot()!.revision,{kind:'set-tempo',bpm:98},'busy')))?.result.status,'rejected');
   src.generation += 1;
   assert.equal(auth.snapshot(), null);
   src.generation -= 1;
@@ -72,4 +72,23 @@ test('large multibyte project is bounded to transport frame and flags truncation
   assert.equal(msg.session.tracks.length,64);
   assert.equal(msg.session.regions.length,128);
   assert.ok(Buffer.byteLength(JSON.stringify(msg)) < 60*1024);
+});
+
+test('seek only travels when advertised and advances a revision even without a visual state change', async () => {
+  const src = fixture();
+  const sent: unknown[] = [];
+  src.capabilities = ['seek'];
+  const auth = new LanSessionAuthority({read: () => src, apply: (_generation, command) => {
+    sent.push(command); return true;
+  }}, 'test-session');
+  const first = auth.snapshot()!;
+  for (const bad of [{kind:'seek',beat:-1}, {kind:'seek',beat:1_000_001}, {kind:'seek',beat:'4'}, {kind:'pause',toggle:true}]) {
+    assert.equal(readLanSessionCommand(packet(first.revision,bad)),null);
+  }
+  assert.equal((await auth.execute(packet(first.revision,{kind:'play'},'not-advertised')))?.result.status,'rejected');
+  const allowed = await auth.execute(packet(first.revision,{kind:'seek',beat:2.75},'seek-1'));
+  assert.equal(allowed?.result.status,'applied');
+  assert.equal(allowed?.snapshot.revision,first.revision+1);
+  assert.equal((await auth.execute(packet(first.revision,{kind:'seek',beat:1},'stale-seek')))?.result.status,'stale');
+  assert.deepEqual(sent,[{kind:'seek',beat:2.75}]);
 });

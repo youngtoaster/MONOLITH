@@ -19,7 +19,9 @@ use audio::decode::{
     ImportedAudioAsset, WaveformDetail,
 };
 use audio::engine::{
-    AudioDeviceConfig, AudioDeviceInventory, AudioEngineHandle, EngineCommand, MixSessionSyncPayload,
+    AudioDeviceConfig, AudioDeviceInventory, AudioEngineHandle, CompanionTransport, EngineCommand, MixSessionSyncPayload,
+    COMPANION_APPLIED, COMPANION_CANCELLED, COMPANION_CLAIMED, COMPANION_RECEIPT,
+    COMPANION_REJECTED, COMPANION_SEQUENCE,
 };
 use audio::export::job::{CancelReply, ExportJobs, ExportProgress};
 use audio::export::{run_export, ExportRequest, ExportResult};
@@ -74,6 +76,7 @@ const PREVIEW_UPDATES_DISABLED: &str =
 struct AppState {
     // Device changes also rebuild the graph. Serialize these two worker jobs.
     graph_update: tokio::sync::Mutex<()>,
+    graph_epoch: std::sync::atomic::AtomicU32,
     exports: ExportJobs,
     project_imports: Mutex<std::collections::HashMap<String, workspace::StagedProjectImport>>,
     engine: std::sync::Arc<AudioEngineHandle>,
@@ -230,11 +233,60 @@ fn set_plugin_param(
 }
 
 #[tauri::command]
-async fn sync_daw_session(state: State<'_, AppState>, payload: MixSessionSyncPayload) -> Result<(), String> {
+async fn sync_daw_session(state: State<'_, AppState>, payload: MixSessionSyncPayload) -> Result<u32, String> {
     let _guard = state.graph_update.lock().await;
+    let epoch = state.graph_epoch.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
     let engine = state.engine.clone();
     tokio::task::spawn_blocking(move || engine.sync_session(payload))
-        .await.map_err(|e| e.to_string())?
+        .await.map_err(|e| e.to_string())??;
+    Ok(epoch)
+}
+
+#[tauri::command]
+async fn companion_transport_command(
+    state: State<'_, AppState>, operation: String, beat: Option<f64>, expected_playing: bool, graph_epoch: u32,
+) -> bool {
+    use std::time::{Duration, Instant};
+    if !cfg!(windows) || graph_epoch == 0 { return false; }
+    let operation = match (operation.as_str(), beat) {
+        ("play", None) => CompanionTransport::Play,
+        ("pause", None) => CompanionTransport::Pause,
+        ("stop", None) => CompanionTransport::Stop,
+        ("seek", Some(beat)) if !expected_playing && beat.is_finite() && (0.0..=1_000_000.0).contains(&beat) =>
+            CompanionTransport::Seek(beat),
+        _ => return false,
+    };
+    let Ok(_guard) = state.graph_update.try_lock() else { return false; };
+    if state.graph_epoch.load(Ordering::Acquire) != graph_epoch { return false; }
+    let ticket = COMPANION_SEQUENCE.fetch_add(8, Ordering::Relaxed);
+    if ticket == 0 { return false; }
+    let expires_at = Instant::now() + Duration::from_millis(220);
+    COMPANION_RECEIPT.store(ticket, Ordering::Release);
+    if state.engine.cmd_tx.try_send(EngineCommand::CompanionTransport {
+        operation, expected_playing, ticket, expires_at,
+    }).is_err() {
+        COMPANION_RECEIPT.store(ticket | COMPANION_CANCELLED, Ordering::Release);
+        return false;
+    }
+    loop {
+        let receipt = COMPANION_RECEIPT.load(Ordering::Acquire);
+        if receipt == (ticket | COMPANION_APPLIED) { return true; }
+        if receipt != ticket && receipt != (ticket | COMPANION_CLAIMED) {
+            debug_assert_eq!(receipt, ticket | COMPANION_REJECTED);
+            return false;
+        }
+        if Instant::now() >= expires_at {
+            if COMPANION_RECEIPT.compare_exchange(
+                ticket, ticket | COMPANION_CANCELLED, Ordering::AcqRel, Ordering::Acquire,
+            ).is_ok() { return false; }
+            // The short, nonblocking callback already claimed this ticket.
+            // Wait for its result; don't report rejection of an applied action.
+        }
+        // A suspended host must not hold the graph lock indefinitely. A
+        // pending (not claimed) ticket was already canceled above.
+        if Instant::now() > expires_at + Duration::from_millis(200) { return false; }
+        tokio::time::sleep(Duration::from_millis(4)).await;
+    }
 }
 
 #[tauri::command]
@@ -343,6 +395,7 @@ async fn update_audio_config(
     state.engine.check_audio_config_idle()?;
     let _guard = state.graph_update.try_lock()
         .map_err(|_| "The audio engine is still updating. Try changing Audio Settings again.".to_string())?;
+    state.graph_epoch.fetch_add(1, Ordering::AcqRel);
     let engine = state.engine.clone();
     tokio::task::spawn_blocking(move || {
         engine.apply_audio_config(config, |applied| {
@@ -1509,6 +1562,7 @@ fn create_app_state() -> AppState {
     let _ = midi_manager.connect_all_available();
     AppState {
         graph_update: tokio::sync::Mutex::new(()),
+        graph_epoch: std::sync::atomic::AtomicU32::new(0),
         exports: ExportJobs::default(),
         project_imports: Mutex::new(std::collections::HashMap::new()),
         engine: std::sync::Arc::new(engine),
@@ -1629,6 +1683,7 @@ pub fn run() {
             start_telemetry_stream,
             start_midi_monitor_stream,
             transport_command,
+            companion_transport_command,
             set_loop_region,
             set_reference_ab,
             set_track_channel,
