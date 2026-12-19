@@ -1,5 +1,6 @@
 param(
-  [Parameter(Mandatory=$true)][string]$InstalledExe
+  [Parameter(Mandatory=$true)][string]$InstalledExe,
+  [switch]$AssertMonoLinkUnavailable
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') {
@@ -186,6 +187,14 @@ try {
     if (!(Find-Control $main 'Enable RIFF')) { Find-Control $main 'Say hi to RIFF' }
   } 8 'Enabling RIFF did not replace the startup question with the interactive avatar'
   Trace 'PASS installed native WebView2 RIFF first-launch choice and live avatar.'
+  if ($AssertMonoLinkUnavailable) {
+    $file = Wait-For { Find-Control $main 'File' } 8 'Native File menu button not found'
+    Activate $main $file
+    $null = Wait-For { Find-Control $main 'File menu' } 8 'Native File menu did not open'
+    if (Find-Control $main 'MonoLink Studio Link...') { throw 'Disabled Windows app exposed MonoLink hosting' }
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+    Trace 'PASS native WebView2 File menu keeps public MonoLink hosting unavailable.'
+  }
   $null = Wait-For {
     if (!(Dismiss-BlockingDialog)) { Find-Control $main 'Pop out editors' }
   } 24 'RUNTIME NOT VERIFIED: setup/update dialogs did not clear or workspace controls were unavailable'

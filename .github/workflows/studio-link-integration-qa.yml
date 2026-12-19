@@ -1,12 +1,13 @@
 name: Studio Link disabled integration QA
 on:
   push:
-    branches: [qa/studio-link-integration]
+    branches: [qa/studio-link-integration, qa/monolink-windows-native-smoke]
     paths:
       - .github/workflows/studio-link-integration-qa.yml
       - crates/monolith-lan-transport/**
       - src-tauri/**
       - src/**
+      - tests/windows/installed-editor-uia.ps1
 permissions:
   contents: read
 jobs:
@@ -30,3 +31,13 @@ jobs:
         run: cargo test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml
       - name: Compile disabled in-app routing and test guarded Windows transport
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --features studio-link-native-qa companion_transport_never_stops_a_take_or_replays_an_expired_action
+
+      - name: Build and launch the QA-feature Windows app with public host still unavailable
+        if: github.ref == 'refs/heads/qa/monolink-windows-native-smoke'
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          npm run tauri -- build --debug --no-bundle --features studio-link-native-qa
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/windows/installed-editor-uia.ps1 -InstalledExe src-tauri/target/debug/monolith-daw.exe -AssertMonoLinkUnavailable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

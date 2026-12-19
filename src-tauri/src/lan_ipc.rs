@@ -354,7 +354,8 @@ pub(crate) fn init() -> TauriPlugin<Wry> {
             true
         })
         .invoke_handler(tauri::generate_handler![
-            get_lan_native_capability,
+            // Qualify to avoid colliding with the unrelated app-level gate.
+            self::get_lan_native_capability,
             lan_list_private_interfaces,
             lan_start_host,
             lan_connect,
