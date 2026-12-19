@@ -10,7 +10,7 @@ case "$profile" in
   fold) hardware=pixel_fold; extra=() ;;
   *) echo "Expected real phone or fold emulator profile." >&2; exit 1 ;;
 esac
-avd=monolith_android_preview
+avd="monolith_android_preview_$profile"
 if [ "$(adb devices | awk 'NR > 1 && NF > 0 { n++ } END { print n+0 }')" -ne 0 ]; then
   echo "Unexpected existing ADB device; refusing to install or change settings." >&2
   exit 1
@@ -31,7 +31,8 @@ test -s "$ANDROID_AVD_HOME/$avd.ini"
 test -r "$ANDROID_AVD_HOME/$avd.avd/config.ini"
 "$emulator" -list-avds | grep -Fx "$avd"
 log="$RUNNER_TEMP/monolith-android-emulator-$profile.log"
-"$emulator" -avd "$avd" -port 5554 -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$log" 2>&1 &
+ulimit -c 0
+"$emulator" -avd "$avd" -port 5554 -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader -feature -Vulkan >"$log" 2>&1 &
 pid=$!
 device=emulator-5554
 cleanup() {
@@ -39,9 +40,11 @@ cleanup() {
   if (( rc != 0 )); then
     printf '%s\n' "Android emulator $profile verification exited with status $rc."
     tail -120 "$log" || true
-    adb devices -l || true
+    timeout 12 adb devices -l || true
+    timeout 15 adb -s "$device" shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' || true
+    timeout 12 adb -s "$device" logcat -d -t 500 -b crash | grep -F -C 5 'com.monolith.daw.preview2' || true
   fi
-  adb -s "$device" emu kill >/dev/null 2>&1 || kill "$pid" 2>/dev/null || true
+  timeout 15 adb -s "$device" emu kill >/dev/null 2>&1 || kill "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -59,6 +62,10 @@ for attempt in {1..105}; do
 done
 test "$(timeout 3 adb -s "$device" shell getprop sys.boot_completed | tr -d '\r')" = 1
 adb -s "$device" shell input keyevent 82
+messaging=com.google.android.apps.messaging
+if timeout 12 adb -s "$device" shell pm path "$messaging" | grep -q '^package:'; then
+  timeout 15 adb -s "$device" shell am force-stop --user 0 "$messaging"
+fi
 
 pkg=com.monolith.daw.preview2
 python3 tests/android/installed-smoke.py --apk "$apk" --serial "$device" --package "$pkg" \
