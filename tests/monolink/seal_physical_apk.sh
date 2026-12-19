@@ -14,6 +14,7 @@ test "$(grep -c '^-----BEGIN CERTIFICATE-----$' "$recipient")" = 1
 if grep -q 'PRIVATE KEY' "$recipient"; then exit 1; fi
 openssl x509 -in "$recipient" -noout -checkend 600
 fingerprint="$(openssl x509 -in "$recipient" -outform DER | sha256sum | cut -d ' ' -f 1)"
+test "$fingerprint" = 9b733d95e2a143202386c0a9ed937c579c76d76f94478e141db17b2765bb0f15
 export apk receipt fingerprint
 python3 - <<'PY'
 import hashlib, json, os, pathlib, re
