@@ -84,6 +84,8 @@ jobs:
           marker = "\npkg=com.monolith.daw.preview\n"
           assert script.count(marker) == 1
           prefix = script.split(marker, 1)[0]
+          assert prefix.count("-gpu swiftshader_indirect") == 1
+          prefix = prefix.replace("-gpu swiftshader_indirect", "-gpu swiftshader -feature -Vulkan", 1)
           body = """
           fixture_package=com.google.android.apps.messaging
           if adb -s "$device" shell pm path "$fixture_package" | grep -q '^package:'; then
