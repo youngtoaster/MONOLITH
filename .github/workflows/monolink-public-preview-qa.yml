@@ -1,7 +1,7 @@
 name: MONOLINK Android public preview package QA (non-publishing)
 on:
   push:
-    branches: [qa/monolink-public-preview-1]
+    branches: [qa/monolink-public-preview-1-release-assets]
     paths:
       - .github/workflows/monolink-public-preview-qa.yml
       - apps/monolink/**
@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   preview:
-    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/monolink-public-preview-1'
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/monolink-public-preview-1-release-assets'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
