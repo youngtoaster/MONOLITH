@@ -16,25 +16,40 @@ if [ "$(adb devices | awk 'NR > 1 && NF > 0 { n++ } END { print n+0 }')" -ne 0 ]
   echo "Unexpected existing ADB device; refusing to install or change settings." >&2
   exit 1
 fi
-test -e /dev/kvm
+test -c /dev/kvm
 sudo chmod 666 /dev/kvm
+emulator="$ANDROID_HOME/emulator/emulator"
+test -x "$emulator"
+"$emulator" -accel-check
 printf 'no\n' | avdmanager create avd --force --name "$avd" --package 'system-images;android-35;google_apis;x86_64' --device "$hardware"
-log="$RUNNER_TEMP/monolith-android-emulator.log"
-emulator -avd "$avd" -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$log" 2>&1 &
+log="$RUNNER_TEMP/monolith-android-emulator-$profile.log"
+"$emulator" -avd "$avd" -port 5554 -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$log" 2>&1 &
 pid=$!
 device=emulator-5554
 cleanup() {
+  local rc=$?
+  if (( rc != 0 )); then
+    printf '%s\n' "Android emulator $profile verification exited with status $rc."
+    tail -120 "$log" || true
+    adb devices -l || true
+  fi
   adb -s "$device" emu kill >/dev/null 2>&1 || kill "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
 }
 trap cleanup EXIT
-timeout 180 adb -s "$device" wait-for-device
-for attempt in {1..90}; do
-  if [ "$(adb -s "$device" shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
-  kill -0 "$pid"
+for attempt in {1..105}; do
+  if ! kill -0 "$pid" 2>/dev/null; then
+    echo "Android emulator process exited before the $profile AVD became available." >&2
+    exit 1
+  fi
+  if timeout 3 adb -s "$device" get-state 2>/dev/null | grep -qx device &&
+     [[ "$(timeout 3 adb -s "$device" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]]; then
+    break
+  fi
+  if (( attempt % 15 == 0 )); then echo "Waiting for Android $profile AVD boot (${attempt})..."; fi
   sleep 2
 done
-test "$(adb -s "$device" shell getprop sys.boot_completed | tr -d '\r')" = 1
+test "$(timeout 3 adb -s "$device" shell getprop sys.boot_completed | tr -d '\r')" = 1
 adb -s "$device" shell input keyevent 82
 if [[ "$profile" = phone ]]; then
   ANDROID_SERIAL="$device" bash tests/android-stock-dsp/run.sh --android

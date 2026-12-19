@@ -49,6 +49,15 @@ jobs:
           bash tests/android-ci/android-installed-smoke.sh "$ANDROID_QA_APK" phone
           bash tests/android-ci/android-installed-smoke.sh "$ANDROID_QA_APK" fold
       - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: monolith-android-emulator-diagnostics-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/monolith-android-emulator-*.log
+            ${{ runner.temp }}/monolith-android-ui-*/
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
         with:
           name: monolith-android-qa-debug-${{ github.sha }}
           path: ${{ env.ANDROID_QA_APK }}
