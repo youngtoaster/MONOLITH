@@ -50,8 +50,8 @@ def main():
     badging = subprocess.check_output([a.aapt2, "dump", "badging", str(a.apk)], text=True)
     verify_preview_manifest(badging)
     if a.receipt:
-        if not re.fullmatch(r"[a-f0-9]{40}", a.git_sha or "") or a.emulator != "installed-studio-reached":
-            raise ValueError("Missing exact source or installed Studio verification for the signed APK receipt.")
+        if not re.fullmatch(r"[a-f0-9]{40}", a.git_sha or "") or a.emulator != "awaiting-exact-studio-proof":
+            raise ValueError("Missing exact source or pending installed Studio marker for the signed APK receipt.")
         verified = subprocess.check_output([a.signer, "verify", "--verbose", "--print-certs", "-Werr", str(a.apk)], text=True)
         pins = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([\da-fA-F:]+)\s*$", verified, re.M)
         if len(pins) != 1:

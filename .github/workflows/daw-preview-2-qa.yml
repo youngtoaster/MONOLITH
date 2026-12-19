@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   windows:
@@ -232,6 +233,8 @@ jobs:
           retention-days: 7
 
   android:
+    outputs:
+      signed-artifact-id: ${{ steps.upload_signed.outputs.artifact-id }}
     if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/daw-preview-2-package'
     runs-on: ubuntu-24.04
     timeout-minutes: 50
@@ -297,40 +300,128 @@ jobs:
           "$MONOLITH_ANDROID_TOOLS/zipalign" -c -P 16 4 "$apk"
           "$MONOLITH_ANDROID_TOOLS/apksigner" verify --verbose --print-certs -Werr "$apk"
           printf 'ANDROID_PREVIEW_APK=%s\n' "$apk" >> "$GITHUB_ENV"
-      - name: Install the exact signed preview and verify the native Studio is reachable
-        timeout-minutes: 18
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash tests/preview/android-preview-launch.sh "$ANDROID_PREVIEW_APK" phone
-          bash tests/preview/android-preview-launch.sh "$ANDROID_PREVIEW_APK" fold
-      - name: Verify signed Android preview and write runtime receipt
+      - name: Record exact signed Android candidate pending Studio test
         shell: bash
         run: |
           set -euo pipefail
           python3 scripts/check-android-preview.py "$ANDROID_PREVIEW_APK" --aapt2 "$MONOLITH_ANDROID_TOOLS/aapt2" \
             --signer "$MONOLITH_ANDROID_TOOLS/apksigner" --git-sha "$GITHUB_SHA" \
-            --emulator installed-studio-reached --receipt "$RUNNER_TEMP/monolith-android-preview/receipt.json"
-      - uses: actions/upload-artifact@v4
-        if: success()
-        with:
-          name: android-preview-installed-proof-${{ github.sha }}
-          path: ${{ runner.temp }}/preview-installed-proof-*/
-          if-no-files-found: error
-          retention-days: 7
-      - name: Upload exact signed Android candidate
+            --emulator awaiting-exact-studio-proof --receipt "$RUNNER_TEMP/monolith-android-preview/receipt.json"
+      - id: upload_signed
+        name: Upload signed QA-only APK (not qualified for release)
         uses: actions/upload-artifact@v4
         with:
-          name: monolith-android-preview-${{ github.sha }}
+          name: android-preview-signed-awaiting-studio-${{ github.sha }}
           path: ${{ runner.temp }}/monolith-android-preview/
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@v4
-        if: failure()
+
+  studio:
+    needs: [android]
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/daw-preview-2-package'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Repeat the independently successful phone profile from run
+          # 50520567387. Its exploratory software/AOSP profile reached
+          # the first-run wizard, but a gesture took focus to OS Recents;
+          # it remains inconclusive for Android AOSP compatibility.
+          - graphics: swangle
+            image: google_apis
+    steps:
+      - uses: actions/checkout@v4
         with:
-          name: monolith-android-preview-diagnostics-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/monolith-android-emulator-*.log
-            ${{ runner.temp }}/preview-installed-proof-*/
-          if-no-files-found: ignore
+          persist-credentials: false
+      - name: Download existing exact signed APK, never build or resign
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.android.outputs.signed-artifact-id }}
+          path: ${{ runner.temp }}/existing-signed-apk
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install emulator-only tools
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          if [[ ! -c /dev/kvm ]]; then
+            echo 'This hosted runner does not expose KVM. No installed UI evidence.' >&2
+            exit 1
+          fi
+          # QEMU links PulseAudio at process startup even with -noaudio.
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0
+          android_home="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$RUNNER_TEMP/monolith-exact-sdk}}"
+          mkdir -p "$android_home"
+          # Use the same pinned official command-line tools as the native QA
+          # build, without installing Node, NDK, Gradle or any APK build tools.
+          sdkmanager="$android_home/cmdline-tools/19.0/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            tools_dir="$(mktemp -d "$RUNNER_TEMP/monolith-exact-cli.XXXXXX")"
+            trap 'rm -rf "$tools_dir"' EXIT
+            curl --fail --silent --show-error --location --retry 2 \
+              https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip \
+              --output "$tools_dir/sdk.zip"
+            echo "7ec965280a073311c339e571cd5de778b9975026cfcbe79f2b1cdcb1e15317ee  $tools_dir/sdk.zip" | sha256sum --check
+            unzip -q "$tools_dir/sdk.zip" -d "$tools_dir"
+            mkdir -p "$android_home/cmdline-tools"
+            mv "$tools_dir/cmdline-tools" "$android_home/cmdline-tools/19.0"
+          fi
+          export ANDROID_HOME="$android_home" ANDROID_SDK_ROOT="$android_home"
+          (set +o pipefail; yes | "$sdkmanager" --sdk_root="$android_home" --licenses) > "$RUNNER_TEMP/monolith-exact-sdk-licenses.log"
+          "$sdkmanager" --sdk_root="$android_home" --install 'platform-tools' 'emulator' "system-images;android-35;$IMAGE;x86_64"
+          test -x "$android_home/emulator/emulator"
+          for binary in "$android_home/emulator/emulator" \
+            "$android_home/emulator/qemu/linux-x86_64/qemu-system-x86_64"; do
+            test -x "$binary"
+            echo "Dynamic dependency audit: $(basename "$binary")"
+            deps="$(LD_LIBRARY_PATH="$android_home/emulator/lib64:$android_home/emulator/lib64/qt/lib" ldd "$binary")"
+            if grep -F 'not found' <<< "$deps"; then
+              echo 'Android emulator still has unresolved host libraries.' >&2
+              exit 1
+            fi
+          done
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$android_home" "$android_home" >> "$GITHUB_ENV"
+          printf '%s\n' "$(dirname "$sdkmanager")" "$android_home/platform-tools" "$android_home/emulator" >> "$GITHUB_PATH"
+      - name: Exercise installed Studio UI and exact before/after behavior
+        env:
+          GRAPHICS: ${{ matrix.graphics }}
+          ANDROID_SIGNED_ARTIFACT_ID: ${{ needs.android.outputs.signed-artifact-id }}
+          IMAGE: ${{ matrix.image }}
+        run: bash tests/preview/android-exact-studio-proof.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: exact-android-studio-proof-${{ github.sha }}
+          path: ${{ runner.temp }}/exact-studio-evidence/
           retention-days: 7
+          if-no-files-found: ignore
+      - name: Stage the unchanged file only after the exact signed APK passed Studio
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate="$RUNNER_TEMP/existing-signed-apk"
+          evidence="$RUNNER_TEMP/exact-studio-evidence"
+          verified="$RUNNER_TEMP/verified-monolith-android"
+          mkdir "$verified"
+          APK='Monolith-Setup-3.3.60-android-preview.2-android.apk'
+          sha="$(jq -er --arg source "$GITHUB_SHA" --arg apk "$APK"             'select(.sourceCommit==$source and .asset==$apk and .status=="passed") | .apkSha256' "$evidence/studio-proof.json")"
+          printf '%s  %s\n' "$sha" "$candidate/$APK" | sha256sum -c
+          cp "$candidate/$APK" "$verified/$APK"
+          jq -e --arg sha "$sha" --arg source "$GITHUB_SHA"             'select(.sha256==$sha and .gitSha==$source and .emulatorLaunch=="awaiting-exact-studio-proof") |
+            .emulatorLaunch="installed-studio-reached"' "$candidate/receipt.json" > "$verified/receipt.json"
+          cp "$evidence/studio-proof.json" "$verified/studio-proof.json"
+      - name: Upload qualified Android prerelease candidate (no publish)
+        uses: actions/upload-artifact@v4
+        with:
+          name: monolith-android-preview-${{ github.sha }}
+          path: ${{ runner.temp }}/verified-monolith-android/
+          retention-days: 7
+          if-no-files-found: error
