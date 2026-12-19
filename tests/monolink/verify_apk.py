@@ -29,10 +29,13 @@ def verify_badging(text, phase, allow_debug=False, *, manifest_tree=None):
     labels = re.findall(r"^application-label:'([^']+)'", text, re.M)
     if labels != [APP_LABEL]:
         raise ValueError("Expected the application label MONOLINK.")
-    launchers = re.findall(r"^launchable-activity: name='([^']+)' label='([^']*)'", text, re.M)
-    if len(launchers) != 1 or not launchers[0][0].startswith(APP_ID + "."):
+    launchers = re.findall(r"^launchable-activity:[^\r\n]*", text, re.M)
+    if len(launchers) != 1:
+        raise ValueError("Expected exactly one launcher activity.")
+    launcher = re.match(r"^launchable-activity:[ \t]+name='([^']+)'[ \t]+label='([^']*)'", launchers[0])
+    if not launcher or not launcher.group(1).startswith(APP_ID + "."):
         raise ValueError("Expected one launcher in MONOLINK's own namespace.")
-    if launchers[0][1] != APP_LABEL:
+    if launcher.group(2) != APP_LABEL:
         raise ValueError("Expected the resolved launcher activity label MONOLINK.")
     if not allow_debug and re.search(r"^application-debuggable\s*$", text, re.M):
         raise ValueError("Debuggable APK refused; pass --allow-debug only for isolated QA.")

@@ -10,7 +10,7 @@ import verify_native_graph
 
 BADGING = """package: name='com.monolith.monolink' versionCode='1' versionName='0.1.0'
 application-label:'MONOLINK'
-launchable-activity: name='com.monolith.monolink.MainActivity' label='MONOLINK' icon=''
+launchable-activity: name='com.monolith.monolink.MainActivity'  label='MONOLINK' icon=''
 """
 LAN_BADGING = BADGING + """uses-permission: name='android.permission.INTERNET'
 uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
@@ -40,6 +40,11 @@ class PackageTests(unittest.TestCase):
             verify_apk.verify_badging(BADGING.replace("com.monolith.monolink", "com.monolith.daw"), "shell")
 
     def test_application_and_launcher_label_are_both_exact_all_caps(self):
+        # Current AAPT2 prints two spaces; older tooling sometimes prints one.
+        self.assertEqual(verify_apk.verify_badging(BADGING.replace("  label=", " label="), "shell"),
+                         ("1", "0.1.0"))
+        with self.assertRaisesRegex(ValueError, "exactly one launcher"):
+            verify_apk.verify_badging(BADGING + "launchable-activity: name='malformed'\n", "shell")
         for wrong in (
             BADGING.replace("application-label:'MONOLINK'", "application-label:'MonoLink'"),
             BADGING.replace(" label='MONOLINK'", " label='MonoLink'"),
