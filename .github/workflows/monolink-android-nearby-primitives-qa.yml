@@ -1,0 +1,39 @@
+name: MonoLink Android nearby discovery primitives QA
+on:
+  push:
+    branches: [qa/monolink-android-nearby-primitives]
+permissions:
+  contents: read
+jobs:
+  primitives:
+    if: github.repository == 'youngtoaster/MONOLITH'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Compile and test isolated Android primitives (no APK)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code HEAD^ HEAD -- apps/monolink/src-tauri src/monolink src-tauri crates/monolith-lan-transport
+          android_sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK is not installed}}"
+          android_jar="$android_sdk/platforms/android-36/android.jar"
+          if [[ ! -f "$android_jar" ]]; then
+            (set +o pipefail; yes | sdkmanager --sdk_root="$android_sdk" --licenses) >/dev/null
+            sdkmanager --sdk_root="$android_sdk" --install 'platforms;android-36'
+          fi
+          test -f "$android_jar"
+          classes="$(mktemp -d "$RUNNER_TEMP/monolink-nearby-classes.XXXXXX")"
+          trap 'rm -rf "$classes"' EXIT
+          package=apps/monolink/discovery-qa
+          javac --release 8 -Xlint:all -Werror -cp "$android_jar" -d "$classes" \
+            "$package"/src/com/monolith/monolink/nearbyqa/*.java \
+            "$package"/test/com/monolith/monolink/nearbyqa/*.java
+          java -cp "$classes" com.monolith.monolink.nearbyqa.NearbyHintsSmoke
