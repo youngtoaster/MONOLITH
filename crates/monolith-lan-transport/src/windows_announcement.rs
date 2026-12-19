@@ -321,6 +321,9 @@ impl QaAnnouncer {
 
     /// Withdraw immediately and keep polling the original lease until its
     /// exact terminal callback; closing never permits another registration.
+    #[cfg(feature = "windows-discovery-physical-proof")]
+    pub(super) fn native_lease_retired(&self) -> bool { self.lease.is_none() }
+
     pub fn close(&mut self) {
         if let Some(effect) = self.policy.close() { self.apply(effect, &Inputs::default()); }
     }

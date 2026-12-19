@@ -363,3 +363,7 @@ mod tests {
         assert!(!link_is_physical(&row));
     }
 }
+
+#[cfg(all(debug_assertions, feature = "windows-discovery-physical-proof"))]
+#[path = "windows_discovery_physical.rs"]
+pub mod nearby_windows_qa;

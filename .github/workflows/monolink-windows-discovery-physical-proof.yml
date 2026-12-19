@@ -1,0 +1,29 @@
+name: MONOLINK Windows supervised discovery proof build QA
+on:
+  push:
+    branches: [qa/monolink-windows-physical-discovery]
+permissions:
+  contents: read
+jobs:
+  guarded-debug-launcher:
+    if: github.repository == 'youngtoaster/MONOLITH'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile debug fixture, verify off gate without network
+        shell: pwsh
+        run: |
+          cargo run --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --features windows-discovery-physical-proof --example monolink-nearby-windows-qa -- --verify-no-network
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --lib --features windows-discovery-physical-proof windows_discovery
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --test windows_discovery_policy
+      - name: Reject optimized release builds of the private fixture
+        shell: pwsh
+        run: |
+          $result = (cmd /c "cargo check --locked --release --manifest-path crates/monolith-lan-transport/Cargo.toml --features windows-discovery-physical-proof --example monolink-nearby-windows-qa 2>&1") -join "`n"
+          $code = $LASTEXITCODE
+          if ($code -eq 0 -or $result -notmatch "Windows discovery is reserved for isolated debug QA") { throw $result }
