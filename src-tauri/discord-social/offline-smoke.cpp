@@ -8,6 +8,10 @@
 
 int main() {
     // No Prepare or Begin: no SDK Client construction, authorization or connect.
+#if defined(_WIN32)
+    const auto launch = current_launch_command();
+    assert(launch && launch->starts_with('\"') && launch->ends_with("\" --discord-studio-join"));
+#endif
     auto generic = make_activity(6, {}, {});
     assert(generic.Details() == "MONOLITH Studio Session");
     assert(generic.State() == "6/6 collaborators");
