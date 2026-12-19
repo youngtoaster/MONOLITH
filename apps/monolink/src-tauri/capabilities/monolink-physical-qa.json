@@ -1,0 +1,18 @@
+{
+  "identifier": "monolink-physical-qa",
+  "description": "Bundled main window of the separate debug physical tester package.",
+  "local": true,
+  "windows": [
+    "main"
+  ],
+  "platforms": [
+    "android"
+  ],
+  "permissions": [
+    "studio-link:allow-get-lan-native-capability",
+    "studio-link:allow-lan-connect",
+    "studio-link:allow-lan-poll",
+    "studio-link:allow-lan-send",
+    "studio-link:allow-lan-stop"
+  ]
+}

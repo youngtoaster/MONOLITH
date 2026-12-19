@@ -5,7 +5,7 @@ import importlib.util
 from pathlib import Path
 import sys
 
-from verify_apk import APP_ID, DAW_ID
+from verify_apk import APP_ID, DAW_ID, PHYSICAL_QA_APP_ID
 
 spec = importlib.util.spec_from_file_location(
     "shared_android_smoke", Path(__file__).parents[1] / "android" / "installed-smoke.py")
@@ -36,8 +36,11 @@ def main():
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--artifacts", type=Path)
     parser.add_argument("--phase", required=True, choices=("shell", "lan"))
+    parser.add_argument("--physical-qa", action="store_true")
     args = parser.parse_args()
-    args.package = APP_ID
+    if args.physical_qa and args.phase != "lan":
+        parser.error("--physical-qa requires --phase lan")
+    args.package = PHYSICAL_QA_APP_ID if args.physical_qa else APP_ID
     if not args.apk.is_file():
         parser.error("APK path not found")
     report = None

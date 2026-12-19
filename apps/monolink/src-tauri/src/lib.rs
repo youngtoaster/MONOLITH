@@ -1,5 +1,8 @@
 #![cfg(target_os = "android")]
 
+#[cfg(all(feature = "monolink-physical-qa", not(debug_assertions)))]
+compile_error!("MonoLink physical pairing is restricted to debug tester packages.");
+
 mod android;
 mod lan_ipc;
 
@@ -8,8 +11,9 @@ pub extern "system" fn Java_com_monolith_monolink_MainActivity_nativeStudioLinkF
     _env: *mut std::ffi::c_void,
     _activity: *mut std::ffi::c_void,
     foreground: u8,
+    physical_qa_identity: u8,
 ) {
-    lan_ipc::android_foreground(foreground != 0);
+    lan_ipc::android_foreground(foreground != 0, physical_qa_identity != 0);
 }
 
 #[tauri::mobile_entry_point]

@@ -14,6 +14,9 @@ val tauriProperties = Properties().apply {
     }
 }
 
+val monolinkPhysicalQa = providers.gradleProperty("monolinkPhysicalQa")
+    .map { it.toBooleanStrict() }.orElse(false).get()
+
 android {
     compileSdk = 36
     namespace = "com.monolith.monolink"
@@ -21,6 +24,10 @@ android {
     buildToolsVersion = "36.0.0"
     defaultConfig {
         applicationId = "com.monolith.monolink"
+        if (monolinkPhysicalQa) {
+            applicationIdSuffix = ".lanqa"
+        }
+        manifestPlaceholders["monoLinkLauncherLabel"] = if (monolinkPhysicalQa) "MonoLink QA" else "MonoLink"
         minSdk = 26
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
@@ -56,6 +63,12 @@ android {
     }
     buildFeatures {
         buildConfig = true
+    }
+}
+
+androidComponents {
+    beforeVariants(selector().withBuildType("release")) { variant ->
+        if (monolinkPhysicalQa) variant.enable = false
     }
 }
 

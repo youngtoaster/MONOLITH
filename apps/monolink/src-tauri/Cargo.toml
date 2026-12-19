@@ -8,6 +8,9 @@ publish = false
 name = "monolink_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+monolink-physical-qa = ["monolith-lan-transport/physical-device-qa"]
+
 [build-dependencies]
 tauri-build = "=2.8.0"
 

@@ -8,7 +8,7 @@
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" tools:node="remove" />
     <application
         android:icon="@drawable/ic_monolink"
-        android:label="MonoLink"
+        android:label="${monoLinkLauncherLabel}"
         android:allowBackup="false"
         android:theme="@style/Theme.MonoLink"
         android:usesCleartextTraffic="false">

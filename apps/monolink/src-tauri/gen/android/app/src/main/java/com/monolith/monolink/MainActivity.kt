@@ -4,7 +4,7 @@ import android.os.Bundle
 import androidx.activity.enableEdgeToEdge
 
 class MainActivity : TauriActivity() {
-  private external fun nativeStudioLinkForeground(foreground: Boolean)
+  private external fun nativeStudioLinkForeground(foreground: Boolean, physicalQaIdentity: Boolean)
 
   override fun onStart() {
     super.onStart()
@@ -21,7 +21,7 @@ class MainActivity : TauriActivity() {
 
   private fun notifyStudioLinkForeground(foreground: Boolean) {
     try {
-      nativeStudioLinkForeground(foreground)
+      nativeStudioLinkForeground(foreground, packageName == "com.monolith.monolink.lanqa")
     } catch (_: UnsatisfiedLinkError) {
       // No foreground signal means native Studio Link stays unavailable.
     }

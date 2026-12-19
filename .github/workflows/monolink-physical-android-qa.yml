@@ -1,0 +1,57 @@
+name: MonoLink physical tester build checks (no binary upload)
+on:
+  push:
+    branches: [qa/monolink-physical-android-build]
+permissions:
+  contents: read
+jobs:
+  apk:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/monolink-physical-android-build'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-monolith-android
+      - name: Test the independent app metadata and build the real UI
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run lint
+          npm test
+          npm run build:monolink
+          python3 -m unittest discover -s tests/monolink -p 'test_*.py'
+          python3 tests/monolink/verify_native_graph.py --phase lan
+      - name: Assemble and verify isolated MonoLink physical tester APK
+        env:
+          ORG_GRADLE_PROJECT_monolinkPhysicalQa: 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd apps/monolink
+            npm run tauri -- android build --debug --apk --target aarch64 x86_64 --ci \
+              --features monolink-physical-qa --config src-tauri/tauri.physical-qa.conf.json
+          )
+          git diff --exit-code -- package-lock.json apps/monolink/src-tauri/Cargo.lock
+          mapfile -t apks < <(find apps/monolink/src-tauri/gen/android/app/build/outputs/apk -type f -path '*/debug/*.apk' -print)
+          test "${#apks[@]}" = 1
+          apk="$RUNNER_TEMP/MonoLink-0.1.0-LOCAL-PAIRING-QA-DEBUG.apk"
+          cp "${apks[0]}" "$apk"
+          "$MONOLITH_ANDROID_TOOLS/zipalign" -c -P 16 4 "$apk"
+          python3 tests/monolink/verify_apk.py --phase lan --allow-debug --physical-qa --apk "$apk" \
+            --aapt2 "$MONOLITH_ANDROID_TOOLS/aapt2" --apksigner "$MONOLITH_ANDROID_TOOLS/apksigner"
+          printf 'MONOLINK_QA_APK=%s\n' "$apk" >> "$GITHUB_ENV"
+      - name: Launch the exact APK without any DAW installed on the emulator
+        shell: bash
+        run: bash tests/monolink/run_avd.sh "$MONOLINK_QA_APK" physical-qa
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: monolink-launch-diagnostics-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/monolink-avd.log
+            ${{ runner.temp }}/monolink-ui/
+          if-no-files-found: ignore
+          retention-days: 5

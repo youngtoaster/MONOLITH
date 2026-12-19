@@ -84,6 +84,29 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_apk.verify_badging(badge, "lan", manifest_tree=tree.replace("0x01010009", "0x01010003"))
 
+    def test_physical_package_is_explicit_debug_lan_only(self):
+        qa = verify_apk.PHYSICAL_QA_APP_ID
+        qa_receiver = qa + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        badge = LAN_BADGING.replace("package: name='com.monolith.monolink'", f"package: name='{qa}'")
+        badge = badge.replace("application-label:'MonoLink'", "application-label:'MonoLink QA'")
+        badge += f"\napplication-debuggable\nuses-permission: name='{qa_receiver}'\n"
+        tree = (f'  E: manifest\n    E: permission\n      A: android:name(0x01010003)="{qa_receiver}"\n'
+                '      A: android:protectionLevel(0x01010009)=0x00000002\n')
+        self.assertEqual(verify_apk.verify_badging(badge, "lan", True, physical_qa=True,
+                                                  manifest_tree=tree), ("1", "0.1.0"))
+        for kwargs in ({}, {"physical_qa": True}, {"allow_debug": True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                verify_apk.verify_badging(badge, "lan", manifest_tree=tree, **kwargs)
+        with self.assertRaises(ValueError):
+            verify_apk.verify_badging(badge.replace("application-debuggable", ""), "lan", True,
+                                      manifest_tree=tree, physical_qa=True)
+        with self.assertRaises(ValueError):
+            verify_apk.verify_badging(badge + "uses-permission: name='android.permission.ACCESS_LOCAL_NETWORK'\n",
+                                      "lan", True, manifest_tree=tree, physical_qa=True)
+        with self.assertRaises(ValueError):
+            verify_apk.verify_badging(badge, "lan", True, physical_qa=True,
+                                      manifest_tree=tree.replace(qa_receiver, verify_apk.ANDROIDX_RECEIVER_PERMISSION))
+
     def test_false_only_cleartext(self):
         verify_apk.verify_cleartext("A: android:usesCleartextTraffic(0x010104ec)=(type 0x12)0x0")
         with self.assertRaises(ValueError):

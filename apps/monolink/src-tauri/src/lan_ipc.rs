@@ -1,4 +1,4 @@
-//! Guest-only Android IPC. Pairing commands remain absent from the bundled ACL.
+//! Guest-only Android IPC. Production permits only the unavailable capability probe.
 use monolith_lan_transport::{
     lifecycle::StudioLink,
     product_wire,
@@ -14,8 +14,8 @@ use tauri::{
     Manager, State, WebviewWindow, Wry,
 };
 
-// Independent from the shared Windows/Android DAW transport gate.
-const MONOLINK_PAIRING_VERIFIED: bool = false;
+// Both a debug-only compile opt-in and the OS-installed tester identity are required.
+const MONOLINK_PHYSICAL_QA: bool = cfg!(feature = "monolink-physical-qa");
 const NOT_AVAILABLE: &str = "Studio Link native pairing is not available in this build.";
 const REFUSED: &str = "Studio Link request refused. Reopen the pairing window to start again.";
 
@@ -32,7 +32,7 @@ struct Registry(Arc<Inner>);
 impl Inner {
     fn lock(&self) -> Result<MutexGuard<'_, Gate>, String> {
         let state = self.gate.lock().map_err(|_| REFUSED.to_string())?;
-        if !MONOLINK_PAIRING_VERIFIED || !self.link.capability() || !state.foreground {
+        if !MONOLINK_PHYSICAL_QA || !self.link.capability() || !state.foreground {
             return Err(NOT_AVAILABLE.into());
         }
         Ok(state)
@@ -57,8 +57,12 @@ impl Inner {
 }
 impl Default for Registry {
     fn default() -> Self {
+        #[cfg(feature = "monolink-physical-qa")]
+        let link = StudioLink::new_physical_qa(product_wire::allowed);
+        #[cfg(not(feature = "monolink-physical-qa"))]
+        let link = StudioLink::new(product_wire::allowed);
         Self(Arc::new(Inner {
-            link: StudioLink::new(product_wire::allowed),
+            link,
             gate: Mutex::new(Gate {
                 foreground: false,
                 leases: LeaseBook::default(),
@@ -249,7 +253,8 @@ fn bind_android_activity(current: &Arc<Inner>) {
         activity.current = Some(Arc::downgrade(current));
     }
 }
-pub(crate) fn android_foreground(foreground: bool) {
+pub(crate) fn android_foreground(foreground: bool, physical_qa_identity: bool) {
+    let foreground = foreground && physical_qa_identity && MONOLINK_PHYSICAL_QA;
     if let Ok(mut state) = ACTIVITY.lock() {
         state.foreground = foreground;
         if let Some(current) = state.current.as_ref().and_then(std::sync::Weak::upgrade) {

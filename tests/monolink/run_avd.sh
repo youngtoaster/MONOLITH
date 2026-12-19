@@ -43,6 +43,10 @@ messaging=com.google.android.apps.messaging
 if adb -s "$device" shell pm path "$messaging" | grep -q '^package:'; then
   timeout 15 adb -s "$device" shell am force-stop --user 0 "$messaging"
 fi
-# LAN-shaped APK has the strict network permissions already checked, but
-# pairing capability remains disabled. This proves only isolated app launch.
-python3 tests/monolink/installed_smoke.py --apk "$apk" --serial "$device" --phase shell --artifacts "$RUNNER_TEMP/monolink-ui"
+# The emulator proves launch and local consent entry, not physical Wi-Fi.
+case "${2:-shell}" in
+  physical-qa) shape=(--phase lan --physical-qa) ;;
+  shell) shape=(--phase shell) ;;
+  *) echo "Unexpected MonoLink AVD gate" >&2; exit 2 ;;
+esac
+python3 tests/monolink/installed_smoke.py --apk "$apk" --serial "$device" "${shape[@]}" --artifacts "$RUNNER_TEMP/monolink-ui"
