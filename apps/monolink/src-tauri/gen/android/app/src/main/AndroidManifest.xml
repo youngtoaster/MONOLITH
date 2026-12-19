@@ -9,7 +9,7 @@
     <application
         android:icon="@mipmap/ic_monolink_official"
         android:roundIcon="@mipmap/ic_monolink_official"
-        android:label="MonoLink"
+        android:label="@string/monolink_app_name"
         android:allowBackup="false"
         android:theme="@style/Theme.MonoLink"
         android:usesCleartextTraffic="false">
@@ -19,6 +19,7 @@
             android:resizeableActivity="true"
             android:windowSoftInputMode="adjustResize"
             android:name="com.monolith.monolink.MainActivity"
+            android:label="@string/monolink_app_name"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

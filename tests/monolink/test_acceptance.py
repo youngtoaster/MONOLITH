@@ -9,8 +9,8 @@ import verify_apk
 import verify_native_graph
 
 BADGING = """package: name='com.monolith.monolink' versionCode='1' versionName='0.1.0'
-application-label:'MonoLink'
-launchable-activity: name='com.monolith.monolink.MainActivity'
+application-label:'MONOLINK'
+launchable-activity: name='com.monolith.monolink.MainActivity' label='MONOLINK' icon=''
 """
 LAN_BADGING = BADGING + """uses-permission: name='android.permission.INTERNET'
 uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
@@ -38,6 +38,15 @@ class PackageTests(unittest.TestCase):
                 verify_apk.verify_badging(LAN_BADGING + line, "lan")
         with self.assertRaisesRegex(ValueError, "not interchangeable"):
             verify_apk.verify_badging(BADGING.replace("com.monolith.monolink", "com.monolith.daw"), "shell")
+
+    def test_application_and_launcher_label_are_both_exact_all_caps(self):
+        for wrong in (
+            BADGING.replace("application-label:'MONOLINK'", "application-label:'MonoLink'"),
+            BADGING.replace(" label='MONOLINK'", " label='MonoLink'"),
+            BADGING.replace(" label='MONOLINK'", " label=''"),
+        ):
+            with self.subTest(badging=wrong), self.assertRaisesRegex(ValueError, "label MONOLINK"):
+                verify_apk.verify_badging(wrong, "shell")
 
     def test_receiver_permission_is_exact_and_signature_only(self):
         permission = verify_apk.ANDROIDX_RECEIVER_PERMISSION
@@ -128,8 +137,9 @@ class PackageTests(unittest.TestCase):
         webview = node((0, 0, 640, 800), "", "", "android.webkit.WebView", False, True, False)
         def control(label):
             return node((10, 10, 40, 40), label, "", "android.widget.Button", True, True, True)
-        nodes = [webview, control("MonoLink"), control("Not connected"), control("Pair with Windows")]
+        nodes = [webview, control("MONOLINK"), control("Not connected"), control("Pair with Windows")]
         self.assertTrue(installed_smoke.view_state(nodes, "lan"))
+        self.assertFalse(installed_smoke.view_state([webview, control("MonoLink"), *nodes[2:]], "lan"))
         self.assertFalse(installed_smoke.view_state(nodes, "shell"))
         with self.assertRaises(installed_smoke.smoke.Failure):
             installed_smoke.view_state(nodes + [control("Save Project")], "lan")

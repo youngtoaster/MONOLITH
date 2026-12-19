@@ -177,7 +177,7 @@ export async function probeMonoLinkGuest(invoke: Invoke, options: Options = {}):
       attempt.deadline = setTimeout(() => end(attempt, 'expired'), pairingMs);
       // The private code is only used as this one native RPC input. It never
       // enters state, a URL, telemetry, storage, an event or a retry.
-      const work = callActive(attempt, 'lan_connect', { pairingCode:action.code, deviceName:'MonoLink' }).then(raw => {
+      const work = callActive(attempt, 'lan_connect', { pairingCode:action.code, deviceName:'MONOLINK' }).then(raw => {
         const reply = record(raw);
         if (!reply || !opaque(reply.runId)) throw new Error('Invalid native run');
         attempt.runId = reply.runId;

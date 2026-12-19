@@ -11,6 +11,7 @@ import sys
 from zipfile import BadZipFile, ZipFile
 
 APP_ID = "com.monolith.monolink"
+APP_LABEL = "MONOLINK"
 DAW_ID = "com.monolith.daw"
 ABIS = {"arm64-v8a": 183, "x86_64": 62}
 LAN_PERMISSIONS = {"android.permission.ACCESS_NETWORK_STATE", "android.permission.INTERNET"}
@@ -26,11 +27,13 @@ def verify_badging(text, phase, allow_debug=False, *, manifest_tree=None):
     if not re.fullmatch(r"[1-9][0-9]{0,9}", code) or not version.strip():
         raise ValueError("Expected a nonzero versionCode and an explicit versionName.")
     labels = re.findall(r"^application-label:'([^']+)'", text, re.M)
-    if labels != ["MonoLink"]:
-        raise ValueError("Expected the launcher label MonoLink.")
-    launchers = re.findall(r"^launchable-activity: name='([^']+)'", text, re.M)
-    if len(launchers) != 1 or not launchers[0].startswith(APP_ID + "."):
-        raise ValueError("Expected one launcher in MonoLink's own namespace.")
+    if labels != [APP_LABEL]:
+        raise ValueError("Expected the application label MONOLINK.")
+    launchers = re.findall(r"^launchable-activity: name='([^']+)' label='([^']*)'", text, re.M)
+    if len(launchers) != 1 or not launchers[0][0].startswith(APP_ID + "."):
+        raise ValueError("Expected one launcher in MONOLINK's own namespace.")
+    if launchers[0][1] != APP_LABEL:
+        raise ValueError("Expected the resolved launcher activity label MONOLINK.")
     if not allow_debug and re.search(r"^application-debuggable\s*$", text, re.M):
         raise ValueError("Debuggable APK refused; pass --allow-debug only for isolated QA.")
     requests = re.findall(r"^uses-permission[^:]*: name='([^']+)'", text, re.M)
@@ -187,7 +190,8 @@ def main():
         ], text=True, timeout=25), args.signer_sha256)
         with args.apk.open("rb") as apk:
             digest = hashlib.file_digest(apk, "sha256").hexdigest()
-        print(json.dumps({"package": APP_ID, "phase": args.phase, "abi": sorted(ABIS),
+        print(json.dumps({"package": APP_ID, "applicationLabel": APP_LABEL,
+                          "launcherLabel": APP_LABEL, "phase": args.phase, "abi": sorted(ABIS),
                           "versionName": version, "versionCode": int(code), "sha256": digest,
                           "signerSha256": signer}, sort_keys=True))
         return 0

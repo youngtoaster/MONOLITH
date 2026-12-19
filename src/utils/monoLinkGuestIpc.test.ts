@@ -73,7 +73,7 @@ test('MonoLink requires explicit approval, accepts pathless snapshot, and routes
     const request={sessionId:'test-session',revision:1,command:{kind:'set-track-mute' as const,trackId:'t1',value:true}};
     assert.equal(await adapter.submit(request),'rejected');
     assert.equal(calls.filter(([n])=>n.endsWith('lan_send')).length,0);
-    assert.deepEqual(calls.find(([n])=>n.endsWith('lan_connect'))?.[1],{pairingCode:code,deviceName:'MonoLink'});
+    assert.deepEqual(calls.find(([n])=>n.endsWith('lan_connect'))?.[1],{pairingCode:code,deviceName:'MONOLINK'});
     assert.equal(JSON.stringify(adapter.getState()).includes(code),false);
     permit=true;
     await waitFor(()=>adapter.getState().companion.status==='paired');

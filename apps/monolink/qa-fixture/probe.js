@@ -10,7 +10,7 @@ void (async () => {
     } catch (error) {
       blocked = /not allowed|denied|permission/i.test(String(error));
     }
-    report(blocked ? 'MonoLink QA: capability off; pairing IPC denied' : 'FAIL: pairing ACL did not deny');
+    report(blocked ? 'MONOLINK QA: capability off; pairing IPC denied' : 'FAIL: pairing ACL did not deny');
   } catch {
     report('FAIL: native bootstrap did not answer');
   }

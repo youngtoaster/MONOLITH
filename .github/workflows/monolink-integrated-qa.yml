@@ -1,7 +1,7 @@
 name: MonoLink standalone Android QA
 on:
   push:
-    branches: [qa/monolink-integration, qa/monolink-wired-integrated, qa/monolink-official-art-riff, qa/monolink-riff-perimeter]
+    branches: [qa/monolink-integration, qa/monolink-wired-integrated, qa/monolink-official-art-riff, qa/monolink-riff-perimeter, qa/monolink-android-allcaps]
     paths:
       - .github/workflows/monolink-integrated-qa.yml
       - apps/monolink/**
@@ -47,23 +47,25 @@ jobs:
           if [[ -f src/monolink/assets/monolink-official-wordmark.jpg ]]; then
             python3 tests/monolink/verify_brand_assets.py "$apk" "$MONOLITH_ANDROID_TOOLS/aapt2" "apps/monolink/dist"
           fi
+          sha256sum "$apk"
           printf 'MONOLINK_QA_APK=%s\n' "$apk" >> "$GITHUB_ENV"
       - name: Launch the exact APK without any DAW installed on the emulator
         shell: bash
         run: |
-          if [[ "$GITHUB_REF_NAME" == "qa/monolink-riff-perimeter" ]]; then
+          if [[ "$GITHUB_REF_NAME" == "qa/monolink-riff-perimeter" || "$GITHUB_REF_NAME" == "qa/monolink-android-allcaps" ]]; then
             bash tests/monolink/run_avd.sh "$MONOLINK_QA_APK" --verify-riff-lap
           else
             bash tests/monolink/run_avd.sh "$MONOLINK_QA_APK"
           fi
       - uses: actions/upload-artifact@v4
+        if: github.ref_name != 'qa/monolink-android-allcaps'
         with:
           name: monolink-standalone-qa-${{ github.sha }}
           path: ${{ env.MONOLINK_QA_APK }}
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
-        if: success() && (github.ref_name == 'qa/monolink-official-art-riff' || github.ref_name == 'qa/monolink-riff-perimeter')
+        if: success() && (github.ref_name == 'qa/monolink-official-art-riff' || github.ref_name == 'qa/monolink-riff-perimeter' || github.ref_name == 'qa/monolink-android-allcaps')
         with:
           name: monolink-branded-installed-proof-${{ github.sha }}
           path: ${{ runner.temp }}/monolink-ui/

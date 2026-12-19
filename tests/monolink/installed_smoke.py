@@ -7,7 +7,7 @@ import sys
 import subprocess
 import time
 
-from verify_apk import APP_ID, DAW_ID
+from verify_apk import APP_ID, APP_LABEL, DAW_ID
 
 spec = importlib.util.spec_from_file_location(
     "shared_android_smoke", Path(__file__).parents[1] / "android" / "installed-smoke.py")
@@ -24,7 +24,7 @@ def view_state(nodes, phase, pairing_open=False):
         if {"Studio Link", "Windows pairing code", "Connect"} <= labels and smoke.app_view(nodes):
             return True
         return False
-    baseline = "MonoLink" in labels and smoke.app_view(nodes)
+    baseline = APP_LABEL in labels and smoke.app_view(nodes)
     if phase == "shell":
         return baseline and "Pairing unavailable" in labels
     return (baseline and "Not connected" in labels and
@@ -125,7 +125,7 @@ def main():
             report.tap_control("Pair with Windows")
             smoke.wait(lambda: view_state(report.trees(), args.phase, True), "native pairing entry", 35)
             report.snapshot("monolink-pairing-entry")
-        print(f"PASS independent MonoLink installed APK {args.phase} entry; no DAW installed")
+        print(f"PASS independent MONOLINK installed APK {args.phase} entry; exact accessible heading MONOLINK; no DAW installed")
         return 0
     except smoke.Failure as exc:
         print(f"MONOLINK INSTALLED SMOKE FAILED: {exc}", file=sys.stderr)
