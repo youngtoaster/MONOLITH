@@ -27,6 +27,12 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 
+#[cfg(target_os = "android")]
+pub mod android;
+pub mod monitor;
+#[cfg(target_os = "windows")]
+pub mod windows;
+
 const TLS_NAME: &str = "monolith-lan.invalid";
 const ALPN: &[u8] = b"monolith-lan/1";
 const MAX_FRAME: usize = 64 * 1024;
@@ -408,9 +414,17 @@ pub struct Host {
     token: Mutex<Option<[u8; 32]>>,
     life: Arc<Life>,
     accepting: Mutex<()>,
+    authenticated_peer: Mutex<Option<Ipv4Addr>>,
+    peer_guard: Box<dyn Fn(Ipv4Addr) -> io::Result<()> + Send + Sync>,
 }
 impl Host {
     pub fn start(interface: PrivateInterface) -> io::Result<(Self, PairingCode)> {
+        Self::start_guarded(interface, |_| Ok(()))
+    }
+    pub fn start_guarded(
+        interface: PrivateInterface,
+        peer_guard: impl Fn(Ipv4Addr) -> io::Result<()> + Send + Sync + 'static,
+    ) -> io::Result<(Self, PairingCode)> {
         let listener = TcpListener::bind(SocketAddrV4::new(interface.ip(), 0))?;
         listener.set_nonblocking(true)?;
         let SocketAddr::V4(addr) = listener.local_addr()? else {
@@ -443,6 +457,8 @@ impl Host {
                 token: Mutex::new(Some(token)),
                 life: Life::new(),
                 accepting: Mutex::new(()),
+                authenticated_peer: Mutex::new(None),
+                peer_guard: Box::new(peer_guard),
             },
             PairingCode {
                 addr,
@@ -483,6 +499,7 @@ impl Host {
         if !self.interface.permits(*peer.ip()) || socket.local_addr()?.ip() != self.interface.ip() {
             return Err(denied());
         }
+        (self.peer_guard)(*peer.ip())?;
         self.life.attach(&socket)?;
         let mut stream = WireStream::Host(StreamOwned::new(
             ServerConnection::new(self.tls.clone()).map_err(tls_err)?,
@@ -506,6 +523,7 @@ impl Host {
             }
             *token = None;
             drop(token);
+            *self.authenticated_peer.lock().map_err(|_| stopped())? = Some(*peer.ip());
             // A paired socket is enough; do not continue listening while
             // awaiting approval or operating an approved session.
             self.listener.lock().map_err(|_| stopped())?.take();
@@ -528,6 +546,9 @@ impl Host {
                 Err(e)
             }
         }
+    }
+    pub fn authenticated_peer(&self) -> Option<Ipv4Addr> {
+        self.authenticated_peer.lock().ok().and_then(|entry| *entry)
     }
     pub fn stop(&self) {
         self.life.stop();
