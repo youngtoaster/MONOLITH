@@ -96,7 +96,7 @@ function Invoke-Control($Element) {
   }
 }
 
-function Save-QrCrop($Element) {
+function Save-QrCrop($Element, [string]$Name = 'webview2-monolith-qr.png', [string]$Url = $expected) {
   $b = $Element.Current.BoundingRectangle
   if ($b.IsEmpty -or $b.Width -lt 140 -or $b.Height -lt 140 -or $b.Width -gt 450 -or $b.Height -gt 450) {
     throw "Invalid visible QR bounds: $b"
@@ -106,26 +106,13 @@ function Save-QrCrop($Element) {
   if (![Windows.Forms.SystemInformation]::VirtualScreen.Contains($rect)) { throw 'QR was clipped by the desktop' }
   $img = [Drawing.Bitmap]::new($rect.Width,$rect.Height)
   $graphics = [Drawing.Graphics]::FromImage($img)
-  $raw = Join-Path $profile 'foreground-rgba.bin'
-  try {
-    $graphics.CopyFromScreen($rect.Location, [Drawing.Point]::Empty, $rect.Size)
-    $img.Save((Join-Path $Evidence 'webview2-monolith-qr.png'), [Drawing.Imaging.ImageFormat]::Png)
-    $rgba = [byte[]]::new($rect.Width * $rect.Height * 4)
-    $j = 0
-    for ($y=0; $y -lt $rect.Height; $y++) {
-      for ($x=0; $x -lt $rect.Width; $x++) {
-        $color = $img.GetPixel($x, $y)
-        $rgba[$j++] = $color.R; $rgba[$j++] = $color.G; $rgba[$j++] = $color.B; $rgba[$j++] = 255
-      }
-    }
-    [IO.File]::WriteAllBytes($raw, $rgba)
-    $decode = 'const [p,w,h,expected]=process.argv.slice(1); const pixels=Uint8ClampedArray.from(require("node:fs").readFileSync(p)); const qr=require("jsqr")(pixels,Number(w),Number(h)); if (qr?.data!==expected) process.exit(2);'
-    node -e $decode $raw $rect.Width $rect.Height $expected
-    if ($LASTEXITCODE -ne 0) { throw 'QR from actual foreground WebView2 pixels did not decode the exact preview APK URL' }
-  } finally {
-    $graphics.Dispose(); $img.Dispose()
-    Remove-Item -LiteralPath $raw -Force -ErrorAction SilentlyContinue
-  }
+  $crop = Join-Path $Evidence $Name
+  try { $graphics.CopyFromScreen($rect.Location, [Drawing.Point]::Empty, $rect.Size) }
+  finally { $graphics.Dispose() }
+  try { $img.Save($crop, [Drawing.Imaging.ImageFormat]::Png) }
+  finally { $img.Dispose() }
+  python tests/windows/verify-qr-png.py $crop $Url
+  if ($LASTEXITCODE -ne 0) { throw 'Saved foreground native QR did not decode exact preview APK URL' }
 }
 try {
   New-Item -ItemType Directory -Path $Evidence -Force | Out-Null
@@ -179,14 +166,26 @@ try {
   }
   [Windows.Forms.SendKeys]::SendWait('{ESC}')
   $null = Wait-For { !(Find-Named $qrTitle (Root)) } 6 'Escape did not close the QR dialog'
+  $null = Wait-For {
+    $return = Find-Named 'MONOLITH download' (Root) -Button
+    $return -and $return.Current.HasKeyboardFocus
+  } 5 'Scoped Escape did not restore the MONOLITH card trigger focus'
   $companion = Wait-For { Find-Named 'MONOLINK download' (Root) -Button } 6 'Announcements or MONOLINK card disappeared after Escape'
   Invoke-Control $companion
   $null = Wait-For { Find-Named $companionTitle (Root) } 8 'MONOLINK Android dialog did not open'
-  $null = Wait-For { Find-Named 'No verified public MONOLINK APK' (Root) -Prefix } 10 'No honest unavailable message for MONOLINK'
-  foreach ($forbidden in @('QR code for the MONOLINK APK','Copy link','Download MONOLINK Android APK from GitHub')) {
-    if (Find-Named $forbidden (Root)) { throw "Unpublished MONOLINK dialog exposed $forbidden" }
+  $null = Wait-For {
+    (Find-Named 'No verified public MONOLINK APK' (Root) -Prefix) -or
+      (Find-Named 'This public preview has pairing disabled.' (Root))
+  } 10 'No honest MONOLINK preview availability / disabled pairing description'
+  if (Find-Named 'This public preview has pairing disabled.' (Root)) {
+    $companionQr = Wait-For { Find-Named 'QR code for the MONOLINK APK' (Root) } 8 'Missing verified public MONOLINK QR'
+    Save-QrCrop $companionQr 'webview2-monolink-qr.png' 'https://github.com/youngtoaster/MONOLITH/releases/download/monolink-v0.1.0-preview.1/MONOLINK-0.1.0-preview.1-android.apk'
+  } else {
+    foreach ($forbidden in @('QR code for the MONOLINK APK','Copy link','Download MONOLINK Android APK from GitHub')) {
+      if (Find-Named $forbidden (Root)) { throw "Unpublished MONOLINK dialog exposed $forbidden" }
+    }
   }
-  $summary = "PASS installed native WebView2 Announcements: MONOLITH preview QR/URL, scoped Escape, MONOLINK no public APK. No downloads opened."
+  $summary = "PASS installed native WebView2 Announcements: MONOLITH preview QR/URL, scoped Escape, honest MONOLINK availability. No downloads opened."
   $summary | Set-Content -LiteralPath (Join-Path $Evidence 'installed-announcements.txt') -Encoding Ascii
   Write-Host $summary
 } finally {

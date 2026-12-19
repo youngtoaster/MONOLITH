@@ -1,0 +1,336 @@
+name: Paired Android and Windows preview package QA (non-publishing)
+
+on:
+  push:
+    branches: [qa/daw-preview-2-package]
+    paths:
+      - .github/workflows/daw-preview-2-qa.yml
+      - src-tauri/**
+      - scripts/check-android-preview.py
+      - tests/preview/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/daw-preview-2-package'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Verify release versions and extract changelog
+        run: python scripts/check-release.py "$env:RUNNER_TEMP/release-notes.md"
+      - name: Check frontend
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+      - name: Test native engine and build desktop executable
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo check --locked --manifest-path src-tauri/Cargo.toml --examples
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:MONOLITH_BUILD_WINDOWS_PREVIEW = '1'
+          npm run tauri -- build --no-bundle --config "$env:GITHUB_WORKSPACE/src-tauri/windows.preview.overlay.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify isolated plug-in crash and stereo processing
+        shell: pwsh
+        run: |
+          rustc --edition 2021 --crate-type cdylib tests/plugin-host/fixture.rs -o "$env:RUNNER_TEMP/fixture.clap"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/plugin-host/check.py "$env:CARGO_TARGET_DIR/release/monolith-daw.exe" "$env:RUNNER_TEMP/fixture.clap"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo run --locked --manifest-path src-tauri/Cargo.toml --example retired_plugin_worker -- "$env:RUNNER_TEMP/fixture.clap"
+      - name: Check command search, editors and responsive workspace in Edge
+        run: |
+          python -m pip install playwright==1.56.0 pillow==12.2.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/workspace.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/piano-audition.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/dock-resize.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/detached-workspace.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/factory-editors.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/audio-device-guard.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check Studio Settings and menu flows in Edge
+        run: |
+          python tests/layout/studio-news.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/riff-community.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/studio-settings.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/studio-menus.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/studio-task-dialogs.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check utility and audio dialogs in Edge
+        run: |
+          python tests/layout/studio-utility-dialogs.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/studio-audio-workflow.py
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Build and check Logic project reader
+        shell: pwsh
+        run: |
+          git clone https://github.com/loov/logicx "$env:RUNNER_TEMP/logicx"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cd "$env:RUNNER_TEMP/logicx"
+          git checkout --detach 145fdc705605d388fe3713ae5f13411c55264779
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          mkdir cmd/monolith-reader
+          Copy-Item "$env:GITHUB_WORKSPACE/tools/logic-reader/main.go" cmd/monolith-reader/
+          Copy-Item "$env:GITHUB_WORKSPACE/tools/logic-reader/region_file.go" .
+          git apply "$env:GITHUB_WORKSPACE/tools/logic-reader/legacy-strips.patch"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go mod vendor
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -mod=vendor -o "$env:CARGO_TARGET_DIR/release/monolith-logic-reader.exe" ./cmd/monolith-reader
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          tar -czf "$env:CARGO_TARGET_DIR/release/logic-reader-source.tar.gz" --exclude=.git --exclude=testdata .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $fixture = 'cmd/logicx-from-audio/template.logicx'
+          New-Item -ItemType Directory -Force "$fixture/Media/Audio Files" | Out-Null
+          New-Item -ItemType File -Force "$fixture/Media/Audio Files/Audio.wav" | Out-Null
+          $manifest = & "$env:CARGO_TARGET_DIR/release/monolith-logic-reader.exe" $fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $clip = ($manifest | ConvertFrom-Json).Clips[0]
+          if ($clip.Name -ne 'Audio' -or $clip.Beat -ne 0) { throw "Incorrect Logic fixture placement: $($clip | ConvertTo-Json -Compress)" }
+          $flat = Join-Path $env:RUNNER_TEMP "standalone-song"
+          New-Item -ItemType Directory -Force "$flat/Audio Files" | Out-Null
+          Copy-Item "$fixture/Alternatives/000/ProjectData" "$flat/Song.logicx"
+          Copy-Item "$fixture/Alternatives/000/MetaData.plist" $flat
+          Copy-Item "$fixture/Media/Audio Files/Audio.wav" "$flat/Audio Files/"
+          $flatManifest = & "$env:CARGO_TARGET_DIR/release/monolith-logic-reader.exe" "$flat/Song.logicx"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $flatClip = ($flatManifest | ConvertFrom-Json).Clips[0]
+          if ($flatClip.Beat -ne $clip.Beat -or !(Test-Path $flatClip.Path)) { throw "Standalone project media or position was lost" }
+          # Wrap the working fixture in a single-entry AppleSingle data fork.
+          python -c "from pathlib import Path; import struct,sys; p=Path(sys.argv[1]); b=p.read_bytes(); p.write_bytes(struct.pack('>II16xHIII',0x51600,0x20000,1,1,38,len(b))+b)" "$flat/Song.logicx"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wrapped = & "$env:CARGO_TARGET_DIR/release/monolith-logic-reader.exe" "$flat/Song.logicx"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (($wrapped | ConvertFrom-Json).Clips[0].Path -ne $flatClip.Path) { throw "AppleSingle lost its audio placement" }
+      - name: Package Windows installer
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $compiler)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if ($version -ne '3.3.60') { throw 'Wrong version for this isolated preview.' }
+          & $compiler "/DMyAppReleaseDir=$env:CARGO_TARGET_DIR\release" '/DMonolithAndroidPreview=1' src-tauri/installer/monolith.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = "release/Monolith-Setup-$version-android-preview.2-windows.exe"
+          if (!(Test-Path $installer)) { throw "Missing installer $installer" }
+          "MONOLITH_VERSION=$version" >> $env:GITHUB_ENV
+          "MONOLITH_INSTALLER=$installer" >> $env:GITHUB_ENV
+      - name: Verify installed payload and run the installed plug-in host
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'MONOLITH Preview install smoke'
+          $registryKeys = @(
+            'Registry::HKEY_CURRENT_USER\Software\Classes\.monolith',
+            'Registry::HKEY_CURRENT_USER\Software\Classes\.logicx',
+            'Registry::HKEY_CURRENT_USER\Software\Classes\Directory\shell\MonolithLogic'
+          )
+          function Snapshot-StableAssociations {
+            ($registryKeys | ForEach-Object {
+              $item = Get-Item -LiteralPath $_ -ErrorAction SilentlyContinue
+              if ($item) { [pscustomobject]@{ path=$_; names=@($item.GetValueNames()); data=@($item.GetValueNames() | ForEach-Object { $item.GetValue($_) }) } }
+              else { [pscustomobject]@{ path=$_; missing=$true } }
+            }) | ConvertTo-Json -Compress -Depth 4
+          }
+          $priorAssociations = Snapshot-StableAssociations
+          $argsLine = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART `"/DIR=$dest`""
+          $setup = Start-Process -FilePath $env:MONOLITH_INSTALLER -ArgumentList $argsLine -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)" }
+          if ((Snapshot-StableAssociations) -cne $priorAssociations) { throw 'The preview changed a stable file association.' }
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'MONOLITH Preview\MONOLITH.lnk'
+          if (!(Test-Path -LiteralPath $shortcut)) { throw 'Expected MONOLITH launcher under the isolated preview group.' }
+          $target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
+          if ($target -ine (Join-Path $dest 'Monolith Preview.exe')) { throw "MONOLITH launcher is not isolated: $target" }
+          $payload = @{
+            'monolith-daw.exe' = 'Monolith Preview.exe'
+            'monolith-logic-reader.exe' = 'monolith-logic-reader.exe'
+            'logic-reader-source.tar.gz' = 'licenses/logic-reader-source.tar.gz'
+          }
+          foreach ($file in $payload.Keys) {
+            $built = Get-FileHash -LiteralPath "$env:CARGO_TARGET_DIR/release/$file"
+            $installed = Get-FileHash -LiteralPath (Join-Path $dest $payload[$file])
+            if ($installed.Hash -ne $built.Hash) { throw "Installed payload differs: $file" }
+          }
+          python tests/plugin-host/check.py "$dest/Monolith Preview.exe" "$env:RUNNER_TEMP/fixture.clap"
+      - name: Verify detached workspace in installed Windows app
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $app = Join-Path $env:RUNNER_TEMP 'MONOLITH Preview install smoke\Monolith Preview.exe'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/windows/installed-editor-uia.ps1 -InstalledExe "$app"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify Android download cards in the exact installed Windows Preview
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $app = Join-Path $env:RUNNER_TEMP 'MONOLITH Preview install smoke\Monolith Preview.exe'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/windows/installed-announcements-uia.ps1 -InstalledExe "$app" -Evidence "$env:RUNNER_TEMP/announcements-proof"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-announcements-proof-${{ github.sha }}
+          path: ${{ runner.temp }}/announcements-proof/
+          if-no-files-found: ignore
+          retention-days: 5
+      - name: Stage the exact tested Windows installer and verification receipt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:MONOLITH_VERSION
+          $resource = (Get-Item -LiteralPath $env:MONOLITH_INSTALLER).VersionInfo
+          $peVersion = '{0}.{1}.{2}.{3}' -f $resource.FileMajorPart, $resource.FileMinorPart, $resource.FileBuildPart, $resource.FilePrivatePart
+          $expectedPe = '{0}.0' -f $version
+          if ($peVersion -cne $expectedPe) { throw "Unexpected Windows installer PE version: $peVersion (expected $expectedPe)." }
+          $stage = Join-Path $env:RUNNER_TEMP 'monolith-windows'
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          $leaf = Split-Path -Leaf $env:MONOLITH_INSTALLER
+          Copy-Item -LiteralPath $env:MONOLITH_INSTALLER -Destination (Join-Path $stage $leaf)
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $stage $leaf)).Hash.ToLowerInvariant()
+          @{ version=$version; preview='3.3.60-android-preview.2'; platform='windows'; gitSha=$env:GITHUB_SHA; asset=$leaf; sha256=$hash } |
+            ConvertTo-Json -Compress | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $stage 'receipt.json')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monolith-windows-preview-${{ github.sha }}
+          path: ${{ runner.temp }}/monolith-windows/
+          if-no-files-found: error
+          retention-days: 7
+
+  android:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/daw-preview-2-package'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      ORG_GRADLE_PROJECT_monolithAndroidPreview: 'true'
+      CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: '-C link-arg=-Wl,-z,max-page-size=16384'
+      CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS: '-C link-arg=-Wl,-z,max-page-size=16384'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-monolith-android
+      - name: Build isolated universal preview and verify identity before signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check-release.py
+          python3 tests/preview/android_preview_policy.py
+          npm run tauri -- android build --apk --target aarch64 x86_64 --ci
+          git diff --exit-code -- package-lock.json src-tauri/Cargo.lock
+          mapfile -t inputs < <(find src-tauri/gen/android/app/build/outputs/apk -type f -path '*/release/*-unsigned.apk' -print)
+          test "${#inputs[@]}" = 1
+          python3 scripts/check-android-preview.py "${inputs[0]}" --aapt2 "$MONOLITH_ANDROID_TOOLS/aapt2"
+          cp "${inputs[0]}" "$RUNNER_TEMP/monolith-android-preview-unsigned.apk"
+      - name: Check Android JNI load requirements on ARM64 and x86-64
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          for abi in arm64-v8a x86_64; do
+            lib="$scratch/$abi.so"
+            unzip -p "$RUNNER_TEMP/monolith-android-preview-unsigned.apk" "lib/$abi/libmonolith_daw_lib.so" > "$lib"
+            readelf -dW "$lib" > "$scratch/$abi.needed"
+            readelf --dyn-syms -W "$lib" > "$scratch/$abi.symbols"
+            if grep -Eq 'NEEDED.*libc\+\+_shared\.so' "$scratch/$abi.needed" ||
+               grep -Eq '[[:space:]]UND[[:space:]]+__cxa_pure_virtual([@[:space:]]|$)' "$scratch/$abi.symbols"; then
+              echo "The $abi package cannot load its Android native audio library." >&2
+              exit 1
+            fi
+            echo "PASS $abi JNI native audio library has no unbundled C++ runtime dependency."
+          done
+      - name: Sign with a disposable preview-only certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          stage="$RUNNER_TEMP/monolith-android-preview"
+          mkdir "$stage"
+          work="$(mktemp -d "$RUNNER_TEMP/monolith-preview-signing.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          export PREVIEW_KEY_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$PREVIEW_KEY_PASSWORD"
+          keytool -genkeypair -alias monolith-preview -keyalg RSA -keysize 2048 -validity 3650 \
+            -dname 'CN=MONOLITH Android Preview' -storetype PKCS12 -keystore "$work/preview.p12" \
+            -storepass:env PREVIEW_KEY_PASSWORD -keypass:env PREVIEW_KEY_PASSWORD >/dev/null
+          "$MONOLITH_ANDROID_TOOLS/zipalign" -f -P 16 4 "$RUNNER_TEMP/monolith-android-preview-unsigned.apk" "$work/aligned.apk"
+          apk="$stage/Monolith-Setup-3.3.60-android-preview.2-android.apk"
+          "$MONOLITH_ANDROID_TOOLS/apksigner" sign --ks "$work/preview.p12" --ks-key-alias monolith-preview \
+            --ks-pass env:PREVIEW_KEY_PASSWORD --key-pass env:PREVIEW_KEY_PASSWORD \
+            --v4-signing-enabled false --out "$apk" "$work/aligned.apk"
+          unset PREVIEW_KEY_PASSWORD
+          "$MONOLITH_ANDROID_TOOLS/zipalign" -c -P 16 4 "$apk"
+          "$MONOLITH_ANDROID_TOOLS/apksigner" verify --verbose --print-certs -Werr "$apk"
+          printf 'ANDROID_PREVIEW_APK=%s\n' "$apk" >> "$GITHUB_ENV"
+      - name: Install the exact signed preview and verify the native Studio is reachable
+        timeout-minutes: 18
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash tests/preview/android-preview-launch.sh "$ANDROID_PREVIEW_APK" phone
+          bash tests/preview/android-preview-launch.sh "$ANDROID_PREVIEW_APK" fold
+      - name: Verify signed Android preview and write runtime receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check-android-preview.py "$ANDROID_PREVIEW_APK" --aapt2 "$MONOLITH_ANDROID_TOOLS/aapt2" \
+            --signer "$MONOLITH_ANDROID_TOOLS/apksigner" --git-sha "$GITHUB_SHA" \
+            --emulator installed-studio-reached --receipt "$RUNNER_TEMP/monolith-android-preview/receipt.json"
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: android-preview-installed-proof-${{ github.sha }}
+          path: ${{ runner.temp }}/preview-installed-proof-*/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload exact signed Android candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: monolith-android-preview-${{ github.sha }}
+          path: ${{ runner.temp }}/monolith-android-preview/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: monolith-android-preview-diagnostics-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/monolith-android-emulator-*.log
+            ${{ runner.temp }}/preview-installed-proof-*/
+          if-no-files-found: ignore
+          retention-days: 7

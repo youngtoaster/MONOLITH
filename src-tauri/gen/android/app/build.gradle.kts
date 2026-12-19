@@ -28,7 +28,7 @@ android {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.monolith.daw"
         if (monolithAndroidPreview) {
-            applicationIdSuffix = ".preview"
+            applicationIdSuffix = ".preview2"
         }
         manifestPlaceholders["monolithAppLabel"] = "@string/app_name"
         manifestPlaceholders["monolithActivityLabel"] = "@string/main_activity_title"

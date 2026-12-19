@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.60
+
+- Open Android apps in Windows Preview → Announcements to see how the standalone **MONOLITH** DAW differs from **MONOLINK**, the local Wi-Fi companion. Scan the in-app QR or open/copy a verified public GitHub APK link.
+- **MONOLINK Preview** is a separate app. Pairing is disabled in its public preview; private test builds are never listed.
+- This Android DAW preview installs beside the earlier preview and stable app. It does not replace the earlier preview or migrate app data. Keep the earlier copy and back up project files before trying this test build.
+
 ## 3.3.59
 
 - First MONOLITH Android test preview, with the same Studio Black workspace, stock audio engine, and project model as the Windows app.

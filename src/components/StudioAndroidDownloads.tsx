@@ -53,7 +53,7 @@ export function StudioAndroidDownloads({ refreshKey = 0 }: { refreshKey?: number
           <h4>{product.name}</h4>
           <p>{product.about}</p>
           <p className="news-android-release">{checking ? 'Checking for a public APK…' : download
-            ? `${download.version} · ${download.channel === 'preview' ? 'Preview' : 'Stable'}`
+            ? `${download.version} · ${download.channel === 'preview' ? 'Preview' : 'Stable'}${key === 'monolink' ? ' · Pairing disabled' : ''}`
             : unverified ? 'Could not verify a public APK' : 'No verified public APK available'}</p>
           <button type="button" ref={node => { triggers.current[key] = node; }}
             aria-haspopup="dialog" onClick={() => setSelected(key)}>
@@ -117,6 +117,7 @@ function AndroidDownloadDialog({ product, download, checking, unverified, onDism
     {checking ? <p role="status">Checking for a public APK…</p> : download ? <>
       <p><strong>{download.version}</strong> · <span className="news-android-badge">{download.channel === 'preview'
         ? 'Android preview' : 'Stable Android release'}</span></p>
+      {product === 'monolink' && <p>This public preview has pairing disabled.</p>}
       <figure>
         <QRCodeSVG className="news-android-code" value={download.url} size={232} marginSize={4}
           level="M" fgColor="#000000" bgColor="#ffffff" title={`QR code for the ${name} APK`}

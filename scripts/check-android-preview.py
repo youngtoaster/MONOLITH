@@ -11,10 +11,10 @@ spec = importlib.util.spec_from_file_location("apk_checks", Path(__file__).with_
 apk_checks = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(apk_checks)
 
-PREVIEW_APP_ID = "com.monolith.daw.preview"
-VERSION = "3.3.59"
-PREVIEW = VERSION + "-android-preview.1"
-BUILD_CODE = 3003059
+PREVIEW_APP_ID = "com.monolith.daw.preview2"
+VERSION = "3.3.60"
+PREVIEW = VERSION + "-android-preview.2"
+BUILD_CODE = 3003060
 
 
 def verify_preview_manifest(badging):
@@ -50,8 +50,8 @@ def main():
     badging = subprocess.check_output([a.aapt2, "dump", "badging", str(a.apk)], text=True)
     verify_preview_manifest(badging)
     if a.receipt:
-        if not re.fullmatch(r"[a-f0-9]{40}", a.git_sha or "") or a.emulator not in {"not-run-qa-only"}:
-            raise ValueError("Missing exact source or QA-only marker for the signed APK receipt.")
+        if not re.fullmatch(r"[a-f0-9]{40}", a.git_sha or "") or a.emulator != "installed-studio-reached":
+            raise ValueError("Missing exact source or installed Studio verification for the signed APK receipt.")
         verified = subprocess.check_output([a.signer, "verify", "--verbose", "--print-certs", "-Werr", str(a.apk)], text=True)
         pins = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([\da-fA-F:]+)\s*$", verified, re.M)
         if len(pins) != 1:

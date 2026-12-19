@@ -2,7 +2,7 @@
 ; Build via:
 ;   ISCC.exe "/DMyAppReleaseDir=%LOCALAPPDATA%\monolith-target\release" monolith.iss
 
-#define MyAppVersion "3.3.59"
+#define MyAppVersion "3.3.60"
 #define MyAppPublisher "Monolith Audio"
 #define MyAppURL "https://github.com/youngtoaster/MONOLITH"
 #define MyAppName "MONOLITH"
@@ -44,7 +44,7 @@ AllowNoIcons=yes
 LicenseFile=
 OutputDir=..\..\release
 #ifdef MonolithAndroidPreview
-OutputBaseFilename=Monolith-Setup-{#MyAppVersion}-android-preview.1-windows
+OutputBaseFilename=Monolith-Setup-{#MyAppVersion}-android-preview.2-windows
 #else
 OutputBaseFilename=Monolith-Setup-{#MyAppVersion}
 #endif

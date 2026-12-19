@@ -4,7 +4,7 @@ set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true && test "${RUNNER_OS:-}" = Linux
 apk="$(realpath "$1")"
 test -f "$apk"
-profile=phone
+profile=${2:-phone}
 case "$profile" in
   phone) hardware=pixel_7; extra=(--rotate) ;;
   fold) hardware=pixel_fold; extra=() ;;
@@ -60,18 +60,9 @@ done
 test "$(timeout 3 adb -s "$device" shell getprop sys.boot_completed | tr -d '\r')" = 1
 adb -s "$device" shell input keyevent 82
 
-pkg=com.monolith.daw.preview
-adb -s "$device" install "$apk"
-activity="$(adb -s "$device" shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$pkg" | tr -d '\r' | tail -n 1)"
-test "$activity" = "$pkg/com.monolith.daw.MainActivity" || test "$activity" = "$pkg/.MainActivity"
-adb -s "$device" shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$activity" | grep -F 'Status: ok'
-for attempt in {1..20}; do
-  if adb -s "$device" shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F "$pkg/" >/dev/null &&
-     adb -s "$device" shell pidof "$pkg" >/dev/null; then break; fi
-  sleep 1
-done
-# Retain foreground for more than the first post-start animation frame.
-sleep 5
+pkg=com.monolith.daw.preview2
+python3 tests/android/installed-smoke.py --apk "$apk" --serial "$device" --package "$pkg" \
+  --profile "$profile" "${extra[@]}" --save-reopen --artifacts "$RUNNER_TEMP/preview-installed-proof-$profile"
 adb -s "$device" shell pidof "$pkg" >/dev/null
 adb -s "$device" shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F "$pkg/" >/dev/null
-echo 'PASS exact preview APK installed and stayed foreground on Android emulator.'
+echo "PASS exact signed Android Preview: installed $profile Studio, transport, native save and reopen."
