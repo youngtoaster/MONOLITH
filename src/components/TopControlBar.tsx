@@ -291,7 +291,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
       {/* Row 1: Brand, File/Save Menu, Transport & Hardware LCD */}
       <div className="studio-transport-row h-[52px] px-4 flex items-center justify-between gap-2.5">
       {/* Left Zone: Precision Brand, Portalized File Menu, Panel Toggles, Sculpted Transport */}
-      <div className="flex items-center gap-2 min-w-0 shrink-0">
+      <div className="studio-primary-controls flex items-center gap-2 min-w-0 shrink-0">
         <div className="studio-session-name flex items-center gap-2 pr-3 border-r border-white/[0.07]">
           {studioTheme === 'studio-black' && <img className="session-emblem" src={brandEmblem} alt="" />}
           <div className="session-nameplate">
@@ -301,7 +301,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
         </div>
 
         {/* File menu and Save */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="studio-file-controls flex items-center gap-1.5 shrink-0">
           <div className="relative" ref={menuRef}>
             <button
               type="button"
@@ -654,7 +654,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
         </div>
 
         {/* Workspace panel toggles in recessed hardware well */}
-        <div className="hw-well flex items-center rounded-[5px] p-[2px] gap-[2px]">
+        <div className="studio-panel-controls hw-well flex items-center rounded-[5px] p-[2px] gap-[2px]">
           <button
             type="button"
             aria-label="Toggle Left Inspector"
@@ -686,7 +686,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
         </div>
 
         {/* Unified Recessed Transport Deck */}
-        <div className="hw-well flex items-center rounded-[6px] p-[2px] gap-[2px]">
+        <div className="studio-play-controls hw-well flex items-center rounded-[6px] p-[2px] gap-[2px]">
           <button
             type="button"
             aria-label="Rewind to Start"

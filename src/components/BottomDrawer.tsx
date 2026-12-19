@@ -44,7 +44,7 @@ export const BottomDrawer: React.FC<{ detached: boolean; openingWindow: boolean;
       ref={drawerRef}
       data-expanded={!detached && drawerOpen && expanded}
       aria-label="Multi-Editor Drawer"
-      style={{ height: detached ? '100%' : drawerOpen ? dock.height : 38 }}
+      style={{ height: detached ? '100%' : drawerOpen ? dock.height : 'var(--studio-collapsed-drawer-height, 38px)' }}
       className="studio-drawer w-full border-t border-white/[0.08] flex flex-col shrink-0 z-20"
     >
       {drawerOpen && !expanded && !detached && <DockSplitter {...dock} setHeight={setDrawerHeight} />}
