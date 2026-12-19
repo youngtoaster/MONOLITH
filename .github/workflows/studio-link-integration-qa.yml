@@ -1,13 +1,15 @@
 name: Studio Link disabled integration QA
 on:
   push:
-    branches: [qa/studio-link-integration, qa/monolink-windows-native-smoke, qa/monolink-windows-physical-test, qa/monolink-windows-physical-wifi-uia]
+    branches: [qa/studio-link-integration, qa/monolink-windows-native-smoke, qa/monolink-windows-physical-test, qa/monolink-windows-physical-wifi-uia, qa/monolink-windows-private-delivery]
     paths:
       - .github/workflows/studio-link-integration-qa.yml
       - crates/monolith-lan-transport/**
       - src-tauri/**
       - src/**
       - tests/windows/installed-editor-uia.ps1
+      - tests/windows/package-monolink-private.ps1
+      - tests/windows/monolink-private-recipient.pem
 permissions:
   contents: read
 jobs:
@@ -33,7 +35,7 @@ jobs:
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --features studio-link-native-qa companion_transport_never_stops_a_take_or_replays_an_expired_action
 
       - name: Build and launch the QA-feature Windows app with public host still unavailable
-        if: github.ref == 'refs/heads/qa/monolink-windows-physical-wifi-uia'
+        if: github.ref == 'refs/heads/qa/monolink-windows-physical-wifi-uia' || github.ref == 'refs/heads/qa/monolink-windows-private-delivery'
         shell: pwsh
         timeout-minutes: 15
         run: |
@@ -43,7 +45,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build separate debug Windows tester and check explicit local host entry
-        if: github.ref == 'refs/heads/qa/monolink-windows-physical-wifi-uia'
+        if: github.ref == 'refs/heads/qa/monolink-windows-physical-wifi-uia' || github.ref == 'refs/heads/qa/monolink-windows-private-delivery'
         shell: pwsh
         timeout-minutes: 18
         run: |
@@ -53,3 +55,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/windows/installed-editor-uia.ps1 -InstalledExe src-tauri/target/debug/monolith-daw.exe -AssertMonoLinkAvailable -MainTitle "Monolith DAW - MonoLink QA"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Encrypt the tested Windows binary solely to the approved recipient
+        if: github.ref == 'refs/heads/qa/monolink-windows-private-delivery'
+        shell: pwsh
+        run: |
+          ./tests/windows/package-monolink-private.ps1 -RecipientPem tests/windows/monolink-private-recipient.pem -RecipientFingerprint 9b733d95e2a143202386c0a9ed937c579c76d76f94478e141db17b2765bb0f15
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/qa/monolink-windows-private-delivery'
+        with:
+          name: monolink-windows-private-ciphertext-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/monolink-windows-ciphertext/MonoLink-Windows-Host-QA.zip.cms
+            ${{ runner.temp }}/monolink-windows-ciphertext/receipt.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
