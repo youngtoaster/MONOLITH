@@ -121,6 +121,13 @@ body { margin: 0; }
   flex: 1 1 12rem;
 }
 .monolink-riff .riff-avatar { display: contents; }
+/* MonoLink greets once, then waits. The shared tap reaction remains lively
+   and silent; accessibility never has to track perpetual idle motion. */
+.monolink-riff .riff-avatar[data-talking='false'] .riff-avatar-art * {
+  animation-duration: 1.2s;
+  animation-iteration-count: 1;
+}
+
 .monolink-riff .riff-avatar[data-preview='true'] .riff-avatar-button {
   grid-column: 1;
   grid-row: 1 / span 2;

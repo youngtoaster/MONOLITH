@@ -113,6 +113,21 @@ with TemporaryDirectory(prefix="monolink-web-ui-") as directory:
                 exercise(page, f"http://127.0.0.1:{server.server_port}/", width, height, touch)
                 print(f"PASS {width}x{height}: production boot, gated pairing/session, controls, live resize, loss")
                 page.close()
+            moving = browser.new_page(viewport={"width":412,"height":861},
+                                      has_touch=True, is_mobile=True, reduced_motion="no-preference")
+            moving.goto(f"http://127.0.0.1:{server.server_port}/")
+            riff = moving.get_by_role("complementary", name="RIFF studio companion")
+            button = riff.get_by_role("button", name="Say hi to RIFF")
+            expect(button).to_be_visible()
+            figure = riff.locator(".riff-avatar-figure")
+            assert figure.evaluate("(node) => getComputedStyle(node).animationIterationCount") == "1"
+            assert figure.evaluate("(node) => getComputedStyle(node).animationDuration") == "1.2s"
+            button.tap()
+            expect(riff.get_by_text("Let’s make some noise!")).to_be_visible()
+            assert figure.evaluate("(node) => getComputedStyle(node).animationName") == "riff-hi"
+            expect(moving.get_by_role("button", name="Pair with Windows")).to_be_disabled()
+            moving.close()
+            print("PASS RIFF: one brief idle motion, silent visual tap response, pairing unchanged")
             browser.close()
     finally:
         server.shutdown()

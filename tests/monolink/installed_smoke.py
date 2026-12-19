@@ -4,6 +4,7 @@ import argparse
 import importlib.util
 from pathlib import Path
 import sys
+import subprocess
 
 from verify_apk import APP_ID, DAW_ID
 
@@ -39,12 +40,24 @@ def capture(report, name):
     except smoke.Failure as exc:
         print(f"MonoLink screenshot unavailable: {exc}", file=sys.stderr)
     try:
-        output = report.run("shell", "uiautomator", "dump", "--compressed",
-                            report.remote, timeout=15, permit_error=True)
-        raw = report.run("exec-out", "cat", report.remote, permit_error=True, binary=True)
-        if "dumped to:" in output.lower() and raw.startswith(b"<?xml"):
-            (report.artifacts / f"{name}.xml").write_bytes(raw)
-    except smoke.Failure as exc:
+        dump = subprocess.run(
+            [*report.command, "shell", "uiautomator", "dump", "--compressed", report.remote],
+            check=False, capture_output=True, text=True, timeout=16,
+        )
+        details = (dump.stdout + " " + dump.stderr).strip().lower()
+        if "dumped to:" in details:
+            raw = report.run("exec-out", "cat", report.remote, permit_error=True, binary=True)
+            if raw.lstrip().startswith((b"<?xml", b"<hierarchy")):
+                (report.artifacts / f"{name}.xml").write_bytes(raw)
+            else:
+                print("MonoLink hierarchy was reported but did not contain XML", file=sys.stderr)
+        else:
+            reason = "Android UIAutomator reported no idle state" if "idle" in details else (
+                "Android UIAutomator produced no fresh hierarchy")
+            print(f"MonoLink hierarchy unavailable: {reason} (exit {dump.returncode})", file=sys.stderr)
+    except subprocess.TimeoutExpired:
+        print("MonoLink hierarchy unavailable: bounded UIAutomator dump timed out", file=sys.stderr)
+    except (OSError, smoke.Failure) as exc:
         print(f"MonoLink hierarchy unavailable: {exc}", file=sys.stderr)
     try:
         window = report.run("shell", "dumpsys", "activity", "activities", timeout=10, permit_error=True)
