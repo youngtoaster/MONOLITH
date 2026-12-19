@@ -1,0 +1,57 @@
+# Windows native discovery lifecycle plan
+
+The QA lifecycle is inert and independent from manual Studio Link and device
+trust. It builds a DNS-SD record only for a confirmed nonzero Wi-Fi interface
+index and the exact private IPv4/port of an already live transport listener.
+The app must source that proof from its current selected Windows WLAN,
+adapter/route identity, Private profile and eligible active project; missing
+proof means no announcement. App or project shutdown and interface/route loss
+withdraw availability immediately. A replaced announcement must complete
+cleanup and the selected Wi-Fi must be positively reconfirmed before another
+registration. An uncertain cleanup is unavailable, with no wildcard retry.
+
+Proposed Windows implementation: use the system Windows 10+ Win32 DNS-SD
+functions via the `Win32_NetworkManagement_Dns` bindings in the existing
+`windows-sys 0.59` dependency and system `dnsapi.dll`. For the OS request,
+require the exact nonzero selected interface index and `unicastEnabled=false`:
+zero or an empty interface choice is not accepted. Construct only the private
+IPv4 record, no IPv6 address, service port, and one TXT property `v=1`. Supply
+both an ephemeral `MONOLITH Studio <suffix>._monolink._tcp.local` and a synthetic
+SRV target `monolink-<same-suffix>.local`, never the computer name as a
+fallback. Treat failure as unavailable; leave manual pairing usable and
+never change firewall policy.
+
+Use one worker-owned registration generation and keep the Windows request,
+cancellation data, callback context and service instance alive until the
+documented terminal callback or a separately verified cancellation retirement.
+The public cancellation docs do not promise a callback for every cancellation
+race: never drop ownership or treat the registration as retired just because
+the cancel API returned. Cancel a pending registration and deregister a
+late success using its original exact scope; mirror teardown for a completed
+registration. If cleanup cannot be confirmed, mark discovery unavailable and do not launch
+another announcement. Retain the exact lease needed to remove a late success. The independent transport must still reject
+commands and stop when eligibility changes. Handle process exit separately
+using the OS lifetime guarantee and retained callback ownership. No Win32
+bindings, socket, credential, advertisement or product wiring are included in
+this inert prototype.
+
+Before activation, verify the synthetic target actually resolves to exactly
+the Windows Wi-Fi IPv4 from Android (with no machine hostname), and capture
+DNS-SD packets on both the selected Wi-Fi and another active adapter. Assert
+the exact instance/TXT, no IPv6 or unicast DNS, no record on another interface,
+withdrawal on project close/unsafe state/network change/opt-out, stale-cache
+fail-closed behavior, and manual pairing after registration failure. These
+require a physical Windows and Samsung device; mocked effects cannot prove
+system mDNS scoping, resolution or deregistration.
+
+Microsoft references: [registration request](https://learn.microsoft.com/windows/win32/api/windns/ns-windns-dns_service_register_request),
+[construct service instance](https://learn.microsoft.com/windows/win32/api/windns/nf-windns-dnsserviceconstructinstance),
+[register](https://learn.microsoft.com/windows/win32/api/windns/nf-windns-dnsserviceregister),
+[deregister](https://learn.microsoft.com/windows/win32/api/windns/nf-windns-dnsservicederegister),
+[cancel registration](https://learn.microsoft.com/windows/win32/api/windns/nf-windns-dnsserviceregistercancel),
+[callback ownership](https://learn.microsoft.com/windows/win32/api/windns/nc-windns-dns_service_register_complete).
+
+Run the isolated adapter policy tests with
+`cargo test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --test windows_discovery_policy`.
+The test target imports the mock policy only; the normal transport library
+does not link it.
