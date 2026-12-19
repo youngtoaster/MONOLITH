@@ -36,4 +36,7 @@ for attempt in {1..90}; do
 done
 test "$(adb -s "$device" shell getprop sys.boot_completed | tr -d '\r')" = 1
 adb -s "$device" shell input keyevent 82
+if [[ "$profile" = phone ]]; then
+  ANDROID_SERIAL="$device" bash tests/android-stock-dsp/run.sh --android
+fi
 python3 tests/android/installed-smoke.py --apk "$apk" --serial "$device" --profile "$profile"   --save-reopen --artifacts "$RUNNER_TEMP/monolith-android-ui-$profile" "${extra[@]}"

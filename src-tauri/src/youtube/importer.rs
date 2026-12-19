@@ -277,6 +277,14 @@ async fn download_with_progress(
     Ok(())
 }
 
+#[cfg(target_os = "android")]
+pub async fn install_importer_tools_with_progress(
+    _progress: Option<&Channel<YouTubeTaskProgress>>,
+) -> Result<ImporterToolStatus, String> {
+    Err("YouTube Beat Tools are unavailable on Android. Import a local audio file instead.".into())
+}
+
+#[cfg(not(target_os = "android"))]
 pub async fn install_importer_tools_with_progress(
     progress: Option<&Channel<YouTubeTaskProgress>>,
 ) -> Result<ImporterToolStatus, String> {
@@ -527,6 +535,12 @@ async fn run_yt_metadata_lookup(url: &str, yt_bin: &Path) -> Result<(YtDlpDump, 
     Ok((meta, preview))
 }
 
+#[cfg(target_os = "android")]
+pub async fn fetch_youtube_video_info(_raw_url: &str) -> Result<YouTubeVideoInfo, String> {
+    Err("YouTube Beat Tools are unavailable on Android. Import a local audio file instead.".into())
+}
+
+#[cfg(not(target_os = "android"))]
 pub async fn fetch_youtube_video_info(raw_url: &str) -> Result<YouTubeVideoInfo, String> {
     let url = validate_youtube_url(raw_url)?;
     let status = get_importer_tool_status();
@@ -541,6 +555,16 @@ pub async fn fetch_youtube_video_info(raw_url: &str) -> Result<YouTubeVideoInfo,
     Ok(info)
 }
 
+#[cfg(target_os = "android")]
+pub async fn import_beat_from_youtube_with_progress_and_pcm(
+    _raw_url: &str,
+    _bundle_dir: &Path,
+    _progress: Option<&Channel<YouTubeTaskProgress>>,
+) -> Result<(SourceBeatMetadata, DecodedAudio), String> {
+    Err("YouTube Beat Tools are unavailable on Android. Import a local audio file instead.".into())
+}
+
+#[cfg(not(target_os = "android"))]
 pub async fn import_beat_from_youtube_with_progress_and_pcm(
     raw_url: &str,
     bundle_dir: &Path,

@@ -32,7 +32,7 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
   compact = false,
 }) => {
   const gradId = useId();
-  const dragRef = useRef<{ startY: number; startVal: number } | null>(null);
+  const dragRef = useRef<{ pointerId: number; startY: number; startVal: number } | null>(null);
   const norm = clamp((value - min) / (max - min || 1), 0, 1);
   const startAngle = -135;
   const endAngle = 135;
@@ -67,21 +67,22 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!e.isPrimary || e.button !== 0 || dragRef.current) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    dragRef.current = { startY: e.clientY, startVal: value };
+    dragRef.current = { pointerId: e.pointerId, startY: e.clientY, startVal: value };
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (!dragRef.current) return;
+    if (dragRef.current?.pointerId !== e.pointerId) return;
     const sensitivity = e.shiftKey ? 450 : 140;
     const dy = dragRef.current.startY - e.clientY;
     const delta = (dy / sensitivity) * (max - min);
     onChange(quantize(dragRef.current.startVal + delta));
   };
 
-  const handlePointerUp = () => {
-    dragRef.current = null;
+  const handlePointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (dragRef.current?.pointerId === e.pointerId) dragRef.current = null;
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
@@ -123,6 +124,8 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onLostPointerCapture={handlePointerUp}
         onDoubleClick={() => onChange(defaultValue)}
         onKeyDown={handleKeyDown}
         onWheel={(e) => {

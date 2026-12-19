@@ -7,6 +7,8 @@ on:
       - src-tauri/gen/android/**
       - tests/android/**
       - tests/android-ci/**
+      - tests/android-stock-dsp/**
+      - scripts/check-android-apk.py
       - .github/workflows/android-qa.yml
       - .github/actions/setup-monolith-android/**
   workflow_dispatch:
@@ -32,12 +34,14 @@ jobs:
         run: |
           set -euo pipefail
           python3 tests/android-ci/android_apk_checks.py
+          python3 -m unittest discover -s tests/android -p 'test_*.py'
           npm run tauri -- android build --debug --apk --target aarch64 x86_64 --ci
           git diff --exit-code -- package-lock.json src-tauri/Cargo.lock
           mapfile -t apks < <(find src-tauri/gen/android/app/build/outputs/apk -type f -path '*/debug/*.apk' -print)
           test "${#apks[@]}" = 1
           version="$(node -p "require('./package.json').version")"
           python3 scripts/check-android-apk.py --qa-only --apk "${apks[0]}" --version "$version" --config src-tauri/tauri.conf.json --aapt2 "$MONOLITH_ANDROID_TOOLS/aapt2" --apksigner "$MONOLITH_ANDROID_TOOLS/apksigner"
+          "$MONOLITH_ANDROID_TOOLS/zipalign" -c -P 16 4 "${apks[0]}"
           cp "${apks[0]}" "$RUNNER_TEMP/Monolith-$version-ANDROID-QA-DEBUG.apk"
           printf 'ANDROID_QA_APK=%s\n' "$RUNNER_TEMP/Monolith-$version-ANDROID-QA-DEBUG.apk" >> "$GITHUB_ENV"
       - name: Exercise the exact QA APK on separate phone and real fold AVD profiles

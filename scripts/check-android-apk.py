@@ -3,12 +3,14 @@ import argparse
 import hashlib
 import json
 import re
+import struct
 import subprocess
 from pathlib import Path
 from zipfile import ZipFile
 
 APP_ID = "com.monolith.daw"
-ABIS = {"arm64-v8a", "x86_64"}
+ABIS = {"arm64-v8a": 183, "x86_64": 62}
+PAGE_SIZE = 16_384
 
 
 def stable_code(version, config):
@@ -49,6 +51,33 @@ def signer_fingerprint(text, expected):
     return pin
 
 
+def check_native_elf(lib, abi):
+    header = lib.read(64)
+    if len(header) != 64 or not header.startswith(b"\x7fELF\x02\x01\x01"):
+        raise ValueError("APK native library is not a little-endian ELF64 object.")
+    kind, machine = struct.unpack_from("<HH", header, 16)
+    if kind != 3 or machine != ABIS[abi]:
+        raise ValueError("APK native library architecture does not match its ABI.")
+    phoff = struct.unpack_from("<Q", header, 32)[0]
+    phsize, count = struct.unpack_from("<HH", header, 54)
+    if phoff < 64 or phoff > 4096 or phsize != 56 or not 1 <= count <= 128:
+        raise ValueError("Invalid native program header table.")
+    lib.seek(phoff)
+    seen_load = False
+    for _ in range(count):
+        data = lib.read(phsize)
+        if len(data) != phsize:
+            raise ValueError("Truncated native program header table.")
+        typ, _, offset, vaddr, _, _, _, align = struct.unpack("<IIQQQQQQ", data)
+        if typ != 1:
+            continue
+        seen_load = True
+        if align < PAGE_SIZE or align & (align - 1) or offset % align != vaddr % align:
+            raise ValueError("APK contains a native library not compatible with 16 KB page sizes.")
+    if not seen_load:
+        raise ValueError("APK native library has no loadable segments.")
+
+
 def check_archive(apk):
     with ZipFile(apk) as z:
         entries = z.namelist()
@@ -57,9 +86,12 @@ def check_archive(apk):
         libraries = {abi: False for abi in ABIS}
         for entry in entries:
             if entry.startswith("lib/") and entry.endswith(".so"):
-                _, abi, _ = entry.split("/", 2)
-                if abi not in libraries:
-                    raise ValueError("Unexpected ABI in the universal Android APK.")
+                parts = entry.split("/")
+                if len(parts) != 3 or parts[1] not in libraries:
+                    raise ValueError("Unexpected native library path or ABI in the universal Android APK.")
+                _, abi, _ = parts
+                with z.open(entry) as lib:
+                    check_native_elf(lib, abi)
                 libraries[abi] = True
         if not all(libraries.values()):
             raise ValueError("Universal APK is missing native ARM64 or x86-64 libraries.")

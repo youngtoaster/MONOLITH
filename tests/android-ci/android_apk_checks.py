@@ -1,4 +1,6 @@
 import importlib.util
+import io
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +10,15 @@ FILE = Path(__file__).resolve().parents[2] / "scripts/check-android-apk.py"
 spec = importlib.util.spec_from_file_location("apk_check", FILE)
 apk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(apk)
+
+
+def elf(machine, align=16_384, offset=0, vaddr=0, load_type=1):
+    header = bytearray(64)
+    header[:7] = b"\x7fELF\x02\x01\x01"
+    struct.pack_into("<HH", header, 16, 3, machine)
+    struct.pack_into("<Q", header, 32, 64)
+    struct.pack_into("<HH", header, 54, 56, 1)
+    return header + struct.pack("<IIQQQQQQ", load_type, 5, offset, vaddr, 0, 0, 0, align)
 
 
 class ApkCheckTests(unittest.TestCase):
@@ -43,12 +54,21 @@ class ApkCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             file = Path(tmp) / "fixture.apk"
             with ZipFile(file, "w") as z:
-                z.writestr("lib/arm64-v8a/libmonolith.so", b"not real")
+                z.writestr("lib/arm64-v8a/libmonolith.so", elf(183))
             with self.assertRaises(ValueError):
                 apk.check_archive(file)
             with ZipFile(file, "a") as z:
-                z.writestr("lib/x86_64/libmonolith.so", b"not real")
+                z.writestr("lib/x86_64/libmonolith.so", elf(62))
             apk.check_archive(file)
+
+    def test_native_elf_load_segments_support_16k_pages(self):
+        apk.check_native_elf(io.BytesIO(elf(183, offset=32_768, vaddr=16_384)), "arm64-v8a")
+        for data in (
+            elf(62), elf(183, align=4096), elf(183, offset=4096), elf(183, load_type=2),
+            elf(183)[:-1], b"not an ELF",
+        ):
+            with self.assertRaises(ValueError):
+                apk.check_native_elf(io.BytesIO(data), "arm64-v8a")
 
 
 if __name__ == "__main__":
