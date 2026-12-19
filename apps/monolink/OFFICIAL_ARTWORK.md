@@ -18,5 +18,9 @@ DAW artwork and package are unchanged.
   layer. Standard and round launcher resources resolve to the same image.
 
 MonoLink reuses the existing silent RIFF avatar only while disconnected and
-the pairing dialog is closed. Hide/Show is stored as a separate local MonoLink
-preference. It needs no project, account, or network information.
+the pairing dialog is closed. Tap the docked avatar for a three-second lap
+through the app's safe-area corners and back. On reduced motion, the same
+button gives a static reply with no lap or timer. Hide/Show is a separate local
+MonoLink preference; backgrounding, opening pairing, or resizing stops the lap.
+The animation is inside the app and cannot intercept controls. RIFF needs no
+project, account, or network information.

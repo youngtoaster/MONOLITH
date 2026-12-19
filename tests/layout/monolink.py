@@ -33,9 +33,11 @@ def exercise(page, url, width, height, touch):
     greet = riff.get_by_role("button", name="Say hi to RIFF")
     expect(greet).to_be_visible()
     assert greet.bounding_box()["height"] >= 44
-    assert riff.locator(".riff-avatar-figure").evaluate("(node) => getComputedStyle(node).animationName") == "none"
+    assert riff.locator(".monolink-riff-dock .riff-avatar-figure").evaluate("(node) => getComputedStyle(node).animationName") == "none"
     activate(greet)
     expect(riff.get_by_text("Let’s make some noise!")).to_be_visible()
+    expect(riff.locator(".monolink-riff-content")).to_have_attribute("data-lap-running", "false")
+    assert riff.locator(".monolink-riff-lap-actor").evaluate("(node) => node.getAnimations().length") == 0
     expect(page.get_by_role("button", name="Pair with Windows")).to_be_disabled()
     activate(riff.get_by_role("button", name="Hide RIFF"))
     expect(greet).to_have_count(0)
@@ -118,16 +120,55 @@ with TemporaryDirectory(prefix="monolink-web-ui-") as directory:
             moving.goto(f"http://127.0.0.1:{server.server_port}/")
             riff = moving.get_by_role("complementary", name="RIFF studio companion")
             button = riff.get_by_role("button", name="Say hi to RIFF")
-            expect(button).to_be_visible()
-            figure = riff.locator(".riff-avatar-figure")
-            assert figure.evaluate("(node) => getComputedStyle(node).animationIterationCount") == "1"
-            assert figure.evaluate("(node) => getComputedStyle(node).animationDuration") == "1.2s"
+            panel = riff.locator(".monolink-riff-content")
+            actor = riff.locator(".monolink-riff-lap-actor")
+            assert actor.evaluate("(node) => getComputedStyle(node).pointerEvents") == "none"
+            expect(panel).to_have_attribute("data-lap-running", "false")
             button.tap()
             expect(riff.get_by_text("Let’s make some noise!")).to_be_visible()
-            assert figure.evaluate("(node) => getComputedStyle(node).animationName") == "riff-hi"
-            expect(moving.get_by_role("button", name="Pair with Windows")).to_be_disabled()
+            expect(panel).to_have_attribute("data-lap-running", "true")
+            assert actor.evaluate("""
+              (node) => {
+                const a = node.getAnimations()[0];
+                const frames = a.effect.getKeyframes();
+                return a.effect.getTiming().iterations === 1 &&
+                  a.effect.getTiming().duration === 3000 &&
+                  frames[0].transform === frames.at(-1).transform &&
+                  new Set(frames.map(f => f.transform)).size >= 6;
+              }
+            """)
+            # Measure real visual bounds at the four perimeter positions.
+            for at in (960, 1500, 2040, 2520):
+                assert actor.evaluate("""
+                  (node, at) => {
+                    const a = node.getAnimations()[0]; a.pause(); a.currentTime = at;
+                    const r = node.getBoundingClientRect();
+                    return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+                  }
+                """, at)
+            moving.set_viewport_size({"width":720,"height":800})
+            expect(panel).to_have_attribute("data-lap-running", "false")
+            assert actor.evaluate("(node) => node.getAnimations().length") == 0
+            button.tap()
+            expect(panel).to_have_attribute("data-lap-running", "true")
+            actor.evaluate("(node) => node.getAnimations()[0].finish()")
+            expect(panel).to_have_attribute("data-lap-running", "false")
+            button.tap()
+            expect(panel).to_have_attribute("data-lap-running", "true")
+            riff.get_by_role("button", name="Hide RIFF").tap()
+            expect(actor).to_have_count(0)
+            riff.get_by_role("button", name="Show RIFF").tap()
+            expect(panel).to_have_attribute("data-lap-running", "false")
+            moving.goto(f"http://127.0.0.1:{server.server_port}/fixture.html")
+            riff.get_by_role("button", name="Say hi to RIFF").tap()
+            expect(panel).to_have_attribute("data-lap-running", "true")
+            assert moving.evaluate("monoLinkFixture.actions.length") == 0
+            moving.get_by_role("button", name="Pair with Windows").tap()
+            expect(moving.get_by_role("dialog", name="Studio Link")).to_be_visible()
+            expect(actor).to_have_count(0)
+            assert moving.evaluate("monoLinkFixture.actions.length") == 0
             moving.close()
-            print("PASS RIFF: one brief idle motion, silent visual tap response, pairing unchanged")
+            print("PASS RIFF: finite safe-edge lap, dock return, Fold resize, hide and pairing cancellation")
             browser.close()
     finally:
         server.shutdown()
