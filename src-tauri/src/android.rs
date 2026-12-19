@@ -66,3 +66,53 @@ pub(crate) async fn request_microphone(app: &AppHandle) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[derive(Deserialize, serde::Serialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct LanWifiSnapshot {
+    network_handle: String,
+    interface_name: String,
+    local_ipv4: std::net::Ipv4Addr,
+    prefix: u8,
+    peer_ipv4: std::net::Ipv4Addr,
+}
+
+// Called only by native code. A connect worker must pass the peer from the
+// parsed invitation, then revalidate this snapshot for the socket lifetime.
+#[allow(dead_code)]
+pub(crate) async fn probe_lan_wifi(
+    app: &AppHandle,
+    peer: std::net::Ipv4Addr,
+) -> Result<LanWifiSnapshot, String> {
+    if !peer.is_private() {
+        return Err("LAN pairing requires a private IPv4 destination.".into());
+    }
+    let snapshot: LanWifiSnapshot = tokio::time::timeout(
+        std::time::Duration::from_millis(800),
+        invoke(app, "probeLanWifi", serde_json::json!({ "peerIpv4": peer.to_string() })),
+    )
+    .await
+    .map_err(|_| "Android Wi-Fi route verification timed out.".to_string())??;
+    let prefix = snapshot.prefix;
+    if !(16..=30).contains(&prefix)
+        || snapshot.peer_ipv4 != peer
+        || !snapshot.local_ipv4.is_private()
+        || snapshot.local_ipv4 == peer
+        || snapshot.interface_name.is_empty()
+        || !snapshot.network_handle.parse::<u64>().is_ok_and(|handle| handle != 0)
+    {
+        return Err("Android Wi-Fi route is not eligible for LAN pairing.".into());
+    }
+    let mask = u32::MAX << (32 - prefix);
+    let source = u32::from(snapshot.local_ipv4);
+    let destination = u32::from(peer);
+    if source & mask != destination & mask
+        || [source, destination].iter().any(|address| {
+            let host = address & !mask;
+            host == 0 || host == !mask
+        })
+    {
+        return Err("The peer is not on this Android Wi-Fi subnet.".into());
+    }
+    Ok(snapshot)
+}

@@ -1517,6 +1517,13 @@ fn create_app_state() -> AppState {
     }
 }
 
+// A truthful capability gate: platform verification and app integration
+// are prerequisites. No network commands are exposed in this build.
+#[tauri::command]
+fn get_lan_native_capability() -> bool {
+    false
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -1616,6 +1623,7 @@ pub fn run() {
         })
         .manage(discord_daw_presence::DawDiscordPresence::default())
         .invoke_handler(tauri::generate_handler![
+            get_lan_native_capability,
             discord_daw_presence::get_discord_daw_presence_capability,
             discord_daw_presence::set_discord_daw_presence,
             start_telemetry_stream,

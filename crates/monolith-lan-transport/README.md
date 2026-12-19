@@ -44,3 +44,30 @@ No public addresses, discovery, NAT traversal, UPnP, or relay.
   approved remote view/commands, denial/replay/revocation on device, network
   change, VPN/mobile data, and when permissions are denied. Tests here prove
   local transport primitives only, not device, firewall, UI or Android Wi-Fi gate.
+
+## Platform-adapter groundwork
+
+The crate now contains a Windows native selection, a pre-TLS peer route
+check, and managed host revocation. It retains exactly the selected Windows
+LUID, index, IPv4 address, prefix, NIC GUID and network GUID. Adapters lacking
+explicit physical/operational status fail closed. The Windows IP Helper best
+route must win on that NIC and be on-link (no gateway); checks repeat at
+connection and during an independent 250 ms lease monitor. This does not
+modify the OS firewall or its network profile. Reject Wi-Fi Direct, VPN or
+routed guests that do not prove the exact native direct route.
+
+The Android Kotlin plugin probes the current default Wi-Fi handle, rejects
+VPN/cellular/Ethernet or ambiguous/routed links, and confirms the most-specific
+on-link IPv4 path. Only app-native code invokes this probe. The Rust socket
+adapter binds the handle using `android_setsocknetwork` before TCP connect,
+then retains a monitor lease; new WifiRoute snapshots must match exactly or
+the descriptor is shut down. No process-wide route binding or fallback.
+The Tauri probe times out rather than keep an unchecked lease.
+
+`get_lan_native_capability` is false unconditionally. No start/connect/approve
+command is registered, and the crate is intentionally not linked from the app
+manifest yet. Next integration: attach the Tauri event/worker lifecycle and
+bounded session projection, add Windows private-profile/link cases and Android
+real Wi-Fi/route/permission changes (API 26 through 37), then prove the exact
+installed Windows + Android endpoints. A private address/proximity check is
+not a guarantee about physical adjacency in centrally routed networks.
