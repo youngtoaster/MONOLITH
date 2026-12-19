@@ -1,0 +1,33 @@
+name: MONOLINK Windows Nearby sealed delivery
+on:
+  push:
+    branches: [qa/monolink-windows-nearby-sealed]
+permissions:
+  contents: read
+jobs:
+  build-seal:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/monolink-windows-nearby-sealed'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 76d34b03853a33e033fac501cb933032ab137600
+          path: verified-windows-proof
+          persist-credentials: false
+      - name: Verify pinned recipient; build and seal exact x64 debug proof with no network operation
+        shell: pwsh
+        run: ./tests/windows/seal-nearby-windows.ps1
+      - name: Upload ciphertext and sanitized receipt only
+        uses: actions/upload-artifact@v4
+        with:
+          name: monolink-windows-nearby-sealed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/monolink-windows-nearby-sealed/monolink-nearby-windows.zip.cms
+            ${{ runner.temp }}/monolink-windows-nearby-sealed/sealed-receipt.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
