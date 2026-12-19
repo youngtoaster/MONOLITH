@@ -39,6 +39,30 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not interchangeable"):
             verify_apk.verify_badging(BADGING.replace("com.monolith.monolink", "com.monolith.daw"), "shell")
 
+    def test_receiver_permission_is_exact_and_signature_only(self):
+        permission = verify_apk.ANDROIDX_RECEIVER_PERMISSION
+        badge = f"uses-permission: name='{permission}'\n"
+        declaration = ("N: android=http://schemas.android.com/apk/res/android\n"
+                       "  E: manifest (line=1)\n"
+                       "    E: permission (line=3)\n"
+                       f'      A: android:name(0x01010003)="{permission}" (Raw: "{permission}")\n'
+                       "      A: android:protectionLevel(0x01010009)=(type 0x11)0x2\n")
+        self.assertEqual(verify_apk.verify_badging(LAN_BADGING + badge, "lan",
+                         manifest_tree=declaration), ("1", "0.1.0"))
+        for text, tree in ((badge, ""), (badge, declaration.replace("0x2\n", "0x1\n")),
+                           (badge, declaration.replace("0x2\n", "0x12\n")),
+                           (badge, declaration + declaration[declaration.index("    E: permission"):]),
+                           (badge, declaration.replace("    E: permission", "    E: application\n      E: permission")),
+                           (badge, declaration.replace(permission, "com.monolith.daw.similar")),
+                           (badge + badge, declaration),
+                           (badge.replace("uses-permission:", "uses-permission-sdk-23:"), declaration)):
+            with self.subTest(text=text, tree=tree), self.assertRaises(ValueError):
+                verify_apk.verify_badging(LAN_BADGING + text, "lan", manifest_tree=tree)
+        with self.assertRaises(ValueError):
+            verify_apk.verify_badging(LAN_BADGING + badge +
+                                      "uses-permission: name='android.permission.RECORD_AUDIO'\n",
+                                      "lan", manifest_tree=declaration)
+
     def test_false_only_cleartext(self):
         verify_apk.verify_cleartext("A: android:usesCleartextTraffic(0x010104ec)=(type 0x12)0x0")
         with self.assertRaises(ValueError):

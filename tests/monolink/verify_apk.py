@@ -14,10 +14,11 @@ APP_ID = "com.monolith.monolink"
 DAW_ID = "com.monolith.daw"
 ABIS = {"arm64-v8a": 183, "x86_64": 62}
 LAN_PERMISSIONS = {"android.permission.ACCESS_NETWORK_STATE", "android.permission.INTERNET"}
+ANDROIDX_RECEIVER_PERMISSION = APP_ID + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
 FORBIDDEN_ASSET = re.compile(r"(?:^|[/_.-])(?:daw|cpal|oboe|logic-reader|vst3|clap)(?:[/_.-]|$)", re.I)
 
 
-def verify_badging(text, phase, allow_debug=False):
+def verify_badging(text, phase, allow_debug=False, *, manifest_tree=None):
     packages = re.findall(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", text, re.M)
     if len(packages) != 1 or packages[0][0] != APP_ID:
         raise ValueError("Expected MonoLink only; a MONOLITH APK is not interchangeable.")
@@ -33,10 +34,54 @@ def verify_badging(text, phase, allow_debug=False):
     if not allow_debug and re.search(r"^application-debuggable\s*$", text, re.M):
         raise ValueError("Debuggable APK refused; pass --allow-debug only for isolated QA.")
     requests = re.findall(r"^uses-permission[^:]*: name='([^']+)'", text, re.M)
-    wanted = LAN_PERMISSIONS if phase == "lan" else set()
+    wanted = set(LAN_PERMISSIONS) if phase == "lan" else set()
+    if ANDROIDX_RECEIVER_PERMISSION in requests:
+        ordinary = re.findall(r"^uses-permission: name='([^']+)'", text, re.M)
+        if ordinary.count(ANDROIDX_RECEIVER_PERMISSION) != 1 or not manifest_tree:
+            raise ValueError("AndroidX receiver permission lacks its own signature-only declaration.")
+        verify_androidx_receiver(manifest_tree)
+        wanted.add(ANDROIDX_RECEIVER_PERMISSION)
     if len(set(requests)) != len(requests) or set(requests) != wanted:
         raise ValueError("APK must request only the exact permissions for this MonoLink phase.")
     return code, version
+
+
+def verify_androidx_receiver(tree):
+    # AndroidX uses this exact app-owned signature permission as a fallback for
+    # receivers not exported to other apps. It grants no Android platform access.
+    # Validate the structured declaration from the same binary manifest, not a
+    # suffix match, a declared permission from another app, or an opaque badge.
+    sections = []
+    stack = []
+    for line in tree.splitlines():
+        node = re.match(r"^( *)E: (\S+)", line)
+        if node:
+            indent = len(node[1])
+            while stack and stack[-1][0] >= indent:
+                stack.pop()
+            parent = [tag for _, tag, _ in stack]
+            attributes = []
+            stack.append((indent, node[2], attributes))
+            if parent == ["manifest"] and node[2] == "permission":
+                sections.append(attributes)
+            continue
+        attr = re.match(r"^( *)A: android:(name|protectionLevel)(?:\(0x[\da-fA-F]+\))?=(.*)$", line)
+        if attr and stack and len(attr[1]) > stack[-1][0]:
+            stack[-1][2].append((attr[2], attr[3]))
+    identity = re.escape(ANDROIDX_RECEIVER_PERMISSION)
+    exact_name = re.compile(rf'"{identity}"(?: \(Raw: "{identity}"\))?')
+    declarations = [
+        fields for fields in sections if any(
+            attr == "name" and exact_name.fullmatch(value) for attr, value in fields
+        )
+    ]
+    if len(declarations) != 1:
+        raise ValueError("Expected one direct AndroidX receiver permission declaration.")
+    names = [value for attr, value in declarations[0] if attr == "name"]
+    levels = [value for attr, value in declarations[0] if attr == "protectionLevel"]
+    if (len(names) != 1 or len(levels) != 1 or
+            not re.fullmatch(r"\(type 0x1[01]\)0x0*2", levels[0])):
+        raise ValueError("AndroidX receiver permission must be exclusively signature-protected.")
 
 
 def verify_cleartext(tree):
@@ -121,12 +166,13 @@ def main():
     parser.add_argument("--signer-sha256")
     args = parser.parse_args()
     try:
+        manifest_tree = subprocess.check_output(
+            [args.aapt2, "dump", "xmltree", "--file", "AndroidManifest.xml", str(args.apk)],
+            text=True, timeout=25)
         code, version = verify_badging(subprocess.check_output(
             [args.aapt2, "dump", "badging", str(args.apk)], text=True, timeout=25),
-            args.phase, args.allow_debug)
-        verify_cleartext(subprocess.check_output(
-            [args.aapt2, "dump", "xmltree", "--file", "AndroidManifest.xml", str(args.apk)],
-            text=True, timeout=25))
+            args.phase, args.allow_debug, manifest_tree=manifest_tree)
+        verify_cleartext(manifest_tree)
         verify_archive(args.apk, args.lib)
         signer = verify_signer(subprocess.check_output([
             args.apksigner, "verify", "--verbose", "--print-certs", "-Werr", str(args.apk)
