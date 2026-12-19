@@ -14,6 +14,11 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Opt in only for a separately installable, explicitly signed preview APK.
+// Keep the namespace unchanged for Tauri JNI and Kotlin classes.
+val monolithAndroidPreview = providers.gradleProperty("monolithAndroidPreview")
+    .map { it.toBooleanStrict() }.orElse(false).get()
+
 android {
     compileSdk = 36
     namespace = "com.monolith.daw"
@@ -22,6 +27,11 @@ android {
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.monolith.daw"
+        if (monolithAndroidPreview) {
+            applicationIdSuffix = ".preview"
+        }
+        manifestPlaceholders["monolithAppLabel"] = if (monolithAndroidPreview) "MONOLITH Preview" else "@string/app_name"
+        manifestPlaceholders["monolithActivityLabel"] = if (monolithAndroidPreview) "MONOLITH Preview" else "@string/main_activity_title"
         minSdk = 26
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

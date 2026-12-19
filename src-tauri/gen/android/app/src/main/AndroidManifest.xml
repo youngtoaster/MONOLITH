@@ -9,7 +9,7 @@
 
     <application
         android:icon="@mipmap/ic_launcher"
-        android:label="@string/app_name"
+        android:label="${monolithAppLabel}"
         android:allowBackup="false"
         android:theme="@style/Theme.monolith_daw"
         android:usesCleartextTraffic="${usesCleartextTraffic}">
@@ -18,8 +18,8 @@
             android:launchMode="singleTask"
             android:resizeableActivity="true"
             android:windowSoftInputMode="adjustResize"
-            android:label="@string/main_activity_title"
-            android:name=".MainActivity"
+            android:label="${monolithActivityLabel}"
+            android:name="com.monolith.daw.MainActivity"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
