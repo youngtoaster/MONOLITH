@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod dsp;
 pub mod midi;
+mod discord_daw_presence;
 mod flstudio;
 pub mod plugins;
 pub mod project;
@@ -1423,6 +1424,7 @@ pub fn run() {
                 }
             }
         })
+        .manage(discord_daw_presence::DawDiscordPresence::default())
         .manage(AppState {
             graph_update: tokio::sync::Mutex::new(()),
             exports: ExportJobs::default(),
@@ -1432,6 +1434,8 @@ pub fn run() {
             midi_monitor_rx: std::sync::Arc::new(Mutex::new(ui_midi_rx)),
         })
         .invoke_handler(tauri::generate_handler![
+            discord_daw_presence::get_discord_daw_presence_capability,
+            discord_daw_presence::set_discord_daw_presence,
             start_telemetry_stream,
             start_midi_monitor_stream,
             transport_command,
@@ -1524,6 +1528,13 @@ pub fn run() {
             check_for_updates,
             download_and_install_update,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Monolith DAW");
+        .build(tauri::generate_context!())
+        .expect("error while building Monolith DAW")
+        .run(|app, event| {
+            use tauri::Manager;
+            if matches!(event, tauri::RunEvent::Exit) {
+                let presence = app.state::<discord_daw_presence::DawDiscordPresence>();
+                tauri::async_runtime::block_on(presence.shutdown());
+            }
+        });
 }

@@ -1,0 +1,47 @@
+name: Windows solo Discord display QA
+
+on:
+  push:
+    branches: [qa/solo-discord-presence]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: monolith-solo-discord-qa
+  cancel-in-progress: true
+
+jobs:
+  solo-discord:
+    if: github.ref == 'refs/heads/qa/solo-discord-presence'
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Check frontend source and production bundle
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+      - name: Check solo status through the isolated native named pipe
+        shell: pwsh
+        run: |
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib discord_daw_presence::tests -- --nocapture
+      - name: Check the desktop setting in Edge
+        shell: pwsh
+        run: |
+          python -m pip install playwright==1.56.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/layout/studio-settings.py
