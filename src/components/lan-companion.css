@@ -1,0 +1,89 @@
+.lan-companion {
+  --lan-line: #36515c;
+  --lan-accent: #96e8eb;
+  --lan-muted: #b0c2cc;
+  min-inline-size: 0;
+  inline-size: 100%;
+  max-inline-size: 76rem;
+  margin-inline: auto;
+  padding: clamp(11px, 2vw, 24px);
+  border-radius: 14px;
+  border: 1px solid var(--lan-line);
+  background: radial-gradient(ellipse at 74% 0%, #213d48 0%, #111c24 66%);
+  color: #f2f7f8;
+}
+.lan-companion *, .lan-companion *::before, .lan-companion *::after { box-sizing: border-box; }
+.lan-companion > header, .lan-companion-status { display: flex; align-items: center; gap: 12px; }
+.lan-companion > header { margin-block-end: 15px; }
+.lan-companion h2, .lan-companion h3, .lan-companion h4, .lan-companion p { margin: 0; }
+.lan-companion h2 { font-size: clamp(22px, 3vw, 34px); font-weight: 760; }
+.lan-companion h3 { overflow-wrap: anywhere; font-size: clamp(16px, 2.4vw, 24px); }
+.lan-companion h4 { font-size: 15px; font-weight: 680; }
+.lan-companion-icon {
+  display: grid; flex: none; place-items: center; inline-size: 48px; block-size: 48px;
+  border: 1px solid var(--lan-line); border-radius: 11px; background: #182e37; color: var(--lan-accent);
+}
+.lan-companion-kicker { color: var(--lan-accent); font-size: 11px; font-weight: 700; letter-spacing: .075em; overflow-wrap: anywhere; }
+.lan-companion-status { justify-content: space-between; flex-wrap: wrap; padding-block: 8px 13px; }
+.lan-companion-status > div { flex: 1 1 12rem; min-inline-size: 0; }
+.lan-companion button, .lan-companion input, .lan-companion select {
+  border: 1px solid var(--lan-line); background: #142831; color: #eff8fa; border-radius: 8px;
+  min-block-size: 44px; min-inline-size: 44px; max-inline-size: 100%; touch-action: manipulation;
+}
+.lan-companion button { padding: 6px 11px; font-size: 13px; font-weight: 650; }
+.lan-companion button:not(:disabled):hover { border-color: var(--lan-accent); }
+.lan-companion button[aria-pressed=true] { background: #295664; border-color: #6bd1d6; color: #fff; }
+.lan-companion :is(button,select,input):disabled { color: #afc0c8; background: #17232a; opacity: .7; }
+.lan-companion :is(button,select,input):focus-visible { outline: 2px solid var(--lan-accent); outline-offset: 2px; }
+.lan-companion input:not([type=range]), .lan-companion select { padding: 5px 8px; color-scheme: dark; }
+.lan-companion-modes {
+  display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; margin-block-end: 12px;
+}
+.lan-companion-modes button {
+  display: flex; align-items: center; justify-content: center; gap: 7px; min-inline-size: 0;
+}
+.lan-companion-modes svg { flex: none; }
+.lan-companion-controls { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; }
+.lan-companion-card {
+  display: grid; align-content: start; gap: 9px; min-inline-size: 0; padding: 12px;
+  border: 1px solid var(--lan-line); border-radius: 10px; background: #101d25;
+}
+.lan-companion-locked { justify-items: start; }
+.lan-companion-locked > svg { color: var(--lan-accent); }
+.lan-companion-locked p, .lan-companion .lan-companion-note { color: var(--lan-muted); font-size: 13px; line-height: 1.4; }
+.lan-companion .lan-companion-transport-status { color: var(--lan-accent); font-weight: 680; font-size: 14px; }
+.lan-companion-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.lan-companion :is(label,form) { min-inline-size: 0; }
+.lan-companion :is(.lan-companion-field, form label) { display: grid; gap: 4px; }
+.lan-companion label > span { color: var(--lan-muted); font-size: 13px; }
+.lan-companion :is(.lan-companion-tempo,.lan-companion-volume) {
+  display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 8px;
+}
+.lan-companion input[type=range] { inline-size: 100%; min-inline-size: 0; accent-color: var(--lan-accent); touch-action: pan-y; }
+.lan-companion output { justify-self: end; color: var(--lan-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.lan-companion-timeline-header { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.lan-companion-tracks { list-style: none; padding: 0; margin: 0; display: grid; gap: 5px; }
+.lan-companion-tracks li {
+  display: grid; grid-template-columns: minmax(5.4rem,23%) minmax(0,1fr); gap: 4px; min-inline-size: 0;
+}
+.lan-companion-tracks li button { display: flex; justify-content: flex-start; align-items: center; gap: 6px; text-align: start; min-inline-size: 0; }
+.lan-companion-tracks li button span:last-child, .lan-companion-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lan-companion-track-swatch { inline-size: 8px; block-size: 16px; border-radius: 4px; flex: none; }
+.lan-companion-clips {
+  position: relative; isolation: isolate; overflow: hidden; min-block-size: 44px;
+  background: repeating-linear-gradient(90deg, #36515c 0 1px, transparent 1px 12.5%), #14232c;
+}
+.lan-companion-clip {
+  position: absolute; inset-block: 7px; border-inline-start: 3px solid var(--lan-accent);
+  border-radius: 3px; color: #e2eaef; background: #274a59; padding: 4px; font-size: 11px;
+}
+.lan-companion-result { min-block-size: 24px; margin-block-start: 8px; color: var(--lan-muted); font-size: 13px; }
+.lan-companion-sr {
+  position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+@media (max-width: 610px) {
+  .lan-companion-controls { grid-template-columns: minmax(0,1fr); }
+}
+@media (pointer: coarse) {
+  .lan-companion :is(input, select) { font-size: 16px; }
+}
