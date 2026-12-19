@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.3.59
+
+- First MONOLITH Android test preview, with the same Studio Black workspace, stock audio engine, and project model as the Windows app.
+- Touch controls adapt to regular Galaxy screens and the Fold cover and inner displays. Built-in effect graphs, faders and knobs have larger touch targets.
+- This is a prerelease for testing with a disposable project. Android installs separately as MONOLITH Preview. It is not an upgrade to a future stable Android installation.
+- Windows third-party plug-in binaries do not run on Android. Physical-device microphone and USB MIDI behavior, exact Fold7 layout continuity, and complete built-in audio parity still need on-device verification.
+
 ## 3.3.58
 
 - Open Announcements beside My studio in the startup window to read studio news, browse recent release notes and join Discord.
