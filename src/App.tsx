@@ -1,3 +1,5 @@
+import { useLanHostAvailability } from './components/useLanHostAvailability';
+import type { LanHostDiscoveryAdapter } from './engine/lanHostDiscovery';
 import { useLanHostEntry, type LanHostAdapter } from './components/useLanHostEntry';
 import { RiffWelcome } from './components/RiffWelcome';
 import { createPortal } from 'react-dom';
@@ -34,8 +36,11 @@ import { applyThemeToDocument } from './utils/themes';
 const modalSelector = 'dialog[open], [aria-modal="true"]';
 const activationSelector = 'button, a[href], [role="menu"], [role="separator"][aria-label="Resize bottom editor drawer"]';
 
-export function App({ lanHostAdapter }: { lanHostAdapter?: LanHostAdapter } = {}) {
+export function App({ lanHostAdapter, lanHostDiscoveryAdapter }: {
+  lanHostAdapter?: LanHostAdapter; lanHostDiscoveryAdapter?: LanHostDiscoveryAdapter;
+} = {}) {
   const { openHost, dialog: lanHostDialog } = useLanHostEntry(lanHostAdapter);
+  const { openAvailability, dialog: lanAvailabilityDialog } = useLanHostAvailability(lanHostDiscoveryAdapter);
   // StudioModalShell overlays are not native dialogs. Keep the timeline from
   // acting on keys (including Delete and Enter) while focus moves to the modal.
   const modalOpen = useDawStore(s => s.workspaceModalOpen || s.saveModalOpen ||
@@ -265,8 +270,9 @@ export function App({ lanHostAdapter }: { lanHostAdapter?: LanHostAdapter } = {}
     >
       {/* 1. Top Control Bar & Hardware LCD Display */}
       <div className="studio-console" inert={modalOpen}>
-      <TopControlBar openLanHost={openHost} riff={<RiffWelcome blocked={modalOpen} playing={isPlaying} />} />
+      <TopControlBar openLanHost={openHost} openLanAvailability={openAvailability} riff={<RiffWelcome blocked={modalOpen} playing={isPlaying} />} />
       {lanHostDialog}
+      {lanAvailabilityDialog}
       <ProjectSaveNotice />
       <StemImportBar />
 

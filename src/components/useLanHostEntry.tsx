@@ -23,12 +23,10 @@ const unavailable: LanHostPairingState = { role: 'host', phase: 'unavailable' };
 const getUnavailable = () => unavailable;
 const noCleanup = () => {};
 
-export function useLanHostEntry(adapter?: LanHostAdapter) {
-  const [approvedAdapter, setApprovedAdapter] = useState<LanHostAdapter>();
-  const [open, setOpen] = useState(false);
+export function useAuthorizedWindowsLanAdapter<T extends object>(adapter?: T) {
+  const [approvedAdapter, setApprovedAdapter] = useState<T>();
   useEffect(() => {
     let active = true;
-    setOpen(false);
     if (!adapter || !isTauri()) return;
     try {
       const { protocol, host, username, password } = new URL(window.location.href);
@@ -45,7 +43,13 @@ export function useLanHostEntry(adapter?: LanHostAdapter) {
     return () => { active = false; };
   }, [adapter]);
 
-  const allowedAdapter = approvedAdapter === adapter ? adapter : undefined;
+  return approvedAdapter === adapter ? adapter : undefined;
+}
+
+export function useLanHostEntry(adapter?: LanHostAdapter) {
+  const allowedAdapter = useAuthorizedWindowsLanAdapter(adapter);
+  const [open, setOpen] = useState(false);
+  useEffect(() => setOpen(false), [allowedAdapter]);
   const getState = useCallback(() => allowedAdapter?.getState() ?? unavailable, [allowedAdapter]);
   const subscribe = useCallback((listener: () => void) => allowedAdapter?.subscribe(listener) ?? noCleanup, [allowedAdapter]);
   const state = useSyncExternalStore(subscribe, getState, getUnavailable);

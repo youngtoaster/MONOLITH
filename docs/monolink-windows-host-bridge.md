@@ -49,3 +49,24 @@ Wi-Fi loss immediately disables controls. Windows CI launches the QA app and
 checks the menu without starting a listener. It does not replace the two-device
 test or publish the debug host. The release profile cannot build this feature;
 the normal app identity remains disabled even in a debug build with the feature.
+
+### Discovery availability boundary
+
+The Windows availability UI is separate from manual pairing. Its injected native
+adapter retains the user's explicit opt-in and selected verified Wi-Fi interface,
+but must only advertise while the app is open, that interface still qualifies,
+and the active project can be shared safely. Turning availability off stops it;
+forgetting a phone revokes remembered authorization and any active link to it.
+
+The discovery hint is standard DNS-SD service type `_monolink._tcp`, an instance
+named `MONOLITH Studio <random 6–8 ASCII alphanumeric suffix>`, and TXT `v=1`
+only. Keep the suffix unique to the live announcement. Never publish the
+project name, device name, user name, pair comparison value, token, fingerprint,
+or other secret in discovery. Discovery is a locator hint, not evidence of
+host identity. The first request's bounded comparison display and dual approval
+are provided by the native pairing flow. The UI neither derives credentials nor
+stores or reuses them.
+
+The default app has no injected discovery adapter. Existing native capability
+gates remain unchanged; this UI alone implements no advertisement, sockets,
+trusted reconnection, or device persistence.

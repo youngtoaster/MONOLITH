@@ -1,0 +1,46 @@
+.lan-availability-card {
+  border-top: 1px solid #425161;
+  margin-top: 1.15rem;
+  padding-top: 1rem;
+}
+.lan-availability .lan-availability-code {
+  color: #9aedf5;
+  font: 700 clamp(1.45rem, 6vw, 2rem)/1.2 ui-monospace, monospace;
+  letter-spacing: .08em;
+  overflow-wrap: anywhere;
+}
+.lan-availability-phones { margin: .65rem 0 0; padding: 0; list-style: none; }
+.lan-availability-phones li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .65rem;
+  min-height: 54px;
+}
+.lan-availability-confirm {
+  margin-top: .65rem;
+  padding: .65rem;
+  border: 1px solid #59697b;
+  border-radius: .48rem;
+}
+.lan-availability-sr {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.lan-availability label.lan-availability-match {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  gap: .6rem;
+}
+.lan-availability .lan-availability-match input {
+  width: 1.05rem;
+  height: 1.05rem;
+  min-height: 0;
+  margin: 0;
+}
