@@ -13,7 +13,7 @@ use std::{
     num::{NonZeroU16, NonZeroU32, NonZeroU64},
     ptr,
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -37,13 +37,18 @@ const ECHO_OK: u64 = 1 << 32;
 // Stay at one OS request per QA process even if a caller abandons an
 // uncertain lease. A cookie is never dereferenced or reused; stale callbacks
 // cannot use freed context. No renderer ever supplies this cookie.
-static MAILBOX: Mutex<Option<(usize, Arc<Callback>)>> = Mutex::new(None);
+struct CallbackLease {
+    register_cookie: usize,
+    deregister_cookie: usize,
+    callback: Arc<Callback>,
+}
+
+static MAILBOX: Mutex<Option<CallbackLease>> = Mutex::new(None);
 static NEXT_COOKIE: AtomicUsize = AtomicUsize::new(1);
 
 struct Callback {
     expected: Record,
     original: usize,
-    deregistering: AtomicBool,
     register: AtomicU64,
     deregister: AtomicU64,
 }
@@ -94,22 +99,26 @@ unsafe extern "system" fn complete(
     context: *const c_void,
     instance: *const DNS_SERVICE_INSTANCE,
 ) {
-    let mailbox = MAILBOX.lock().ok().and_then(|entry| {
-        entry.as_ref().filter(|(cookie, _)| *cookie == context as usize)
-            .map(|(_, callback)| Arc::clone(callback))
-    });
-    let Some(mailbox) = mailbox else {
-        // Undocumented late/duplicate data: do not touch a pointer whose
-        // ownership cannot be disambiguated after retirement.
+    // Keep retirement and duplicate callbacks serialized while touching any
+    // native pointers retained by the lease. Registration and withdrawal
+    // each have a different immutable context and request.
+    let Ok(slot) = MAILBOX.lock() else { return };
+    let Some(lease) = slot.as_ref() else { return };
+    let cookie = context as usize;
+    let mailbox = &lease.callback;
+    let (stopping, out) = if cookie == lease.register_cookie {
+        (false, &mailbox.register)
+    } else if cookie == lease.deregister_cookie {
+        (true, &mailbox.deregister)
+    } else {
         return;
     };
-    let stopping = mailbox.deregistering.load(Ordering::Acquire);
+    if out.load(Ordering::Relaxed) != EMPTY { return; }
     let verified = !stopping && status == ERROR_SUCCESS && unsafe { exact_echo(instance, &mailbox.expected) };
     if !instance.is_null() && instance as usize != mailbox.original {
         // Microsoft assigns ownership of the callback's returned copy.
         unsafe { DnsServiceFreeInstance(instance) };
     }
-    let out = if stopping { &mailbox.deregister } else { &mailbox.register };
     let value = u64::from(status) | if verified { ECHO_OK } else { 0 };
     // Last operation that touches native data is above this publication.
     let _ = out.compare_exchange(EMPTY, value, Ordering::Release, Ordering::Relaxed);
@@ -120,11 +129,13 @@ enum Stage { Register, Active, Deregister, Quarantined }
 
 struct Lease {
     cookie: usize,
+    deregister_cookie: usize,
     op: Operation,
     stage: Stage,
     deadline: Option<Instant>,
     mailbox: Arc<Callback>,
     request: UnsafeCell<DNS_SERVICE_REGISTER_REQUEST>,
+    deregister_request: UnsafeCell<DNS_SERVICE_REGISTER_REQUEST>,
     cancellation: UnsafeCell<DNS_SERVICE_CANCEL>,
     instance: *mut DNS_SERVICE_INSTANCE,
     // Keep input storage (and both pointer arrays) alive even though the
@@ -155,7 +166,7 @@ impl<T> Drop for Custody<T> {
 
 impl Lease {
     fn build(op: Operation, record: Record) -> io::Result<Box<Self>> {
-        let cookie = NEXT_COOKIE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        let cookie = NEXT_COOKIE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(2))
             .map_err(|_| io::Error::other("Discovery operation space ended"))?;
         let key = wide("v");
         let value = wide("1");
@@ -163,15 +174,20 @@ impl Lease {
         let target = wide(&record.target_fqdn);
         let ipv4 = u32::from_ne_bytes(record.ipv4.octets());
         let mut lease = Box::new(Self {
-            op, cookie, stage: Stage::Register, deadline: Some(Instant::now() + DEADLINE),
+            op, cookie, deregister_cookie: cookie + 1, stage: Stage::Register, deadline: Some(Instant::now() + DEADLINE),
             mailbox: Arc::new(Callback {
-                expected: record.clone(), original: 0, deregistering: AtomicBool::new(false),
+                expected: record.clone(), original: 0,
                 register: AtomicU64::new(EMPTY), deregister: AtomicU64::new(EMPTY),
             }),
             request: UnsafeCell::new(DNS_SERVICE_REGISTER_REQUEST {
                 Version: DNS_QUERY_REQUEST_VERSION1, InterfaceIndex: record.interface_index.get(),
                 pServiceInstance: ptr::null_mut(), pRegisterCompletionCallback: Some(complete),
                 pQueryContext: cookie as *mut c_void, hCredentials: ptr::null_mut(), unicastEnabled: 0,
+            }),
+            deregister_request: UnsafeCell::new(DNS_SERVICE_REGISTER_REQUEST {
+                Version: DNS_QUERY_REQUEST_VERSION1, InterfaceIndex: record.interface_index.get(),
+                pServiceInstance: ptr::null_mut(), pRegisterCompletionCallback: Some(complete),
+                pQueryContext: (cookie + 1) as *mut c_void, hCredentials: ptr::null_mut(), unicastEnabled: 0,
             }),
             cancellation: UnsafeCell::new(DNS_SERVICE_CANCEL { reserved: ptr::null_mut() }),
             instance: ptr::null_mut(),
@@ -186,12 +202,21 @@ impl Lease {
         };
         if lease.instance.is_null() { return Err(io::Error::other("Discovery record unavailable")); }
         lease.request.get_mut().pServiceInstance = lease.instance;
+        lease.deregister_request.get_mut().pServiceInstance = lease.instance;
         // No Arc clones exist before the scoped publication below.
         Arc::get_mut(&mut lease.mailbox).expect("unpublished mailbox").original = lease.instance as usize;
+        Ok(lease)
+    }
+
+    fn claim_mailbox(&self) -> io::Result<()> {
         let mut slot = MAILBOX.lock().map_err(|_| io::Error::other("Discovery unavailable"))?;
         if slot.is_some() { return Err(io::Error::other("A discovery lease has not retired")); }
-        *slot = Some((cookie, Arc::clone(&lease.mailbox)));
-        Ok(lease)
+        *slot = Some(CallbackLease {
+            register_cookie: self.cookie,
+            deregister_cookie: self.deregister_cookie,
+            callback: Arc::clone(&self.mailbox),
+        });
+        Ok(())
     }
 
     fn register(&mut self) -> bool {
@@ -207,16 +232,15 @@ impl Lease {
 
     fn deregister(&mut self) -> bool {
         self.stage = Stage::Deregister;
-        self.mailbox.deregistering.store(true, Ordering::Release);
         self.deadline = Some(Instant::now() + DEADLINE);
         // The original nonzero-index request must remain stable until the
         // async callback. Microsoft requires a null cancel handle here.
-        unsafe { DnsServiceDeRegister(self.request.get(), ptr::null_mut()) == DNS_REQUEST_PENDING as u32 }
+        unsafe { DnsServiceDeRegister(self.deregister_request.get(), ptr::null_mut()) == DNS_REQUEST_PENDING as u32 }
     }
 
     fn detach_mailbox(&self) {
         if let Ok(mut slot) = MAILBOX.lock() {
-            if matches!(slot.as_ref(), Some((cookie, _)) if *cookie == self.cookie) {
+            if matches!(slot.as_ref(), Some(lease) if lease.register_cookie == self.cookie) {
                 *slot = None;
             }
         }
@@ -305,7 +329,7 @@ impl QaAnnouncer {
         match effect {
             Effect::Register(op, record) => {
                 if let Ok(mut lease) = Lease::build(op, record) {
-                    if lease.register() {
+                    if lease.claim_mailbox().is_ok() && lease.register() {
                         self.lease = Some(Custody(Some(lease)));
                         return;
                     }
@@ -336,7 +360,7 @@ impl QaAnnouncer {
         let op = lease.op;
         match lease.stage {
             Stage::Register => {
-                let result = lease.mailbox.register.swap(EMPTY, Ordering::AcqRel);
+                let result = lease.mailbox.register.load(Ordering::Acquire);
                 if result == EMPTY { return; }
                 lease.deadline = None;
                 let registered = result as u32 == ERROR_SUCCESS;
@@ -350,7 +374,7 @@ impl QaAnnouncer {
                 }
             }
             Stage::Deregister => {
-                let result = lease.mailbox.deregister.swap(EMPTY, Ordering::AcqRel);
+                let result = lease.mailbox.deregister.load(Ordering::Acquire);
                 if result == EMPTY { return; }
                 lease.deadline = None;
                 let removed = result as u32 == ERROR_SUCCESS;
@@ -400,23 +424,58 @@ mod tests {
             target_fqdn: "monolink-rxz123.local".into(),
         };
         let mailbox = Arc::new(Callback {
-            expected: record, original: 0, deregistering: AtomicBool::new(false),
+            expected: record, original: 0,
             register: AtomicU64::new(EMPTY), deregister: AtomicU64::new(EMPTY),
         });
         let cookie = 41usize;
-        *MAILBOX.lock().unwrap() = Some((cookie, Arc::clone(&mailbox)));
+        *MAILBOX.lock().unwrap() = Some(CallbackLease {
+            register_cookie: cookie, deregister_cookie: cookie + 1, callback: Arc::clone(&mailbox),
+        });
         unsafe { complete(8, (cookie - 1) as *const c_void, ptr::null()) };
         assert_eq!(mailbox.register.load(Ordering::Acquire), EMPTY);
         unsafe { complete(8, cookie as *const c_void, ptr::null()) };
         assert_eq!(mailbox.register.load(Ordering::Acquire), 8);
         assert_eq!(mailbox.deregister.load(Ordering::Acquire), EMPTY);
-        mailbox.deregistering.store(true, Ordering::Release);
+        // A duplicate registering callback (including success) cannot
+        // complete withdrawal after its distinct request has been launched.
         unsafe { complete(0, cookie as *const c_void, ptr::null()) };
+        assert_eq!(mailbox.deregister.load(Ordering::Acquire), EMPTY);
+        unsafe { complete(0, (cookie + 1) as *const c_void, ptr::null()) };
         assert_eq!(mailbox.register.load(Ordering::Acquire), 8);
         assert_eq!(mailbox.deregister.load(Ordering::Acquire), 0);
         *MAILBOX.lock().unwrap() = None;
         unsafe { complete(9, cookie as *const c_void, ptr::null()) };
         assert_eq!(mailbox.deregister.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn windows_discovery_inbox_constructs_exact_payload_without_registration() {
+        let record = Record {
+            interface_index: NonZeroU32::new(9).unwrap(),
+            ipv4: "192.168.0.13".parse().unwrap(),
+            port: NonZeroU16::new(49152).unwrap(),
+            instance_fqdn: "MONOLITH Studio RXZ123._monolink._tcp.local".into(),
+            target_fqdn: "monolink-rxz123.local".into(),
+        };
+        // Real dnsapi.dll allocation/free. Deliberately do NOT claim the
+        // mailbox, invoke register/deregister, or require a runner adapter.
+        let mut lease = Lease::build(NonZeroU64::new(1).unwrap(), record.clone()).unwrap();
+        let registration = lease.request.get_mut();
+        let withdrawal = lease.deregister_request.get_mut();
+        assert_eq!(registration.InterfaceIndex, record.interface_index.get());
+        assert_eq!(withdrawal.InterfaceIndex, registration.InterfaceIndex);
+        assert_eq!(registration.unicastEnabled, 0);
+        assert_eq!(withdrawal.unicastEnabled, 0);
+        assert!(registration.hCredentials.is_null());
+        assert!(withdrawal.hCredentials.is_null());
+        assert_ne!(registration.pQueryContext, withdrawal.pQueryContext);
+        assert_eq!(registration.pServiceInstance, withdrawal.pServiceInstance);
+        // Construction has no interface argument; only the Windows request
+        // selects it. The callback separately verifies the actual OS index.
+        let mut body = unsafe { *lease.instance };
+        assert_eq!(body.dwInterfaceIndex, 0);
+        body.dwInterfaceIndex = record.interface_index.get();
+        assert!(unsafe { exact_echo(&body, &record) });
     }
 
     #[test]

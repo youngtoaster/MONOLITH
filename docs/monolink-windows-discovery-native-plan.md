@@ -98,3 +98,20 @@ addresses/callback statuses and cancellation ownership before allowing a
 live advertisement. Until then the implementation is compile-only and CI
 neither launches a tester nor opens/binds a listener. The existing Android
 listing QA does not establish a Windows advertisement, connection or trust.
+
+### Windows inbox payload and custody proof (no advertisement)
+
+Windows QA can call the real inbox constructor/free pair without making a
+network call: its allocated body starts with interface index zero by contract;
+the actual immutable multicast request contains the selected nonzero index.
+The test checks the synthetic target, private IPv4 payload, port, names, sole
+TXT value, absent IPv6, and both requests' nonzero index and mDNS-only flag.
+A constructed DNS instance does not imply a registered DNS service.
+
+Register and withdraw use separate stable native request objects and distinct
+monotonic opaque cookies. An unexpected late or duplicate register callback
+cannot satisfy the withdrawal mailbox, even while withdrawal is pending.
+CI does not call register/cancel/deregister or bind a listener. It cannot
+assert that the Windows networking stack honors the request on a physical
+adapter or that Android resolves the target. The existing private project,
+manual host, and selected protected Wi-Fi gates remain, with no active caller.

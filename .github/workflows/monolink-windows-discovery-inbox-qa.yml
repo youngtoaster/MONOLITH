@@ -1,0 +1,41 @@
+name: MONOLINK Windows private discovery inbox QA
+on:
+  push:
+    branches: [qa/monolink-windows-discovery-inbox]
+    paths:
+      - .github/workflows/monolink-windows-discovery-inbox-qa.yml
+      - crates/monolith-lan-transport/**
+      - src-tauri/**
+permissions:
+  contents: read
+jobs:
+  compile-and-fabricated-policy:
+    if: github.repository == 'youngtoaster/MONOLITH'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Verify compile-only app scope and private plan guards
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo check --locked --manifest-path src-tauri/Cargo.toml --lib --features monolink-windows-discovery-dryrun-qa
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --lib --features windows-discovery-dryrun-qa windows_discovery_plan_mock
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --test windows_discovery_policy
+      - name: Test operation-specific callback custody without network calls
+        shell: pwsh
+        run: cargo test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --lib --features windows-discovery-dryrun-qa windows_discovery_mock
+      - name: Verify Windows inbox DNS-SD allocation and free without any registration
+        shell: pwsh
+        run: cargo test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --lib --features windows-discovery-dryrun-qa windows_discovery_inbox_constructs_exact_payload_without_registration
