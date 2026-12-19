@@ -35,3 +35,26 @@ termination. Do not claim production support from this lab run.
 Hosted CI compiles and runs only `--verify-no-network`; no listener or
 registration can occur in that mode. Hosted CI runs mock policy and inbox
 allocation/free regressions and never uploads the executable.
+
+## Private build receipt
+
+Build with ordinary non-elevated developer PowerShell, using the locked
+Windows MSVC Cargo toolchain and no external service or SDK:
+
+`cargo build --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --features windows-discovery-physical-proof --example monolink-nearby-windows-qa`
+
+Cargo's default output is
+`crates/monolith-lan-transport/target/debug/examples/monolink-nearby-windows-qa.exe`.
+This is a console executable using Windows inbox networking/DNS/console APIs,
+not WebView2 or the full DAW. A private archive may include only that exact
+EXE, this runbook and a receipt with source SHA, target, executable SHA-256
+and byte count. If privately transferred from CI, seal the archive to the
+coordinator's approved public recipient before uploading any bytes. No PDB,
+dependencies directory, project, network capture, certificate private key or
+plaintext archive goes into any uploaded artifact.
+
+Run in a normal interactive PowerShell window:
+`& .\monolink-nearby-windows-qa.exe --supervised-private-wifi`.
+Do not run as administrator. If Windows asks for a firewall exception,
+administrator approval or a protection override, cancel the run. Do not
+change settings for the test.

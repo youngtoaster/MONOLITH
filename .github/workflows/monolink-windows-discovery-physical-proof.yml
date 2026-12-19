@@ -24,6 +24,12 @@ jobs:
       - name: Reject optimized release builds of the private fixture
         shell: pwsh
         run: |
-          $result = (cmd /c "cargo check --locked --release --manifest-path crates/monolith-lan-transport/Cargo.toml --features windows-discovery-physical-proof --example monolink-nearby-windows-qa 2>&1") -join "`n"
-          $code = $LASTEXITCODE
-          if ($code -eq 0 -or $result -notmatch "Windows discovery is reserved for isolated debug QA") { throw $result }
+          $stdout = Join-Path $env:RUNNER_TEMP "nearby-release-stdout.log"
+          $stderr = Join-Path $env:RUNNER_TEMP "nearby-release-stderr.log"
+          $process = Start-Process -FilePath (Get-Command cargo).Source -ArgumentList @(
+            'check', '--locked', '--release', '--manifest-path', 'crates/monolith-lan-transport/Cargo.toml',
+            '--features', 'windows-discovery-physical-proof', '--example', 'monolink-nearby-windows-qa'
+          ) -NoNewWindow -PassThru -Wait -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+          $result = Get-Content -Raw -LiteralPath $stderr
+          if ($process.ExitCode -eq 0 -or $result -notmatch "Windows discovery is reserved for isolated debug QA") { throw $result }
+          Write-Output "Optimized private discovery fixture refused by exact source guard."
