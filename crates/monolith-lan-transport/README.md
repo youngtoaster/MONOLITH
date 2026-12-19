@@ -119,7 +119,9 @@ Poll takes `{runId,afterSeq}` and returns the event batch, next acknowledged
 cursor, and an opaque `leaseId` only while host-approved. Send requires both
 `runId` and `leaseId`. Approval requires its exact opaque `peerId`.
 Push and poll both validate the product schema (allowed host/session fields,
-qualified aliases, five guest operations and valid revisions/receipts).
+qualified aliases, five guest edit operations, four absolute transport operations
+when advertised, and valid revisions/receipts). Record and relative transport
+commands are not accepted.
 The pathless view and product edit authority are not mounted by this branch.
 
 Native window navigation, close, process exit, and Android Activity stop
