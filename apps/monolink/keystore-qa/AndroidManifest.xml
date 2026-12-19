@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.monolith.monolink.keystoreqa">
+    <application android:allowBackup="false" android:label="MonoLink Keystore QA Fixture" />
+    <instrumentation
+        android:name=".SignerSmoke"
+        android:targetPackage="com.monolith.monolink.keystoreqa"
+        android:functionalTest="true"
+        android:handleProfiling="false" />
+</manifest>
