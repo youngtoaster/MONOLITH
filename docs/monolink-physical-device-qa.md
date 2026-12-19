@@ -6,8 +6,13 @@ The Android tester installs as **MonoLink QA** (`com.monolith.monolink.lanqa`)
 and the Windows tester uses its separately identified QA app and local app data.
 Neither replaces a standard installation. Leave both in-app update paths off
 for tester builds. Do not send these debug binaries to Releases or upload them
-as artifacts in the public repository. Use a trusted isolated build and private
-delivery after package verification; record the commit and APK/installer SHA-256.
+unencrypted as artifacts in the public repository. Private delivery may use the
+separate delivery ref with an operator-supplied ephemeral **public** recipient
+certificate. After the installed gate passes it publishes only AES-256-GCM CMS
+ciphertext pieces and a receipt. Keep the private key away from the repository,
+runner and telemetry. Verify piece order, hashes, and the recombined ciphertext
+hash against the receipt before decrypting; check the exact commit and installer
+hash again before delivery to the authorized tester.
 This is QA only, not a publishing or long-lived sharing channel.
 
 Android builder (from root with the established Android SDK/NDK installed):

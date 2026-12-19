@@ -1,12 +1,12 @@
-name: MonoLink physical tester build checks (no binary upload)
+name: MonoLink physical tester checks and sealed delivery
 on:
   push:
-    branches: [qa/monolink-physical-android-build]
+    branches: [qa/monolink-physical-android-build, qa/monolink-physical-android-delivery]
 permissions:
   contents: read
 jobs:
   apk:
-    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/monolink-physical-android-build'
+    if: github.repository == 'youngtoaster/MONOLITH' && (github.ref == 'refs/heads/qa/monolink-physical-android-build' || github.ref == 'refs/heads/qa/monolink-physical-android-delivery')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -41,11 +41,73 @@ jobs:
           cp "${apks[0]}" "$apk"
           "$MONOLITH_ANDROID_TOOLS/zipalign" -c -P 16 4 "$apk"
           python3 tests/monolink/verify_apk.py --phase lan --allow-debug --physical-qa --apk "$apk" \
-            --aapt2 "$MONOLITH_ANDROID_TOOLS/aapt2" --apksigner "$MONOLITH_ANDROID_TOOLS/apksigner"
+            --aapt2 "$MONOLITH_ANDROID_TOOLS/aapt2" --apksigner "$MONOLITH_ANDROID_TOOLS/apksigner" | tee "$RUNNER_TEMP/monolink-apk-receipt.json"
           printf 'MONOLINK_QA_APK=%s\n' "$apk" >> "$GITHUB_ENV"
       - name: Launch the exact APK without any DAW installed on the emulator
         shell: bash
         run: bash tests/monolink/run_avd.sh "$MONOLINK_QA_APK" physical-qa
+      - name: Seal the verified Android tester (explicit delivery ref only)
+        id: seal
+        if: github.ref == 'refs/heads/qa/monolink-physical-android-delivery'
+        shell: bash
+        run: |
+          bash tests/monolink/seal_physical_apk.sh "$MONOLINK_QA_APK" \
+            "$RUNNER_TEMP/monolink-apk-receipt.json" .github/monolink-qa-recipient.pem
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outcome == 'success'
+        with:
+          name: monolink-android-sealed-receipt
+          path: ${{ runner.temp }}/monolink-sealed/manifest.json
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outputs.parts != '' && steps.seal.outputs.parts >= 1
+        with:
+          name: monolink-android-sealed-part-00
+          path: ${{ runner.temp }}/monolink-sealed/tester.zip.cms.part-00
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outputs.parts != '' && steps.seal.outputs.parts >= 2
+        with:
+          name: monolink-android-sealed-part-01
+          path: ${{ runner.temp }}/monolink-sealed/tester.zip.cms.part-01
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outputs.parts != '' && steps.seal.outputs.parts >= 3
+        with:
+          name: monolink-android-sealed-part-02
+          path: ${{ runner.temp }}/monolink-sealed/tester.zip.cms.part-02
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outputs.parts != '' && steps.seal.outputs.parts >= 4
+        with:
+          name: monolink-android-sealed-part-03
+          path: ${{ runner.temp }}/monolink-sealed/tester.zip.cms.part-03
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outputs.parts != '' && steps.seal.outputs.parts >= 5
+        with:
+          name: monolink-android-sealed-part-04
+          path: ${{ runner.temp }}/monolink-sealed/tester.zip.cms.part-04
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outputs.parts != '' && steps.seal.outputs.parts >= 6
+        with:
+          name: monolink-android-sealed-part-05
+          path: ${{ runner.temp }}/monolink-sealed/tester.zip.cms.part-05
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
