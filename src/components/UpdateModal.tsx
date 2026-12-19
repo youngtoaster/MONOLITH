@@ -10,7 +10,8 @@ import {
 } from 'lucide-react';
 import brandEmblem from '../assets/brand/monolith-emblem.png';
 import { useDawStore } from '../store/useDawStore';
-import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
+import { engineBridge, isAndroidTauriRuntime, isTauriRuntime } from '../engine/tauriBridge';
+import { androidApkDownload } from '../engine/androidUpdates';
 import { StudioModalShell } from './StudioModalShell';
 import './studio-task-dialogs.css';
 
@@ -36,10 +37,12 @@ export const UpdateModal: React.FC = () => {
 
   if (!open || !info) return null;
 
+  const android = isAndroidTauriRuntime();
+  const apkUrl = android ? androidApkDownload(info) : null;
   const sizeMb =
     info.installer_size_bytes > 0
       ? `${(info.installer_size_bytes / (1024 * 1024)).toFixed(2)} MB`
-      : 'Windows Installer';
+      : android ? 'Android APK' : 'Windows Installer';
 
   return (
     <StudioModalShell
@@ -97,12 +100,16 @@ export const UpdateModal: React.FC = () => {
             </button>
             <button
               type="button"
-              disabled={updatingNow || !info.installer_url}
-              onClick={() => void installAvailableUpdate()}
+              disabled={updatingNow || (android ? !apkUrl : !info.installer_url)}
+              onClick={() => {
+                if (!android) void installAvailableUpdate();
+                else if (apkUrl) void engineBridge.openExternalUrl(apkUrl).catch(() =>
+                  useDawStore.getState().showToast('Could not open the Android download in your browser.'));
+              }}
               className="studio-task-action studio-task-primary"
             >
               {updatingNow ? <Download size={13} /> : <ArrowDownToLine size={13} />}
-              <span>{updatingNow ? 'Updating & Restarting...' : 'Update Now & Restart'}</span>
+              <span>{android ? 'Download Android APK' : updatingNow ? 'Updating & Restarting...' : 'Update Now & Restart'}</span>
             </button>
           </div>
         </>
@@ -114,7 +121,7 @@ export const UpdateModal: React.FC = () => {
             {info.release_name}
           </div>
           <div className="studio-task-muted studio-task-path">
-            {info.installer_name ?? `Monolith-Setup-${info.latest_version}.exe`} · {sizeMb}
+            {info.installer_name ?? (android ? 'MONOLITH for Android' : `Monolith-Setup-${info.latest_version}.exe`)} · {sizeMb}
           </div>
         </div>
         <a
@@ -134,7 +141,9 @@ export const UpdateModal: React.FC = () => {
         </a>
       </div>
 
-      {updatingNow && (
+      {android && <p className="studio-task-muted">Save your project first, then install the APK from your browser downloads.</p>}
+
+      {!android && updatingNow && (
         <div ref={feedback} className="studio-task-card studio-task-progress">
           <div className="studio-task-line studio-task-path">
             <span className="studio-task-line">
