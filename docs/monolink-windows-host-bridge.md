@@ -36,9 +36,9 @@ that closing the panel sends a stop. The mock does not enable production IPC.
 This is a separate debug test build, not a release or updater. On Windows, build it with
 `npm run tauri -- build --debug --no-bundle --features monolink-windows-physical-qa --config src-tauri/tauri.windows-lanqa.conf.json`.
 Its app identifier and project profile are separate (`com.monolith.daw.lanqa`).
-Use a fresh synthetic project, a private Windows network profile, and a Samsung
-device on the same trusted Wi-Fi. In the host, choose File → MonoLink Studio
-Link, choose the eligible interface, then click Start link. Paste the temporary
+Use a fresh synthetic project, a Windows Wi-Fi connection with a Private network profile, and a Samsung
+device on the same trusted Wi-Fi (wired Ethernet is not supported). In the host, choose File → MonoLink Studio
+Link, choose the eligible Wi-Fi interface, then click Start link. Paste the temporary
 code into the separate MonoLink Android tester and approve the displayed phone on
 Windows. Stop the link when finished. Do not change firewall policy, forward
 ports, use a public network, or use your only copy of a project.

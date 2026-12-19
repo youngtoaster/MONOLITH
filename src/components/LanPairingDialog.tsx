@@ -147,7 +147,7 @@ function PairingStep({ state, onAction }: { state: LanPairingState; onAction: No
       case 'setup':
         if (state.role === 'host') return <>
           <h3>Connect an Android device</h3>
-          <p>Choose the private network this PC and your phone share. No internet relay is used.</p>
+          <p>Choose the private Wi-Fi network this PC and your phone share. No internet relay is used.</p>
           {state.interfaces.length ? <>
             <label>Private network
               <select value={state.interfaces.some(item => item.id === selected) ? selected : ''}
@@ -161,7 +161,7 @@ function PairingStep({ state, onAction }: { state: LanPairingState; onAction: No
             <button type="button" className="lan-pairing-primary"
               disabled={busy || !state.interfaces.some(item => item.id === selected)}
               onClick={() => void act({ kind: 'start', interfaceId: selected })}>Start link</button>
-          </> : <p role="status">No eligible private network found. Connect to a trusted local router first.</p>}
+          </> : <p role="status">No eligible private Wi-Fi network found. Connect this PC to the same trusted Wi-Fi as your phone.</p>}
         </>;
         return <form onSubmit={submit} autoComplete="off">
           <h3>Link to Windows</h3>

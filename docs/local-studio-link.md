@@ -13,8 +13,8 @@ cloud service, public rendezvous, internet relay, UPnP or port forwarding.
    treated as a secret; do not paste it into public chats.
 2. On Android, choose **Link to Windows**, scan or paste the invitation, then
    approve the named phone on the Windows app. A connection waiting for approval
-   receives no project details. A PC plugged into the same trusted router may
-   be allowed if it is on the same local subnet.
+   receives no project details. Both devices must use the same trusted Wi-Fi.
+   Wired Ethernet is not eligible.
 3. Choose **Session** to see the current song timeline, track list, playhead, and
    supported editing actions. Choose **Companion** for larger touch controls:
    play/stop, seek, tempo, track selection, mute, solo and level. On a cover
@@ -26,7 +26,7 @@ cloud service, public rendezvous, internet relay, UPnP or port forwarding.
 
 ## Release requirements
 
-- Windows opts in each time, binds a selected private interface only, verifies
+- Windows opts in each time, binds a selected physical Wi-Fi interface on a Private Windows network profile only, verifies
   actual same-prefix peers, and stops on adapter/profile change. Do not bind
   all interfaces, route to a discovery address, open a public firewall
   profile, or silently change firewall policy.

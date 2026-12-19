@@ -15,7 +15,7 @@ use windows_sys::{
         NetworkManagement::{
             IpHelper::{
                 FreeMibTable, GetBestInterfaceEx, GetBestRoute2, GetIfEntry2,
-                GetUnicastIpAddressTable, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211, MIB_IF_ROW2,
+                GetUnicastIpAddressTable, IF_TYPE_IEEE80211, MIB_IF_ROW2,
                 MIB_IPFORWARD_ROW2, MIB_UNICASTIPADDRESS_TABLE,
             },
             Ndis::{
@@ -126,7 +126,7 @@ fn link_is_physical(row: &MIB_IF_ROW2) -> bool {
     // ConnectorPresent (bit 2), reject unauthenticated/disconnected/paused/
     // low-power (bits 3-6). Keep Wi-Fi hardware that reports these truthfully.
     flags & 0b0111_1111 == 0b0000_0101
-        && [IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211].contains(&row.Type)
+        && row.Type == IF_TYPE_IEEE80211
         && row.TunnelType == TUNNEL_TYPE_NONE
         && row.OperStatus == IfOperStatusUp
         && row.AdminStatus == NET_IF_ADMIN_STATUS_UP
@@ -323,5 +323,30 @@ impl MonitoredHost {
     }
     pub fn stop(&self) {
         self.monitor.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::NetworkManagement::IpHelper::IF_TYPE_ETHERNET_CSMACD;
+
+    #[test]
+    fn only_physical_wifi_is_eligible_before_private_profile_and_route_checks() {
+        let mut row: MIB_IF_ROW2 = unsafe { zeroed() };
+        row.InterfaceAndOperStatusFlags._bitfield = 0b0000_0101;
+        row.Type = IF_TYPE_IEEE80211;
+        row.TunnelType = TUNNEL_TYPE_NONE;
+        row.OperStatus = IfOperStatusUp;
+        row.AdminStatus = NET_IF_ADMIN_STATUS_UP;
+        row.MediaConnectState = MediaConnectStateConnected;
+        row.PhysicalAddressLength = 6;
+        row.NetworkGuid.data1 = 1;
+        assert!(link_is_physical(&row));
+        row.Type = IF_TYPE_ETHERNET_CSMACD;
+        assert!(!link_is_physical(&row));
+        row.Type = IF_TYPE_IEEE80211;
+        row.InterfaceAndOperStatusFlags._bitfield = 0b0000_0100;
+        assert!(!link_is_physical(&row));
     }
 }
