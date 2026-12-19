@@ -5,6 +5,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import { Clipboard, Eye, Link2, LogOut, Radio, Users, Plus } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import { useDiscordStudioPreference } from '../engine/discordStudioPresence';
+import { offerDiscordSocialJoin, stopDiscordSocialJoinShare, toggleDiscordSocialStudio, useDiscordSocialStudio } from '../engine/discordSocialStudio';
 import './studio-session-panel.css';
 
 const capacity = 6;
@@ -43,6 +44,7 @@ export function StudioSessionPanel({ initialInvite }: { initialInvite?: string }
   const [fragmentInvite] = useState(() => initialInvite ??
     (typeof window === 'undefined' ? '' : readStudioInviteFragment(window.location.hash)));
   const status = useDawStore(s => s.collabStatus);
+  const discordSocial = useDiscordSocialStudio();
   const discordSupported = useDiscordStudioPreference(s => s.supported);
   const discordEnabled = useDiscordStudioPreference(s => s.enabled);
   const discordFailed = useDiscordStudioPreference(s => s.failed);
@@ -150,7 +152,31 @@ export function StudioSessionPanel({ initialInvite }: { initialInvite?: string }
       <p className="studio-session-summary">Make music together in one studio. Up to six people can see named cursors and project edits as they happen.</p>
       {errorText && <p role="alert" className="studio-session-error">{studioSessionMessage(errorText)}</p>}
 
-      {discordSupported && (
+      {discordSocial.supported && (
+        <section className="studio-session-card" aria-label="Native Discord Studio">
+          <label className="studio-session-toggle">
+            <input type="checkbox" checked={discordSocial.status === 'waiting' || discordSocial.status === 'ready'}
+              onChange={event => toggleDiscordSocialStudio(event.target.checked)} />
+            Connect Discord for this app run
+          </label>
+          <p>Discord shows your hosting status and seat count, not project or participant names. Guests still confirm before joining.</p>
+          {discordSocial.status === 'waiting' && <p role="status">Waiting for Discord authorization…</p>}
+          {discordSocial.status === 'failed' && <p role="status">Discord couldn’t connect. Check Discord and try again, or use the regular invite link.</p>}
+          {discordSocial.status === 'ready' && <p role="status">Discord connected.</p>}
+          {discordSocial.inviteFailed && <p role="status">Discord didn’t publish the Join button. Try again or share the regular link.</p>}
+          {discordSocial.status === 'ready' && status === 'connected' && !!roomCode && wavHost && occupied < capacity && (
+            <>
+              <p>The one-time Join button may be visible to Discord friends who can see your activity. To invite someone privately, copy the regular invite link instead.</p>
+              <button type="button" className="studio-session-primary"
+                onClick={() => discordSocial.sharing || discordSocial.busy ? stopDiscordSocialJoinShare() : void offerDiscordSocialJoin()}>
+                {discordSocial.busy ? 'Cancel pending Discord invite' : discordSocial.sharing ? 'Stop showing Join in Discord' : 'Show Join in Discord'}
+              </button>
+            </>
+          )}
+        </section>
+      )}
+
+      {!discordSocial.supported && discordSupported && (
         <section className="studio-session-card" aria-label="Discord Rich Presence">
           <label className="studio-session-toggle">
             <input type="checkbox" checked={discordEnabled} onChange={event => setDiscordEnabled(event.target.checked)} />

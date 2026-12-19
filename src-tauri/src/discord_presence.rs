@@ -21,7 +21,7 @@ fn valid_id(id: &str) -> Option<&str> {
 
 fn app_id() -> Option<&'static str> {
     #[cfg(windows)]
-    if crate::is_studio_beta_build() {
+    if crate::is_studio_beta_build() && !crate::discord_social::requested() {
         return option_env!("MONOLITH_DISCORD_APPLICATION_ID").and_then(valid_id);
     }
     None

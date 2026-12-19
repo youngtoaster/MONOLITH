@@ -37,7 +37,7 @@ function formatSavedStamp(raw: string): string {
   });
 }
 
-export const WorkspaceSetupModal: React.FC<{ studioInvitePending?: boolean }> = ({ studioInvitePending }) => {
+export const WorkspaceSetupModal: React.FC<{ studioInvitePending?: boolean; onReviewDiscordInvite?: () => void }> = ({ studioInvitePending, onReviewDiscordInvite }) => {
   const open = useDawStore((s) => s.workspaceModalOpen);
   const mode = useDawStore((s) => s.workspaceModalMode);
   const setOpen = useDawStore((s) => s.setWorkspaceModalOpen);
@@ -392,6 +392,15 @@ export const WorkspaceSetupModal: React.FC<{ studioInvitePending?: boolean }> = 
           : 'flex-1 min-h-0 flex flex-col overflow-hidden text-[12px]'
       }
     >
+      {onReviewDiscordInvite && (
+        <div className="mx-6 mt-4 shrink-0 rounded-lg border border-[#5865F2]/40 bg-[#5865F2]/10 p-3 text-xs">
+          <p className="mb-2 text-[#C3D5DB]">Discord opened MONOLITH. Review your connection settings before accepting any invite.</p>
+          <button type="button" disabled={busy} onClick={onReviewDiscordInvite}
+            className="hw-well rounded-md border border-[#5865F2]/45 px-3 py-1.5 text-[#E0E7FF]">
+            Review Discord Settings
+          </button>
+        </div>
+      )}
       {studioInvitePending && (
         <div className="mx-6 mt-4 shrink-0 rounded-lg border border-[#38B2C4]/30 bg-[#38B2C4]/10 p-3 text-xs">
           <p className="mb-2 text-[#C3D5DB]">A Studio invite is ready. Reviewing it won’t connect or change your projects.</p>

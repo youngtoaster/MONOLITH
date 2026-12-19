@@ -1,8 +1,10 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { STUDIO_DISCORD_APP_ID, studioDiscordBuildEnvironment, verifyStudioDiscordSdk, withStudioDiscordResources } from './studio-discord-sdk.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
@@ -49,9 +51,45 @@ function configure() {
   return { origin, overlay: studioBetaConfig(base, origin) };
 }
 
+function runCmake(args) {
+  const result = spawnSync('cmake', args, { cwd: ROOT, stdio: 'inherit' });
+  if (result.error || result.status !== 0) {
+    throw new Error('Could not build the optional native Discord bridge with CMake and Visual Studio 2022 x64.');
+  }
+}
+
+function buildDiscordResources(staging) {
+  const sdk = verifyStudioDiscordSdk(process.env.MONOLITH_STUDIO_DISCORD_SDK_ROOT);
+  const output = resolve(staging, 'discord-social-build');
+  if (process.env.MONOLITH_DISCORD_APPLICATION_ID !== STUDIO_DISCORD_APP_ID) {
+    throw new Error('The native Discord beta requires the registered MONOLITH Discord application ID.');
+  }
+  runCmake([
+    '-S', resolve(ROOT, 'src-tauri/discord-social'), '-B', output,
+    '-G', 'Visual Studio 17 2022', '-A', 'x64',
+    `-DMONOLITH_DISCORD_SDK_ROOT=${sdk.directory}`, '-DBUILD_TESTING=ON',
+    `-DMONOLITH_DISCORD_APPLICATION_ID=${STUDIO_DISCORD_APP_ID}`,
+  ]);
+  runCmake(['--build', output, '--config', 'Release']);
+  const smoke = spawnSync('ctest', ['--test-dir', output, '-C', 'Release', '--output-on-failure', '--no-tests=error'], {
+    cwd: ROOT, stdio: 'inherit',
+  });
+  if (smoke.error || smoke.status !== 0) {
+    throw new Error('The Windows offline Discord SDK smoke test did not pass.');
+  }
+  const bridge = resolve(output, 'Release/monolith_discord_social.dll');
+  const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex');
+  return {
+    files: { bridge, vendorDll: sdk.vendorDll, notices: sdk.notices },
+    fingerprints: { bridgeHash: digest(bridge), runtimeHash: digest(sdk.vendorDll) },
+  };
+}
+
 function main() {
   const { origin, overlay } = configure();
+  const sdkEnabled = process.env.MONOLITH_ENABLE_DISCORD_SOCIAL_BETA === '1';
   if (process.argv.length === 3 && process.argv[2] === '--print-config') {
+    if (sdkEnabled) throw new Error('The final Discord resource policy requires an actual Windows SDK build.');
     process.stdout.write(JSON.stringify(overlay, null, 2) + '\n');
     return;
   }
@@ -60,12 +98,13 @@ function main() {
   }
   const staging = mkdtempSync(resolve(tmpdir(), 'monolith-studio-beta-'));
   try {
+    const discord = sdkEnabled ? buildDiscordResources(staging) : null;
     const config = resolve(staging, 'tauri.studio-beta.json');
-    writeFileSync(config, JSON.stringify(overlay), { flag: 'wx' });
+    writeFileSync(config, JSON.stringify(withStudioDiscordResources(overlay, discord?.files)), { flag: 'wx' });
     const result = spawnSync(process.execPath, [resolve(ROOT, 'node_modules/@tauri-apps/cli/tauri.js'), 'build', '--config', config, '--bundles', 'nsis', '--', '--locked'], {
       cwd: ROOT,
       env: {
-        ...process.env,
+        ...studioDiscordBuildEnvironment(process.env, discord?.fingerprints),
         VITE_MONOLITH_STUDIO_URL: origin,
         VITE_MONOLITH_STUDIO_WAV: '0',
         MONOLITH_BUILD_STUDIO_BETA: '1',

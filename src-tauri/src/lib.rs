@@ -2,6 +2,7 @@ pub mod audio;
 pub mod dsp;
 pub mod midi;
 mod discord_presence;
+mod discord_social;
 mod flstudio;
 pub mod plugins;
 pub mod project;
@@ -1401,6 +1402,7 @@ pub fn run() {
         .setup(|app| {
             use tauri::webview::{NewWindowResponse, WebviewWindowBuilder};
             use tauri::{Manager, WebviewUrl};
+            app.state::<discord_social::DiscordSocial>().start();
             let main_config = app.config().app.windows.iter().find(|window| window.label == "main")
                 .ok_or("Missing main window configuration")?;
             let handle = app.handle().clone();
@@ -1479,6 +1481,7 @@ pub fn run() {
             media
         })
         .manage(discord_presence::DiscordPresence::default())
+        .manage(discord_social::DiscordSocial::default())
         .manage(AppState {
             graph_update: tokio::sync::Mutex::new(()),
             exports: ExportJobs::default(),
@@ -1540,6 +1543,16 @@ pub fn run() {
             launch_studio_invitation,
             discord_presence::get_discord_presence_capability,
             discord_presence::set_discord_studio_presence,
+            discord_social::get_discord_social_capability,
+            discord_social::is_discord_social_launch,
+            discord_social::begin_discord_social_connect,
+            discord_social::poll_discord_social_status,
+            discord_social::poll_discord_social_activity_status,
+            discord_social::take_discord_social_join,
+            discord_social::set_discord_social_presence,
+            discord_social::set_discord_social_activity,
+            discord_social::clear_discord_social_activity,
+            discord_social::end_discord_social_connect,
             dialog_project_file,
             confirm_project_action,
             scan_plugins,
@@ -1595,7 +1608,11 @@ pub fn run() {
             use tauri::Manager;
             if matches!(event, tauri::RunEvent::Exit) {
                 let presence = app.state::<discord_presence::DiscordPresence>();
-                tauri::async_runtime::block_on(presence.shutdown());
+                let social = app.state::<discord_social::DiscordSocial>();
+                tauri::async_runtime::block_on(async {
+                    social.stop().await;
+                    presence.shutdown().await;
+                });
             }
         });
 }

@@ -27,7 +27,8 @@ import { UpdateModal } from './components/UpdateModal';
 import { WorkspaceSetupModal } from './components/WorkspaceSetupModal';
 import { FindBpmModal, YouTubeImportModal } from './components/YouTubeImportModal';
 import { collabClient } from './engine/collabClient';
-import { startDiscordStudioPresence } from './engine/discordStudioPresence';
+import { DiscordStudioJoinConfirmation } from './components/DiscordStudioJoinConfirmation';
+import { dismissDiscordSocialLaunchHint, startDiscordStudioIntegration, subscribeDiscordSocialInvite, useDiscordSocialStudio } from './engine/discordSocialStudio';
 import { engineBridge } from './engine/tauriBridge';
 import { useDawStore } from './store/useDawStore';
 import { readStudioInviteFragment } from './components/StudioSessionPanel';
@@ -42,6 +43,9 @@ export function App() {
   const modalOpen = useDawStore(s => s.workspaceModalOpen || s.saveModalOpen ||
     s.youtubeModalOpen || s.bpmModal.open || s.exportModalOpen || s.audioSettingsModalOpen ||
     s.pluginManagerModalOpen || s.bundleModalOpen || (s.updateModalOpen && !!s.updateInfo));
+  const [discordConfirmOpen, setDiscordConfirmOpen] = React.useState(false);
+  const anyModalOpen = modalOpen || discordConfirmOpen;
+  const discord = useDiscordSocialStudio();
   const inspectorOpen = useDawStore((s) => s.inspectorOpen);
   useEffect(() => {
     const compact = window.matchMedia('(max-width: 920px)');
@@ -65,7 +69,7 @@ export function App() {
     useDawStore.getState().showToast(`The editor window could not open. Your editors are still docked. (${phase})`));
   useEffect(() => {
     const syncModal = () => {
-      const blocked = modalOpen || !!(detachedWindow && document.querySelector(modalSelector));
+      const blocked = anyModalOpen || !!(detachedWindow && document.querySelector(modalSelector));
       if (blocked && !container.inert && detachedWindow) window.focus();
       container.inert = blocked;
     };
@@ -76,7 +80,7 @@ export function App() {
     const observer = new MutationObserver(syncModal);
     observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open', 'aria-modal'] });
     return () => observer.disconnect();
-  }, [container, modalOpen, detachedWindow]);
+  }, [container, anyModalOpen, detachedWindow]);
 
   useEffect(() => {
     applyThemeToDocument(themeMode, studioTheme);
@@ -90,7 +94,7 @@ export function App() {
     };
   }, []);
 
-  useEffect(startDiscordStudioPresence, []);
+  useEffect(startDiscordStudioIntegration, []);
 
   const bootReady = useDawStore(s => s.bootReady);
   const handledStudioInvite = React.useRef(false);
@@ -112,14 +116,14 @@ export function App() {
     if (!collaborationOpen) setInitialStudioInvite(undefined);
   }, [collaborationOpen]);
   useEffect(() => {
-    if (!MULTIPLAYER_ENABLED || !bootReady || modalOpen || handledStudioInvite.current ||
+    if (!MULTIPLAYER_ENABLED || !bootReady || anyModalOpen || handledStudioInvite.current ||
         !(desktopInvite || readStudioInviteFragment(window.location.hash))) return;
     handledStudioInvite.current = true;
     if (desktopInvite) setInitialStudioInvite(desktopInvite);
     // An invite only opens the form. The guest chooses when to join, and
     // bootstrap must never overwrite an open or recovering local project.
     useDawStore.getState().setAudioSettingsModalOpen(true, 'Collaboration');
-  }, [bootReady, desktopInvite, modalOpen]);
+  }, [bootReady, desktopInvite, anyModalOpen]);
 
   const editRecoveryEnabled = useDawStore(s => s.editRecoveryEnabled);
   useEffect(() => {
@@ -275,8 +279,8 @@ export function App() {
       className="monolith-shell h-dvh w-full overflow-hidden bg-[#0C0C0E] text-[#F1F2F4]"
     >
       {/* 1. Top Control Bar & Hardware LCD Display */}
-      <div className="studio-console" inert={modalOpen}>
-      <TopControlBar riff={<RiffWelcome blocked={modalOpen} playing={isPlaying} />} />
+      <div className="studio-console" inert={anyModalOpen}>
+      <TopControlBar riff={<RiffWelcome blocked={anyModalOpen} playing={isPlaying} />} />
       <ProjectSaveNotice />
       <StemImportBar />
 
@@ -309,10 +313,21 @@ export function App() {
       <PluginWindowLayer />
 
       {/* Real-Time Multiplayer Live Cursors & Presence Dock */}
-      {MULTIPLAYER_ENABLED && <MultiplayerOverlay blocked={modalOpen} />}
+      {MULTIPLAYER_ENABLED && <MultiplayerOverlay blocked={anyModalOpen} />}
 
       {/* Modals */}
-      <WorkspaceSetupModal studioInvitePending={bootReady && !!desktopInvite && !handledStudioInvite.current} />
+      <WorkspaceSetupModal studioInvitePending={bootReady && !!desktopInvite && !handledStudioInvite.current}
+        onReviewDiscordInvite={bootReady && discord.launchHint ? () => {
+          dismissDiscordSocialLaunchHint();
+          useDawStore.getState().setWorkspaceModalOpen(false);
+          useDawStore.getState().setAudioSettingsModalOpen(true, 'Collaboration');
+        } : undefined} />
+      {discord.supported && <DiscordStudioJoinConfirmation
+        configuredOrigin={STUDIO_SESSION_ORIGIN?.origin ?? null}
+        optedIn={discord.status === 'waiting' || discord.status === 'ready'}
+        subscribe={subscribeDiscordSocialInvite}
+        blocked={!bootReady || modalOpen}
+        onVisibilityChange={setDiscordConfirmOpen} />}
       <ProjectCloseGuard />
       <YouTubeImportModal />
       <FindBpmModal />
@@ -335,7 +350,7 @@ export function App() {
           <span className="w-1.5 h-1.5 rounded-full bg-[#E59A3C] shrink-0" aria-hidden="true" />
           <span>{toastMessage}</span>
           {toastAction && (
-            <button type="button" disabled={modalOpen} className="shrink-0 rounded border border-[#69CDDC]/60 px-2 py-1 text-[#69CDDC] hover:bg-[#38B2C4]/10 disabled:opacity-50"
+            <button type="button" disabled={anyModalOpen} className="shrink-0 rounded border border-[#69CDDC]/60 px-2 py-1 text-[#69CDDC] hover:bg-[#38B2C4]/10 disabled:opacity-50"
               onClick={event => { event.stopPropagation(); clearToast(); toastAction.run(); }}>
               {toastAction.label}
             </button>

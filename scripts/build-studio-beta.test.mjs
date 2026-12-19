@@ -43,3 +43,49 @@ test('fails closed if the existing packaged connect-src becomes broader or ambig
     assert.throws(() => studioBetaConfig({ app: { security: { csp } } }, 'https://studio.example.org'));
   }
 });
+
+test('official SDK files are excluded by default and mapped to a fixed installed directory when explicitly enabled', async () => {
+  const { withStudioDiscordResources, verifyStudioDiscordSdk } = await import('./studio-discord-sdk.mjs');
+  const { resolve } = await import('node:path');
+  const overlay = studioBetaConfig(base, 'https://studio.example.org');
+  assert.equal(withStudioDiscordResources(overlay), overlay);
+  assert.equal(overlay.bundle.resources, undefined);
+  const paths = {
+    bridge: resolve('mock/monolith_discord_social.dll'),
+    vendorDll: resolve('mock/discord_partner_sdk.dll'),
+    notices: resolve('mock/License-Notices.txt'),
+  };
+  const optIn = withStudioDiscordResources(overlay, paths);
+  assert.deepEqual(Object.values(optIn.bundle.resources), [
+    'discord-social/monolith_discord_social.dll',
+    'discord-social/discord_partner_sdk.dll',
+    'discord-social/Discord-SDK-License-Notices.txt',
+  ]);
+  assert.equal(optIn.app, overlay.app);
+  assert.throws(() => withStudioDiscordResources(overlay, { ...paths, bridge: 'relative.dll' }));
+  assert.throws(() => withStudioDiscordResources(overlay, { ...paths, bridge: paths.vendorDll }));
+  assert.throws(() => withStudioDiscordResources(optIn, paths));
+  assert.throws(() => verifyStudioDiscordSdk('.'), /absolute path/);
+  assert.throws(() => verifyStudioDiscordSdk(resolve('missing-sdk')), /does not match/);
+});
+
+test('native gate starts clean and only receives the exact build output hashes', async () => {
+  const { studioDiscordBuildEnvironment } = await import('./studio-discord-sdk.mjs');
+  const env = {
+    Monolith_Build_Discord_Social: '1',
+    MONOLITH_DISCORD_BRIDGE_SHA256: 'attacker',
+    MONOLITH_STUDIO_DISCORD_SDK_ROOT: 'private',
+    MONOLITH_ENABLE_DISCORD_SOCIAL_BETA: '1',
+    UNRELATED: 'preserved',
+  };
+  assert.deepEqual(studioDiscordBuildEnvironment(env), { UNRELATED: 'preserved' });
+  assert.throws(() => studioDiscordBuildEnvironment(env, { bridgeHash: 'no' }), /fingerprint/);
+  assert.deepEqual(studioDiscordBuildEnvironment(env, {
+    bridgeHash: '0'.repeat(64), runtimeHash: '1'.repeat(64),
+  }), {
+    UNRELATED: 'preserved',
+    MONOLITH_BUILD_DISCORD_SOCIAL: '1',
+    MONOLITH_DISCORD_BRIDGE_SHA256: '0'.repeat(64),
+    MONOLITH_DISCORD_RUNTIME_SHA256: '1'.repeat(64),
+  });
+});

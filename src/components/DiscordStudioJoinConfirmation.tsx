@@ -11,9 +11,10 @@ interface Props {
   subscribe: (receive: (ticket: unknown) => void) => () => void;
   /** Keep setup, recovery and other DAW dialogs visible ahead of this modal. */
   blocked: boolean;
+  onVisibilityChange?: (visible: boolean) => void;
 }
 
-export function DiscordStudioJoinConfirmation({ configuredOrigin, optedIn, subscribe, blocked }: Props) {
+export function DiscordStudioJoinConfirmation({ configuredOrigin, optedIn, subscribe, blocked, onVisibilityChange }: Props) {
   const controller = useMemo(() => new StudioDiscordJoin(configuredOrigin), [configuredOrigin]);
   const [pending, setPending] = useState(false);
   const optedInRef = useRef(optedIn);
@@ -50,9 +51,15 @@ export function DiscordStudioJoinConfirmation({ configuredOrigin, optedIn, subsc
     });
   }
 
+  const visible = pending && optedIn && !blocked;
+  useEffect(() => {
+    onVisibilityChange?.(visible);
+    return () => onVisibilityChange?.(false);
+  }, [onVisibilityChange, visible]);
+
   return (
     <StudioModalShell
-      open={pending && optedIn && !blocked}
+      open={visible}
       onClose={decline}
       focusOnOpen
       ariaLabel="Review Discord Studio Invite"

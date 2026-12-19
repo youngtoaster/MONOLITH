@@ -37,6 +37,11 @@ jobs:
             throw 'The native test runner did not prove the actual isolated Windows named-pipe path.'
           }
 
+      - name: Verify optional SDK boundary without distributing vendor dependencies
+        working-directory: src-tauri
+        shell: pwsh
+        run: cargo test --locked --lib discord_social:: -- --nocapture
+
   scoped-studio-invite:
     if: github.ref == 'refs/heads/qa/studio-discord-presence'
     runs-on: ubuntu-24.04
@@ -55,6 +60,7 @@ jobs:
           npm ci
           npm run lint
           npm test
+          npm run studio:package:test
           node --import tsx tests/collab/studio-discord-guest.test.mjs
           node --import tsx tests/collab/studio-discord-client-fixture.ts
           node tests/collab/service.test.mjs

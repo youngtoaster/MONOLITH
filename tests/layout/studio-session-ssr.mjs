@@ -20,8 +20,11 @@ const fixture = {
   collabMultiplayerView: true,
   collabError: null,
 };
+const social = { supported: false, status: 'off', sharing: false, busy: false };
 const module = { exports: {} };
 const resolve = (name) => {
+  if (name === '../engine/discordStudioPresence') return { useDiscordStudioPreference: select => select({supported:false}) };
+  if (name === '../engine/discordSocialStudio') return { useDiscordSocialStudio: () => social };
   if (name === '../store/useDawStore') return { useDawStore: selector => selector(fixture) };
   if (name === './studio-session-panel.css') return {};
   if (name === './StudioWavShare') return { StudioWavShare: () => null };
@@ -71,12 +74,25 @@ assert.equal((live.match(/Open spot/g) ?? []).length, 4);
 assert(live.indexOf('Host A') < live.indexOf('Guest'));
 assert.match(live, /Show collaborator cursors/);
 assert.match(live, /Leave session/);
+assert(!live.includes('Native Discord Studio'));
+social.supported = true;
+assert.match(render(), /Connect Discord for this app run/);
+assert(!render().includes('Show Join in Discord'));
+social.status = 'ready';
+assert.match(render(), /Show Join in Discord/);
+fixture.collabSelfPeerId = 'b';
+assert(!render().includes('Show Join in Discord'));
+fixture.collabSelfPeerId = 'a';
+social.sharing = true;
+assert.match(render(), /Stop showing Join in Discord/);
+
 
 fixture.collabPeers.push(...['C', 'D', 'E', 'F'].map(name => ({ id: name, name, color: '#555', isHost: false })));
 const full = render();
 assert.match(full, /6 of 6 spots filled/);
 assert.match(full, /All six spots are filled/);
 assert(!full.includes('Open spot'));
+assert(!full.includes('Stop showing Join in Discord'));
 
 fixture.collabStatus = 'reconnecting';
 assert.match(render(), /MONOLITH is trying to reconnect/);
