@@ -62,6 +62,15 @@ use youtube::importer::{
     ImporterToolStatus, SourceBeatMetadata, YouTubeTaskProgress, YouTubeVideoInfo,
 };
 
+// A build-time switch only. Process arguments and runtime environment
+// cannot turn a stable Windows install into a different storage channel.
+pub(crate) fn is_windows_preview_build() -> bool {
+    cfg!(windows) && option_env!("MONOLITH_BUILD_WINDOWS_PREVIEW") == Some("1")
+}
+
+const PREVIEW_UPDATES_DISABLED: &str =
+    "This separate Windows preview does not install stable DAW updates. Use GitHub Releases for preview builds.";
+
 struct AppState {
     // Device changes also rebuild the graph. Serialize these two worker jobs.
     graph_update: tokio::sync::Mutex<()>,
@@ -1391,6 +1400,13 @@ fn cancel_export_bounce(
 
 #[tauri::command]
 fn get_update_settings() -> AppUpdatePreferences {
+    if is_windows_preview_build() {
+        return AppUpdatePreferences {
+            auto_check_updates: false,
+            never_ask_updates: true,
+            ignored_update_versions: Vec::new(),
+        };
+    }
     let settings = load_app_settings();
     AppUpdatePreferences {
         auto_check_updates: settings.auto_check_updates,
@@ -1405,6 +1421,7 @@ fn set_update_settings(
     never_ask_updates: Option<bool>,
     clear_ignored: Option<bool>,
 ) -> Result<AppUpdatePreferences, String> {
+    if is_windows_preview_build() { return Ok(get_update_settings()); }
     let mut settings = load_app_settings();
     if let Some(v) = auto_check_updates {
         settings.auto_check_updates = v;
@@ -1425,6 +1442,7 @@ fn set_update_settings(
 
 #[tauri::command]
 fn dismiss_update_version(version: String) -> Result<AppUpdatePreferences, String> {
+    if is_windows_preview_build() { return Ok(get_update_settings()); }
     let mut settings = load_app_settings();
     let clean = version.trim().trim_start_matches(['v', 'V']).to_string();
     if !clean.is_empty() && !settings.ignored_update_versions.contains(&clean) {
@@ -1440,6 +1458,7 @@ fn dismiss_update_version(version: String) -> Result<AppUpdatePreferences, Strin
 
 #[tauri::command]
 async fn check_for_updates(force: bool) -> Result<AppUpdateInfo, String> {
+    if is_windows_preview_build() { return Err(PREVIEW_UPDATES_DISABLED.into()); }
     let _ = force;
     check_github_latest_release().await
 }
@@ -1453,6 +1472,7 @@ async fn download_and_install_update(
     expected_size_bytes: Option<u64>,
     on_progress: Channel<UpdateProgressEvent>,
 ) -> Result<(), String> {
+    if is_windows_preview_build() { return Err(PREVIEW_UPDATES_DISABLED.into()); }
     let res = download_and_install_github_update(
         app.clone(),
         installer_url,

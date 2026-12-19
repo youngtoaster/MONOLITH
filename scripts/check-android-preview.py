@@ -1,0 +1,61 @@
+"""Ensure the Android preview cannot be signed/distributed as the stable package."""
+import argparse
+import hashlib
+import importlib.util
+import json
+import re
+import subprocess
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("apk_checks", Path(__file__).with_name("check-android-apk.py"))
+apk_checks = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(apk_checks)
+
+PREVIEW_APP_ID = "com.monolith.daw.preview"
+VERSION = "3.3.59"
+PREVIEW = VERSION + "-android-preview.1"
+BUILD_CODE = 3003059
+
+
+def verify_preview_manifest(badging):
+    packages = re.findall(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", badging, re.M)
+    if packages != [(PREVIEW_APP_ID, str(BUILD_CODE), VERSION)]:
+        raise ValueError("Invalid preview package ID, versionName or versionCode. Never test-sign the stable package.")
+    if re.search(r"^application-debuggable\s*$", badging, re.M):
+        raise ValueError("Preview shipping requires the release variant, not a debuggable APK.")
+    if re.findall(r"^application-label:'([^']+)'", badging, re.M) != ["MONOLITH Preview"]:
+        raise ValueError("Preview Android application name must be distinct.")
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("apk", type=Path)
+    p.add_argument("--aapt2", required=True)
+    p.add_argument("--signer")
+    p.add_argument("--receipt", type=Path)
+    p.add_argument("--git-sha")
+    p.add_argument("--emulator")
+    a = p.parse_args()
+    apk_checks.check_archive(a.apk)
+    badging = subprocess.check_output([a.aapt2, "dump", "badging", str(a.apk)], text=True)
+    verify_preview_manifest(badging)
+    if a.receipt:
+        if not re.fullmatch(r"[a-f0-9]{40}", a.git_sha or "") or a.emulator not in {"passed", "unavailable-no-kvm"}:
+            raise ValueError("Missing exact source or emulator outcome for the release receipt.")
+        verified = subprocess.check_output([a.signer, "verify", "--verbose", "--print-certs", "-Werr", str(a.apk)], text=True)
+        pins = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([\da-fA-F:]+)\s*$", verified, re.M)
+        if len(pins) != 1:
+            raise ValueError("Expected one verified temporary preview signer.")
+        signer = apk_checks.signer_fingerprint(verified, pins[0].replace(":", "").lower())
+        with a.apk.open("rb") as f:
+            sha = hashlib.file_digest(f, "sha256").hexdigest()
+        a.receipt.write_text(json.dumps({
+            "platform": "android", "asset": a.apk.name, "gitSha": a.git_sha,
+            "version": VERSION, "preview": PREVIEW, "sha256": sha, "appId": PREVIEW_APP_ID,
+            "versionCode": BUILD_CODE, "signerSha256": signer, "emulatorLaunch": a.emulator,
+        }) + "\n", encoding="utf-8")
+    print("Verified exact isolated nondebug Android preview identity, label, version and ABIs.")
+
+
+if __name__ == "__main__":
+    main()

@@ -110,7 +110,11 @@ pub fn app_settings_dir() -> PathBuf {
         .or_else(|| std::env::var_os("LOCALAPPDATA"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("com.monolith.daw")
+    base.join(if crate::is_windows_preview_build() {
+        "com.monolith.daw.preview"
+    } else {
+        "com.monolith.daw"
+    })
 }
 
 pub fn app_settings_path() -> PathBuf {
@@ -127,6 +131,9 @@ pub fn default_projects_folder() -> PathBuf {
 }
 #[cfg(not(target_os = "android"))]
 pub fn default_projects_folder() -> PathBuf {
+    if crate::is_windows_preview_build() {
+        return app_settings_dir().join("Monolith Projects");
+    }
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
@@ -174,16 +181,35 @@ pub fn load_app_settings() -> AppPersistedSettings {
     let path = app_settings_path();
     if let Ok(raw) = std::fs::read_to_string(&path) {
         if let Some(parsed) = parse_settings_resilient(&raw) {
-            return parsed;
+            return scope_preview_workspace(parsed);
         }
     }
     let bak = path.with_extension("bak.json");
     if let Ok(raw) = std::fs::read_to_string(&bak) {
         if let Some(parsed) = parse_settings_resilient(&raw) {
-            return parsed;
+            return scope_preview_workspace(parsed);
         }
     }
     AppPersistedSettings::default()
+}
+
+// Never silently adopt another channel's workspace or its last-opened
+// bundle, even if a user has manually copied settings into the preview dir.
+fn scope_preview_workspace(mut settings: AppPersistedSettings) -> AppPersistedSettings {
+    if !crate::is_windows_preview_build() { return settings; }
+    let root = default_projects_folder();
+    if settings.projects_root.as_deref().map(Path::new) != Some(root.as_path()) {
+        settings.projects_root = None;
+    }
+    let canonical = root.canonicalize().ok();
+    let in_preview = |value: &str| canonical.as_ref().is_some_and(|root| {
+        Path::new(value).canonicalize().is_ok_and(|path| path.starts_with(root))
+    });
+    settings.recent_bundles.retain(|path| in_preview(path));
+    if settings.last_opened_bundle.as_deref().is_some_and(|path| !in_preview(path)) {
+        settings.last_opened_bundle = None;
+    }
+    settings
 }
 
 // Keep the last good file in place until a complete replacement is on disk.
@@ -502,6 +528,9 @@ fn workspace_status_for(settings: AppPersistedSettings) -> WorkspaceStatus {
 
 pub fn initialize_workspace(root_dir: &str, install_templates: bool) -> Result<WorkspaceStatus, String> {
     let root = PathBuf::from(root_dir.trim());
+    if crate::is_windows_preview_build() && root != default_projects_folder() {
+        return Err("Use the separate suggested Windows preview Projects folder.".into());
+    }
     #[cfg(target_os = "android")]
     if root != default_projects_folder() {
         return Err("Choose the private MONOLITH Projects folder on Android.".into());

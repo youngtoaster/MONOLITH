@@ -1,0 +1,25 @@
+import importlib.util
+from pathlib import Path
+import unittest
+
+script = Path(__file__).resolve().parents[2] / "scripts" / "check-android-preview.py"
+spec = importlib.util.spec_from_file_location("preview_check", script)
+preview = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(preview)
+
+
+class Policy(unittest.TestCase):
+    def test_only_isolated_preview_identity(self):
+        good = "package: name='com.monolith.daw.preview' versionCode='3003059' versionName='3.3.59'\napplication-label:'MONOLITH Preview'\n"
+        preview.verify_preview_manifest(good)
+        for bad in [
+            good.replace(".preview", ""), good.replace("3003059", "3003058"),
+            good.replace("3.3.59", "3.3.58"), good.replace("MONOLITH Preview", "MONOLITH"),
+            good + "application-debuggable\n",
+        ]:
+            with self.assertRaises(ValueError):
+                preview.verify_preview_manifest(bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

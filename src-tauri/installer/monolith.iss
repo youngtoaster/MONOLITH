@@ -2,30 +2,47 @@
 ; Build via:
 ;   ISCC.exe "/DMyAppReleaseDir=%LOCALAPPDATA%\monolith-target\release" monolith.iss
 
-#define MyAppName "MONOLITH"
 #define MyAppVersion "3.3.59"
 #define MyAppPublisher "Monolith Audio"
 #define MyAppURL "https://github.com/youngtoaster/MONOLITH"
-#define MyAppExeName "Monolith.exe"
+#ifdef MonolithAndroidPreview
+  #define MyAppName "MONOLITH Preview"
+  #define MyAppExeName "Monolith Preview.exe"
+#else
+  #define MyAppName "MONOLITH"
+  #define MyAppExeName "Monolith.exe"
+#endif
 
 #ifndef MyAppReleaseDir
   #define MyAppReleaseDir "..\target\release"
 #endif
 
 [Setup]
+#ifdef MonolithAndroidPreview
+AppId={{2C5B9E1E-9A41-4FE0-A0E8-0C90057A591B}
+#else
 AppId={{D9C8F5C4-4A72-4E81-9F60-8C12E5B74002}
+#endif
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
+#ifdef MonolithAndroidPreview
+DefaultDirName={localappdata}\Programs\MONOLITH Preview
+#else
 DefaultDirName={autopf}\MONOLITH
+#endif
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 LicenseFile=
 OutputDir=..\..\release
+#ifdef MonolithAndroidPreview
+OutputBaseFilename=Monolith-Setup-{#MyAppVersion}-android-preview.1-windows
+#else
 OutputBaseFilename=Monolith-Setup-{#MyAppVersion}
+#endif
 SetupIconFile=..\icons\icon.ico
 WizardImageFile=wizard-large.bmp
 WizardSmallImageFile=wizard-small.bmp
@@ -37,13 +54,21 @@ ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ; Close only Monolith executable/DLL locks on in-place upgrade without removing user data.
+#ifdef MonolithAndroidPreview
+CloseApplications=no
+#else
 CloseApplications=yes
 CloseApplicationsFilter=Monolith.exe,WebView2Loader.dll
+#endif
 RestartApplications=no
 UninstallDisplayIcon={app}\{#MyAppExeName}
 VersionInfoVersion={#MyAppVersion}.0
 
+#ifdef MonolithAndroidPreview
+ChangesAssociations=no
+#else
 ChangesAssociations=yes
+#endif
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -59,6 +84,7 @@ Source: "{#MyAppReleaseDir}\logic-reader-source.tar.gz"; DestDir: "{app}\license
 Source: "{#MyAppReleaseDir}\monolith-daw.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
 Source: "{#MyAppReleaseDir}\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
+#ifndef MonolithAndroidPreview
 [Registry]
 Root: HKA; Subkey: "Software\Classes\.monolith"; ValueType: string; ValueName: ""; ValueData: "Monolith.Project"; Flags: createvalueifdoesntexist uninsdeletevalue
 Root: HKA; Subkey: "Software\Classes\.monolith\OpenWithProgids"; ValueType: string; ValueName: "Monolith.Project"; ValueData: ""; Flags: uninsdeletevalue
@@ -73,6 +99,8 @@ Root: HKA; Subkey: "Software\Classes\Monolith.LogicProject\shell\open\command"; 
 Root: HKA; Subkey: "Software\Classes\Directory\shell\MonolithLogic"; ValueType: string; ValueName: ""; ValueData: "Import into MONOLITH"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Directory\shell\MonolithLogic"; ValueType: string; ValueName: "AppliesTo"; ValueData: "System.FileName:~="".logicx"""
 Root: HKA; Subkey: "Software\Classes\Directory\shell\MonolithLogic\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
+
+#endif
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
