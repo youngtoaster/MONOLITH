@@ -55,10 +55,21 @@ impl Inner {
         }
     }
 }
-impl Default for Registry {
-    fn default() -> Self {
+#[cfg(all(feature = "monolink-windows-physical-qa", windows, debug_assertions))]
+const HOST_QA_IDENTIFIER: &str = "com.monolith.daw.lanqa";
+
+impl Registry {
+    fn for_app(_identifier: &str) -> Self {
+        #[cfg(all(feature = "monolink-windows-physical-qa", windows, debug_assertions))]
+        let link = if _identifier == HOST_QA_IDENTIFIER {
+            StudioLink::new_physical_qa(product_wire::allowed)
+        } else {
+            StudioLink::new(product_wire::allowed)
+        };
+        #[cfg(not(all(feature = "monolink-windows-physical-qa", windows, debug_assertions)))]
+        let link = StudioLink::new(product_wire::allowed);
         Self(Arc::new(Inner {
-            link: StudioLink::new(product_wire::allowed),
+            link,
             gate: Mutex::new(Gate {
                 foreground: cfg!(not(target_os = "android")),
                 leases: LeaseBook::default(),
@@ -89,6 +100,21 @@ fn owner(window: &WebviewWindow) -> Result<String, String> {
         }
         _ => Err(REFUSED.into()),
     }
+}
+
+#[cfg(all(feature = "monolink-windows-physical-qa", windows, debug_assertions))]
+pub(crate) fn physical_host_capability(window: &WebviewWindow) -> bool {
+    owner(window).is_ok()
+        && window.app_handle().config().identifier == HOST_QA_IDENTIFIER
+        && window.try_state::<Registry>().is_some_and(|state| state.0.lock().is_ok())
+}
+
+#[cfg(all(test, feature = "monolink-windows-physical-qa", windows, debug_assertions))]
+#[test]
+fn physical_host_gate_only_applies_to_the_separate_debug_app_id() {
+    assert!(!Registry::for_app("com.monolith.daw").0.link.capability());
+    assert!(!Registry::for_app("com.monolith.monolink.lanqa").0.link.capability());
+    assert!(Registry::for_app(HOST_QA_IDENTIFIER).0.link.capability());
 }
 
 #[tauri::command]
@@ -339,7 +365,7 @@ fn lan_stop(
 pub(crate) fn init() -> TauriPlugin<Wry> {
     Builder::new("studio-link")
         .setup(|app, _api| {
-            let registry = Registry::default();
+            let registry = Registry::for_app(&app.config().identifier);
             #[cfg(target_os = "android")]
             bind_android_activity(&registry.0);
             app.manage(registry);

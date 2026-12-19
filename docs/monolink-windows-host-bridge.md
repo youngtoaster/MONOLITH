@@ -30,3 +30,22 @@ production renderer through the File menu with a synthetic Windows native
 bridge. The same build is tested with and without an available capability;
 the paired case checks real UI approval, the authoritative tempo receipt, and
 that closing the panel sends a stop. The mock does not enable production IPC.
+
+### Private physical test host
+
+This is a separate debug test build, not a release or updater. On Windows, build it with
+`npm run tauri -- build --debug --no-bundle --features monolink-windows-physical-qa --config src-tauri/tauri.windows-lanqa.conf.json`.
+Its app identifier and project profile are separate (`com.monolith.daw.lanqa`).
+Use a fresh synthetic project, a private Windows network profile, and a Samsung
+device on the same trusted Wi-Fi. In the host, choose File → MonoLink Studio
+Link, choose the eligible interface, then click Start link. Paste the temporary
+code into the separate MonoLink Android tester and approve the displayed phone on
+Windows. Stop the link when finished. Do not change firewall policy, forward
+ports, use a public network, or use your only copy of a project.
+
+Check that no session is shown before approval, an allowed phone transport or
+mixer change reaches Windows, both views survive fold/unfold, and disconnect or
+Wi-Fi loss immediately disables controls. Windows CI launches the QA app and
+checks the menu without starting a listener. It does not replace the two-device
+test or publish the debug host. The release profile cannot build this feature;
+the normal app identity remains disabled even in a debug build with the feature.

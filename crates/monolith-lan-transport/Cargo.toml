@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[features]
+physical-device-qa = []
+
 [dependencies]
 base64 = "0.22"
 rcgen = { version = "0.13", default-features = false, features = ["ring"] }

@@ -1,6 +1,8 @@
 param(
   [Parameter(Mandatory=$true)][string]$InstalledExe,
-  [switch]$AssertMonoLinkUnavailable
+  [switch]$AssertMonoLinkUnavailable,
+  [switch]$AssertMonoLinkAvailable,
+  [string]$MainTitle = 'Monolith DAW'
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') {
@@ -173,7 +175,7 @@ try {
   Trace "Native process started; test session=$($app.SessionId), interactive=$([Environment]::UserInteractive), no CDP."
   $main = Wait-For {
     foreach ($entry in (Windows).GetEnumerator()) {
-      if ($entry.Value -eq 'Monolith DAW') { return $entry.Key }
+      if ($entry.Value -eq $MainTitle) { return $entry.Key }
     }
   } 25 'RUNTIME NOT VERIFIED: no visible Monolith DAW HWND'
   Trace "Main native HWND=$main"
@@ -187,13 +189,23 @@ try {
     if (!(Find-Control $main 'Enable RIFF')) { Find-Control $main 'Say hi to RIFF' }
   } 8 'Enabling RIFF did not replace the startup question with the interactive avatar'
   Trace 'PASS installed native WebView2 RIFF first-launch choice and live avatar.'
-  if ($AssertMonoLinkUnavailable) {
+  if ($AssertMonoLinkUnavailable -or $AssertMonoLinkAvailable) {
     $file = Wait-For { Find-Control $main 'File' } 8 'Native File menu button not found'
     Activate $main $file
     $null = Wait-For { Find-Control $main 'File menu' } 8 'Native File menu did not open'
-    if (Find-Control $main 'MonoLink Studio Link...') { throw 'Disabled Windows app exposed MonoLink hosting' }
-    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-    Trace 'PASS native WebView2 File menu keeps public MonoLink hosting unavailable.'
+    $hostEntry = Find-Control $main 'MonoLink Studio Link...'
+    if ($AssertMonoLinkAvailable) {
+      if (!$hostEntry) { throw 'Separate tester app did not expose MonoLink hosting' }
+      Activate $main $hostEntry
+      $dialog = Wait-For { Find-Control $main 'Studio Link' } 8 'Native MonoLink pairing dialog did not open'
+      if (Find-Named $dialog 'Private pairing code') { throw 'Opening the panel unexpectedly started a host link' }
+      Activate $main (Find-Named $dialog 'Close')
+      Trace 'PASS tester displays the native host panel but does not start a link automatically.'
+    } else {
+      if ($hostEntry) { throw 'Disabled Windows app exposed MonoLink hosting' }
+      [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+      Trace 'PASS native WebView2 File menu keeps public MonoLink hosting unavailable.'
+    }
   }
   $null = Wait-For {
     if (!(Dismiss-BlockingDialog)) { Find-Control $main 'Pop out editors' }

@@ -1571,11 +1571,20 @@ fn create_app_state() -> AppState {
     }
 }
 
-// A truthful capability gate: platform verification and app integration
-// are prerequisites. No network commands are exposed in this build.
+#[cfg(all(feature = "monolink-windows-physical-qa", not(all(windows, debug_assertions))))]
+compile_error!("The MonoLink Windows physical-device feature is for debug Windows tester builds only.");
+
+// Public builds and disabled integration QA never expose hosting.
+#[cfg(not(all(feature = "monolink-windows-physical-qa", windows, debug_assertions)))]
 #[tauri::command]
 fn get_lan_native_capability() -> bool {
     false
+}
+
+#[cfg(all(feature = "monolink-windows-physical-qa", windows, debug_assertions))]
+#[tauri::command]
+fn get_lan_native_capability(window: tauri::WebviewWindow) -> bool {
+    lan_ipc::physical_host_capability(&window)
 }
 
 #[cfg(feature = "studio-link-native-qa")]
