@@ -362,6 +362,35 @@ fn lan_stop(
     registry.0.link.stop(run).map_err(show_error)
 }
 
+/// Native-only proof harness for a future explicit Inspect action in the
+/// separately identified debug host. Not a Tauri command; no renderer,
+/// product menu, capability grant or network operation references this.
+#[cfg(all(windows, debug_assertions, feature = "monolink-windows-discovery-dryrun-qa"))]
+#[allow(dead_code)]
+pub(crate) fn inspect_private_qa_host_discovery_plan(
+    window: &WebviewWindow,
+    opaque_run: &str,
+    explicitly_inspected: bool,
+    temporary_project_generation: Option<std::num::NonZeroU64>,
+) -> Result<monolith_lan_transport::WindowsDiscoveryPlan, String> {
+    let origin = owner(window)?;
+    let app = window.app_handle();
+    let profile = &app.config().identifier;
+    if profile != HOST_QA_IDENTIFIER || !explicitly_inspected {
+        return Err(REFUSED.into());
+    }
+    let registry = window.try_state::<Registry>().ok_or_else(|| NOT_AVAILABLE.to_string())?;
+    let native_run = registry.0.lock()?.leases.native_run(&origin, opaque_run).map_err(show_error)?;
+    let plan = registry.0.link.inspect_existing_windows_host_plan(
+        native_run, profile, explicitly_inspected, temporary_project_generation,
+    ).map_err(show_error)?;
+    if owner(window).as_deref() != Ok(origin.as_str())
+        || registry.0.lock()?.leases.native_run(&origin, opaque_run).map_err(show_error)? != native_run {
+        return Err(REFUSED.into());
+    }
+    Ok(plan)
+}
+
 pub(crate) fn init() -> TauriPlugin<Wry> {
     Builder::new("studio-link")
         .setup(|app, _api| {

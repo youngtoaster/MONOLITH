@@ -249,7 +249,7 @@ pub(super) struct QaScope<'a> {
 }
 
 impl QaScope<'_> {
-    fn checked(&self) -> Inputs<'_> {
+    pub(crate) fn checked(&self) -> Inputs<'_> {
         let Some(host) = self.host.filter(|_| self.capability && self.opted_in && self.app_open && self.project.is_some())
             else { return Inputs::default() };
         if host.monitor.is_revoked() || host.selected.still_connected().is_err() { return Inputs::default(); }

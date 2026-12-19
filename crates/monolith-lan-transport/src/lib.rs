@@ -39,6 +39,8 @@ pub mod product_wire;
 pub mod registry;
 #[cfg(target_os = "windows")]
 pub mod windows;
+#[cfg(all(windows, feature = "windows-discovery-dryrun-qa", debug_assertions))]
+pub use windows::discovery_plan::WindowsDiscoveryPlan;
 
 const TLS_NAME: &str = "monolith-lan.invalid";
 const ALPN: &[u8] = b"monolith-lan/1";

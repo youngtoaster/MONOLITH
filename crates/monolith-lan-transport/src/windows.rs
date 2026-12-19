@@ -2,6 +2,9 @@
 #[cfg(all(feature = "windows-discovery-qa", debug_assertions))]
 #[path = "windows_announcement.rs"]
 pub(crate) mod announcement;
+#[cfg(all(feature = "windows-discovery-dryrun-qa", debug_assertions))]
+#[path = "windows_discovery_plan.rs"]
+pub(crate) mod discovery_plan;
 use crate::{denied, monitor::LinkMonitor, Host, PairingCode, PrivateInterface};
 use std::sync::Arc;
 use std::{

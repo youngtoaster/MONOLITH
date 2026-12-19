@@ -70,3 +70,31 @@ verification, not be bypassed by accepting the real hostname or broadening
 the bind. Each operation retains the request and pointer storage; callback
 dispatch uses a monotonically allocated opaque cookie. A lease without a
 confirmed terminal event is not freed or replaced mid-process.
+
+### Read-only private Windows planning harness
+
+A separate feature `monolink-windows-discovery-dryrun-qa` compiles the app
+harness in debug builds only. It is an unregistered native helper, not a
+runtime toggle or command, and cannot run in the public app. A later
+disposable tester action must explicitly invoke it in the bundled main view
+of `com.monolith.daw.lanqa`, after the user chooses **Start link** on an actual
+private Windows Wi-Fi NIC with a temporary project open. It resolves the
+current host lease scoped to that view, then reads the existing guarded
+listener's true local socket address, nonzero port and verified Wi-Fi index.
+It requires the manual host still waiting for a guest and fresh route proof.
+The random suffix is separate from the invitation secret; no project, user,
+device name or invitation is taken into the record. This harness cannot
+create a listener or issue a Windows DNS-SD API call.
+
+No Windows/equivalent firewall, public profile, existing port or router
+changes belong in the eventual physical verification. On a separately
+approved private two-device test, confirm Android resolves
+`MONOLITH Studio <suffix>._monolink._tcp.local` via the synthetic
+`monolink-<same suffix>.local` target to only the expected Windows IPv4/port.
+Capture selected Wi-Fi plus an alternate live adapter, prove no advertisement
+before explicit opt-in and none on the alternate adapter, and observe
+withdrawal on Stop, project switch, and Wi-Fi loss. Validate both real return
+addresses/callback statuses and cancellation ownership before allowing a
+live advertisement. Until then the implementation is compile-only and CI
+neither launches a tester nor opens/binds a listener. The existing Android
+listing QA does not establish a Windows advertisement, connection or trust.

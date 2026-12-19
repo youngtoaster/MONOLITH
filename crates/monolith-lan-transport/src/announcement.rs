@@ -94,6 +94,11 @@ impl Target {
     }
 }
 
+#[cfg(all(windows, feature = "windows-discovery-dryrun-qa", debug_assertions))]
+pub(crate) fn describe_without_registration(input: Inputs<'_>) -> Option<Record> {
+    Target::from(input).map(|target| target.record)
+}
+
 pub type Operation = NonZeroU64;
 
 #[derive(Debug, Clone, Eq, PartialEq)]

@@ -285,6 +285,8 @@ struct Run {
     finished: AtomicBool,
     log: Mutex<EventLog>,
     commands: SyncSender<Command>,
+    #[cfg(all(windows, feature = "windows-discovery-dryrun-qa", debug_assertions))]
+    discovery_plan_host: Mutex<Option<crate::windows::discovery_plan::ExistingHost>>,
     validate: Arc<CheckPayload>,
 }
 impl Run {
@@ -427,6 +429,8 @@ impl StudioLink {
             finished: AtomicBool::new(false),
             log: Mutex::new(EventLog::new()),
             commands: tx,
+            #[cfg(all(windows, feature = "windows-discovery-dryrun-qa", debug_assertions))]
+            discovery_plan_host: Mutex::new(None),
             validate: self.validate.clone(),
         });
         *current = Some(run.clone());
@@ -501,10 +505,17 @@ impl StudioLink {
 
     #[cfg(windows)]
     pub fn start_windows_host(&self, selected_native_id: String) -> io::Result<HostLaunch> {
-        self.start_host(move || {
+        self.start_host(move |_run| {
             let adapter = crate::windows::select(&selected_native_id)?;
             let (host, code) = adapter.start()?;
             let host = Arc::new(host);
+            #[cfg(all(windows, feature = "windows-discovery-dryrun-qa", debug_assertions))]
+            if let (Some(proof), Ok(mut slot)) = (
+                crate::windows::discovery_plan::ExistingHost::new(&host),
+                _run.discovery_plan_host.lock(),
+            ) {
+                *slot = Some(proof);
+            }
             let stop = host.clone();
             Ok((
                 code,
@@ -512,6 +523,36 @@ impl StudioLink {
                 Box::new(move || stop.stop()),
             ))
         })
+    }
+
+    /// Private debug QA only: read the DNS-SD plan for an already bound
+    /// manual listener. No start, advertisement, peer query, or code reveal.
+    /// There is no renderer or Tauri command entry point for this harness.
+    #[cfg(all(windows, feature = "windows-discovery-dryrun-qa", debug_assertions))]
+    pub fn inspect_existing_windows_host_plan(
+        &self,
+        run_id: RunId,
+        private_qa_profile: &str,
+        explicitly_inspected: bool,
+        temporary_project_generation: Option<std::num::NonZeroU64>,
+    ) -> io::Result<crate::WindowsDiscoveryPlan> {
+        use crate::windows::discovery_plan::allow_inspection;
+        allow_inspection(private_qa_profile, explicitly_inspected, self.capability(), temporary_project_generation)?;
+        let run = self.active(run_id)?;
+        let waiting = || -> io::Result<()> {
+            run.cancel.live()?;
+            if self.closing.load(Ordering::Acquire)
+                || run.role != LinkRole::Host
+                || run.log.lock().map_err(|_| stopped())?.phase != Phase::WaitingForGuest {
+                return Err(denied());
+            }
+            Ok(())
+        };
+        waiting()?;
+        let existing = run.discovery_plan_host.lock().map_err(|_| stopped())?.clone().ok_or_else(stopped)?;
+        let plan = existing.describe(run.id, temporary_project_generation.ok_or_else(denied)?)?;
+        waiting()?;
+        Ok(plan)
     }
 
     #[cfg(target_os = "android")]
@@ -540,7 +581,7 @@ impl StudioLink {
 
     fn start_host(
         &self,
-        bind: impl FnOnce() -> io::Result<(PairingCode, TryAccept, Close)> + Send + 'static,
+        bind: impl FnOnce(&Run) -> io::Result<(PairingCode, TryAccept, Close)> + Send + 'static,
     ) -> io::Result<HostLaunch> {
         let (run, commands) = self.reserve(LinkRole::Host)?;
         let (tx, offer) = mpsc::sync_channel(1);
@@ -548,7 +589,7 @@ impl StudioLink {
         launch(run.clone(), move |run| {
             run.cancel.live()?;
             let (code, mut accept, close) =
-                bind().inspect_err(|_| run.stop(StopReason::AdapterFailed, true))?;
+                bind(&run).inspect_err(|_| run.stop(StopReason::AdapterFailed, true))?;
             run.cancel.arm(close)?;
             run.event(Phase::WaitingForGuest, Event::HostReady, None)?;
             tx.send(code).map_err(|_| stopped())?;
@@ -696,7 +737,7 @@ mod tests {
     }
     fn start(host: &StudioLink) -> (RunId, PairingCode) {
         let launch = host
-            .start_host(move || {
+            .start_host(move |_| {
                 let (host, code) = Host::start(iface(1))?;
                 let host = Arc::new(host);
                 let stop = host.clone();
@@ -759,7 +800,7 @@ mod tests {
         let actor = StudioLink::new(any);
         assert!(!actor.capability());
         assert!(actor
-            .start_host(|| panic!("disabled adapter called"))
+            .start_host(|_| panic!("disabled adapter called"))
             .is_err());
         assert!(actor
             .start_guest(|_| panic!("disabled dial requested"))
@@ -820,7 +861,7 @@ mod tests {
         host.app_closing();
         assert!(host.approve(a, a).is_err());
         assert!(host
-            .start_host(|| panic!("cannot restart after close"))
+            .start_host(|_| panic!("cannot restart after close"))
             .is_err());
         assert_eq!(
             phase(&host, a, Phase::Stopped).terminal,
@@ -833,7 +874,7 @@ mod tests {
     fn stop_waits_for_old_worker_to_exit_and_stale_controls_cannot_swap_sessions() {
         let host = StudioLink::configured(true, any);
         let (a, first) = start(&host);
-        assert!(host.start_host(|| panic!("parallel bind")).is_err());
+        assert!(host.start_host(|_| panic!("parallel bind")).is_err());
         host.stop(a).unwrap();
         wait(|| {
             host.active(a)
@@ -888,7 +929,7 @@ mod tests {
         let link = StudioLink::configured(true, any);
         let (send, receive) = mpsc::channel();
         let launch = link
-            .start_host(move || {
+            .start_host(move |_| {
                 let (host, code) = Host::start(iface(1))?;
                 send.send(code.address()).map_err(|_| stopped())?;
                 let host = Arc::new(host);

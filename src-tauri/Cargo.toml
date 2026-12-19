@@ -8,6 +8,7 @@ rust-version = "1.79"
 [features]
 studio-link-native-qa = ["dep:monolith-lan-transport"]
 monolink-windows-physical-qa = ["studio-link-native-qa", "monolith-lan-transport/physical-device-qa"]
+monolink-windows-discovery-dryrun-qa = ["monolink-windows-physical-qa", "monolith-lan-transport/windows-discovery-dryrun-qa"]
 
 [lib]
 name = "monolith_daw_lib"
