@@ -14,6 +14,8 @@ use tauri::{
     Manager, State, WebviewWindow, Wry,
 };
 
+// Independent from the shared Windows/Android DAW transport gate.
+const MONOLINK_PAIRING_VERIFIED: bool = false;
 const NOT_AVAILABLE: &str = "Studio Link native pairing is not available in this build.";
 const REFUSED: &str = "Studio Link request refused. Reopen the pairing window to start again.";
 
@@ -30,7 +32,7 @@ struct Registry(Arc<Inner>);
 impl Inner {
     fn lock(&self) -> Result<MutexGuard<'_, Gate>, String> {
         let state = self.gate.lock().map_err(|_| REFUSED.to_string())?;
-        if !self.link.capability() || !state.foreground {
+        if !MONOLINK_PAIRING_VERIFIED || !self.link.capability() || !state.foreground {
             return Err(NOT_AVAILABLE.into());
         }
         Ok(state)
