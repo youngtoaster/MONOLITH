@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Verify the isolated MonoLink Android package, manifest, and APK signer."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+from zipfile import BadZipFile, ZipFile
+
+APP_ID = "com.monolith.monolink"
+DAW_ID = "com.monolith.daw"
+ABIS = {"arm64-v8a": 183, "x86_64": 62}
+LAN_PERMISSIONS = {"android.permission.ACCESS_NETWORK_STATE", "android.permission.INTERNET"}
+FORBIDDEN_ASSET = re.compile(r"(?:^|[/_.-])(?:daw|cpal|oboe|logic-reader|vst3|clap)(?:[/_.-]|$)", re.I)
+
+
+def verify_badging(text, phase, allow_debug=False):
+    packages = re.findall(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", text, re.M)
+    if len(packages) != 1 or packages[0][0] != APP_ID:
+        raise ValueError("Expected MonoLink only; a MONOLITH APK is not interchangeable.")
+    _, code, version = packages[0]
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", code) or not version.strip():
+        raise ValueError("Expected a nonzero versionCode and an explicit versionName.")
+    labels = re.findall(r"^application-label:'([^']+)'", text, re.M)
+    if labels != ["MonoLink"]:
+        raise ValueError("Expected the launcher label MonoLink.")
+    launchers = re.findall(r"^launchable-activity: name='([^']+)'", text, re.M)
+    if len(launchers) != 1 or not launchers[0].startswith(APP_ID + "."):
+        raise ValueError("Expected one launcher in MonoLink's own namespace.")
+    if not allow_debug and re.search(r"^application-debuggable\s*$", text, re.M):
+        raise ValueError("Debuggable APK refused; pass --allow-debug only for isolated QA.")
+    requests = re.findall(r"^uses-permission[^:]*: name='([^']+)'", text, re.M)
+    wanted = LAN_PERMISSIONS if phase == "lan" else set()
+    if len(set(requests)) != len(requests) or set(requests) != wanted:
+        raise ValueError("APK must request only the exact permissions for this MonoLink phase.")
+    return code, version
+
+
+def verify_cleartext(tree):
+    line = [s for s in tree.splitlines() if "usesCleartextTraffic" in s]
+    if len(line) != 1 or not re.search(r"=(?:false|\(type 0x12\)0x0)\s*$", line[0]):
+        raise ValueError("Android manifest must explicitly disable cleartext traffic.")
+
+
+def verify_elf(stream, architecture):
+    header = stream.read(64)
+    if len(header) != 64 or not header.startswith(b"\x7fELF\x02\x01\x01"):
+        raise ValueError("Native payload is not little-endian ELF64.")
+    if struct.unpack_from("<HH", header, 16) != (3, architecture):
+        raise ValueError("Native payload did not match its ABI.")
+    offset = struct.unpack_from("<Q", header, 32)[0]
+    size, count = struct.unpack_from("<HH", header, 54)
+    if not 64 <= offset <= 4096 or size != 56 or not 1 <= count <= 128:
+        raise ValueError("Invalid native ELF program header table.")
+    stream.seek(offset)
+    loads = 0
+    for _ in range(count):
+        raw = stream.read(size)
+        if len(raw) != size:
+            raise ValueError("Truncated native ELF program header table.")
+        kind, _, off, addr, *_unused, align = struct.unpack("<IIQQQQQQ", raw)
+        if kind != 1:
+            continue
+        loads += 1
+        if align < 16384 or align & (align - 1) or off % align != addr % align:
+            raise ValueError("MonoLink native payload is not 16 KB page compatible.")
+    if not loads:
+        raise ValueError("No loadable native ELF segments found.")
+
+
+def verify_archive(apk, libname):
+    if not re.fullmatch(r"libmonolink[a-z0-9_]*\.so", libname):
+        raise ValueError("Expected MonoLink's own JNI library name.")
+    expected = {f"lib/{abi}/{libname}" for abi in ABIS}
+    with ZipFile(apk) as zip_:
+        paths = zip_.namelist()
+        if len(paths) != len(set(paths)):
+            raise ValueError("Duplicate APK paths.")
+        if {name for name in paths if name.startswith("lib/") and not name.endswith("/")} != expected:
+            raise ValueError("Expected only the MonoLink JNI library for x86_64 and arm64-v8a.")
+        for abi, machine in ABIS.items():
+            with zip_.open(f"lib/{abi}/{libname}") as lib:
+                verify_elf(lib, machine)
+        for name in paths:
+            if name.startswith("assets/") and FORBIDDEN_ASSET.search(name):
+                raise ValueError("APK contains a DAW-only asset.")
+            if not re.fullmatch(r"classes\d*\.dex", name):
+                continue
+            info = zip_.getinfo(name)
+            if info.file_size > 64 * 1024 * 1024:
+                raise ValueError("Unexpectedly large MonoLink classes payload.")
+            if b"Lcom/monolith/daw/" in zip_.read(info):
+                raise ValueError("APK includes classes compiled in the DAW namespace.")
+        if "classes.dex" not in paths or "AndroidManifest.xml" not in paths:
+            raise ValueError("Incomplete Android application archive.")
+
+
+def verify_signer(text, expected=None):
+    pins = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([\da-fA-F:]+)\s*$", text, re.M)
+    fingerprints = [pin.replace(":", "").lower() for pin in pins]
+    if len(fingerprints) != 1 or not re.fullmatch(r"[a-f0-9]{64}", fingerprints[0]):
+        raise ValueError("Expected a single valid signer SHA-256 fingerprint.")
+    if expected is not None and fingerprints[0] != expected.lower():
+        raise ValueError("Does not match the pinned MonoLink signer.")
+    if not re.search(r"^Verified using v(?:2|3(?:\.1)?) scheme .*: true\s*$", text, re.M):
+        raise ValueError("APK lacks a verified v2/v3 signature scheme.")
+    return fingerprints[0]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apk", required=True, type=Path)
+    parser.add_argument("--aapt2", required=True)
+    parser.add_argument("--apksigner", required=True)
+    parser.add_argument("--phase", choices=("shell", "lan"), required=True)
+    parser.add_argument("--lib", default="libmonolink_lib.so")
+    parser.add_argument("--allow-debug", action="store_true")
+    parser.add_argument("--signer-sha256")
+    args = parser.parse_args()
+    try:
+        code, version = verify_badging(subprocess.check_output(
+            [args.aapt2, "dump", "badging", str(args.apk)], text=True, timeout=25),
+            args.phase, args.allow_debug)
+        verify_cleartext(subprocess.check_output(
+            [args.aapt2, "dump", "xmltree", "--file", "AndroidManifest.xml", str(args.apk)],
+            text=True, timeout=25))
+        verify_archive(args.apk, args.lib)
+        signer = verify_signer(subprocess.check_output([
+            args.apksigner, "verify", "--verbose", "--print-certs", "-Werr", str(args.apk)
+        ], text=True, timeout=25), args.signer_sha256)
+        with args.apk.open("rb") as apk:
+            digest = hashlib.file_digest(apk, "sha256").hexdigest()
+        print(json.dumps({"package": APP_ID, "phase": args.phase, "abi": sorted(ABIS),
+                          "versionName": version, "versionCode": int(code), "sha256": digest,
+                          "signerSha256": signer}, sort_keys=True))
+        return 0
+    except (ValueError, BadZipFile, OSError, subprocess.SubprocessError) as exc:
+        print(f"MONOLINK APK VERIFICATION FAILED: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
