@@ -25,9 +25,16 @@ def verify_preview_manifest(badging):
         raise ValueError("Preview shipping requires the release variant, not a debuggable APK.")
     if re.findall(r"^application-label:'([^']+)'", badging, re.M) != ["MONOLITH"]:
         raise ValueError("Android application label must be exactly MONOLITH.")
-    launch = re.findall(r"^launchable-activity: name='([^']+)' label='([^']*)'", badging, re.M)
-    if launch != [("com.monolith.daw.MainActivity", "MONOLITH")]:
-        raise ValueError("Android launcher activity must display exactly MONOLITH.")
+    # AAPT2 inserts a trailing space after the component and a leading
+    # space before label. Accept only horizontal padding, not a new field
+    # or line, and still require the literal resolved label.
+    rows = [line for line in badging.splitlines() if line.startswith("launchable-activity:")]
+    pattern = r"launchable-activity:[ \t]+name='([^']+)'[ \t]+label='([^']*)'[ \t]+icon='[^']*'"
+    launcher = re.fullmatch(pattern, rows[0]) if len(rows) == 1 else None
+    if not launcher or launcher.groups() != ("com.monolith.daw.MainActivity", "MONOLITH"):
+        diagnostics = [line[:220] for line in badging.splitlines()
+                       if line.startswith(("application-label:", "launchable-activity:"))][:6]
+        raise ValueError(f"Android launcher activity must display exactly MONOLITH. Badging: {diagnostics!r}")
 
 
 def main():
