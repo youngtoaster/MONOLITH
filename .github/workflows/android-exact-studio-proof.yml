@@ -16,8 +16,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - graphics: software
-            image: default
+          # Repeat the independently successful phone profile from run
+          # 50520567387. Its exploratory software/AOSP profile reached
+          # the first-run wizard, but a gesture took focus to OS Recents;
+          # it remains inconclusive for Android AOSP compatibility.
           - graphics: swangle
             image: google_apis
     steps:
