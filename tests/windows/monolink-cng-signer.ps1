@@ -45,6 +45,11 @@ public static class MonoLinkCngQa {
                     var signed = signer.SignData(challenge, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
                     if (!VerifyPublic(publicOnly, challenge, signed))
                         throw new CryptographicException("Process one signed or verified incorrectly.");
+                    var request = new System.Security.Cryptography.X509Certificates.CertificateRequest(
+                        "CN=MONOLITH isolated CNG signer QA", signer, HashAlgorithmName.SHA256);
+                    using (var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(10))) {
+                        File.WriteAllBytes(Path.Combine(root,"public-cert.der"), cert.RawData);
+                    }
                     File.WriteAllBytes(Path.Combine(root,"public.spki"), publicOnly);
                     File.WriteAllBytes(Path.Combine(root,"challenge.bin"), challenge);
                     File.WriteAllBytes(Path.Combine(root,"signature.der"), signed);

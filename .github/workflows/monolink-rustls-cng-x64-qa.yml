@@ -1,0 +1,73 @@
+name: MonoLink Windows rustls-cng x64 signer (QA only)
+
+on:
+  push:
+    branches: [qa/monolink-rustls-cng-x64]
+    paths:
+      - .github/workflows/monolink-rustls-cng-x64-qa.yml
+      - tests/windows/monolink-cng-signer.ps1
+      - tests/windows/rustls-cng-x64/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  signer:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/monolink-rustls-cng-x64'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Audit and compile the standalone Windows x64 dependency lock
+        shell: pwsh
+        working-directory: tests/windows/rustls-cng-x64
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install pinned Rust toolchain.' }
+          cargo +1.100.1 tree --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Locked dependency tree failed.' }
+          $meta = cargo +1.100.1 metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Locked dependency metadata failed.' }
+          $packages = ($meta | ConvertFrom-Json).packages
+          $rustls = @($packages | Where-Object name -eq 'rustls')
+          $cng = @($packages | Where-Object name -eq 'rustls-cng')
+          if ($rustls.Count -ne 1 -or $rustls[0].version -ne '0.23.49' -or
+              $cng.Count -ne 1 -or $cng[0].version -ne '0.8.0' -or
+              $cng[0].source -ne 'registry+https://github.com/rust-lang/crates.io-index' -or
+              $cng[0].license -notin @('MIT/Apache-2.0','MIT OR Apache-2.0')) {
+              throw 'Unexpected rustls/rustls-cng version, source or license.'
+          }
+          $packages | Select-Object name,version,license | Format-Table
+          cargo +1.100.1 build --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Windows x64 standalone compile failed.' }
+      - name: Prove the published rustls-cng adapter from a persisted native key
+        shell: pwsh
+        run: |
+          $test = Join-Path $PWD 'tests/windows/monolink-cng-signer.ps1'
+          $aliasName = 'MonoLinkQa-Cng-' + [Guid]::NewGuid().ToString('N')
+          $scratch = Join-Path $env:RUNNER_TEMP $aliasName
+          $null = New-Item -Path $scratch -ItemType Directory
+          $ownsAlias = $false
+          try {
+            pwsh -NoLogo -NoProfile -NonInteractive -File $test -Mode Create -Alias $aliasName -EvidenceRoot $scratch
+            if ($LASTEXITCODE -ne 0) { throw 'CNG creation subprocess failed.' }
+            $ownsAlias = $true
+            pwsh -NoLogo -NoProfile -NonInteractive -File $test -Mode OpenAndSign -Alias $aliasName -EvidenceRoot $scratch
+            if ($LASTEXITCODE -ne 0) { throw 'CNG reopen subprocess failed.' }
+            $signer = Join-Path $PWD 'tests/windows/rustls-cng-x64/target/x86_64-pc-windows-msvc/debug/monolink-cng-rustls-qa.exe'
+            & $signer $aliasName $scratch
+            if ($LASTEXITCODE -ne 0) { throw 'Rustls CNG signer verification failed.' }
+          } finally {
+            try {
+              if ($ownsAlias) {
+                pwsh -NoLogo -NoProfile -NonInteractive -File $test -Mode Cleanup -Alias $aliasName -EvidenceRoot $scratch
+                if ($LASTEXITCODE -ne 0) { throw 'CNG cleanup subprocess failed.' }
+              }
+            } finally {
+              Remove-Item -LiteralPath $scratch -Recurse -Force
+            }
+          }
