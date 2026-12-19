@@ -580,32 +580,7 @@ mod platform {
         } else {
             Status::Failed
         };
-        let mut finish_end: Option<Instant> = None;
         while !stop.load(Ordering::Acquire) {
-            if let Some(api) = &api {
-                if let Some(until) = finish_end {
-                    if Instant::now() >= until {
-                        unsafe {
-                            (api.end)();
-                        }
-                        finish_end = None;
-                    } else {
-                        unsafe {
-                            (api.tick)();
-                        }
-                    }
-                } else if opted_in || cold_prepared {
-                    let tick = unsafe { (api.tick)() };
-                    if opted_in {
-                        status = match tick {
-                            1 => Status::Ready,
-                            0 => Status::Waiting,
-                            _ => Status::Failed,
-                        };
-                    }
-                }
-            }
-
             // A bounded batch yields to SDK callbacks even if the renderer polls.
             for _ in 0..QUEUE_LIMIT {
                 if stop.load(Ordering::Acquire) {
@@ -646,7 +621,7 @@ mod platform {
                             .filter(|_| opted_in && matches!(status, Status::Ready))
                             .and_then(Api::take),
                     )),
-                    (Action::Begin, Some(api)) if finish_end.is_none() => {
+                    (Action::Begin, Some(api)) => {
                         if opted_in && !matches!(status, Status::Failed) {
                             Ok(Reply::Unit)
                         } else if unsafe { (api.begin)() } {
@@ -681,13 +656,21 @@ mod platform {
                             (api.clear)();
                         }
                         if matches!(status, Status::Ready) {
-                            finish_end = Some(Instant::now() + CLEAR_GRACE);
-                        } else if finish_end.is_none() {
-                            // Cancel any in-progress sign-in immediately, giving
-                            // callbacks no grace to exchange tokens after opt-out.
-                            unsafe {
-                                (api.end)();
+                            // Keep callbacks alive long enough to attempt the
+                            // SDK's asynchronous clear before tearing down. Do
+                            // not acknowledge End until a new Begin can start.
+                            let until = Instant::now() + CLEAR_GRACE;
+                            while Instant::now() < until && !stop.load(Ordering::Acquire) {
+                                unsafe {
+                                    (api.tick)();
+                                }
+                                thread::sleep(INTERVAL);
                             }
+                        }
+                        // No grace when authorizing: do not exchange tokens
+                        // after consent was withdrawn.
+                        unsafe {
+                            (api.end)();
                         }
                         status = Status::Waiting;
                         Ok(Reply::Unit)
@@ -697,13 +680,25 @@ mod platform {
                 };
                 let _ = reply.send(result);
             }
+            if let Some(api) = &api {
+                if !stop.load(Ordering::Acquire) && (opted_in || cold_prepared) {
+                    let tick = unsafe { (api.tick)() };
+                    if opted_in {
+                        status = match tick {
+                            1 => Status::Ready,
+                            0 => Status::Waiting,
+                            _ => Status::Failed,
+                        };
+                    }
+                }
+            }
             thread::sleep(INTERVAL);
         }
         if let Some(api) = api {
             unsafe {
                 (api.clear)();
             }
-            if matches!(status, Status::Ready) || finish_end.is_some() {
+            if matches!(status, Status::Ready) {
                 let until = Instant::now() + CLEAR_GRACE;
                 while Instant::now() < until {
                     unsafe {
