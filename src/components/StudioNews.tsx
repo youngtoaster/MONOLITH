@@ -1,14 +1,16 @@
 import { useState } from 'react';
 import { ArrowUpRight, Bug, ChevronRight, History, MessageCircle, RefreshCw } from 'lucide-react';
 import pkg from '../../package.json';
-import { engineBridge } from '../engine/tauriBridge';
+import { engineBridge, isAndroidTauriRuntime } from '../engine/tauriBridge';
 import { github, reportUrl } from '../utils/studioNews';
 import { useStudioNews } from './useStudioNews';
 import { openMonolithDiscord } from './RiffCommunity';
+import { StudioAndroidDownloads } from './StudioAndroidDownloads';
 import './studio-news.css';
 
 export function StudioNews() {
   const { data, checked, pending, failed, refresh } = useStudioNews();
+  const [downloadRefresh, setDownloadRefresh] = useState(0);
   const [reporting, setReporting] = useState(false);
   const [title, setTitle] = useState('');
   const [details, setDetails] = useState('');
@@ -29,9 +31,10 @@ export function StudioNews() {
       <span role="status">{pending ? 'Checking GitHub…' : failed.length
         ? 'Could not refresh ' + failed.join(', ') + '. Showing available information.'
         : date ? 'Announcements checked ' + date : 'Bundled announcements'}</span>
-      <button disabled={pending} onClick={() => void refresh(true)}><RefreshCw size={14}/>Refresh</button>
+      <button disabled={pending} onClick={() => { void refresh(true); setDownloadRefresh(value => value + 1); }}><RefreshCw size={14}/>Refresh</button>
     </div>
     {error && <p role="alert">{error}</p>}
+    {!isAndroidTauriRuntime() && <StudioAndroidDownloads refreshKey={downloadRefresh} />}
     <div className="news-grid">
       <div className="news-column">
         {data.posts.map((post, index) => index === 0 ?
