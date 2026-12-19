@@ -1,0 +1,276 @@
+{
+  "command_base": {
+    "version": 1,
+    "type": "command",
+    "sessionId": "wire-v1",
+    "revision": 3,
+    "commandId": "transport-1"
+  },
+  "command_cases": [
+    [
+      "absolute play",
+      true,
+      {
+        "kind": "play"
+      }
+    ],
+    [
+      "absolute pause",
+      true,
+      {
+        "kind": "pause"
+      }
+    ],
+    [
+      "absolute stop",
+      true,
+      {
+        "kind": "stop"
+      }
+    ],
+    [
+      "first beat",
+      true,
+      {
+        "kind": "seek",
+        "beat": 0
+      }
+    ],
+    [
+      "fractional beat",
+      true,
+      {
+        "kind": "seek",
+        "beat": 0.125
+      }
+    ],
+    [
+      "last bounded beat",
+      true,
+      {
+        "kind": "seek",
+        "beat": 1000000
+      }
+    ],
+    [
+      "before song",
+      false,
+      {
+        "kind": "seek",
+        "beat": -0.000001
+      }
+    ],
+    [
+      "above wire range",
+      false,
+      {
+        "kind": "seek",
+        "beat": 1000000.000001
+      }
+    ],
+    [
+      "not a numeric beat",
+      false,
+      {
+        "kind": "seek",
+        "beat": "32"
+      }
+    ],
+    [
+      "null beat",
+      false,
+      {
+        "kind": "seek",
+        "beat": null
+      }
+    ],
+    [
+      "missing beat",
+      false,
+      {
+        "kind": "seek"
+      }
+    ],
+    [
+      "ambiguous relative motion",
+      false,
+      {
+        "kind": "seek",
+        "beat": 4,
+        "relative": true
+      }
+    ],
+    [
+      "payload cannot address project paths",
+      false,
+      {
+        "kind": "seek",
+        "beat": 4,
+        "filePath": "C:/Music/scratch.monolith"
+      }
+    ],
+    [
+      "play cannot take a position",
+      false,
+      {
+        "kind": "play",
+        "beat": 4
+      }
+    ],
+    [
+      "pause cannot take an armed flag",
+      false,
+      {
+        "kind": "pause",
+        "record": true
+      }
+    ],
+    [
+      "stop cannot take options",
+      false,
+      {
+        "kind": "stop",
+        "save": true
+      }
+    ],
+    [
+      "no toggle",
+      false,
+      {
+        "kind": "toggle-play"
+      }
+    ],
+    [
+      "no record",
+      false,
+      {
+        "kind": "record"
+      }
+    ],
+    [
+      "no record arm",
+      false,
+      {
+        "kind": "arm-track",
+        "trackId": "t1"
+      }
+    ],
+    [
+      "existing edit remains valid",
+      true,
+      {
+        "kind": "set-track-mute",
+        "trackId": "t1",
+        "value": true
+      }
+    ]
+  ],
+  "session_base": {
+    "version": 1,
+    "type": "session",
+    "sessionId": "wire-v1",
+    "revision": 3,
+    "session": {
+      "title": "Sync fixture",
+      "bpm": 120,
+      "timeSigNum": 4,
+      "timeSigDen": 4,
+      "totalBars": 8,
+      "playing": false,
+      "selectedTrackId": null,
+      "tracks": [],
+      "regions": [],
+      "writable": true,
+      "truncated": false
+    }
+  },
+  "capability_cases": [
+    [
+      "all allowed absolute transport and existing edits",
+      true,
+      [
+        "select-track",
+        "set-tempo",
+        "set-track-mute",
+        "set-track-solo",
+        "set-track-volume",
+        "play",
+        "pause",
+        "stop",
+        "seek"
+      ]
+    ],
+    [
+      "edit baseline only",
+      true,
+      [
+        "select-track",
+        "set-tempo",
+        "set-track-mute",
+        "set-track-solo",
+        "set-track-volume"
+      ]
+    ],
+    [
+      "transport-only feature subset",
+      true,
+      [
+        "play",
+        "pause",
+        "stop",
+        "seek"
+      ]
+    ],
+    [
+      "read-only capability list",
+      true,
+      []
+    ],
+    [
+      "no duplicate advertisement",
+      false,
+      [
+        "play",
+        "play"
+      ]
+    ],
+    [
+      "no recording capability",
+      false,
+      [
+        "select-track",
+        "set-tempo",
+        "set-track-mute",
+        "set-track-solo",
+        "set-track-volume",
+        "play",
+        "pause",
+        "stop",
+        "record"
+      ]
+    ],
+    [
+      "no toggle capability",
+      false,
+      [
+        "toggle-play"
+      ]
+    ],
+    [
+      "no arbitrarily expanded list",
+      false,
+      [
+        "select-track",
+        "set-tempo",
+        "set-track-mute",
+        "set-track-solo",
+        "set-track-volume",
+        "play",
+        "pause",
+        "stop",
+        "seek",
+        "seek"
+      ]
+    ]
+  ]
+}
