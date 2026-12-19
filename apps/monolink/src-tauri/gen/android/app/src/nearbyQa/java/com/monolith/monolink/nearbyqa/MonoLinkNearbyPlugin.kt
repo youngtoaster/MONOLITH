@@ -46,7 +46,7 @@ class MonoLinkNearbyPlugin(private val activity: Activity) : Plugin(activity) {
 
     private fun eligiblePackage() =
         Build.VERSION.SDK_INT >= 34 &&
-            activity.packageName == "com.monolith.monolink.lanqa" &&
+            activity.packageName == "com.monolith.monolink.nearbyqa" &&
             (activity.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0 &&
             lifecycleOwner != null && !activity.isDestroyed
 

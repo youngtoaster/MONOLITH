@@ -1,5 +1,5 @@
 {
   "app": {
-    "security": { "capabilities": ["monolink-physical-qa", "monolink-nearby-qa"] }
+    "security": { "capabilities": ["monolink-nearby-qa"] }
   }
 }

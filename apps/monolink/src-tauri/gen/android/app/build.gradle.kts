@@ -19,9 +19,9 @@ val monolinkPhysicalQa = providers.gradleProperty("monolinkPhysicalQa")
 
 val monolinkNearbyQa = providers.gradleProperty("monolinkNearbyQa")
     .map { it.toBooleanStrict() }.orElse(false).get()
-check(!monolinkNearbyQa || monolinkPhysicalQa) { "Nearby QA requires the isolated debug tester." }
+check(!(monolinkNearbyQa && monolinkPhysicalQa)) { "Nearby listing and physical pairing testers are separate." }
 
-if (monolinkPhysicalQa) {
+if (monolinkPhysicalQa || monolinkNearbyQa) {
     check(gradle.startParameter.taskNames.isNotEmpty() &&
           gradle.startParameter.taskNames.all { it.endsWith("Debug", ignoreCase = true) }) {
         "MonoLink physical tester packaging only accepts explicit Debug tasks."
@@ -35,8 +35,16 @@ android {
     ndkVersion = "27.2.12479018"
     buildToolsVersion = "36.0.0"
     defaultConfig {
-        applicationId = if (monolinkPhysicalQa) "com.monolith.monolink.lanqa" else "com.monolith.monolink"
-        manifestPlaceholders["monoLinkLauncherLabel"] = if (monolinkPhysicalQa) "MONOLINK QA" else "@string/monolink_app_name"
+        applicationId = when {
+            monolinkNearbyQa -> "com.monolith.monolink.nearbyqa"
+            monolinkPhysicalQa -> "com.monolith.monolink.lanqa"
+            else -> "com.monolith.monolink"
+        }
+        manifestPlaceholders["monoLinkLauncherLabel"] = when {
+            monolinkNearbyQa -> "MONOLINK Nearby QA"
+            monolinkPhysicalQa -> "MONOLINK QA"
+            else -> "@string/monolink_app_name"
+        }
         minSdk = 26
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

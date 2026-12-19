@@ -77,7 +77,7 @@ export function MonoLinkConnect({ adapter, onDismiss, onManual }: {
       <button type="button" disabled={closing} onClick={() => void dismiss()}>Close</button>
     </div>
     <p>Open Studio Link in MONOLITH on Windows. Both devices must be on the same trusted Wi-Fi.</p>
-    {adapter.listingOnly && <p role="note">Nearby listing test only. Enter a code manually to pair.</p>}
+    {adapter.listingOnly && <p role="note">Nearby listing test only. Pairing and project control are disabled in this tester.</p>}
     <section aria-label="Nearby studios">
       <div role="status">
         {state.phase === 'idle' && 'Ready to find nearby studios.'}
@@ -120,7 +120,7 @@ export function MonoLinkConnect({ adapter, onDismiss, onManual }: {
       {!compare && state.phase !== 'reconnecting' && <div className="monolink-connect-actions">
         <button type="button" disabled={blocked || state.phase === 'searching'}
           onClick={() => void perform(() => adapter.search())}>Search again</button>
-        <button type="button" disabled={blocked} onClick={() => void dismiss(true)}>Enter code manually</button>
+        {!adapter.listingOnly && <button type="button" disabled={blocked} onClick={() => void dismiss(true)}>Enter code manually</button>}
       </div>}
     </section>
     <section aria-labelledby="monolink-trusted-title">

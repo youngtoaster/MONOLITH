@@ -124,6 +124,22 @@ class PackageTests(unittest.TestCase):
             verify_apk.verify_badging(badge, "lan", True, physical_qa=True,
                                       manifest_tree=tree.replace(qa_receiver, verify_apk.ANDROIDX_RECEIVER_PERMISSION))
 
+    def test_nearby_identity_cannot_be_used_as_manual_or_stock(self):
+        badge = LAN_BADGING.replace("package: name='com.monolith.monolink'",
+                                    "package: name='com.monolith.monolink.nearbyqa'")
+        badge = badge.replace("'MONOLINK'", "'MONOLINK Nearby QA'") + "application-debuggable\n"
+        self.assertEqual(verify_apk.verify_badging(badge, "lan", True, nearby_qa=True), ("1", "0.1.0"))
+        for kwargs in ({}, {"physical_qa": True}, {"physical_qa": True, "nearby_qa": True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                verify_apk.verify_badging(badge, "lan", True, **kwargs)
+        with self.assertRaises(ValueError):
+            verify_apk.verify_badging(badge, "lan", nearby_qa=True)
+        with self.assertRaises(ValueError):
+            verify_apk.verify_badging(badge.replace("nearbyqa", "lanqa"), "lan", True, nearby_qa=True)
+        with self.assertRaises(ValueError):
+            verify_apk.verify_badging(badge + "uses-permission: name='android.permission.ACCESS_LOCAL_NETWORK'\n",
+                                      "lan", True, nearby_qa=True)
+
     def test_false_only_cleartext(self):
         verify_apk.verify_cleartext("A: android:usesCleartextTraffic(0x010104ec)=(type 0x12)0x0")
         with self.assertRaises(ValueError):

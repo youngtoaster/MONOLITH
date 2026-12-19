@@ -14,6 +14,8 @@ APP_ID = "com.monolith.monolink"
 APP_LABEL = "MONOLINK"
 PHYSICAL_QA_LABEL = "MONOLINK QA"
 PHYSICAL_QA_APP_ID = APP_ID + ".lanqa"
+NEARBY_QA_APP_ID = APP_ID + ".nearbyqa"
+NEARBY_QA_LABEL = "MONOLINK Nearby QA"
 DAW_ID = "com.monolith.daw"
 ABIS = {"arm64-v8a": 183, "x86_64": 62}
 LAN_PERMISSIONS = {"android.permission.ACCESS_NETWORK_STATE", "android.permission.INTERNET"}
@@ -21,10 +23,12 @@ ANDROIDX_RECEIVER_PERMISSION = APP_ID + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSI
 FORBIDDEN_ASSET = re.compile(r"(?:^|[/_.-])(?:daw|cpal|oboe|logic-reader|vst3|clap)(?:[/_.-]|$)", re.I)
 
 
-def verify_badging(text, phase, allow_debug=False, *, manifest_tree=None, physical_qa=False):
-    app_id = PHYSICAL_QA_APP_ID if physical_qa else APP_ID
+def verify_badging(text, phase, allow_debug=False, *, manifest_tree=None, physical_qa=False, nearby_qa=False):
+    if physical_qa and nearby_qa:
+        raise ValueError("Select only one isolated tester identity.")
+    app_id = NEARBY_QA_APP_ID if nearby_qa else PHYSICAL_QA_APP_ID if physical_qa else APP_ID
     receiver = app_id + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
-    if physical_qa and (not allow_debug or phase != "lan" or
+    if (physical_qa or nearby_qa) and (not allow_debug or phase != "lan" or
                         not re.search(r"^application-debuggable\s*$", text, re.M)):
         raise ValueError("Physical tester artifacts must use the explicit LAN/debug verifier.")
     packages = re.findall(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", text, re.M)
@@ -33,7 +37,7 @@ def verify_badging(text, phase, allow_debug=False, *, manifest_tree=None, physic
     _, code, version = packages[0]
     if not re.fullmatch(r"[1-9][0-9]{0,9}", code) or not version.strip():
         raise ValueError("Expected a nonzero versionCode and an explicit versionName.")
-    expected_label = PHYSICAL_QA_LABEL if physical_qa else APP_LABEL
+    expected_label = NEARBY_QA_LABEL if nearby_qa else PHYSICAL_QA_LABEL if physical_qa else APP_LABEL
     labels = re.findall(r"^application-label:'([^']+)'", text, re.M)
     if labels != [expected_label]:
         raise ValueError(f"Expected the application label {expected_label}.")
@@ -185,7 +189,9 @@ def main():
     parser.add_argument("--phase", choices=("shell", "lan"), required=True)
     parser.add_argument("--lib", default="libmonolink_lib.so")
     parser.add_argument("--allow-debug", action="store_true")
-    parser.add_argument("--physical-qa", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--physical-qa", action="store_true")
+    mode.add_argument("--nearby-qa", action="store_true")
     parser.add_argument("--signer-sha256")
     args = parser.parse_args()
     try:
@@ -194,7 +200,7 @@ def main():
             text=True, timeout=25)
         code, version = verify_badging(subprocess.check_output(
             [args.aapt2, "dump", "badging", str(args.apk)], text=True, timeout=25),
-            args.phase, args.allow_debug, manifest_tree=manifest_tree, physical_qa=args.physical_qa)
+            args.phase, args.allow_debug, manifest_tree=manifest_tree, physical_qa=args.physical_qa, nearby_qa=args.nearby_qa)
         verify_cleartext(manifest_tree)
         verify_archive(args.apk, args.lib)
         signer = verify_signer(subprocess.check_output([
@@ -202,8 +208,8 @@ def main():
         ], text=True, timeout=25), args.signer_sha256)
         with args.apk.open("rb") as apk:
             digest = hashlib.file_digest(apk, "sha256").hexdigest()
-        app_label = PHYSICAL_QA_LABEL if args.physical_qa else APP_LABEL
-        print(json.dumps({"package": PHYSICAL_QA_APP_ID if args.physical_qa else APP_ID,
+        app_label = NEARBY_QA_LABEL if args.nearby_qa else PHYSICAL_QA_LABEL if args.physical_qa else APP_LABEL
+        print(json.dumps({"package": NEARBY_QA_APP_ID if args.nearby_qa else PHYSICAL_QA_APP_ID if args.physical_qa else APP_ID,
                           "applicationLabel": app_label, "launcherLabel": app_label,
                           "phase": args.phase, "abi": sorted(ABIS),
                           "versionName": version, "versionCode": int(code), "sha256": digest,

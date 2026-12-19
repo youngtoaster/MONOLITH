@@ -5,7 +5,7 @@ import importlib.util
 from pathlib import Path
 import sys
 
-from verify_apk import APP_ID, APP_LABEL, DAW_ID, PHYSICAL_QA_APP_ID
+from verify_apk import APP_ID, APP_LABEL, DAW_ID, NEARBY_QA_APP_ID, PHYSICAL_QA_APP_ID
 
 spec = importlib.util.spec_from_file_location(
     "shared_android_smoke", Path(__file__).parents[1] / "android" / "installed-smoke.py")
@@ -36,14 +36,15 @@ def main():
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--artifacts", type=Path)
     parser.add_argument("--phase", required=True, choices=("shell", "lan"))
-    parser.add_argument("--physical-qa", action="store_true")
-    parser.add_argument("--nearby-qa", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--physical-qa", action="store_true")
+    mode.add_argument("--nearby-qa", action="store_true")
     args = parser.parse_args()
     if args.physical_qa and args.phase != "lan":
         parser.error("--physical-qa requires --phase lan")
-    if args.nearby_qa and not args.physical_qa:
-        parser.error("--nearby-qa requires --physical-qa")
-    args.package = PHYSICAL_QA_APP_ID if args.physical_qa else APP_ID
+    if args.nearby_qa and args.phase != "lan":
+        parser.error("--nearby-qa requires --phase lan")
+    args.package = NEARBY_QA_APP_ID if args.nearby_qa else PHYSICAL_QA_APP_ID if args.physical_qa else APP_ID
     if not args.apk.is_file():
         parser.error("APK path not found")
     report = None
@@ -65,19 +66,23 @@ def main():
         if args.phase == "lan":
             if args.nearby_qa:
                 report.tap_control("Connect")
-                smoke.wait(lambda: smoke.control(report.trees(), "Enter code manually"), "nearby-to-manual action", 35)
+                smoke.wait(lambda: smoke.control(report.trees(), "Close"), "scoped listing entry", 35)
                 nodes = report.trees()
                 labels = {v for n in nodes for v in (n.text, n.description) if v}
                 if not any("Nearby listing test only" in value for value in labels):
                     raise smoke.Failure("Expected explicit no-enrollment nearby QA notice")
+                if {"Enter code manually", "Windows pairing code", "Pair with Windows"} & labels:
+                    raise smoke.Failure("Pairing controls escaped the listing-only gate")
                 report.tap_control("Close")
-                smoke.wait(lambda: not smoke.control(report.trees(), "Enter code manually"), "native scan explicit close", 15)
+                smoke.wait(lambda: not smoke.control(report.trees(), "Close"), "native scan explicit close", 15)
                 report.tap_control("Connect")
-                report.tap_control("Enter code manually")
+                smoke.wait(lambda: smoke.control(report.trees(), "Close"), "listing reopens only after another tap", 15)
+                report.snapshot("monolink-nearby-listing")
+                report.tap_control("Close")
             else:
                 report.tap_control("Pair with Windows")
-            smoke.wait(lambda: view_state(report.trees(), args.phase, True), "native pairing entry", 35)
-            report.snapshot("monolink-pairing-entry")
+                smoke.wait(lambda: view_state(report.trees(), args.phase, True), "native pairing entry", 35)
+                report.snapshot("monolink-pairing-entry")
         print(f"PASS independent MonoLink installed APK {args.phase} entry; no DAW installed")
         return 0
     except smoke.Failure as exc:

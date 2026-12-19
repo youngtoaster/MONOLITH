@@ -9,10 +9,10 @@ const root = document.getElementById('root');
 if (root) {
   void (async () => {
     const adapter = isTauri() ? await probeMonoLinkGuest(invoke) : undefined;
-    const discovery = adapter ? await probeNearbyListing(invoke) : undefined;
-    mountMonoLink(root, adapter && discovery ? { ...adapter, discovery } : adapter, wordmarkUrl);
-    if (adapter) {
-      const suspend = () => { adapter.suspend(); void discovery?.stop().catch(() => {}); };
+    const discovery = isTauri() ? await probeNearbyListing(invoke) : undefined;
+    mountMonoLink(root, adapter, wordmarkUrl, discovery);
+    if (adapter || discovery) {
+      const suspend = () => { adapter?.suspend(); void discovery?.stop().catch(() => {}); };
       window.addEventListener('pagehide', suspend);
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') suspend();

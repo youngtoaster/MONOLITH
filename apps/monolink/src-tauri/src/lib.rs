@@ -3,6 +3,11 @@
 #[cfg(all(feature = "monolink-physical-qa", not(debug_assertions)))]
 compile_error!("MonoLink physical pairing is restricted to debug tester packages.");
 
+#[cfg(all(feature = "monolink-nearby-qa", not(debug_assertions)))]
+compile_error!("MonoLink nearby listing is restricted to debug tester packages.");
+#[cfg(all(feature = "monolink-nearby-qa", feature = "monolink-physical-qa"))]
+compile_error!("MonoLink nearby listing and physical pairing are separate tester packages.");
+
 mod android;
 mod lan_ipc;
 #[cfg(feature = "monolink-nearby-qa")]

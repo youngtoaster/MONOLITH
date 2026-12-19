@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { Cable, Laptop, ListMusic, Radio, SlidersHorizontal, Wifi, WifiOff } from 'lucide-react';
 import { LanCompanion } from '../components/LanCompanion';
 import { LanPairingDialog, type LanPairingAction } from '../components/LanPairingDialog';
-import type { MonoLinkAdapter, MonoLinkState } from './contract';
+import type { MonoLinkAdapter, MonoLinkState, StudioDiscoveryAdapter } from './contract';
 import { MonoLinkConnect } from './MonoLinkConnect';
 import { MonoLinkRiff } from './MonoLinkRiff';
 import './monolink.css';
@@ -15,12 +15,14 @@ const noSubscription = () => () => {};
 const noState = () => unavailable;
 const noDiscovery = () => undefined;
 
-export function MonoLink({ adapter, wordmarkUrl }: { adapter?: MonoLinkAdapter; wordmarkUrl?: string }) {
+export function MonoLink({ adapter, wordmarkUrl, nearbyQa }: {
+  adapter?: MonoLinkAdapter; wordmarkUrl?: string; nearbyQa?: StudioDiscoveryAdapter;
+}) {
   const subscribe = useCallback((listener: () => void) => adapter ? adapter.subscribe(listener) : noSubscription(),
     [adapter]);
   const getState = useCallback(() => adapter ? adapter.getState() : unavailable, [adapter]);
   const state = useSyncExternalStore(subscribe, getState, noState);
-  const discovery = adapter?.discovery;
+  const discovery = adapter?.discovery ?? (nearbyQa?.listingOnly ? nearbyQa : undefined);
   const discoveryState = useSyncExternalStore(
     useCallback(listener => discovery ? discovery.subscribe(listener) : noSubscription(), [discovery]),
     useCallback(() => discovery?.getState(), [discovery]), noDiscovery,
@@ -29,10 +31,11 @@ export function MonoLink({ adapter, wordmarkUrl }: { adapter?: MonoLinkAdapter; 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [mode, setMode] = useState<'controls' | 'session'>('controls');
   const capable = !!adapter && state.pairing.phase !== 'unavailable';
+  const canBrowse = !!discovery && (capable || discovery.listingOnly === true);
   useEffect(() => { if (!capable) setDialogOpen(false); }, [capable]);
   const connected = capable && state.pairing.phase === 'connected' && state.companion.status === 'paired';
   const pairing = state.pairing.phase === 'connecting' || state.pairing.phase === 'waiting-approval';
-  useEffect(() => { if (connected || !discovery || !capable) setShowConnect(false); }, [connected, discovery, capable]);
+  useEffect(() => { if (connected || !canBrowse) setShowConnect(false); }, [connected, canBrowse]);
   const discoveryBusy = discoveryState?.phase === 'confirm' || discoveryState?.phase === 'waiting' ||
     discoveryState?.phase === 'reconnecting';
   const actionRequired = state.pairing.phase === 'error' || state.companion.status === 'error';
@@ -95,11 +98,9 @@ export function MonoLink({ adapter, wordmarkUrl }: { adapter?: MonoLinkAdapter; 
         <p className="monolink-eyebrow">YOUR TOUCH-FIRST STUDIO REMOTE</p>
         <h2 id="monolink-welcome-heading">Your Windows studio, within reach.</h2>
         <p>Use your phone to see the current MONOLITH session and adjust supported studio controls.</p>
-        <button type="button" className="monolink-primary" disabled={!capable} onClick={() => {
-          if (capable) {
-            if (discovery && !pairing && state.pairing.phase !== 'connected') setShowConnect(true);
-            else setDialogOpen(true);
-          }
+        <button type="button" className="monolink-primary" disabled={!capable && !canBrowse} onClick={() => {
+          if (canBrowse && !pairing && state.pairing.phase !== 'connected') setShowConnect(true);
+          else if (capable) setDialogOpen(true);
         }}>
           {status === 'Pairing' ? 'View pairing' : actionRequired ? 'Resume setup'
             : state.pairing.phase === 'connected' ? 'View connection' : discovery ? 'Connect' : 'Pair with Windows'}
@@ -111,7 +112,7 @@ export function MonoLink({ adapter, wordmarkUrl }: { adapter?: MonoLinkAdapter; 
       </section>}
     </main>
     <footer className="monolink-footer"><span>LOCAL WI-FI ONLY</span><span>No cloud relay · Windows keeps your project</span></footer>
-    {capable && discovery && showConnect && !connected && <MonoLinkConnect adapter={discovery}
+    {canBrowse && discovery && showConnect && !connected && <MonoLinkConnect adapter={discovery}
       onDismiss={() => setShowConnect(false)} onManual={() => { setShowConnect(false); setDialogOpen(true); }} />}
     <LanPairingDialog open={capable && dialogOpen} capable={capable} state={state.pairing}
       onClose={() => {

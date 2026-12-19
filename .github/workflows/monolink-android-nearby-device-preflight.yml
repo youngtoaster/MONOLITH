@@ -1,0 +1,71 @@
+name: MONOLINK private nearby device preflight (no upload)
+on:
+  push:
+    branches: [qa/monolink-android-nearby-device-preflight]
+permissions:
+  contents: read
+jobs:
+  labels:
+    if: github.repository == 'youngtoaster/MONOLITH'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [ordinary, nearby]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-monolith-android
+      - name: Verify inherited feature/permission scope and build renderer
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=204a278f12fa608e9a77bae758b84bf65f8d1ffb
+          git fetch --no-tags --depth=1 origin "$base"
+          git diff --exit-code "$base" HEAD -- src-tauri crates/monolith-lan-transport \
+            apps/monolink/src-tauri/src/nearby_qa.rs apps/monolink/src-tauri/src/lan_ipc.rs \
+            apps/monolink/src-tauri/capabilities apps/monolink/src-tauri/tauri.conf.json \
+            apps/monolink/src-tauri/tauri.physical-qa.conf.json \
+            apps/monolink/src-tauri/gen/android/app/src/main \
+            apps/monolink/discovery-qa
+          python3 - <<'PY'
+          import json, tomllib
+          from pathlib import Path
+          base = Path("apps/monolink/src-tauri")
+          features = tomllib.loads((base / "Cargo.toml").read_text())["features"]
+          assert features["monolink-nearby-qa"] == []
+          conf = json.loads((base / "tauri.nearby-qa.conf.json").read_text())
+          assert conf["app"]["security"]["capabilities"] == ["monolink-nearby-qa"]
+          acl = json.loads((base / "capabilities/monolink-nearby-qa.json").read_text())
+          assert acl["windows"] == ["main"] and acl["local"] is True and "remote" not in acl
+          assert sorted(acl["permissions"]) == ["studio-nearby:allow-nearby-" + n
+                                                 for n in ("capability","poll","start","stop")]
+          PY
+          python3 tests/monolink/verify_native_graph.py --phase lan
+          npm run lint
+          if [[ "${{ matrix.mode }}" == ordinary ]]; then npm test; fi
+          python3 -m unittest discover -s tests/monolink -p 'test_*.py'
+          npm run build:monolink
+      - name: Build and verify exact app and launcher labels without publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          extra=()
+          verify=()
+          if [[ "${{ matrix.mode }}" == nearby ]]; then
+            printf '\nmonolinkNearbyQa=true\n' >> apps/monolink/src-tauri/gen/android/gradle.properties
+            extra=(--features monolink-nearby-qa --config src-tauri/tauri.nearby-qa.conf.json)
+            verify=(--nearby-qa)
+          fi
+          (cd apps/monolink && npm run tauri -- android build --debug --apk --target aarch64 x86_64 --ci "${extra[@]}")
+          git diff --exit-code -- package-lock.json apps/monolink/src-tauri/Cargo.lock
+          mapfile -t apks < <(find apps/monolink/src-tauri/gen/android/app/build/outputs/apk -type f -path '*/debug/*.apk')
+          test "${#apks[@]}" = 1
+          apk="${apks[0]}"
+          "$MONOLITH_ANDROID_TOOLS/zipalign" -c -P 16 4 "$apk"
+          python3 tests/monolink/verify_apk.py --phase lan --allow-debug "${verify[@]}" --apk "$apk" \
+            --aapt2 "$MONOLITH_ANDROID_TOOLS/aapt2" --apksigner "$MONOLITH_ANDROID_TOOLS/apksigner"
+          python3 tests/monolink/verify_brand_assets.py "$apk" "$MONOLITH_ANDROID_TOOLS/aapt2" apps/monolink/dist
+          if [[ "${{ matrix.mode }}" == nearby ]]; then bash tests/monolink/run_avd.sh "$apk" nearby-qa; fi
