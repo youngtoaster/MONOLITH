@@ -86,6 +86,25 @@ pub struct WorkspaceStatus {
     pub custom_plugin_paths: Vec<String>,
 }
 
+#[cfg(target_os = "android")]
+static ANDROID_DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub(crate) fn set_android_data_dir(path: PathBuf) -> io::Result<()> {
+    std::fs::create_dir_all(&path)?;
+    match ANDROID_DATA_DIR.set(path.clone()) {
+        Ok(()) => Ok(()),
+        Err(_) if ANDROID_DATA_DIR.get() == Some(&path) => Ok(()),
+        Err(_) => Err(io::Error::other("Android app data directory changed")),
+    }
+}
+
+#[cfg(target_os = "android")]
+pub fn app_settings_dir() -> PathBuf {
+    ANDROID_DATA_DIR.get().expect("Android data initialized before workspace access").clone()
+}
+
+#[cfg(not(target_os = "android"))]
 pub fn app_settings_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("LOCALAPPDATA"))
@@ -102,6 +121,11 @@ pub fn recovery_session_path() -> PathBuf {
     app_settings_dir().join("scratch_recovery.mono.json")
 }
 
+#[cfg(target_os = "android")]
+pub fn default_projects_folder() -> PathBuf {
+    app_settings_dir().join("Monolith Projects")
+}
+#[cfg(not(target_os = "android"))]
 pub fn default_projects_folder() -> PathBuf {
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
@@ -478,6 +502,10 @@ fn workspace_status_for(settings: AppPersistedSettings) -> WorkspaceStatus {
 
 pub fn initialize_workspace(root_dir: &str, install_templates: bool) -> Result<WorkspaceStatus, String> {
     let root = PathBuf::from(root_dir.trim());
+    #[cfg(target_os = "android")]
+    if root != default_projects_folder() {
+        return Err("Choose the private MONOLITH Projects folder on Android.".into());
+    }
     if root_dir.trim().is_empty() {
         return Err("Select a valid folder path for Monolith Projects.".to_string());
     }
@@ -1419,6 +1447,7 @@ pub fn move_workspace_bundle(
     Ok(moved.to_string_lossy().into_owned())
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn open_path_in_explorer(target_path: &str) -> Result<(), String> {
     let p = PathBuf::from(target_path);
     if !p.exists() {
@@ -1431,6 +1460,12 @@ pub fn open_path_in_explorer(target_path: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "android")]
+pub fn open_path_in_explorer(_path: &str) -> Result<(), String> {
+    Err("Android keeps Projects in MONOLITH's private app storage. Use the Projects screen.".into())
+}
+
+#[cfg(not(target_os = "android"))]
 pub fn open_external_url_in_browser(raw_url: &str) -> Result<(), String> {
     let url = raw_url.trim();
     if !(url.starts_with("https://") || url.starts_with("http://")) {
@@ -1459,6 +1494,7 @@ pub fn open_external_url_in_browser(raw_url: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn pick_folder_dialog(title: &str, initial_dir: Option<&str>) -> Option<String> {
     let mut dlg = rfd::FileDialog::new().set_title(title);
     if let Some(dir) = initial_dir {
@@ -1470,6 +1506,7 @@ pub fn pick_folder_dialog(title: &str, initial_dir: Option<&str>) -> Option<Stri
     dlg.pick_folder().map(|p| p.to_string_lossy().to_string())
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn pick_audio_file_dialog(title: &str) -> Option<String> {
     rfd::FileDialog::new()
         .set_title(title)
@@ -1478,6 +1515,7 @@ pub fn pick_audio_file_dialog(title: &str) -> Option<String> {
         .map(|p| p.to_string_lossy().to_string())
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn pick_audio_files_dialog(title: &str) -> Vec<String> {
     rfd::FileDialog::new()
         .set_title(title)
@@ -1489,6 +1527,7 @@ pub fn pick_audio_files_dialog(title: &str) -> Vec<String> {
         .collect()
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn pick_mono_bundle_dialog(initial_dir: Option<&str>) -> Option<String> {
     let mut dlg = rfd::FileDialog::new().set_title("Choose a MONOLITH, Logic Pro or FL Studio project folder");
     if let Some(dir) = initial_dir {

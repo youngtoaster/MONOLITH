@@ -21,11 +21,9 @@ tokio = { version = "1.41", features = ["rt-multi-thread", "macros", "process", 
 thiserror = "2.0"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
-rfd = "0.18"
 
 # Audio & MIDI I/O (Windows WASAPI playback & recording + midir hardware MIDI)
 cpal = "0.15"
-midir = "0.10"
 
 # Lock-free audio graph & sample rate conversion
 ringbuf = "0.4"
@@ -45,7 +43,11 @@ ebur128 = "0.1"
 # Audio file metadata (RIFF INFO, BWF bext, ID3v2, TBPM)
 lofty = "0.21"
 
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rfd = "0.18"
+midir = "0.10"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))'.dependencies]
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]

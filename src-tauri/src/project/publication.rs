@@ -88,7 +88,7 @@ pub(crate) fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 pub(crate) fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
@@ -107,6 +107,13 @@ pub(crate) fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
                 libc::RENAME_NOREPLACE,
             )
         }
+        #[cfg(target_os = "android")]
+        {
+            libc::syscall(
+                libc::SYS_renameat2, libc::AT_FDCWD, source.as_ptr(),
+                libc::AT_FDCWD, target.as_ptr(), 1_u32, // RENAME_NOREPLACE
+            ) as libc::c_int
+        }
         #[cfg(target_os = "macos")]
         {
             libc::renameatx_np(
@@ -124,7 +131,7 @@ pub(crate) fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos", target_os = "android")))]
 pub(crate) fn move_exclusive(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,

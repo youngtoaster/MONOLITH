@@ -1933,6 +1933,10 @@ impl AudioEngineHandle {
             }
         }
 
+        #[cfg(target_os = "android")]
+        if !crate::android::capture_requested() {
+            in_candidates.clear();
+        }
         let mut active_input_name = "None".to_string();
         let mut in_stream_opt = None;
         'input_search: for dev in in_candidates {

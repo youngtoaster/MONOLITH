@@ -5,8 +5,10 @@
 //! them via lock-free atomic `MidiRouter` to the active instrument track in
 //! the real-time audio engine.
 
+#[cfg(not(target_os = "android"))]
 use midir::{Ignore, MidiInput, MidiInputConnection};
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_os = "android"))]
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -20,6 +22,7 @@ pub struct MidiPortInfo {
     pub connected: bool,
 }
 
+#[cfg(not(target_os = "android"))]
 struct ActivePortHandle {
     name: String,
     // Kept alive for the lifetime of the MIDI stream; dropping closes the port cleanly.
@@ -28,6 +31,7 @@ struct ActivePortHandle {
 
 pub struct MidiEngineManager {
     router: MidiRouter,
+    #[cfg(not(target_os = "android"))]
     connections: HashMap<usize, ActivePortHandle>,
 }
 
@@ -35,6 +39,7 @@ impl MidiEngineManager {
     pub fn new(router: MidiRouter) -> Self {
         Self {
             router,
+            #[cfg(not(target_os = "android"))]
             connections: HashMap::new(),
         }
     }
@@ -45,6 +50,10 @@ impl MidiEngineManager {
 
     /// Enumerates all system hardware MIDI input devices via `midir` along with
     /// their live connection status in Monolith.
+    #[cfg(target_os = "android")]
+    pub fn list_inputs(&self) -> Vec<MidiPortInfo> { Vec::new() }
+
+    #[cfg(not(target_os = "android"))]
     pub fn list_inputs(&self) -> Vec<MidiPortInfo> {
         let Ok(midi_in) = MidiInput::new("Monolith MIDI Scanner") else {
             return Vec::new();
@@ -65,6 +74,10 @@ impl MidiEngineManager {
 
     /// Opens a live `midir` input callback on `port_index` and routes all incoming
     /// Note/CC/PitchBend/Aftertouch events to the currently active instrument track.
+    #[cfg(target_os = "android")]
+    pub fn connect_port(&mut self, _port_index: usize) -> Result<MidiPortInfo, String> { Err("External MIDI devices are unavailable in this Android build. The on-screen keyboard still works.".into()) }
+
+    #[cfg(not(target_os = "android"))]
     pub fn connect_port(&mut self, port_index: usize) -> Result<MidiPortInfo, String> {
         if let Some(existing) = self.connections.get(&port_index) {
             return Ok(MidiPortInfo {
@@ -116,6 +129,10 @@ impl MidiEngineManager {
     }
 
     /// Disconnects a hardware MIDI port and sends All Notes Off so no notes hang.
+    #[cfg(target_os = "android")]
+    pub fn disconnect_port(&mut self, _port_index: usize) -> Result<(), String> { Ok(()) }
+
+    #[cfg(not(target_os = "android"))]
     pub fn disconnect_port(&mut self, port_index: usize) -> Result<(), String> {
         if self.connections.remove(&port_index).is_some() {
             self.router.send_all_notes_off();
@@ -137,6 +154,7 @@ impl MidiEngineManager {
 
     /// Disconnects all active MIDI input ports and flushes voices.
     pub fn disconnect_all(&mut self) {
+        #[cfg(not(target_os = "android"))]
         self.connections.clear();
         self.router.send_all_notes_off();
     }
@@ -179,6 +197,9 @@ impl MidiEngineManager {
 }
 
 /// Convenience helper retained for quick device listing.
+#[cfg(target_os = "android")]
+pub fn list_midi_inputs() -> Vec<MidiPortInfo> { Vec::new() }
+#[cfg(not(target_os = "android"))]
 pub fn list_midi_inputs() -> Vec<MidiPortInfo> {
     let Ok(midi_in) = MidiInput::new("Monolith MIDI Scanner") else {
         return Vec::new();

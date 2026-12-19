@@ -3,7 +3,8 @@ build/
 dist/
 release/
 src-tauri/target/
-src-tauri/gen/
+src-tauri/gen/*
+!src-tauri/gen/android/
 coverage/
 .DS_Store
 *.log

@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+mod android;
 pub mod audio;
 pub mod dsp;
 pub mod midi;
@@ -45,10 +47,14 @@ use tokio::time::{interval, Duration};
 use workspace::{
     clear_recovery_session_json, create_and_open_empty_project, move_workspace_bundle,
     get_workspace_status, initialize_workspace, load_app_settings, load_recovery_session_json,
-    open_external_url_in_browser, open_path_in_explorer, pick_audio_file_dialog,
-    pick_audio_files_dialog, pick_folder_dialog, pick_mono_bundle_dialog,
+    open_path_in_explorer,
     record_last_opened_bundle, save_app_settings, save_project_as_bundle,
     save_project_as_template, save_recovery_session_json, WorkspaceBundleSummary, WorkspaceStatus,
+};
+#[cfg(not(target_os = "android"))]
+use workspace::{
+    open_external_url_in_browser, pick_audio_file_dialog, pick_audio_files_dialog,
+    pick_folder_dialog, pick_mono_bundle_dialog,
 };
 use youtube::importer::{
     fetch_youtube_video_info, get_importer_tool_status,
@@ -238,6 +244,7 @@ async fn confirm_session_audio(state: State<'_, AppState>) -> Result<(), String>
     Err("Audio output did not respond. Check your device and try again.".into())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn start_recording_take(
     state: State<'_, AppState>,
@@ -250,6 +257,7 @@ fn start_recording_take(
         .start_recording_take(&PathBuf::from(bundle_dir), count_in, time_sig_num)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn stop_recording_take(
     state: State<'_, AppState>,
@@ -259,6 +267,51 @@ async fn stop_recording_take(
     let engine = state.engine.clone();
     tokio::task::spawn_blocking(move || engine.stop_recording_take(&PathBuf::from(bundle_dir), &expected_wav))
         .await.map_err(|error| error.to_string())?
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn start_recording_take(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    bundle_dir: String,
+    count_in: bool,
+    time_sig_num: u32,
+) -> Result<String, String> {
+    state.engine.check_audio_config_idle()?;
+    android::request_microphone(&app).await?;
+    let _guard = state.graph_update.try_lock()
+        .map_err(|_| "The audio engine is still updating. Press Record again.")?;
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || {
+        android::set_capture_requested(true);
+        let cfg = engine.config.lock().map_err(|e| e.to_string())?.clone();
+        let result = engine.apply_audio_config(cfg.clone(), |_| ())
+            .and_then(|_| engine.start_recording_take(&PathBuf::from(bundle_dir), count_in, time_sig_num));
+        if result.is_err() {
+            android::set_capture_requested(false);
+            let _ = engine.apply_audio_config(cfg, |_| ());
+        }
+        result
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn stop_recording_take(
+    state: State<'_, AppState>, bundle_dir: String, expected_wav: String,
+) -> Result<Option<audio::engine::StopRecordingResult>, String> {
+    let engine = state.engine.clone();
+    let _guard = state.graph_update.lock().await;
+    tokio::task::spawn_blocking(move || {
+        let result = engine.stop_recording_take(&PathBuf::from(bundle_dir), &expected_wav);
+        if result.is_ok() {
+            android::set_capture_requested(false);
+            let config = engine.config.lock().ok().map(|cfg| cfg.clone());
+            if let Some(cfg) = config { let _ = engine.apply_audio_config(cfg, |_| ()); }
+        }
+        result
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -619,6 +672,7 @@ fn launch_project_path() -> Option<String> {
     std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn dialog_project_file(logic_only: bool, fl_only: Option<bool>) -> Option<String> {
     let dialog = rfd::AsyncFileDialog::new();
@@ -628,23 +682,69 @@ async fn dialog_project_file(logic_only: bool, fl_only: Option<bool>) -> Option<
     dialog.add_filter("All files", &["*"]).pick_file().await.map(|p| p.path().to_string_lossy().into_owned())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn show_project_import_message(message: String) {
     rfd::AsyncMessageDialog::new().set_title("Project import").set_description(message).show().await;
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn show_logic_import_error(message: String) {
     rfd::AsyncMessageDialog::new().set_title("Unable to import Logic project")
         .set_description(message).show().await;
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn confirm_project_action(title: String, message: String) -> bool {
     rfd::AsyncMessageDialog::new().set_title(title).set_description(&message)
         .set_buttons(rfd::MessageButtons::OkCancel).show().await == rfd::MessageDialogResult::Ok
 }
 
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn dialog_project_file(app: tauri::AppHandle, logic_only: bool, fl_only: Option<bool>) -> Result<Option<String>, String> {
+    if logic_only {
+        return Err("Logic projects are not yet supported on Android. Open on Windows and export audio stems.".into());
+    }
+    let kind = if fl_only.unwrap_or(false) { "fl" } else { "project" };
+    Ok(android::pick_documents(&app, "Choose project", kind, false).await?.into_iter().next())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn show_project_import_message(app: tauri::AppHandle, message: String) -> Result<(), String> {
+    android::message(&app, "Project import", &message, false).await.map(|_| ())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn show_logic_import_error(app: tauri::AppHandle, message: String) -> Result<(), String> {
+    android::message(&app, "Unable to import Logic project", &message, false).await.map(|_| ())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn confirm_project_action(app: tauri::AppHandle, title: String, message: String) -> Result<bool, String> {
+    android::message(&app, &title, &message, true).await
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn save_logic_waves_preset(xml: String) -> Result<bool, String> {
+    let _ = xml;
+    Err("Waves presets can only be exported on desktop.".into())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn read_logic_project(path: String) -> Result<serde_json::Value, String> {
+    let _ = path;
+    Err("Logic projects are not yet supported on Android. Open on Windows and export audio stems.".into())
+}
+
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn read_logic_project(path: String) -> Result<serde_json::Value, String> {
     let roots = logic_candidates(std::path::Path::new(&path))?;
@@ -769,6 +869,7 @@ async fn scan_plugins(extra_paths: Vec<String>, rescan: Option<bool>) -> Result<
         .await.map_err(|e| e.to_string())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn save_logic_waves_preset(xml: String) -> Result<bool, String> {
     let file = rfd::AsyncFileDialog::new().set_title("Export Waves preset")
@@ -1154,6 +1255,7 @@ struct EditorPopupGeneration {
 }
 static EDITOR_POPUP: std::sync::Mutex<Option<EditorPopupGeneration>> = std::sync::Mutex::new(None);
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 async fn finish_editor_popup(window: tauri::WebviewWindow, token: String, adopted: bool) -> Result<(), String> {
     use tauri::Manager;
@@ -1194,29 +1296,68 @@ async fn finish_editor_popup(window: tauri::WebviewWindow, token: String, adopte
     result.await.map_err(|_| "Detached editor did not answer.".to_owned())?
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     open_external_url_in_browser(&url)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn dialog_pick_folder(title: String, initial_dir: Option<String>) -> Option<String> {
     pick_folder_dialog(&title, initial_dir.as_deref())
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn dialog_pick_audio_file(title: String) -> Option<String> {
     pick_audio_file_dialog(&title)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn dialog_pick_audio_files(title: String) -> Vec<String> {
     pick_audio_files_dialog(&title)
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn dialog_pick_mono_bundle(initial_dir: Option<String>) -> Option<String> {
     pick_mono_bundle_dialog(initial_dir.as_deref())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn finish_editor_popup(token: String, adopted: bool) -> Result<(), String> {
+    let _ = (token, adopted);
+    Err("Detached editor windows are desktop only.".into())
+}
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    android::open_external(&app, &url).await
+}
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn dialog_pick_folder(title: String, initial_dir: Option<String>) -> Option<String> {
+    let _ = (title, initial_dir);
+    Some(workspace::default_projects_folder().to_string_lossy().into_owned())
+}
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn dialog_pick_audio_file(app: tauri::AppHandle, title: String) -> Result<Option<String>, String> {
+    Ok(android::pick_documents(&app, &title, "audio", false).await?.into_iter().next())
+}
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn dialog_pick_audio_files(app: tauri::AppHandle, title: String) -> Result<Vec<String>, String> {
+    android::pick_documents(&app, &title, "audio", true).await
+}
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn dialog_pick_mono_bundle(initial_dir: Option<String>) -> Result<Option<String>, String> {
+    let _ = initial_dir;
+    Err("Open local projects from Projects. External folder imports aren’t supported on Android yet.".into())
 }
 
 #[tauri::command]
@@ -1339,17 +1480,40 @@ async fn download_and_install_update(
     res
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
+fn create_app_state() -> AppState {
     let settings = load_app_settings();
     let engine = AudioEngineHandle::init(settings.audio_config);
     let (ui_midi_tx, ui_midi_rx) = bounded::<MidiMonitorPacket>(512);
     let router = MidiRouter::new(engine.midi_tx.clone(), ui_midi_tx);
     let mut midi_manager = MidiEngineManager::new(router);
     let _ = midi_manager.connect_all_available();
+    AppState {
+        graph_update: tokio::sync::Mutex::new(()),
+        exports: ExportJobs::default(),
+        project_imports: Mutex::new(std::collections::HashMap::new()),
+        engine: std::sync::Arc::new(engine),
+        midi: Mutex::new(midi_manager),
+        midi_monitor_rx: std::sync::Arc::new(Mutex::new(ui_midi_rx)),
+    }
+}
 
-    tauri::Builder::default()
-        .setup(|app| {
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let builder = tauri::Builder::default();
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.manage(create_app_state());
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android::init());
+
+    builder.setup(|app| {
+        #[cfg(target_os = "android")]
+        {
+            use tauri::Manager;
+            workspace::set_android_data_dir(app.path().app_data_dir()?)?;
+            app.manage(create_app_state());
+        }
+        #[cfg(not(target_os = "android"))]
+        {
             use tauri::webview::{NewWindowResponse, WebviewWindowBuilder};
             use tauri::{Manager, WebviewUrl};
             let main_config = app.config().app.windows.iter().find(|window| window.label == "main")
@@ -1414,25 +1578,23 @@ pub fn run() {
                 .build()?;
             #[cfg(windows)]
             window_placement::install(app);
+        }
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(target_os = "android")]
+            let _ = (window, event);
+            #[cfg(not(target_os = "android"))]
+            {
             use tauri::Manager;
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 if let Some(editors) = window.get_webview_window(EDITOR_WINDOW_LABEL) {
                     let _ = editors.destroy();
                 }
             }
+            }
         })
         .manage(discord_daw_presence::DawDiscordPresence::default())
-        .manage(AppState {
-            graph_update: tokio::sync::Mutex::new(()),
-            exports: ExportJobs::default(),
-            project_imports: Mutex::new(std::collections::HashMap::new()),
-            engine: std::sync::Arc::new(engine),
-            midi: Mutex::new(midi_manager),
-            midi_monitor_rx: std::sync::Arc::new(Mutex::new(ui_midi_rx)),
-        })
         .invoke_handler(tauri::generate_handler![
             discord_daw_presence::get_discord_daw_presence_capability,
             discord_daw_presence::set_discord_daw_presence,
