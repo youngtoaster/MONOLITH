@@ -1,6 +1,9 @@
 """Prove exact installed preview visible on-screen and responds to transport/tempo."""
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
+import re
 import sys
 from types import SimpleNamespace
 
@@ -9,6 +12,55 @@ spec = importlib.util.spec_from_file_location("installed_smoke", p)
 smoke = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = smoke
 spec.loader.exec_module(smoke)
+
+# Android WebView's numeric EditText can combine its current value with
+# the unchanged aria-label. Do not use substring clicks or static coordinates.
+BPM_FIELD = re.compile(r"(?:(?:[1-9]\d{0,2})(?:\.\d+)?, )?Project BPM")
+
+
+def find_bpm_editor(nodes):
+    matching = [node for node in nodes if node.class_name == "android.widget.EditText"
+                and node.enabled and (node.clickable or node.focusable)
+                and any(BPM_FIELD.fullmatch(value) for value in (node.text, node.description))]
+    return matching[0] if len(matching) == 1 else None
+
+
+def edit_tempo_on_android(app):
+    app.tap_control(smoke.BPM_LABEL)
+    smoke.wait(lambda: find_bpm_editor(app.trees()), "one Android Project BPM numeric editor")
+    app.run("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+    app.run("shell", "input", "keyevent", *("KEYCODE_DEL" for _ in range(12)))
+    app.run("shell", "input", "text", "127")
+    app.run("shell", "input", "keyevent", "KEYCODE_ENTER")
+    app.wait_tempo("127")
+
+
+def write_pass_receipt(apk, folder):
+    evidence = [
+        "01-immediately-after-launch.png", "02-studio-transport-ready.png",
+        "03-tempo-edited-and-playing.png", "04-stopped-and-tempo-retained.png",
+    ]
+    for name in evidence:
+        if not (folder / name).is_file():
+            raise smoke.Failure("Required installed UI evidence screenshot is missing")
+    with apk.open("rb") as file:
+        sha256 = hashlib.file_digest(file, "sha256").hexdigest()
+    if sha256 != "2eaab39371d55e1dc2d1b743fce534c9fd0c0a08f63052fbbdfe13ac41de9e66":
+        raise smoke.Failure("Unexpected exact signed APK digest after test")
+    data = {
+        "sourceCommit": "e36a12c48a7a55200bfd761b03240e8b9e54c89f",
+        "apkSha256": sha256,
+        "asset": apk.name,
+        "originalQaRun": 50516046292,
+        "originalArtifact": 17320969620,
+        "test": "exact-installed-studio-tempo-transport",
+        "status": "passed",
+        "screenshots": evidence,
+    }
+    with (folder / "studio-proof.json").open("x", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+
 
 apk, serial, folder = sys.argv[1:]
 app = smoke.Emulator(SimpleNamespace(serial=serial, adb="adb",
@@ -22,7 +74,7 @@ try:
     print("Captured rendered Android screen before accessibility probe", flush=True)
     app.session_controls()
     app.snapshot("02-studio-transport-ready")
-    app.edit_tempo("127")
+    edit_tempo_on_android(app)
     app.tap_control("Play")
     smoke.wait(lambda: smoke.control(app.trees(), "Pause"), "Play visibly changes to Pause")
     app.snapshot("03-tempo-edited-and-playing")
@@ -30,6 +82,7 @@ try:
     smoke.wait(lambda: smoke.control(app.trees(), "Play"), "Stop visibly restores Play")
     app.wait_tempo("127")
     app.snapshot("04-stopped-and-tempo-retained")
+    write_pass_receipt(Path(apk), Path(folder))
     print("PASS exact installed Android Studio rendered, tempo edited to 127, Play/Pause/Stop verified")
 except smoke.Failure as exc:
     print(f"EXACT STUDIO PROOF FAILED: {exc}", file=sys.stderr)
