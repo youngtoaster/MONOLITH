@@ -5,6 +5,9 @@ description = "Monolith — Standalone desktop Digital Audio Workstation for Win
 edition = "2021"
 rust-version = "1.79"
 
+[features]
+studio-link-native-qa = ["dep:monolith-lan-transport"]
+
 [lib]
 name = "monolith_daw_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
@@ -14,6 +17,7 @@ tauri-build = { version = "2.0", features = [] }
 
 [dependencies]
 tauri = { version = "2.0", features = [] }
+monolith-lan-transport = { path = "../crates/monolith-lan-transport", optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"

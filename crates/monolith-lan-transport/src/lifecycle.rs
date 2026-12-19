@@ -469,6 +469,15 @@ impl StudioLink {
         self.active(run_id)?.stop(StopReason::User, true);
         Ok(())
     }
+    /// Suspend without closing this registry for the rest of the process.
+    /// A later foreground session must pair from scratch.
+    pub fn stop_active(&self) {
+        if let Ok(current) = self.current.lock() {
+            if let Some(run) = current.as_ref() {
+                run.stop(StopReason::User, true);
+            }
+        }
+    }
     pub fn app_closing(&self) {
         self.closing.store(true, Ordering::Release);
         if let Ok(current) = self.current.lock() {

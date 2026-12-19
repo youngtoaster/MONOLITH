@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "studio-link-qa",
+  "description": "Bundled main WebView only; native Studio Link is still hard-disabled.",
+  "windows": ["main"],
+  "local": true,
+  "platforms": ["windows", "android"],
+  "permissions": [
+    "studio-link:allow-get-lan-native-capability",
+    "studio-link:allow-lan-list-private-interfaces",
+    "studio-link:allow-lan-start-host",
+    "studio-link:allow-lan-connect",
+    "studio-link:allow-lan-approve-peer",
+    "studio-link:allow-lan-poll",
+    "studio-link:allow-lan-send",
+    "studio-link:allow-lan-stop"
+  ]
+}
