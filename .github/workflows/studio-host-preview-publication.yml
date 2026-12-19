@@ -27,7 +27,7 @@ jobs:
       QA_JOB: '155759367324'
       ARTIFACT: '17306821230'
       OUTER_SHA: 795fc452dd53334ea4d516ddeb223095b8dffb72eef5bd5c4279853faf953ef7
-      ZIP: MONOLITH-Studio-Host-3.3.55-windows.zip
+      ZIP: MONOLITH-Studio-Host-0.1.0-preview.1-windows.zip
     steps:
       - name: Validate exact Windows QA and portable artifact
         shell: bash
@@ -54,7 +54,7 @@ jobs:
 
           name = os.environ["ZIP"]
           with ZipFile("actions-artifact.zip") as artifact:
-              assert sorted(artifact.namelist()) == sorted([name, name + ".sha256"])
+              assert sorted(artifact.namelist()) == sorted([name, name + ".sha256"]), "Unexpected artifact member names: " + repr(artifact.namelist())
               zip_data = artifact.read(name)
               checksum = artifact.read(name + ".sha256")
           digest = sha256(zip_data).hexdigest()
@@ -73,7 +73,7 @@ jobs:
               assert not any("node_modules" in path.split("/") or "discord-social" in path.split("/") for path in paths)
               manifest = json.loads(kit.read(paths[root + "build.json"]))
               assert manifest["channel"] == "studio-host-pilot" and manifest["nodeMajor"] == 24
-              assert manifest["version"] == "3.3.55"
+              assert manifest["version"] == "0.1.0-preview.1" and manifest["appVersion"] == "3.3.55"
               assert manifest["serverSha256"] == sha256(kit.read(paths[root + "server.mjs"])).hexdigest()
               assert kit.testzip() is None
           Path(name).write_bytes(zip_data)
@@ -99,7 +99,7 @@ jobs:
           - This is a separate browser preview, not an update to the normal Windows DAW. Native Discord Join, Rich Presence, native plug-ins, WAV sharing, and native audio recording/export are not included. Discord can carry the private invite link.
           - [Windows package QA](https://github.com/youngtoaster/MONOLITH/actions/runs/50479865129) tested the exact extracted kit via the Windows launcher, protected room creation, live tempo and named cursors between local participants. This was not a live internet or native Discord test.
 
-          Extract the ZIP and open **START HERE.md**. The pilot is version **0.1.0-preview.1**; the ZIP name carries the underlying DAW source version **3.3.55**. The companion SHA-256 file verifies the ZIP.
+          Extract the ZIP and open **START HERE.md**. The pilot is version **0.1.0-preview.1**, built from the **3.3.55** DAW source baseline. The companion SHA-256 file verifies the ZIP.
           EOF
           gh release create "$TAG" "$ZIP" "$ZIP.sha256" --repo "$REPO" --target "$SOURCE_SHA" \
             --title 'MONOLITH Studio Host v0.1.0-preview.1' --notes-file release-notes.md --draft --prerelease --latest=false
