@@ -1,0 +1,28 @@
+name: MonoLink physical tester release exclusion
+on:
+  push:
+    branches: [qa/monolink-physical-release-guard]
+permissions:
+  contents: read
+jobs:
+  gate:
+    if: github.repository == 'youngtoaster/MONOLITH'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Keep ordinary constructor closed and reject opted-in release compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          crate=crates/monolith-lan-transport/Cargo.toml
+          cargo test --locked --manifest-path "$crate" disabled_constructor_never_calls_adapter_or_opens_listener
+          cargo test --locked --manifest-path "$crate" --features physical-device-qa disabled_constructor_never_calls_adapter_or_opens_listener
+          output="$RUNNER_TEMP/monolink-release-guard.log"
+          if cargo check --locked --release --manifest-path "$crate" --features physical-device-qa >"$output" 2>&1; then
+            echo "Unexpected opt-in release compilation" >&2
+            exit 1
+          fi
+          grep -F 'The physical-device-qa transport is restricted to debug tester artifacts.' "$output" || { cat "$output"; exit 1; }
