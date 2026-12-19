@@ -63,6 +63,27 @@ class PackageTests(unittest.TestCase):
                                       "uses-permission: name='android.permission.RECORD_AUDIO'\n",
                                       "lan", manifest_tree=declaration)
 
+    def test_aapt2_36_namespace_and_flags_from_real_compiled_manifest(self):
+        # AAPT2 36.0.0 output excerpt from the compiled standalone MonoLink APK.
+        permission = verify_apk.ANDROIDX_RECEIVER_PERMISSION
+        tree = (
+            "N: android=http://schemas.android.com/apk/res/android (line=2)\n"
+            "  E: manifest (line=2)\n"
+            '    A: package="com.monolith.monolink" (Raw: "com.monolith.monolink")\n'
+            "      E: permission (line=14)\n"
+            f'        A: http://schemas.android.com/apk/res/android:name(0x01010003)="{permission}" (Raw: "{permission}")\n'
+            "        A: http://schemas.android.com/apk/res/android:protectionLevel(0x01010009)=0x00000002\n"
+            "      E: uses-permission (line=18)\n"
+            f'        A: http://schemas.android.com/apk/res/android:name(0x01010003)="{permission}" (Raw: "{permission}")\n'
+        )
+        badge = LAN_BADGING + f"uses-permission: name='{permission}'\n"
+        self.assertEqual(verify_apk.verify_badging(badge, "lan", manifest_tree=tree), ("1", "0.1.0"))
+        for output in ("0x00000000", "0x00000001", "0x00000012", "@0x00000002", '"2"'):
+            with self.subTest(level=output), self.assertRaises(ValueError):
+                verify_apk.verify_badging(badge, "lan", manifest_tree=tree.replace("0x00000002", output))
+        with self.assertRaises(ValueError):
+            verify_apk.verify_badging(badge, "lan", manifest_tree=tree.replace("0x01010009", "0x01010003"))
+
     def test_false_only_cleartext(self):
         verify_apk.verify_cleartext("A: android:usesCleartextTraffic(0x010104ec)=(type 0x12)0x0")
         with self.assertRaises(ValueError):

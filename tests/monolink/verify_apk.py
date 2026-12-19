@@ -65,9 +65,17 @@ def verify_androidx_receiver(tree):
             if parent == ["manifest"] and node[2] == "permission":
                 sections.append(attributes)
             continue
-        attr = re.match(r"^( *)A: android:(name|protectionLevel)(?:\(0x[\da-fA-F]+\))?=(.*)$", line)
+        attr = re.match(
+            r"^( *)A: (?:android|http://schemas\.android\.com/apk/res/android):"
+            r"(name|protectionLevel)(?:\((0x[\da-fA-F]+)\))?=(.*)$", line)
         if attr and stack and len(attr[1]) > stack[-1][0]:
-            stack[-1][2].append((attr[2], attr[3]))
+            name, resource_id, value = attr[2], attr[3], attr[4]
+            expected_id = {"name": 0x01010003, "protectionLevel": 0x01010009}[name]
+            # A name printed with an unexpected ID isn't the Android attribute
+            # the OS uses. Preserve it as a failing value, never an allowlist match.
+            if resource_id is not None and int(resource_id, 16) != expected_id:
+                value = ""
+            stack[-1][2].append((name, value))
     identity = re.escape(ANDROIDX_RECEIVER_PERMISSION)
     exact_name = re.compile(rf'"{identity}"(?: \(Raw: "{identity}"\))?')
     declarations = [
@@ -80,7 +88,7 @@ def verify_androidx_receiver(tree):
     names = [value for attr, value in declarations[0] if attr == "name"]
     levels = [value for attr, value in declarations[0] if attr == "protectionLevel"]
     if (len(names) != 1 or len(levels) != 1 or
-            not re.fullmatch(r"\(type 0x1[01]\)0x0*2", levels[0])):
+            not re.fullmatch(r"(?:\(type 0x1[01]\))?(?:0x0*2|2)", levels[0])):
         raise ValueError("AndroidX receiver permission must be exclusively signature-protected.")
 
 
