@@ -34,8 +34,15 @@ jobs:
       - name: Reject the discovery feature in optimized product builds
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $false
           $log = & cargo check --release --locked --manifest-path src-tauri/Cargo.toml --lib --features monolink-windows-in-app-qa 2>&1 | Out-String
-          if ($LASTEXITCODE -eq 0 -or $log -notmatch 'discovery.*(debug|QA)|debug.*(QA|fixture)') { throw 'Expected debug-only compiler gate.' }
+          $code = $LASTEXITCODE
+          if ($code -eq 0 -or $log -notmatch 'Windows discovery is reserved for isolated debug QA') {
+            Write-Output $log
+            throw 'Expected debug-only compiler gate.'
+          }
+          Write-Output "PASS: optimized build rejected the private Windows advertiser as designed (exit $code)."
+          exit 0
       - name: Lockfiles remain unchanged
         shell: pwsh
         run: git diff --exit-code -- src-tauri/Cargo.lock crates/monolith-lan-transport/Cargo.lock package-lock.json
