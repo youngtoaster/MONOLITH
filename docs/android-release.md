@@ -62,3 +62,25 @@ receipts and file digests, rejects existing tags and drafts, uploads both
 binaries to one draft, checks the uploaded digests and only then publishes.
 If a failed network/upload attempt left an unpublished draft, inspect it
 before retrying rather than moving or overwriting a previously released tag.
+
+## Owner setup from a Windows checkout
+
+Install Python 3, a JDK with keytool, and GitHub CLI. Sign in with
+`gh auth login` using a repository administrator account. From the repository
+root run the following in PowerShell with your existing private key and alias.
+
+```powershell
+python scripts/configure-android-signing.py "$HOME\MONOLITH-private\release.p12" --alias monolith
+```
+
+Only if there has **never** been a stable signing key for com.monolith.daw,
+use this first-time command instead.
+
+```powershell
+python scripts/configure-android-signing.py "$HOME\MONOLITH-private\release.p12" --create
+```
+
+Keep a secure offline backup of the keystore and password. The tool asks for
+confirmation before uploading to Actions and again before starting the release.
+Use `--check-only` for local verification without GitHub access. If setup is
+interrupted after creation, reuse that same file without `--create`.
