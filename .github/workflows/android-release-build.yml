@@ -1,0 +1,98 @@
+name: Prepare verified Android release artifact (never publish)
+
+on:
+  workflow_call:
+    inputs:
+      signer_sha256:
+        required: true
+        type: string
+    secrets:
+      keystore_base64:
+        required: true
+      keystore_password:
+        required: true
+      key_alias:
+        required: true
+      key_password:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  signed-apk:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: '-C link-arg=-Wl,-z,max-page-size=16384'
+      CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS: '-C link-arg=-Wl,-z,max-page-size=16384'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require an already provisioned, pinned stable signing identity
+        env:
+          SIGNER_PIN: ${{ inputs.signer_sha256 }}
+          KEYSTORE_BASE64: ${{ secrets.keystore_base64 }}
+          KEYSTORE_PASS: ${{ secrets.keystore_password }}
+          KEY_ALIAS: ${{ secrets.key_alias }}
+          KEY_PASS: ${{ secrets.key_password }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$SIGNER_PIN" =~ ^[0-9a-f]{64}$ || ! "$KEY_ALIAS" =~ ^[A-Za-z0-9._-]{1,80}$ || -z "$KEYSTORE_BASE64" || -z "$KEYSTORE_PASS" || -z "$KEY_PASS" ]]; then
+            echo 'Stable Android signing is not configured. No paired release can publish. See docs/android-release.md.' >&2
+            exit 1
+          fi
+      - uses: ./.github/actions/setup-monolith-android
+      - name: Build the exact unsigned release APK without signing secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check-release.py
+          python3 tests/android-ci/android_apk_checks.py
+          npm run tauri -- android build --apk --target aarch64 x86_64 --ci
+          git diff --exit-code -- package-lock.json src-tauri/Cargo.lock
+          mapfile -t apks < <(find src-tauri/gen/android/app/build/outputs/apk -type f -path '*/release/*-unsigned.apk' -print)
+          test "${#apks[@]}" = 1
+          cp "${apks[0]}" "$RUNNER_TEMP/monolith-release-unsigned.apk"
+      - name: Sign with the provisioned identity and verify the stable Android artifact
+        shell: bash
+        env:
+          SIGNER_PIN: ${{ inputs.signer_sha256 }}
+          KEYSTORE_BASE64: ${{ secrets.keystore_base64 }}
+          KEYSTORE_PASS: ${{ secrets.keystore_password }}
+          KEY_ALIAS: ${{ secrets.key_alias }}
+          KEY_PASS: ${{ secrets.key_password }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keys="$(mktemp -d "$RUNNER_TEMP/monolith-signing.XXXXXX")"
+          trap 'rm -rf -- "$keys"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keys/release.keystore"
+          unset KEYSTORE_BASE64
+          version="$(node -p "require('./package.json').version")"
+          stage="$RUNNER_TEMP/monolith-android"
+          mkdir "$stage"
+          "$MONOLITH_ANDROID_TOOLS/zipalign" -f -P 16 -v 4 "$RUNNER_TEMP/monolith-release-unsigned.apk" "$keys/aligned.apk" >/dev/null
+          apk="$stage/Monolith-Setup-$version-android.apk"
+          "$MONOLITH_ANDROID_TOOLS/apksigner" sign --ks "$keys/release.keystore" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASS --key-pass env:KEY_PASS --v4-signing-enabled false --out "$apk" "$keys/aligned.apk"
+          unset KEYSTORE_PASS KEY_PASS
+          "$MONOLITH_ANDROID_TOOLS/zipalign" -c -P 16 4 "$apk"
+          python3 scripts/check-android-apk.py --apk "$apk" --version "$version" --config src-tauri/tauri.conf.json \
+            --aapt2 "$MONOLITH_ANDROID_TOOLS/aapt2" --apksigner "$MONOLITH_ANDROID_TOOLS/apksigner" \
+            --signer "$SIGNER_PIN" --sha "$GITHUB_SHA" --receipt "$stage/receipt.json"
+          printf 'ANDROID_RELEASE_APK=%s\n' "$apk" >> "$GITHUB_ENV"
+      - name: Exercise the exact signed APK on phone and real fold AVD profiles
+        shell: bash
+        run: |
+          bash tests/android-ci/android-installed-smoke.sh "$ANDROID_RELEASE_APK" phone
+          bash tests/android-ci/android-installed-smoke.sh "$ANDROID_RELEASE_APK" fold
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monolith-android-release-${{ github.sha }}
+          path: ${{ runner.temp }}/monolith-android/
+          if-no-files-found: error
+          retention-days: 7

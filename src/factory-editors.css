@@ -384,3 +384,18 @@
 .factory-plot-handle:focus { outline:none; stroke:#d2f6ff; stroke-width:3px; }
 .factory-patch-matrix button { cursor:pointer; }
 .factory-patch-matrix button:focus-visible { outline:2px solid #a6e1ef; }
+
+/* The same stock effect controls need usable finger targets in Android and
+   touch-only Windows. Keep desktop mouse layouts and DSP parameters intact. */
+@media (pointer: coarse) and (max-width: 1100px) {
+  .factory-editor [data-plugin-titlebar] button:not([role=slider]) {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+    touch-action: manipulation;
+  }
+  .factory-editor [data-plugin-titlebar] select { min-block-size: 44px; }
+  .factory-editor .factory-title strong { min-inline-size: 0; }
+  .factory-editor button.studio-dial { min-inline-size: 44px; min-block-size: 44px; touch-action: none; }
+  .factory-editor .factory-graphic-lane input { min-block-size: 32px; }
+  .factory-editor .factory-eq-canvas { touch-action: none; }
+}

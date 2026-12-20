@@ -142,3 +142,10 @@
 }
 .studio-home .session-pin[aria-pressed=true] {color:var(--mono-accent);}
 .studio-home .session-pin[aria-pressed=false]:not(:hover) {color:var(--desk-muted);}
+
+@media (pointer:coarse) {
+  .studio-home .library-tabs button, .studio-home .library-primary,
+  .studio-home .create-session input, .studio-home .library-search input {min-height:44px;}
+  .studio-home .session-actions button {min-height:40px;min-width:40px;}
+  .studio-home .session-row {min-height:64px;}
+}

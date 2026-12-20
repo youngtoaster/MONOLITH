@@ -43,6 +43,14 @@ export function App() {
   useEffect(() => {
     const compact = window.matchMedia('(max-width: 920px)');
     const fitInspector = () => useDawStore.getState().setInspectorOpen(!compact.matches);
+    if (window.matchMedia('(pointer: coarse)').matches) {
+      // The touch workspace starts uncluttered. Folding, rotating or docking
+      // must not reopen panels the user closed or change their active editor.
+      const studio = useDawStore.getState();
+      studio.setInspectorOpen(false);
+      studio.setDrawerOpen(false);
+      return;
+    }
     if (compact.matches) fitInspector();
     if (window.matchMedia('(max-width: 920px), (max-height: 620px)').matches) {
       useDawStore.getState().setDrawerOpen(false);

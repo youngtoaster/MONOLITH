@@ -555,6 +555,7 @@ export interface AppUpdateInfo {
   installer_url: string | null;
   installer_name: string | null;
   installer_size_bytes: number;
+  installer_sha256?: string;
 }
 
 export interface YouTubeVideoInfo {

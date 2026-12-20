@@ -1,0 +1,19 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Monolith DAW",
+        "create": true,
+        "backgroundColor": "#0C0C0E"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: asset: https://asset.localhost http://asset.localhost; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost https://api.github.com/repos/youngtoaster/MONOLITH/"
+    }
+  },
+  "bundle": {
+    "targets": "all",
+    "android": { "minSdkVersion": 26 }
+  }
+}

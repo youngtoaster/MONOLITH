@@ -398,7 +398,20 @@ export const ArrangeTimeline: React.FC = () => {
   const snap = useDawStore((s) => s.snap);
   const zoomPxPerBeat = useDawStore((s) => s.zoomPxPerBeat);
   const verticalZoom = useDawStore((s) => s.verticalZoom);
-  const trackHeaderWidthPx = useDawStore((s) => s.trackHeaderWidthPx);
+  const preferredTrackHeaderWidth = useDawStore((s) => s.trackHeaderWidthPx);
+  const [compactTouch, setCompactTouch] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia('(pointer: coarse) and (max-width: 520px)').matches,
+  );
+  useEffect(() => {
+    const media = window.matchMedia('(pointer: coarse) and (max-width: 520px)');
+    const onChange = () => setCompactTouch(media.matches);
+    onChange();
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, []);
+  // Use the same width for drawing, scrolling and hit testing. Don't change
+  // the stored desktop/inner-screen width when the device folds.
+  const trackHeaderWidthPx = compactTouch ? 180 : preferredTrackHeaderWidth;
   const totalBars = useDawStore((s) => s.totalBars);
   const timeSigNum = useDawStore((s) => s.timeSigNum);
   const timeSigDen = useDawStore((s) => s.timeSigDen);
@@ -907,6 +920,7 @@ export const ArrangeTimeline: React.FC = () => {
   };
 
   const handleColResizeDown = (e: React.PointerEvent) => {
+    if (compactTouch) return;
     if (e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
@@ -1546,7 +1560,7 @@ export const ArrangeTimeline: React.FC = () => {
               <span className="text-[10.5px] font-semibold text-[#C8CCD6] truncate">
                 Tracks ({arrangeTracks.length})
               </span>
-              <span className="font-mono text-[9.5px] text-studio-muted tabular-nums shrink-0 pr-1">
+              <span className="track-key-summary font-mono text-[9.5px] text-studio-muted tabular-nums shrink-0 pr-1">
                 {keyRoot} {keyScale}
               </span>
               <div
@@ -1567,6 +1581,7 @@ export const ArrangeTimeline: React.FC = () => {
               onPointerDown={handleRulerPointerDown}
               onPointerMove={handleRulerPointerMove}
               onPointerUp={handleRulerPointerUp}
+              onPointerCancel={handleRulerPointerUp}
               style={{ width: timelineWidth }}
               className="relative z-20 shrink-0 bg-[#0F1013] border-b border-white/[0.07] cursor-pointer select-none overflow-hidden"
             >

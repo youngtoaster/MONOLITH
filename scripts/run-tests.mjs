@@ -14,6 +14,10 @@ const testEntries = [
     .readdirSync(path.join(rootDir, 'src', 'engine'))
     .filter((f) => f.endsWith('.test.ts'))
     .map((f) => path.join(rootDir, 'src', 'engine', f)),
+  ...fs
+    .readdirSync(path.join(rootDir, 'src', 'services'))
+    .filter((f) => f.endsWith('.test.ts'))
+    .map((f) => path.join(rootDir, 'src', 'services', f)),
 ];
 
 const tmpOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'monolith-tests-'));

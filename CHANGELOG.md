@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.63
+
+- Studio Home on Android brings projects, pinned templates, announcements, release notes and bug reports together. Open the MONOLITH website from Home or the File menu.
+- Android checks for stable updates on startup when enabled. Tap Install Android update to download and verify the APK, then confirm installation in Android.
+- Windows and Android now share one release. The first stable Android app installs separately from the temporary preview. Back up preview projects before removing it.
+
 ## 3.3.62
 
 - Studio home brings project creation, recent sessions and announcements together in one window.

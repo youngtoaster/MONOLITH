@@ -151,8 +151,21 @@ fn verify_export_racks(
     Ok(())
 }
 
+fn export_scratch_root() -> PathBuf {
+    #[cfg(target_os = "android")]
+    {
+        // Android's std temp path need not be writable by app UIDs. Tauri
+        // initializes this app-private directory before creating the engine.
+        crate::workspace::app_settings_dir()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        std::env::temp_dir()
+    }
+}
+
 pub fn render_and_export(engine: &AudioEngineHandle, req: ExportRequest) -> Result<ExportResult, String> {
-    render_with_budget(engine, req, MEMORY_LIMIT, &std::env::temp_dir())
+    render_with_budget(engine, req, MEMORY_LIMIT, &export_scratch_root())
 }
 
 pub(super) fn render_with_budget(engine: &AudioEngineHandle, req: ExportRequest, budget: u64, temp: &Path) -> Result<ExportResult, String> {
@@ -164,7 +177,7 @@ pub(crate) fn run_export(
     req: ExportRequest,
     job: ExportJob,
 ) -> Result<Option<ExportResult>, String> {
-    let result = render_job(engine, req, MEMORY_LIMIT, &std::env::temp_dir(), &job);
+    let result = render_job(engine, req, MEMORY_LIMIT, &export_scratch_root(), &job);
     job.finish(result)
 }
 
@@ -176,6 +189,10 @@ pub(super) fn render_job(
     job: &ExportJob,
 ) -> Result<ExportResult, String> {
     job.progress(Stage::Preparing)?;
+    #[cfg(target_os = "android")]
+    if matches!(req.format, ExportFormat::Mp3320) {
+        return Err("MP3 export is unavailable on Android. Choose WAV or FLAC instead.".into());
+    }
     let mut session = req
         .session
         .clone()

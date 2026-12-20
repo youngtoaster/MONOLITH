@@ -27,7 +27,7 @@ import {
   createInitialTracks,
   createStockPlugin,
 } from '../data/defaultSession';
-import { engineBridge, isTauriRuntime, type MidiPortInfoRaw, type RestartBackup } from '../engine/tauriBridge';
+import { engineBridge, isAndroidTauriRuntime, isTauriRuntime, type MidiPortInfoRaw, type RestartBackup } from '../engine/tauriBridge';
 import type {
   ActivePluginWindow,
   AppUpdateInfo,
@@ -5322,7 +5322,7 @@ export const useDawStore = create<DawState>((set, get) => {
     if (initial.updatingNow) return;
     const info = initial.updateInfo;
     if (!info?.update_available || !info.installer_url) {
-      get().showToast('No Windows installer asset found on this release.');
+      get().showToast('No compatible installer found on this release.');
       return;
     }
     set({
@@ -5378,6 +5378,11 @@ export const useDawStore = create<DawState>((set, get) => {
         }
       }
       assertSafeToRestart();
+      if (isAndroidTauriRuntime()) {
+        await engineBridge.installAndroidUpdate(info);
+        set({ updatingNow: false, updateModalOpen: false, updateProgressPct: 0, updateStatusText: '' });
+        return;
+      }
       await engineBridge.downloadAndInstallUpdate(
         info.installer_url,
         info.installer_name ?? `Monolith-Setup-${info.latest_version}.exe`,

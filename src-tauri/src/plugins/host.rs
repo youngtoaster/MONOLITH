@@ -138,6 +138,9 @@ fn file_signature(path: &Path) -> Option<(u64, u64)> {
 }
 
 fn cache_file_path() -> Option<PathBuf> {
+    if crate::is_windows_preview_build() {
+        return Some(crate::workspace::app_settings_dir().join("plugin_cache.json"));
+    }
     if let Ok(appdata) = std::env::var("APPDATA") {
         return Some(
             PathBuf::from(appdata)

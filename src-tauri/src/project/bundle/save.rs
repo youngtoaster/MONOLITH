@@ -19,7 +19,7 @@ pub(crate) struct Writer<'a> {
     _guard: Lock,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 fn exclusive_writer(folder: &Folder<'_>) -> io::Result<Lock> {
     use std::os::fd::AsRawFd;
     let dir = File::open(folder.path)?;
@@ -61,7 +61,7 @@ fn exclusive_writer(folder: &Folder<'_>) -> io::Result<Lock> {
     Ok(guard)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "android", windows)))]
 fn exclusive_writer(_folder: &Folder<'_>) -> io::Result<Lock> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,

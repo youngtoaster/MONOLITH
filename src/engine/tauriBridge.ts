@@ -1,3 +1,5 @@
+import pkg from '../../package.json';
+import { androidApkDownload, checkAndroidRelease } from './androidUpdates';
 import { referenceGainDb } from './referenceLevels';
 import type { EditRecoverySummary } from './editRecovery';
 import { placeWaveform } from './importedAudioWindow';
@@ -206,6 +208,10 @@ export function isTauriRuntime(): boolean {
   if (typeof window === 'undefined') return false;
   const w = window as unknown as Record<string, unknown>;
   return Boolean(w.__TAURI_INTERNALS__ || w.__TAURI__);
+}
+
+export function isAndroidTauriRuntime(): boolean {
+  return isTauriRuntime() && /\bAndroid\b/i.test(window.navigator?.userAgent ?? '');
 }
 
 function makeSnapshotFrame(
@@ -1877,7 +1883,17 @@ class NativeEngineBridge {
     if (!isTauriRuntime()) {
       throw new Error('Checking GitHub Releases requires the Monolith Desktop app.');
     }
+    if (isAndroidTauriRuntime()) return checkAndroidRelease(pkg.version, force);
     return invoke<AppUpdateInfo>('check_for_updates', { force });
+  }
+
+  async installAndroidUpdate(info: AppUpdateInfo): Promise<void> {
+    if (!isAndroidTauriRuntime() || !androidApkDownload(info) || !info.installer_sha256) {
+      throw new Error('No verified Android update is available.');
+    }
+    await invoke('install_android_update', {
+      version: info.latest_version, digest: info.installer_sha256, size: info.installer_size_bytes,
+    });
   }
 
   async downloadAndInstallUpdate(
@@ -1886,8 +1902,8 @@ class NativeEngineBridge {
     expectedSizeBytes = 0,
     onProgress?: (pct: number, status: string) => void
   ): Promise<void> {
-    if (!isTauriRuntime()) {
-      throw new Error('Auto-update installation requires the Monolith Desktop app.');
+    if (!isTauriRuntime() || isAndroidTauriRuntime()) {
+      throw new Error('Automatic installer launch is available only in the Windows app.');
     }
     const ch = new Channel<{ stage: string; percent: number; message: string }>();
     ch.onmessage = (evt) => {
