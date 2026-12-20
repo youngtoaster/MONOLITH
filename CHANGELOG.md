@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.3.61
+
+- Visit [monolith.fatgoats.xyz](https://monolith.fatgoats.xyz) from the startup community panel, Announcements or the File menu. The website opens in your default browser while your session stays open.
+
 ## 3.3.58
 
 - Open Announcements beside My studio in the startup window to read studio news, browse recent release notes and join Discord.

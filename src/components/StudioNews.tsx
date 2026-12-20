@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { ArrowUpRight, Bug, ChevronRight, History, MessageCircle, RefreshCw } from 'lucide-react';
+import { ArrowUpRight, Bug, ChevronRight, Globe, History, MessageCircle, RefreshCw } from 'lucide-react';
 import pkg from '../../package.json';
 import { engineBridge } from '../engine/tauriBridge';
 import { github, reportUrl } from '../utils/studioNews';
 import { useStudioNews } from './useStudioNews';
-import { openMonolithDiscord } from './RiffCommunity';
+import { MONOLITH_WEBSITE, openMonolithDiscord, openMonolithWebsite } from './RiffCommunity';
 import './studio-news.css';
 
 export function StudioNews() {
@@ -37,7 +37,10 @@ export function StudioNews() {
         {data.posts.map((post, index) => index === 0 ?
           <article className="news-feature" key={post.title}>
             <span>Studio news</span><h2>{post.title}</h2><p>{post.body}</p>
-            <button onClick={openMonolithDiscord}><MessageCircle size={16}/>Join Discord<ArrowUpRight size={14}/></button>
+            <div className="flex flex-wrap gap-x-2">
+              <button type="button" title={MONOLITH_WEBSITE} onClick={openMonolithWebsite}><Globe size={16}/>Visit website<ArrowUpRight size={14}/></button>
+              <button type="button" onClick={openMonolithDiscord}><MessageCircle size={16}/>Join Discord<ArrowUpRight size={14}/></button>
+            </div>
           </article> :
           <details className="news-post" key={index}>
             <summary><ChevronRight size={15}/>{post.title}</summary><p>{post.body}</p>

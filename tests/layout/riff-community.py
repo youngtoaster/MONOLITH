@@ -31,6 +31,8 @@ with sync_playwright() as p:
   tab_to(button)
   if os.getenv('MONOLITH_RIFF_SCREENSHOTS'): card.screenshot(path=f'../riff-welcome-{w}.png')
   button.press('Enter')
+  card.get_by_role('button',name='Visit website').click()
+  assert page.evaluate('communityOpened.pop()')=='https://monolith.fatgoats.xyz'
   dialog.get_by_role('button',name='Close modal').click()
   file=page.get_by_role('button',name='File',exact=True)
   steps=tab_to(file)
@@ -61,6 +63,10 @@ with sync_playwright() as p:
   file.click();expect(menu).to_be_visible()
   option.click();expect(menu).to_be_hidden();expect(file).to_be_focused()
   assert page.evaluate('communityOpened')==['https://discord.gg/h6K78GCAM']*3
+  file.click()
+  menu.get_by_role('menuitem',name='MONOLITH Website...').click()
+  expect(menu).to_be_hidden();expect(file).to_be_focused()
+  assert page.evaluate('communityOpened.pop()')=='https://monolith.fatgoats.xyz'
   print(f'PASS {w}: File reached by {steps} Tabs; arrows/Home/End/Enter/Escape, pointer activation and modal focus verified')
   page.get_by_role('button',name='File',exact=True).click()
   page.get_by_role('menuitem',name='Change Projects Folder Location...').click()
@@ -124,7 +130,7 @@ with sync_playwright() as p:
   page.reload();studio_ready()
   prompt.get_by_role('button',name='Enable RIFF').click()
   expect(prompt).to_have_count(0);expect(avatar).to_be_visible()
-  print(f'PASS {w}x{h}: neutral community card; keyboard welcome and File open the one approved URL; timeline accessible; opt-in/out, relaunch, playback and Settings passed')
+  print(f'PASS {w}x{h}: neutral community card; keyboard welcome and File open the website and Discord; timeline accessible; opt-in/out, relaunch, playback and Settings passed')
   page.close()
  page=browser.new_page(viewport={'width':390,'height':640},reduced_motion='reduce')
  page.add_init_script('window.communityOpened=[];'+ipc)

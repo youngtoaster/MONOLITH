@@ -41,6 +41,8 @@ with sync_playwright() as p:
   expect(news.get_by_text('Welcome to the MONOLITH community')).to_be_visible()
   page.get_by_role('button',name='Refresh').wait_for()
   assert news.evaluate('el=>el.scrollWidth<=el.clientWidth+1')
+  news.get_by_role('button',name='Visit website').click()
+  assert page.evaluate('communityOpened.pop()')=='https://monolith.fatgoats.xyz'
   news.get_by_role('button',name='Join Discord').click()
   news.get_by_role('button',name='Report a bug').click()
   news.get_by_label('Summary').fill('A & B')

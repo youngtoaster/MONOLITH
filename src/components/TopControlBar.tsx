@@ -1,5 +1,5 @@
 import { StudioCommands } from './StudioCommands';
-import { openMonolithDiscord } from './RiffCommunity';
+import { MONOLITH_WEBSITE, openMonolithDiscord, openMonolithWebsite } from './RiffCommunity';
 import {FadeEditor} from './FadeEditor';
 import { MULTIPLAYER_ENABLED } from '../utils/features';
 import React, { useEffect, useRef, useState } from 'react';
@@ -613,6 +613,18 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                 >
                   <RefreshCw className="w-3.5 h-3.5 text-[#38B2C4]" />
                   <span>Check for Updates (GitHub)...</span>
+                </button>
+                <button
+                  type="button" title={MONOLITH_WEBSITE}
+                  role="menuitem" tabIndex={-1}
+                  onClick={() => {
+                    closeFileMenuAndFocus();
+                    openMonolithWebsite();
+                  }}
+                  className="text-[#EEF1F6] hover:bg-white/[0.07]"
+                >
+                  <span aria-hidden="true" className="w-3.5 text-center">↗</span>
+                  <span>MONOLITH Website...</span>
                 </button>
                 <button
                   type="button"
