@@ -19,7 +19,10 @@ with sync_playwright() as p:
   page=browser.new_page(viewport={'width':w,'height':h},reduced_motion='reduce')
   page.set_default_timeout(6000)
   page.clock.install()
-  page.add_init_script('window.communityOpened=[];'+ipc)
+  page.add_init_script('window.communityOpened=[];'+ipc+'''window.mockRecorder.projects=['Amber','Indigo'].map(title=>({
+    title, name:title+'.mono', bundle_dir:'Studio/Projects/'+title+'.mono', is_template:false,
+    key_root:'F',key_scale:'minor',bpm:110,track_count:4,region_count:6,saved_at:'2026-12-20T10:00:00Z'
+  }));''')
   offline=False
   post=Path('ANNOUNCEMENTS.md').read_text()
   def route(r):
@@ -33,14 +36,30 @@ with sync_playwright() as p:
   page.goto(f'http://127.0.0.1:{server.server_port}/')
   page.locator('.launch-stage').wait_for(state='detached')
   dialog=page.get_by_role('dialog',name='MONOLITH Projects & Templates')
+  library=dialog.locator('.session-library')
+  expect(library).to_be_visible()
+  expect(dialog.get_by_role('region',name='Announcements')).to_be_visible()
+  assert library.evaluate('el=>el.scrollWidth<=el.clientWidth+1')
+  rows=library.locator('.session-row strong')
+  expect(rows.first).to_have_text('Amber')
+  library.get_by_role('button',name='Pin Indigo').click()
+  expect(rows.first).to_have_text('Indigo')
+  library.get_by_role('button',name='Card view').click()
+  expect(rows.first).to_have_text('Indigo')
+  library.get_by_role('button',name='List view').click()
   dialog.get_by_label('Name',exact=True).fill('Keep this')
-  dialog.get_by_role('button',name='Announcements').click()
+  dialog.get_by_role('searchbox').fill('Untitled search')
+  if w<1000: dialog.get_by_role('button',name='Announcements').click()
   news=dialog.locator('.studio-news')
   expect(news.get_by_text('Known · #72')).to_be_visible()
   expect(news.get_by_text('Reported · #74')).to_be_visible()
   expect(news.get_by_text('Welcome to the MONOLITH community')).to_be_visible()
   page.get_by_role('button',name='Refresh').wait_for()
   assert news.evaluate('el=>el.scrollWidth<=el.clientWidth+1')
+  if w>1000:
+   assert news.bounding_box()['x']>=library.bounding_box()['x']+library.bounding_box()['width']-1
+  else:
+   expect(news.get_by_role('heading',name='Announcements')).to_be_in_viewport()
   news.get_by_role('button',name='Visit website').click()
   assert page.evaluate('communityOpened.pop()')=='https://monolith.fatgoats.xyz'
   news.get_by_role('button',name='Join Discord').click()
@@ -61,11 +80,16 @@ with sync_playwright() as p:
   news.get_by_role('button',name='Refresh').click()
   expect(news.get_by_text('Could not refresh',exact=False)).to_be_visible()
   expect(news.get_by_text('Fresh news')).to_be_visible()
-  dialog.get_by_role('button',name='My studio').click()
+  if w<1000: dialog.get_by_role('button',name='My studio').click()
   expect(dialog.get_by_label('Name',exact=True)).to_have_value('Keep this')
+  expect(dialog.get_by_role('searchbox')).to_have_value('Untitled search')
+  expect(news.get_by_label('Summary')).to_have_value('A & B')
   print('PASS',w,flush=True)
   page.reload()
-  dialog.get_by_role('button',name='Announcements').click()
+  expect(rows.first).to_have_text('Indigo')
+  library.get_by_role('button',name='Pin Indigo').click()
+  expect(rows.first).to_have_text('Amber')
+  if w<1000: dialog.get_by_role('button',name='Announcements').click()
   expect(news.get_by_text('Fresh news')).to_be_visible()
   page.close()
 server.shutdown()

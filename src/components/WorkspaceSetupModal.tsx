@@ -8,6 +8,7 @@ import {
   HardDrive,
   Layers,
   Music2,
+  Pin,
   Plus,
   Search,
   Trash2,
@@ -23,7 +24,7 @@ import { WorkspaceTrashPanel } from './WorkspaceTrashPanel';
 import { EditRecoveryPanel } from './EditRecoveryPanel';
 import { StudioModalShell } from './StudioModalShell';
 import { StudioNews } from './StudioNews';
-import { RiffCommunity } from './RiffCommunity';
+import './studio-home.css';
 
 type HubFilter = 'projects' | 'templates' | 'recovery' | 'trash';
 type HubSort = 'recent' | 'name' | 'bpm';
@@ -64,7 +65,12 @@ export const WorkspaceSetupModal: React.FC = () => {
   const [selectedTemplateDir, setSelectedTemplateDir] = useState<string | null>(null);
   const [newProjectName, setNewProjectName] = useState('Untitled Session');
   const [templateSaveName, setTemplateSaveName] = useState('');
-  const [news, setNews] = useState(false);
+  const libraryRef = React.useRef<HTMLDivElement>(null);
+  const newsRef = React.useRef<HTMLDivElement>(null);
+  const jumpTo = (target: HTMLDivElement | null) => {
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'start' });
+  };
   const [filter, setFilter] = useState<HubFilter>('projects');
   const [cardView, setCardView] = useState(() => {
     try { return localStorage.getItem('monolith.libraryLayout') === 'cards'; } catch { return false; }
@@ -72,6 +78,21 @@ export const WorkspaceSetupModal: React.FC = () => {
   const changeLayout = () => {
     setCardView(!cardView);
     try { localStorage.setItem('monolith.libraryLayout', cardView ? 'list' : 'cards'); } catch { /* Session-only preference. */ }
+  };
+  const [pins, setPins] = useState<Set<string>>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem('monolith.libraryPins') ?? '[]');
+      if (Array.isArray(saved)) return new Set(saved.filter(path => typeof path === 'string'));
+    } catch { /* A missing or unreadable preference should never block startup. */ }
+    return new Set<string>();
+  });
+  const togglePin = (path: string) => {
+    const next = new Set(pins);
+    if (!next.delete(path)) next.add(path);
+    setPins(next);
+    setConfirmTrash(null);
+    try { localStorage.setItem('monolith.libraryPins', JSON.stringify([...next])); }
+    catch { showToast('Pins will only be remembered for this session.'); }
   };
   const [sortBy, setSortBy] = useState<HubSort>('recent');
   const [searchQuery, setSearchQuery] = useState('');
@@ -93,7 +114,7 @@ export const WorkspaceSetupModal: React.FC = () => {
 
   useEffect(() => {
     setConfirmTrash(null);
-  }, [news, open, mode, currentBundleDir, workspace, filter, searchQuery, sortBy, cardView]);
+  }, [open, mode, currentBundleDir, workspace, filter, searchQuery, sortBy, cardView]);
 
   useEffect(() => {
     if (!open || !workspace) return;
@@ -107,7 +128,6 @@ export const WorkspaceSetupModal: React.FC = () => {
   useEffect(() => {
     if (!open) return;
     let active = true;
-    setNews(false);
     setFilter('projects');
     setMoveNotice(null);
     setSearchQuery('');
@@ -140,6 +160,8 @@ export const WorkspaceSetupModal: React.FC = () => {
       : list;
 
     matching.sort((a, b) => {
+      const priority = Number(pins.has(normalizePath(b.bundle_dir))) - Number(pins.has(normalizePath(a.bundle_dir)));
+      if (priority) return priority;
       if (sortBy === 'name') return a.title.localeCompare(b.title);
       if (sortBy === 'bpm') return b.bpm - a.bpm;
       const ta = Date.parse(a.saved_at) || 0;
@@ -148,7 +170,7 @@ export const WorkspaceSetupModal: React.FC = () => {
       return a.is_template === b.is_template ? 0 : a.is_template ? 1 : -1;
     });
     return matching;
-  }, [projects, templates, filter, sortBy, searchQuery]);
+  }, [projects, templates, filter, sortBy, searchQuery, pins]);
 
   if (!open) return null;
 
@@ -346,8 +368,8 @@ export const WorkspaceSetupModal: React.FC = () => {
       }
       closeDisabled={busy}
       ariaLabel={isSetupView ? 'MONOLITH Workspace Setup' : 'MONOLITH Projects & Templates'}
-      maxWidthClass={isSetupView ? 'max-w-[780px]' : 'max-w-[1040px]'}
-      heightClass={isSetupView ? 'max-h-[90vh]' : 'h-[min(86vh,720px)]'}
+      maxWidthClass={isSetupView ? 'max-w-[780px]' : 'max-w-[1320px]'}
+      heightClass={isSetupView ? 'max-h-[90vh]' : 'h-[min(91dvh,860px)]'}
       accent={isSetupView ? 'amber' : 'cyan'}
       icon={<img src={brandEmblem} alt="" className="w-5 h-5 object-contain" />}
       title={
@@ -355,7 +377,7 @@ export const WorkspaceSetupModal: React.FC = () => {
           <img src={brandWordmark} alt="MONOLITH" className="h-3 w-auto object-contain" />
           <span className="h-3.5 w-px bg-white/[0.12]" />
           <span className="text-[#D4DAE4] tracking-[0.06em]">
-            {news ? 'Community' : isSetupView ? 'Projects folder' : 'Project library'}
+            {isSetupView ? 'Projects folder' : 'Studio home'}
           </span>
         </span>
       }
@@ -365,7 +387,7 @@ export const WorkspaceSetupModal: React.FC = () => {
           : undefined
       }
       headerRight={
-        news ? null : !isSetupView ? (
+        !isSetupView ? (
           <div className="flex gap-2 library-file-actions"><button type="button" disabled={busy || !isTauriRuntime()} onClick={() => void handleBrowseAnyBundle(true)} className="hw-well rounded-md px-2 text-xs">Open folder…</button>
           <button
             type="button"
@@ -405,18 +427,9 @@ export const WorkspaceSetupModal: React.FC = () => {
         </div>
       )}
 
-      <nav className="launch-pages" aria-label="Startup pages">
-        <button disabled={busy} aria-pressed={!news} onClick={() => setNews(false)}>
-          <FolderOpen size={15}/>{isSetupView ? 'Setup' : 'My studio'}
-        </button>
-        <button disabled={busy} aria-pressed={news} onClick={() => setNews(true)}>
-          <Megaphone size={15}/>Announcements
-        </button>
-      </nav>
-      {news ? <StudioNews/> : isSetupView ? (
+      {isSetupView ? (
         <div className="space-y-5">
           {restartAction}
-          <RiffCommunity busy={busy} />
           {/* Welcome Hero Console */}
           <div className="p-5 rounded-[10px] hw-well border border-white/[0.08] flex flex-col sm:flex-row items-center gap-5">
             <img
@@ -527,111 +540,134 @@ export const WorkspaceSetupModal: React.FC = () => {
               <ArrowRight size={15} />
             </button>
           </div>
+          <StudioNews busy={busy} />
         </div>
       ) : (
-        <div className="session-library">
-          <div className="session-launch">
-            <section className="resume-session">
-              <span aria-hidden="true" className="record-art" />
-              <div className="resume-content">
-                <span className="library-caption">{lastPath ? 'Last opened' : 'Your workspace'}</span>
-                <h2 title={lastTitle}>{lastPath ? lastTitle : 'Project library'}</h2>
-                {lastPath && <button type="button" disabled={busy} onClick={() => void openPath(lastPath)}>
-                  Resume project <ArrowRight size={15}/></button>}
+        <div className="studio-home">
+          <nav className="home-jump" aria-label="Jump to section">
+            <button onClick={() => jumpTo(libraryRef.current)}><FolderOpen size={15}/>My studio</button>
+            <button onClick={() => jumpTo(newsRef.current)}><Megaphone size={15}/>Announcements</button>
+          </nav>
+          <div className="home-columns">
+            <div className="session-library" ref={libraryRef} tabIndex={-1}>
+              <div className="home-heading"><h2>My studio</h2>
+                <span>{projects.length} {projects.length === 1 ? 'project' : 'projects'} · {templates.length} {templates.length === 1 ? 'template' : 'templates'}</span>
               </div>
-            </section>
-            <form className="create-session" onSubmit={e => { e.preventDefault(); void handleCreateProject(); }}>
-              <h2>New project</h2>
-              <label>Name<input ref={nameRef} value={newProjectName} placeholder="Project name" required
-                onChange={e => setNewProjectName(e.target.value)}/></label>
-              <div className="create-session-bottom">
-                <label>Start from<select value={selectedTemplateDir ?? ''} onChange={e => setSelectedTemplateDir(e.target.value || null)}>
-                  <option value="">Empty session</option>
-                  {templates.map(t => <option key={t.bundle_dir} value={t.bundle_dir}>{t.title}</option>)}
-                </select></label>
-                <button className="library-primary" disabled={busy || !newProjectName.trim()}><Plus size={15}/>Create project</button>
-              </div>
-            </form>
-          </div>
-          {restartAction}
-          <RiffCommunity busy={busy} />
-          <section aria-label="Saved sessions">
-            <div className="library-tools">
-              <div className="library-tabs">{(['projects','templates'] as const).map(tab =>
-                <button key={tab} disabled={busy} aria-pressed={filter === tab} onClick={() => changeTab(tab)}>
-                  {tab === 'projects' ? 'Projects' : 'Templates'} <span>{tab === 'projects' ? projects.length : templates.length}</span>
-                </button>)}
-                {isTauriRuntime() && <button disabled={busy} aria-pressed={filter === 'recovery'} onClick={() => changeTab('recovery')}>
-                  Recovery{recoveryError && <span title={recoveryError}>!</span>}
-                </button>}
-                {isTauriRuntime() && <button disabled={busy} aria-pressed={filter === 'trash'} onClick={() => changeTab('trash')}>
-                  Trash
-                </button>}
-              </div>
-              {filter !== 'recovery' && filter !== 'trash' && <><label className="library-search"><Search size={14}/><input type="search" aria-label="Search library"
-                placeholder="Search library" value={searchQuery} onChange={e => setSearchQuery(e.target.value)}/></label>
-              <button type="button" aria-pressed={cardView} onClick={changeLayout} title="Toggle project cards">Card view</button>
-              <select aria-label="Sort sessions" value={sortBy} onChange={e => setSortBy(e.target.value as HubSort)}>
-                <option value="recent">Last saved</option><option value="name">Name A–Z</option><option value="bpm">Tempo</option>
-              </select></>}
-            </div>
-            {moveNotice && <div className="library-notice">
-              <span role="status">{moveNotice.message}</span>
-              {moveNotice.moved && <button type="button" disabled={busy} onClick={() => changeTab('trash')}>View Trash</button>}
-              <button type="button" aria-label="Dismiss library message" onClick={() => setMoveNotice(null)}>Dismiss</button>
-            </div>}
-            {filter === 'trash' ? <WorkspaceTrashPanel key={workspace.projects_root} busy={busy} onRestore={restoreItem}/> :
-              filter === 'recovery' ? <EditRecoveryPanel busy={busy} setBusy={setBusy}/> :
-              filteredItems.length === 0 ? <div className="library-empty"><FolderOpen size={26}/>
-              <h3>{searchQuery ? 'No matches' : filter === 'projects' ? 'No saved projects yet' : 'No templates yet'}</h3>
-              {searchQuery && <button onClick={() => setSearchQuery('')}>Clear search</button>}
-            </div> : <ul className={cardView ? "session-list session-cards" : "session-list"}>
-              {filteredItems.map(item => {
-                const choose = () => {
-                  setConfirmTrash(null);
-                  if (!item.is_template) { void openPath(item.bundle_dir); return; }
-                  setSelectedTemplateDir(item.bundle_dir);
-                  nameRef.current?.focus(); nameRef.current?.select();
-                };
-                const removable = canMoveWorkspaceItem(workspace.projects_root, item, currentBundleDir);
-                return <li key={item.bundle_dir}>
-                  <button className="session-row" disabled={busy} onClick={choose} title={item.bundle_dir}>
-                    <span className="session-icon" style={{'--record-hue': String([...item.title].reduce((n,c)=>n+c.charCodeAt(0)*7,0)%360)} as React.CSSProperties}>
-                      {item.is_template ? <Layers size={19}/> : <Music2 size={19}/>}
-                    </span>
-                    <span className="session-name"><strong>{item.title}</strong><small>{item.track_count} tracks · {item.region_count} clips</small></span>
-                    <span className="session-music">{item.bpm} BPM<small>{item.key_root} {item.key_scale}</small></span>
-                    <time dateTime={item.saved_at}>{formatSavedStamp(item.saved_at)}</time><ArrowRight size={14}/>
-                  </button>
-                  <div className="session-actions">
-                    <button type="button" title="Show in folder" aria-label={'Show '+item.title+' in folder'} onClick={() => void engineBridge.openPathInExplorer(item.bundle_dir)}><FolderOpen size={15}/></button>
-                    {removable && <button type="button" disabled={busy} title="Move to Trash" aria-label={'Move '+item.title+' to Trash'}
-                      aria-expanded={confirmTrash === item} onClick={() => {
-                        // Don't let a previous action's transient banner cover the confirmation.
-                        clearToast();
-                        setConfirmTrash(item);
-                      }}><Trash2 size={14}/></button>}
+              <div className="session-launch">
+                <section className="resume-session">
+                  <span aria-hidden="true" className="home-disc" />
+                  <div className="resume-content">
+                    <span className="library-caption">{lastPath ? 'Last opened' : 'Your workspace'}</span>
+                    <h2 title={lastTitle}>{lastPath ? lastTitle : 'Start a session'}</h2>
+                    {!lastPath && <button type="button" disabled={busy} onClick={() => {nameRef.current?.focus(); nameRef.current?.select();}}>
+                      Name your project <ArrowRight size={15}/></button>}
+                    {lastPath && <button type="button" disabled={busy} onClick={() => void openPath(lastPath)}>
+                      Resume project <ArrowRight size={15}/></button>}
                   </div>
-                  {removable && confirmTrash === item && <div ref={confirmation} className="library-confirm" role="group" aria-label={'Confirm moving ' + item.title + ' to Trash'}>
-                    <p><strong>Move “{item.title}” to Trash?</strong> Close it in other windows first. You can restore {item.name} and its files from Trash.</p>
-                    <button type="button" autoFocus disabled={busy} onClick={() => setConfirmTrash(null)}>Cancel</button>
-                    <button type="button" disabled={busy} onClick={() => void removeConfirmed(item)}>Move to Trash</button>
-                  </div>}
-                </li>;
-              })}
-            </ul>}
-          </section>
-          <details className="library-settings" inert={busy}><summary>Workspace &amp; session tools</summary>
-            <div><button onClick={()=>setOpen(true,'setup')}>Change projects folder</button>
-              <button onClick={()=>void engineBridge.openPathInExplorer(workspace.projects_root!)}>Show projects folder</button>
-              <button onClick={()=>{setOpen(false);void saveCurrentProject();}}>Save session</button>
-              <button onClick={()=>{setOpen(false);openSaveModal('save-as');}}>Save as…</button>
-              <button onClick={()=>{setOpen(false);openSaveModal('save-copy');}}>Save copy…</button></div>
-            <form onSubmit={e=>{e.preventDefault();void handleSaveAsTemplate();}}>
-              <input aria-label="Template name" value={templateSaveName} onChange={e=>setTemplateSaveName(e.target.value)} placeholder={projectTitle+' Template'}/>
-              <button disabled={busy}>Save session as template</button>
-            </form>
-          </details>
+                </section>
+                <form className="create-session" onSubmit={e => { e.preventDefault(); void handleCreateProject(); }}>
+                  <h2>New project</h2>
+                  <label>Name<input ref={nameRef} value={newProjectName} placeholder="Project name" required
+                    onChange={e => setNewProjectName(e.target.value)}/></label>
+                  <div className="create-session-bottom">
+                    <label>Start from<select value={selectedTemplateDir ?? ''} onChange={e => setSelectedTemplateDir(e.target.value || null)}>
+                      <option value="">Empty session</option>
+                      {templates.map(t => <option key={t.bundle_dir} value={t.bundle_dir}>{t.title}</option>)}
+                    </select></label>
+                    <button className="library-primary" disabled={busy || !newProjectName.trim()}><Plus size={15}/>Create project</button>
+                  </div>
+                </form>
+              </div>
+              {restartAction}
+
+              <section aria-label="Saved sessions">
+                <div className="library-tools">
+                  <div className="library-tabs">{(['projects','templates'] as const).map(tab =>
+                    <button key={tab} disabled={busy} aria-pressed={filter === tab} onClick={() => changeTab(tab)}>
+                      {tab === 'projects' ? 'Projects' : 'Templates'} <span>{tab === 'projects' ? projects.length : templates.length}</span>
+                    </button>)}
+                    {isTauriRuntime() && <button disabled={busy} aria-pressed={filter === 'recovery'} onClick={() => changeTab('recovery')}>
+                      Recovery{recoveryError && <span title={recoveryError}>!</span>}
+                    </button>}
+                    {isTauriRuntime() && <button disabled={busy} aria-pressed={filter === 'trash'} onClick={() => changeTab('trash')}>
+                      Trash
+                    </button>}
+                  </div>
+                  {filter !== 'recovery' && filter !== 'trash' && <><label className="library-search"><Search size={14}/><input type="search" aria-label="Search library"
+                    placeholder="Search library" value={searchQuery} onChange={e => setSearchQuery(e.target.value)}/></label>
+                  <button type="button" onClick={changeLayout} title="Toggle project cards">{cardView ? 'List view' : 'Card view'}</button>
+                  <select aria-label="Sort sessions" value={sortBy} onChange={e => setSortBy(e.target.value as HubSort)}>
+                    <option value="recent">Last saved</option><option value="name">Name A–Z</option><option value="bpm">Tempo</option>
+                  </select></>}
+                </div>
+                {moveNotice && <div className="library-notice">
+                  <span role="status">{moveNotice.message}</span>
+                  {moveNotice.moved && <button type="button" disabled={busy} onClick={() => changeTab('trash')}>View Trash</button>}
+                  <button type="button" aria-label="Dismiss library message" onClick={() => setMoveNotice(null)}>Dismiss</button>
+                </div>}
+                {filter === 'trash' ? <WorkspaceTrashPanel key={workspace.projects_root} busy={busy} onRestore={restoreItem}/> :
+                  filter === 'recovery' ? <EditRecoveryPanel busy={busy} setBusy={setBusy}/> :
+                  filteredItems.length === 0 ? <div className="library-empty"><FolderOpen size={26}/>
+                  <h3>{searchQuery ? 'No matches' : filter === 'projects' ? 'No saved projects yet' : 'No templates yet'}</h3>
+                  {searchQuery && <button onClick={() => setSearchQuery('')}>Clear search</button>}
+                </div> : <ul className={cardView ? "session-list session-cards" : "session-list"}>
+                  {filteredItems.map(item => {
+                    const choose = () => {
+                      setConfirmTrash(null);
+                      if (!item.is_template) { void openPath(item.bundle_dir); return; }
+                      setSelectedTemplateDir(item.bundle_dir);
+                      nameRef.current?.focus(); nameRef.current?.select();
+                    };
+                    const path = normalizePath(item.bundle_dir);
+                    const pinned = pins.has(path);
+                    const removable = canMoveWorkspaceItem(workspace.projects_root, item, currentBundleDir);
+                    return <li key={item.bundle_dir}>
+                      <button className="session-row" disabled={busy} onClick={choose} title={item.bundle_dir}>
+                        <span className="session-icon" style={{'--record-hue': String([...item.title].reduce((n,c)=>n+c.charCodeAt(0)*7,0)%360)} as React.CSSProperties}>
+                          {item.is_template ? <Layers size={19}/> : <Music2 size={19}/>}
+                        </span>
+                        <span className="session-name"><strong>{item.title}</strong><small>{item.track_count} tracks · {item.region_count} clips</small></span>
+                        <span className="session-music">{item.bpm} BPM<small>{item.key_root} {item.key_scale}</small></span>
+                        <time dateTime={item.saved_at}>{formatSavedStamp(item.saved_at)}</time><ArrowRight size={14}/>
+                      </button>
+                      <div className="session-actions">
+                        <button type="button" disabled={busy} className="session-pin" aria-pressed={pinned}
+                          aria-label={'Pin ' + item.title} title={pinned ? 'Unpin from top' : 'Pin to top'} onClick={() => togglePin(path)}>
+                          <Pin size={15} fill={pinned ? 'currentColor' : 'none'}/>
+                        </button>
+                        <button type="button" title="Show in folder" aria-label={'Show '+item.title+' in folder'} onClick={() => void engineBridge.openPathInExplorer(item.bundle_dir)}><FolderOpen size={15}/></button>
+                        {removable && <button type="button" disabled={busy} title="Move to Trash" aria-label={'Move '+item.title+' to Trash'}
+                          aria-expanded={confirmTrash === item} onClick={() => {
+                            // Don't let a previous action's transient banner cover the confirmation.
+                            clearToast();
+                            setConfirmTrash(item);
+                          }}><Trash2 size={14}/></button>}
+                      </div>
+                      {removable && confirmTrash === item && <div ref={confirmation} className="library-confirm" role="group" aria-label={'Confirm moving ' + item.title + ' to Trash'}>
+                        <p><strong>Move “{item.title}” to Trash?</strong> Close it in other windows first. You can restore {item.name} and its files from Trash.</p>
+                        <button type="button" autoFocus disabled={busy} onClick={() => setConfirmTrash(null)}>Cancel</button>
+                        <button type="button" disabled={busy} onClick={() => void removeConfirmed(item)}>Move to Trash</button>
+                      </div>}
+                    </li>;
+                  })}
+                </ul>}
+              </section>
+              <details className="library-settings" inert={busy}><summary>Workspace &amp; session tools</summary>
+                <div><button onClick={()=>setOpen(true,'setup')}>Change projects folder</button>
+                  <button onClick={()=>void engineBridge.openPathInExplorer(workspace.projects_root!)}>Show projects folder</button>
+                  <button onClick={()=>{setOpen(false);void saveCurrentProject();}}>Save session</button>
+                  <button onClick={()=>{setOpen(false);openSaveModal('save-as');}}>Save as…</button>
+                  <button onClick={()=>{setOpen(false);openSaveModal('save-copy');}}>Save copy…</button></div>
+                <form onSubmit={e=>{e.preventDefault();void handleSaveAsTemplate();}}>
+                  <input aria-label="Template name" value={templateSaveName} onChange={e=>setTemplateSaveName(e.target.value)} placeholder={projectTitle+' Template'}/>
+                  <button disabled={busy}>Save session as template</button>
+                </form>
+              </details>
+            </div>
+            <div className="home-feed" ref={newsRef} tabIndex={-1}>
+              <StudioNews busy={busy}/>
+            </div>
+          </div>
         </div>
       )}
     </StudioModalShell>

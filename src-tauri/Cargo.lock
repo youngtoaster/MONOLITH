@@ -2299,7 +2299,7 @@ dependencies = [
 
 [[package]]
 name = "monolith-daw"
-version = "3.3.61"
+version = "3.3.62"
 dependencies = [
  "base64 0.22.1",
  "biquad",

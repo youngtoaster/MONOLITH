@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.3.62
+
+- Studio home brings project creation, recent sessions and announcements together in one window.
+- Pin frequently used projects and templates to the top of each list. Pins are stored on this device.
+- Read news, check releases and report bugs without losing your project name, search or selected template.
+- Use the two section shortcuts on smaller screens. The project library stays available offline.
+
 ## 3.3.61
 
 - Visit [monolith.fatgoats.xyz](https://monolith.fatgoats.xyz) from the startup community panel, Announcements or the File menu. The website opens in your default browser while your session stays open.

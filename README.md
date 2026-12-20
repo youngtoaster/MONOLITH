@@ -2,7 +2,7 @@
   <img src="./docs/brand/monolith-lockup.png" alt="MONOLITH DAW" width="640" />
 </div>
 
-# MONOLITH DAW `v3.3.61`
+# MONOLITH DAW `v3.3.62`
 
 [Official website](https://monolith.fatgoats.xyz) · Open it from the startup window, Announcements or **File → MONOLITH Website**.
 
@@ -18,10 +18,10 @@ Every transport control, MIDI instrument, WASAPI audio stream, insert processor,
 
 ### Startup announcements
 
-Choose **Announcements** at startup or reopen the project library from File. **My studio** returns to the project picker. The tab checks GitHub while visible, and **Refresh** requests all three sources immediately. The project picker itself never waits for this feed.
+Open **Studio home** at startup or from **File → Project library**. Announcements appear beside your projects. In narrow windows use **My studio** and **Announcements** to jump between sections of the same page. Opening this window checks GitHub in the background. **Refresh** requests all three sources immediately. Project access works offline.
 
 - **Post news** — [edit ANNOUNCEMENTS.md](https://github.com/youngtoaster/MONOLITH/edit/main/ANNOUNCEMENTS.md) on main. Put the newest post first. Use a line starting with `## ` followed by the headline, then a plain text paragraph on the next line. The first post is featured. Keep at least one post. Up to 10 posts are shown. No new installer is needed.
-- **Update the changelog** — publish or edit stable GitHub Releases with version tags like `v3.3.61`. The tab shows up to five releases and links to the full history.
+- **Update the changelog** — publish or edit stable GitHub Releases with version tags like `v3.3.62`. The feed shows up to five releases and links to the full history.
 - **Manage reports** — users select **Report a bug**, enter a summary and steps, then sign in and submit the public issue on GitHub. The draft URL includes their text and application version. No session data or attachments are collected. Keep the `[Bug]` title prefix for new reports. Add the `bug` label to confirm a known issue. Close it to remove it. The board shows up to 20 matches from the 100 most recently updated open issues and pull requests, excluding pull requests.
 - **Refresh timing** — posts refresh every two minutes, releases and issues every six. Public GitHub API limits, caching or offline periods may delay changes. Saved content is used if a request fails. Without saved data the app includes the news and changelog from its build.
 

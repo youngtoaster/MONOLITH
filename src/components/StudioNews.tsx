@@ -1,13 +1,13 @@
 import { useState } from 'react';
-import { ArrowUpRight, Bug, ChevronRight, Globe, History, MessageCircle, RefreshCw } from 'lucide-react';
+import { ArrowUpRight, Bug, ChevronRight, History, Megaphone, RefreshCw } from 'lucide-react';
 import pkg from '../../package.json';
 import { engineBridge } from '../engine/tauriBridge';
 import { github, reportUrl } from '../utils/studioNews';
 import { useStudioNews } from './useStudioNews';
-import { MONOLITH_WEBSITE, openMonolithDiscord, openMonolithWebsite } from './RiffCommunity';
+import { RiffCommunity } from './RiffCommunity';
 import './studio-news.css';
 
-export function StudioNews() {
+export function StudioNews({ busy }: { busy: boolean }) {
   const { data, checked, pending, failed, refresh } = useStudioNews();
   const [reporting, setReporting] = useState(false);
   const [title, setTitle] = useState('');
@@ -25,42 +25,42 @@ export function StudioNews() {
   const url = reportUrl(title, details, pkg.version);
 
   return <section className="studio-news" aria-label="Announcements">
+    <div className="home-heading">
+      <h2><Megaphone size={18}/>Announcements</h2>
+      <button type="button" disabled={pending} onClick={() => void refresh(true)}><RefreshCw size={14}/>Refresh</button>
+    </div>
     <div className="news-tools">
       <span role="status">{pending ? 'Checking GitHub…' : failed.length
-        ? 'Could not refresh ' + failed.join(', ') + '. Showing available information.'
-        : date ? 'Announcements checked ' + date : 'Bundled announcements'}</span>
-      <button disabled={pending} onClick={() => void refresh(true)}><RefreshCw size={14}/>Refresh</button>
+        ? 'Could not refresh ' + failed.join(', ') + '. Showing saved content.'
+        : date ? 'Checked ' + date : 'Bundled announcements'}</span>
     </div>
     {error && <p role="alert">{error}</p>}
-    <div className="news-grid">
-      <div className="news-column">
+    <div className="home-posts">
         {data.posts.map((post, index) => index === 0 ?
           <article className="news-feature" key={post.title}>
-            <span>Studio news</span><h2>{post.title}</h2><p>{post.body}</p>
-            <div className="flex flex-wrap gap-x-2">
-              <button type="button" title={MONOLITH_WEBSITE} onClick={openMonolithWebsite}><Globe size={16}/>Visit website<ArrowUpRight size={14}/></button>
-              <button type="button" onClick={openMonolithDiscord}><MessageCircle size={16}/>Join Discord<ArrowUpRight size={14}/></button>
-            </div>
+            <span>Featured</span><h2>{post.title}</h2><p>{post.body}</p>
           </article> :
           <details className="news-post" key={index}>
             <summary><ChevronRight size={15}/>{post.title}</summary><p>{post.body}</p>
           </details>)}
+    </div>
+    <RiffCommunity busy={busy}/>
+    <div className="home-panels">
         <section className="news-panel" aria-label="Updates and changelog">
           <h3><History size={18}/>Updates &amp; changelog</h3>
           <p>Installed v{pkg.version}{checked.releases && latest ? ' · Latest ' + latest.tag : ' · Included notes'}</p>
-          {data.releases.map((release, index) =>
-            <details key={release.tag} open={index === 0}>
+          {data.releases.map(release =>
+            <details key={release.tag}>
               <summary><ChevronRight size={15}/>{release.tag}<time>{release.date}</time></summary>
-              <p>{release.body.replace(/\*\*/g, '').replace(/^- /gm, '• ') || 'See release details on GitHub.'}</p>
+              <p>{release.body.replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1').replace(/\*\*/g, '').replace(/^- /gm, '• ') || 'See release details on GitHub.'}</p>
               <button onClick={() => void open(github + '/releases/tag/' + release.tag)}>View release<ArrowUpRight size={14}/></button>
             </details>)}
           <button onClick={() => void open(github + '/releases')}>All releases<ArrowUpRight size={14}/></button>
         </section>
-      </div>
-      <div className="news-column">
+
         <section className="news-panel" aria-label="Bug reports">
           <h3><Bug size={18}/>Known &amp; reported bugs</h3>
-          <p>Recent open reports from GitHub Issues</p>
+          <p>Recent reports from GitHub Issues</p>
           <button className="news-primary" onClick={() => setReporting(!reporting)} aria-expanded={reporting}>
             {reporting ? 'Close report form' : 'Report a bug'}
           </button>
@@ -86,8 +86,7 @@ export function StudioNews() {
               pending ? 'Looking for reports…' : 'Reports unavailable. Check GitHub for open issues.'}</p>}
           <button onClick={() => void open(github + '/issues')}>All issues<ArrowUpRight size={14}/></button>
         </section>
-        <p className="news-info">Checks GitHub while this tab is visible. Announcements refresh every 2 minutes, releases and reports every 6 minutes.</p>
-      </div>
+      <p className="news-info">While this window is open, news refreshes every 2 minutes. Releases and reports refresh every 6 minutes.</p>
     </div>
   </section>;
 }
