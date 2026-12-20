@@ -13,6 +13,9 @@ from zipfile import BadZipFile, ZipFile
 APP_ID = "com.monolith.monolink"
 PREVIEW_APP_ID = APP_ID + ".preview"
 PREVIEW_VERSION = "0.1.0-preview.1"
+CONNECT_QA_APP_ID = APP_ID + ".connectqa"
+CONNECT_QA_VERSION = "0.1.0-connect.qa1"
+CONNECT_QA_LABEL = "MONOLINK Connect QA"
 APP_LABEL = "MONOLINK"
 DAW_ID = "com.monolith.daw"
 ABIS = {"arm64-v8a": 183, "x86_64": 62}
@@ -21,10 +24,11 @@ ANDROIDX_RECEIVER_PERMISSION = APP_ID + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSI
 FORBIDDEN_ASSET = re.compile(r"(?:^|[/_.-])(?:daw|cpal|oboe|logic-reader|vst3|clap)(?:[/_.-]|$)", re.I)
 
 
-def verify_badging(text, phase, allow_debug=False, *, manifest_tree=None, preview=False):
-    app_id = PREVIEW_APP_ID if preview else APP_ID
+def verify_badging(text, phase, allow_debug=False, *, manifest_tree=None, preview=False, connect_qa=False):
+    app_id = CONNECT_QA_APP_ID if connect_qa else PREVIEW_APP_ID if preview else APP_ID
+    app_label = CONNECT_QA_LABEL if connect_qa else APP_LABEL
     receiver_permission = app_id + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
-    if preview and allow_debug:
+    if (preview or connect_qa) and allow_debug:
         raise ValueError("The public preview must be non-debuggable.")
     packages = re.findall(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", text, re.M)
     if len(packages) != 1 or packages[0][0] != app_id:
@@ -34,8 +38,10 @@ def verify_badging(text, phase, allow_debug=False, *, manifest_tree=None, previe
         raise ValueError("Expected a nonzero versionCode and an explicit versionName.")
     if preview and (code, version) != ("1", PREVIEW_VERSION):
         raise ValueError("Expected exact immutable public preview version.")
+    if connect_qa and (code, version) != ("1", CONNECT_QA_VERSION):
+        raise ValueError("Expected the exact isolated Connect QA version.")
     labels = re.findall(r"^application-label:'([^']+)'", text, re.M)
-    if labels != [APP_LABEL]:
+    if labels != [app_label]:
         raise ValueError("Expected the application label MONOLINK.")
     launchers = re.findall(r"^launchable-activity:[^\r\n]*", text, re.M)
     if len(launchers) != 1:
@@ -43,7 +49,7 @@ def verify_badging(text, phase, allow_debug=False, *, manifest_tree=None, previe
     launcher = re.match(r"^launchable-activity:[ \t]+name='([^']+)'[ \t]+label='([^']*)'", launchers[0])
     if not launcher or launcher.group(1) != APP_ID + ".MainActivity":
         raise ValueError("Expected one launcher in MONOLINK's own namespace.")
-    if launcher.group(2) != APP_LABEL:
+    if launcher.group(2) != app_label:
         raise ValueError("Expected the resolved launcher activity label MONOLINK.")
     if not allow_debug and re.search(r"^application-debuggable\s*$", text, re.M):
         raise ValueError("Debuggable APK refused; pass --allow-debug only for isolated QA.")
@@ -185,7 +191,9 @@ def main():
     parser.add_argument("--phase", choices=("shell", "lan"), required=True)
     parser.add_argument("--lib", default="libmonolink_lib.so")
     parser.add_argument("--allow-debug", action="store_true")
-    parser.add_argument("--public-preview", action="store_true")
+    identity = parser.add_mutually_exclusive_group()
+    identity.add_argument("--public-preview", action="store_true")
+    identity.add_argument("--connect-qa", action="store_true")
     parser.add_argument("--signer-sha256")
     args = parser.parse_args()
     try:
@@ -194,7 +202,7 @@ def main():
             text=True, timeout=25)
         code, version = verify_badging(subprocess.check_output(
             [args.aapt2, "dump", "badging", str(args.apk)], text=True, timeout=25),
-            args.phase, args.allow_debug, manifest_tree=manifest_tree, preview=args.public_preview)
+            args.phase, args.allow_debug, manifest_tree=manifest_tree, preview=args.public_preview, connect_qa=args.connect_qa)
         verify_cleartext(manifest_tree)
         verify_archive(args.apk, args.lib)
         signer = verify_signer(subprocess.check_output([
@@ -202,8 +210,10 @@ def main():
         ], text=True, timeout=25), args.signer_sha256)
         with args.apk.open("rb") as apk:
             digest = hashlib.file_digest(apk, "sha256").hexdigest()
-        print(json.dumps({"package": PREVIEW_APP_ID if args.public_preview else APP_ID, "applicationLabel": APP_LABEL,
-                          "launcherLabel": APP_LABEL, "phase": args.phase, "abi": sorted(ABIS),
+        app_id = CONNECT_QA_APP_ID if args.connect_qa else PREVIEW_APP_ID if args.public_preview else APP_ID
+        label = CONNECT_QA_LABEL if args.connect_qa else APP_LABEL
+        print(json.dumps({"package": app_id, "applicationLabel": label,
+                          "launcherLabel": label, "phase": args.phase, "abi": sorted(ABIS),
                           "versionName": version, "versionCode": int(code), "sha256": digest,
                           "signerSha256": signer}, sort_keys=True))
         return 0

@@ -43,14 +43,16 @@ messaging=com.google.android.apps.messaging
 if adb -s "$device" shell pm path "$messaging" | grep -q '^package:'; then
   timeout 15 adb -s "$device" shell am force-stop --user 0 "$messaging"
 fi
-if [[ "${2:-}" = "--nearby-preview-offline" ]]; then
+if [[ "${2:-}" = "--nearby-preview-offline" || "${2:-}" = "--connect-qa-offline" ]]; then
   [[ "$#" = 2 ]]
   adb -s "$device" shell cmd connectivity airplane-mode enable
   adb -s "$device" shell svc wifi disable
   adb -s "$device" shell svc data disable
   test "$(adb -s "$device" shell settings get global airplane_mode_on | tr -d '\r')" = 1
   test "$(adb -s "$device" shell settings get global wifi_on | tr -d '\r')" = 0
-  python3 tests/monolink/installed_nearby_offline.py --apk "$apk" --serial "$device"
+  mode=()
+  if [[ "$2" = "--connect-qa-offline" ]]; then mode=(--connect-qa); fi
+  python3 tests/monolink/installed_nearby_offline.py --apk "$apk" --serial "$device" "${mode[@]}"
   exit 0
 fi
 # LAN-shaped APK has the strict network permissions already checked, but

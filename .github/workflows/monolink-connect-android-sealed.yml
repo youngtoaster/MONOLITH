@@ -1,0 +1,179 @@
+name: MONOLINK Android Connect QA (sealed delivery)
+on:
+  push:
+    branches: [qa/monolink-connect-android-sealed]
+    paths:
+      - .github/workflows/monolink-connect-android-sealed.yml
+      - apps/monolink/**
+      - tests/monolink/**
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/monolink-connect-android-sealed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      MONOLINK_SOURCE: f5183dbb7039fc6ea7a4d07a1743ac39edfdc33f
+      MONOLINK_SOURCE_TREE: 44d62469b4ee831d8becdb4d3977dd1d49f118e9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify source ancestry and isolate this QA ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$MONOLINK_SOURCE"
+          test "$(git rev-parse "$MONOLINK_SOURCE^{tree}")" = "$MONOLINK_SOURCE_TREE"
+          git diff --exit-code "$MONOLINK_SOURCE" HEAD -- src apps/monolink/src-tauri/src apps/monolink/src-tauri/capabilities apps/monolink/src-tauri/gen/android/app/src/main/java
+      - uses: ./.github/actions/setup-monolith-android
+      - name: Verify exact companion source, tests and independent native graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run lint
+          npm test
+          node --import tsx --test src/utils/monoLinkNearbyListing.test.ts
+          npm run build:monolink
+          python3 -B -m unittest discover -s tests/monolink -p 'test_*.py'
+          python3 tests/monolink/verify_native_graph.py --phase lan
+          grep -Fq 'const MONOLINK_PAIRING_VERIFIED: bool = false;' apps/monolink/src-tauri/src/lan_ipc.rs
+          python3 -c 'import json; assert json.load(open("apps/monolink/src-tauri/capabilities/monolink-local.json"))["permissions"] == ["studio-link:allow-get-lan-native-capability"] + ["studio-nearby:allow-nearby-" + x for x in ("capability", "start", "poll", "stop")]'
+      - name: Build the independently installable Android release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd apps/monolink; npm run tauri -- android build --apk --target aarch64 x86_64 --ci)
+          git diff --exit-code -- package-lock.json apps/monolink/src-tauri/Cargo.lock
+          mapfile -t apks < <(find apps/monolink/src-tauri/gen/android/app/build/outputs/apk -type f -path '*/release/*-unsigned.apk' -print)
+          test "${#apks[@]}" = 1
+          cp "${apks[0]}" "$RUNNER_TEMP/monolink-connect-qa-unsigned.apk"
+      - name: Use a disposable QA-only signer and verify the exact signed APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/monolink-connect-qa-signer.XXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          stage="$RUNNER_TEMP/monolink-connect-qa"
+          mkdir -p "$stage"
+          apk="$stage/MONOLINK-Connect-QA-1.apk"
+          export PREVIEW_KEY_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$PREVIEW_KEY_PASSWORD"
+          keytool -genkeypair -alias monolink-connectqa -keyalg RSA -keysize 2048 -validity 3650 \
+            -dname 'CN=MONOLINK Connect QA 1' -storetype PKCS12 -keystore "$work/preview.p12" \
+            -storepass:env PREVIEW_KEY_PASSWORD -keypass:env PREVIEW_KEY_PASSWORD >/dev/null
+          "$MONOLITH_ANDROID_TOOLS/zipalign" -f -P 16 4 "$RUNNER_TEMP/monolink-connect-qa-unsigned.apk" "$work/aligned.apk"
+          "$MONOLITH_ANDROID_TOOLS/apksigner" sign --ks "$work/preview.p12" --ks-key-alias monolink-connectqa \
+            --ks-pass env:PREVIEW_KEY_PASSWORD --key-pass env:PREVIEW_KEY_PASSWORD \
+            --v4-signing-enabled false --out "$apk" "$work/aligned.apk"
+          unset PREVIEW_KEY_PASSWORD
+          "$MONOLITH_ANDROID_TOOLS/zipalign" -c -P 16 4 "$apk"
+          python3 tests/monolink/verify_apk.py --phase lan --connect-qa --apk "$apk" \
+            --aapt2 "$MONOLITH_ANDROID_TOOLS/aapt2" --apksigner "$MONOLITH_ANDROID_TOOLS/apksigner" | tee "$stage/receipt.json"
+          python3 tests/monolink/verify_brand_assets.py "$apk" "$MONOLITH_ANDROID_TOOLS/aapt2" "apps/monolink/dist"
+          printf 'MONOLINK_QA_APK=%s\n' "$apk" >> "$GITHUB_ENV"
+      - name: Install and exercise the exact signed APK on an offline emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash tests/monolink/run_avd.sh "$MONOLINK_QA_APK" --connect-qa-offline
+      - name: Seal passed APK to approved owner-only recipient
+        id: seal
+        shell: bash
+        run: bash tests/monolink/seal_connect_qa_apk.sh "$MONOLINK_QA_APK" "$RUNNER_TEMP/monolink-connect-qa/receipt.json" .github/monolink-connect-qa-recipient.pem
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outcome == 'success'
+        with:
+          name: monolink-connect-sealed-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/monolink-connect-sealed/manifest.json
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outcome == 'success' && steps.seal.outputs.parts != '' && fromJSON(steps.seal.outputs.parts) >= 1
+        with:
+          name: monolink-connect-sealed-${{ github.run_id }}-${{ github.run_attempt }}-part-00
+          path: ${{ runner.temp }}/monolink-connect-sealed/monolink-connect.zip.cms.part-00
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outcome == 'success' && steps.seal.outputs.parts != '' && fromJSON(steps.seal.outputs.parts) >= 2
+        with:
+          name: monolink-connect-sealed-${{ github.run_id }}-${{ github.run_attempt }}-part-01
+          path: ${{ runner.temp }}/monolink-connect-sealed/monolink-connect.zip.cms.part-01
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outcome == 'success' && steps.seal.outputs.parts != '' && fromJSON(steps.seal.outputs.parts) >= 3
+        with:
+          name: monolink-connect-sealed-${{ github.run_id }}-${{ github.run_attempt }}-part-02
+          path: ${{ runner.temp }}/monolink-connect-sealed/monolink-connect.zip.cms.part-02
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outcome == 'success' && steps.seal.outputs.parts != '' && fromJSON(steps.seal.outputs.parts) >= 4
+        with:
+          name: monolink-connect-sealed-${{ github.run_id }}-${{ github.run_attempt }}-part-03
+          path: ${{ runner.temp }}/monolink-connect-sealed/monolink-connect.zip.cms.part-03
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outcome == 'success' && steps.seal.outputs.parts != '' && fromJSON(steps.seal.outputs.parts) >= 5
+        with:
+          name: monolink-connect-sealed-${{ github.run_id }}-${{ github.run_attempt }}-part-04
+          path: ${{ runner.temp }}/monolink-connect-sealed/monolink-connect.zip.cms.part-04
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outcome == 'success' && steps.seal.outputs.parts != '' && fromJSON(steps.seal.outputs.parts) >= 6
+        with:
+          name: monolink-connect-sealed-${{ github.run_id }}-${{ github.run_attempt }}-part-05
+          path: ${{ runner.temp }}/monolink-connect-sealed/monolink-connect.zip.cms.part-05
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outcome == 'success' && steps.seal.outputs.parts != '' && fromJSON(steps.seal.outputs.parts) >= 7
+        with:
+          name: monolink-connect-sealed-${{ github.run_id }}-${{ github.run_attempt }}-part-06
+          path: ${{ runner.temp }}/monolink-connect-sealed/monolink-connect.zip.cms.part-06
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outcome == 'success' && steps.seal.outputs.parts != '' && fromJSON(steps.seal.outputs.parts) >= 8
+        with:
+          name: monolink-connect-sealed-${{ github.run_id }}-${{ github.run_attempt }}-part-07
+          path: ${{ runner.temp }}/monolink-connect-sealed/monolink-connect.zip.cms.part-07
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outcome == 'success' && steps.seal.outputs.parts != '' && fromJSON(steps.seal.outputs.parts) >= 9
+        with:
+          name: monolink-connect-sealed-${{ github.run_id }}-${{ github.run_attempt }}-part-08
+          path: ${{ runner.temp }}/monolink-connect-sealed/monolink-connect.zip.cms.part-08
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: steps.seal.outcome == 'success' && steps.seal.outputs.parts != '' && fromJSON(steps.seal.outputs.parts) >= 10
+        with:
+          name: monolink-connect-sealed-${{ github.run_id }}-${{ github.run_attempt }}-part-09
+          path: ${{ runner.temp }}/monolink-connect-sealed/monolink-connect.zip.cms.part-09
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - name: Remove the disposable package and screenshots
+        if: always()
+        shell: bash
+        run: |
+          rm -rf -- "$RUNNER_TEMP/monolink-connect-qa" "$RUNNER_TEMP/monolink-connect-sealed" "$RUNNER_TEMP/monolink-ui" "$RUNNER_TEMP/monolink-avd-user"
+          rm -f -- "$RUNNER_TEMP/monolink-connect-qa-unsigned.apk" "$RUNNER_TEMP/monolink-avd.log"

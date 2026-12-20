@@ -20,11 +20,11 @@ android {
     ndkVersion = "27.2.12479018"
     buildToolsVersion = "36.0.0"
     defaultConfig {
-        applicationId = "com.monolith.monolink.preview"
+        applicationId = "com.monolith.monolink.connectqa"
         minSdk = 26
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
-        versionName = "0.1.0-preview.1"
+        versionName = "0.1.0-connect.qa1"
     }
     buildTypes {
         getByName("debug") {

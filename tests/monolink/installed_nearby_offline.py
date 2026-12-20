@@ -7,20 +7,21 @@ import unicodedata
 import sys
 
 from installed_smoke import PreviewEmulator, smoke
-from verify_apk import APP_ID, APP_LABEL, DAW_ID, PREVIEW_APP_ID
+from verify_apk import APP_ID, APP_LABEL, DAW_ID, PREVIEW_APP_ID, CONNECT_QA_APP_ID
 
 
 def main():
     options = argparse.ArgumentParser(description=__doc__)
     options.add_argument("--apk", type=Path, required=True)
     options.add_argument("--serial", required=True)
+    options.add_argument("--connect-qa", action="store_true")
     args = options.parse_args()
     args.adb = "adb"
     args.artifacts = None
-    args.package = PREVIEW_APP_ID
+    args.package = CONNECT_QA_APP_ID if args.connect_qa else PREVIEW_APP_ID
     report = PreviewEmulator(args)
     try:
-        for package in (DAW_ID, DAW_ID + ".preview", APP_ID, APP_ID + ".lanqa", APP_ID + ".nearbyqa"):
+        for package in (DAW_ID, DAW_ID + ".preview", APP_ID, APP_ID + ".lanqa", APP_ID + ".nearbyqa", PREVIEW_APP_ID if args.connect_qa else CONNECT_QA_APP_ID):
             if report.run("shell", "pm", "path", package, permit_error=True).startswith("package:"):
                 raise smoke.Failure("This gate requires only the exact standalone preview install.")
         report.install(args.apk, reinstall=False)
