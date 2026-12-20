@@ -72,7 +72,7 @@ fn show_error(_: io::Error) -> String {
 
 /// ACL removes all remote access; this second check also rejects detached
 /// editors, dev/test WebViews, reused navigated origins and nonbundled apps.
-fn owner(window: &WebviewWindow) -> Result<String, String> {
+pub(crate) fn owner(window: &WebviewWindow) -> Result<String, String> {
     if window.label() != "main" {
         return Err(REFUSED.into());
     }
@@ -88,7 +88,7 @@ fn owner(window: &WebviewWindow) -> Result<String, String> {
     }
 }
 
-fn bundled(url: &tauri::Url) -> bool {
+pub(crate) fn bundled(url: &tauri::Url) -> bool {
     url.username().is_empty()
         && url.password().is_none()
         && matches!(

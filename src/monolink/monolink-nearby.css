@@ -1,0 +1,17 @@
+.monolink-nearby {
+  width: min(36rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  box-sizing: border-box;
+  padding: clamp(1rem, 4vw, 1.5rem);
+  border: 1px solid #303236;
+  border-radius: 16px;
+  background: #111317;
+  color: #f3f5f6;
+}
+.monolink-nearby::backdrop { background: rgb(0 0 0 / .72); }
+.monolink-nearby header { display: flex; align-items: start; justify-content: space-between; gap: .5rem; }
+.monolink-nearby h2 { margin-block: .3rem; }
+.monolink-nearby p { line-height: 1.5; }
+.monolink-nearby button { min-height: 44px; border-radius: 8px; padding-inline: 1rem; }
+.monolink-nearby li { margin-block: .5rem; overflow-wrap: anywhere; }

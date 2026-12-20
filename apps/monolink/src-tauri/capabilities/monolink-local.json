@@ -1,8 +1,18 @@
 {
   "identifier": "monolink-local",
-  "description": "Bundled MonoLink main view can only read the disabled native pairing capability.",
+  "description": "Bundled MONOLINK main view can read the disabled pairing capability and run supervised foreground local discovery.",
   "local": true,
-  "windows": ["main"],
-  "platforms": ["android"],
-  "permissions": ["studio-link:allow-get-lan-native-capability"]
+  "windows": [
+    "main"
+  ],
+  "platforms": [
+    "android"
+  ],
+  "permissions": [
+    "studio-link:allow-get-lan-native-capability",
+    "studio-nearby:allow-nearby-capability",
+    "studio-nearby:allow-nearby-start",
+    "studio-nearby:allow-nearby-poll",
+    "studio-nearby:allow-nearby-stop"
+  ]
 }

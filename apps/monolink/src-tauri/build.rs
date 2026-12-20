@@ -11,6 +11,11 @@ fn main() {
         "lan_send",
         "lan_stop",
     ]);
-    tauri_build::try_build(tauri_build::Attributes::new().plugin("studio-link", guest))
+    let nearby = tauri_build::InlinedPlugin::new().commands(&[
+        "nearby_capability", "nearby_start", "nearby_poll", "nearby_stop",
+    ]);
+    tauri_build::try_build(tauri_build::Attributes::new()
+        .plugin("studio-link", guest)
+        .plugin("studio-nearby", nearby))
         .expect("build MonoLink application permissions");
 }
