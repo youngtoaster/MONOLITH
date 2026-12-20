@@ -195,13 +195,14 @@ fn offer_already_bound(host: &MonitoredHost, input: &mpsc::Receiver<String>) -> 
     }
     let scope = || proof_scope(Some(host), &suffix);
     let record = describe_without_registration(scope().checked()).ok_or_else(denied)?;
-    println!("Expected: {} -> {} ({}, port {}), TXT v=1",
-        record.instance_fqdn, record.target_fqdn, record.ipv4, record.port);
+    println!("Expected test studio: MONOLITH Studio {suffix}");
     let mut announcer = QaAnnouncer::default();
     let until = Instant::now() + ACTIVE_LIMIT;
     let mut available = false;
+    let mut changed = false;
     while Instant::now() < until && !STOPPING.load(Ordering::Acquire) {
         if describe_without_registration(scope().checked()).as_ref() != Some(&record) {
+            changed = true;
             break;
         }
         match announcer.tick(scope()) {
@@ -229,6 +230,18 @@ fn offer_already_bound(host: &MonitoredHost, input: &mpsc::Receiver<String>) -> 
         println!("Windows retired the scoped request. Confirm on Android and capture.");
         Ok(())
     } else {
+        if let Some(reason) = announcer.registration_diagnostic() {
+            println!("{reason}");
+        } else if changed {
+            println!("The selected Wi-Fi connection changed during discovery.");
+        } else if !available {
+            println!("The test stopped before native discovery was confirmed.");
+        }
+        if let Some(reason) = announcer.withdrawal_diagnostic() {
+            println!("{reason}");
+        } else if !announcer.native_lease_retired() {
+            println!("Windows withdrawal was not confirmed; do not reuse this run.");
+        }
         Err(stopped())
     }
 }

@@ -33,6 +33,50 @@ use windows_sys::{
 const DEADLINE: Duration = Duration::from_secs(5);
 const EMPTY: u64 = u64::MAX;
 const ECHO_OK: u64 = 1 << 32;
+const MISMATCH_SHIFT: u32 = 33;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+enum EchoMismatch { Missing = 1, Interface, Endpoint, Properties, Names }
+
+impl EchoMismatch {
+    fn unpack(value: u64) -> Option<Self> {
+        match value >> MISMATCH_SHIFT {
+            1 => Some(Self::Missing),
+            2 => Some(Self::Interface),
+            3 => Some(Self::Endpoint),
+            4 => Some(Self::Properties),
+            5 => Some(Self::Names),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NativeFailure {
+    Prepare, Busy, RegisterSubmit, RegisterCallback, RegisterTimeout, Echo(EchoMismatch),
+    WithdrawSubmit, WithdrawCallback, WithdrawTimeout,
+}
+
+impl NativeFailure {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Prepare => "Native discovery could not prepare the record.",
+            Self::Busy => "A previous native discovery request has not retired.",
+            Self::RegisterSubmit => "Windows rejected the discovery registration request.",
+            Self::RegisterCallback => "Windows reported a discovery registration failure.",
+            Self::RegisterTimeout => "Windows did not confirm discovery registration in time.",
+            Self::Echo(EchoMismatch::Missing) => "Windows did not return a discovery record to verify.",
+            Self::Echo(EchoMismatch::Interface) => "Windows did not confirm the discovery record on the selected Wi-Fi interface.",
+            Self::Echo(EchoMismatch::Endpoint) => "Windows did not confirm the expected discovery endpoint.",
+            Self::Echo(EchoMismatch::Properties) => "Windows returned unexpected discovery properties.",
+            Self::Echo(EchoMismatch::Names) => "Windows returned an unexpected discovery service or host name.",
+            Self::WithdrawSubmit => "Windows rejected the discovery withdrawal request.",
+            Self::WithdrawCallback => "Windows reported a discovery withdrawal failure.",
+            Self::WithdrawTimeout => "Windows did not confirm discovery withdrawal in time.",
+        }
+    }
+}
 
 // Stay at one OS request per QA process even if a caller abandons an
 // uncertain lease. A cookie is never dereferenced or reused; stale callbacks
@@ -76,22 +120,29 @@ unsafe fn matches_wide(remote: PCWSTR, expected: &str, dns_name: bool) -> bool {
     next == 0 || (dns_name && next == u16::from(b'.') && unsafe { *cursor.add(1) } == 0)
 }
 
+unsafe fn echo_mismatch(instance: *const DNS_SERVICE_INSTANCE, expected: &Record) -> Option<EchoMismatch> {
+    let Some(instance) = (unsafe { instance.as_ref() }) else { return Some(EchoMismatch::Missing) };
+    // Keep every existing echo check. The index in a registration request
+    // constrains egress; it is distinct from the index the callback returns.
+    if instance.dwInterfaceIndex != expected.interface_index.get() { return Some(EchoMismatch::Interface); }
+    if instance.wPort != expected.port.get()
+        || instance.ip4Address.is_null()
+        || (unsafe { *instance.ip4Address }).to_ne_bytes() != expected.ipv4.octets()
+        || !instance.ip6Address.is_null()
+    { return Some(EchoMismatch::Endpoint); }
+    if instance.dwPropertyCount != 1 || instance.keys.is_null() || instance.values.is_null()
+        || !(unsafe { matches_wide(*instance.keys, "v", false) })
+        || !(unsafe { matches_wide(*instance.values, "1", false) })
+    { return Some(EchoMismatch::Properties); }
+    if !(unsafe { matches_wide(instance.pszInstanceName, &expected.instance_fqdn, true) })
+        || !(unsafe { matches_wide(instance.pszHostName, &expected.target_fqdn, true) })
+    { return Some(EchoMismatch::Names); }
+    None
+}
+
+#[cfg(test)]
 unsafe fn exact_echo(instance: *const DNS_SERVICE_INSTANCE, expected: &Record) -> bool {
-    let Some(instance) = (unsafe { instance.as_ref() }) else { return false };
-    // Do not accept an OS collision rename, wildcard/unknown interface,
-    // expanded TXT, missing explicit IP, or an unexpected address family.
-    instance.dwInterfaceIndex == expected.interface_index.get()
-        && instance.wPort == expected.port.get()
-        && !instance.ip4Address.is_null()
-        && (unsafe { *instance.ip4Address }).to_ne_bytes() == expected.ipv4.octets()
-        && instance.ip6Address.is_null()
-        && instance.dwPropertyCount == 1
-        && !instance.keys.is_null()
-        && !instance.values.is_null()
-        && unsafe { matches_wide(*instance.keys, "v", false) }
-        && unsafe { matches_wide(*instance.values, "1", false) }
-        && unsafe { matches_wide(instance.pszInstanceName, &expected.instance_fqdn, true) }
-        && unsafe { matches_wide(instance.pszHostName, &expected.target_fqdn, true) }
+    unsafe { echo_mismatch(instance, expected) }.is_none()
 }
 
 unsafe extern "system" fn complete(
@@ -114,12 +165,23 @@ unsafe extern "system" fn complete(
         return;
     };
     if out.load(Ordering::Relaxed) != EMPTY { return; }
-    let verified = !stopping && status == ERROR_SUCCESS && unsafe { exact_echo(instance, &mailbox.expected) };
+    let registering_successfully = !stopping && status == ERROR_SUCCESS;
+    let mismatch = if registering_successfully {
+        unsafe { echo_mismatch(instance, &mailbox.expected) }
+    } else {
+        None
+    };
     if !instance.is_null() && instance as usize != mailbox.original {
         // Microsoft assigns ownership of the callback's returned copy.
         unsafe { DnsServiceFreeInstance(instance) };
     }
-    let value = u64::from(status) | if verified { ECHO_OK } else { 0 };
+    let value = u64::from(status) | if let Some(reason) = mismatch {
+        (reason as u64) << MISMATCH_SHIFT
+    } else if registering_successfully {
+        ECHO_OK
+    } else {
+        0
+    };
     // Last operation that touches native data is above this publication.
     let _ = out.compare_exchange(EMPTY, value, Ordering::Release, Ordering::Relaxed);
 }
@@ -300,6 +362,8 @@ pub(super) struct QaAnnouncer {
     policy: Announcer,
     lease: Option<Custody<Box<Lease>>>,
     failed_echo: bool,
+    registration_failure: Option<NativeFailure>,
+    withdrawal_failure: Option<NativeFailure>,
 }
 
 impl QaAnnouncer {
@@ -312,6 +376,11 @@ impl QaAnnouncer {
             if lease.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 lease.deadline = None;
                 let op = lease.op;
+                match lease.stage {
+                    Stage::Register => { self.registration_failure.get_or_insert(NativeFailure::RegisterTimeout); }
+                    Stage::Deregister => { self.withdrawal_failure.get_or_insert(NativeFailure::WithdrawTimeout); }
+                    _ => {}
+                }
                 if let Some(effect) = self.policy.deadline_elapsed(op) { self.apply(effect, &input); }
             }
         }
@@ -324,6 +393,14 @@ impl QaAnnouncer {
     #[cfg(feature = "windows-discovery-physical-proof")]
     pub(super) fn native_lease_retired(&self) -> bool { self.lease.is_none() }
 
+    pub(super) fn registration_diagnostic(&self) -> Option<&'static str> {
+        self.registration_failure.map(NativeFailure::message)
+    }
+
+    pub(super) fn withdrawal_diagnostic(&self) -> Option<&'static str> {
+        self.withdrawal_failure.map(NativeFailure::message)
+    }
+
     pub fn close(&mut self) {
         if let Some(effect) = self.policy.close() { self.apply(effect, &Inputs::default()); }
     }
@@ -331,14 +408,21 @@ impl QaAnnouncer {
     fn apply(&mut self, effect: Effect, input: &Inputs<'_>) {
         match effect {
             Effect::Register(op, record) => {
-                if let Ok(mut lease) = Lease::build(op, record) {
-                    if lease.claim_mailbox().is_ok() && lease.register() {
-                        self.lease = Some(Custody(Some(lease)));
-                        return;
+                let failure = match Lease::build(op, record) {
+                    Err(_) => NativeFailure::Prepare,
+                    Ok(mut lease) => {
+                        if lease.claim_mailbox().is_err() {
+                            NativeFailure::Busy
+                        } else if lease.register() {
+                            self.lease = Some(Custody(Some(lease)));
+                            return;
+                        } else {
+                            // Only PENDING establishes an asynchronous registration.
+                            NativeFailure::RegisterSubmit
+                        }
                     }
-                    // Microsoft documents that only PENDING establishes an
-                    // asynchronous registration. The one-shot error can retire.
-                }
+                };
+                self.registration_failure.get_or_insert(failure);
                 self.policy.registration_finished(op, false, input.clone());
             }
             Effect::CancelRegistration(op) => {
@@ -353,6 +437,7 @@ impl QaAnnouncer {
                     lease.deadline = None;
                 }
                 // Keep the original request/pointers alive on uncertainty.
+                self.withdrawal_failure.get_or_insert(NativeFailure::WithdrawSubmit);
                 self.policy.deregistration_finished(op, false);
             }
         }
@@ -368,7 +453,13 @@ impl QaAnnouncer {
                 lease.deadline = None;
                 let registered = result as u32 == ERROR_SUCCESS;
                 let verified = result & ECHO_OK != 0;
-                if registered && !verified { self.failed_echo = true; }
+                if registered && !verified {
+                    self.failed_echo = true;
+                    self.registration_failure.get_or_insert(EchoMismatch::unpack(result)
+                        .map_or(NativeFailure::RegisterCallback, NativeFailure::Echo));
+                } else if !registered {
+                    self.registration_failure.get_or_insert(NativeFailure::RegisterCallback);
+                }
                 if registered { lease.stage = Stage::Active; }
                 else if let Some(owned) = self.lease.take() { owned.retire(); }
                 let checked = if verified { scope.checked() } else { Inputs::default() };
@@ -385,6 +476,7 @@ impl QaAnnouncer {
                     if let Some(owned) = self.lease.take() { owned.retire(); }
                 } else {
                     lease.stage = Stage::Quarantined;
+                    self.withdrawal_failure.get_or_insert(NativeFailure::WithdrawCallback);
                 }
                 self.policy.deregistration_finished(op, removed);
             }
@@ -482,6 +574,21 @@ mod tests {
     }
 
     #[test]
+    fn windows_discovery_mock_sanitized_failure_roundtrips_without_native_payload() {
+        for reason in [EchoMismatch::Missing, EchoMismatch::Interface, EchoMismatch::Endpoint,
+            EchoMismatch::Properties, EchoMismatch::Names] {
+            let value = (reason as u64) << MISMATCH_SHIFT;
+            assert_eq!(EchoMismatch::unpack(value), Some(reason));
+            assert_eq!(value & ECHO_OK, 0);
+            assert_eq!(value as u32, ERROR_SUCCESS);
+            assert!(!NativeFailure::Echo(reason).message().chars().any(|c| c.is_ascii_digit()));
+        }
+        assert_eq!(EchoMismatch::unpack(ECHO_OK), None);
+        assert_ne!(NativeFailure::RegisterSubmit.message(), NativeFailure::RegisterCallback.message());
+        assert_ne!(NativeFailure::RegisterTimeout.message(), NativeFailure::WithdrawTimeout.message());
+    }
+
+    #[test]
     fn windows_discovery_mock_callback_rejects_os_fallbacks() {
         let mut name = wide("MONOLITH Studio RXZ123._monolink._tcp.local");
         let mut target = wide("monolink-rxz123.local");
@@ -503,15 +610,15 @@ mod tests {
             dwPropertyCount: 1, keys: keys.as_mut_ptr(), values: values.as_mut_ptr(), dwInterfaceIndex: 9,
         };
         assert!(unsafe { exact_echo(&instance, &record) });
-        assert!(!unsafe { exact_echo(ptr::null(), &record) });
+        assert_eq!(unsafe { echo_mismatch(ptr::null(), &record) }, Some(EchoMismatch::Missing));
         instance.dwInterfaceIndex = 0;
-        assert!(!unsafe { exact_echo(&instance, &record) });
+        assert_eq!(unsafe { echo_mismatch(&instance, &record) }, Some(EchoMismatch::Interface));
         instance.dwInterfaceIndex = 9;
         instance.dwPropertyCount = 2;
-        assert!(!unsafe { exact_echo(&instance, &record) });
+        assert_eq!(unsafe { echo_mismatch(&instance, &record) }, Some(EchoMismatch::Properties));
         instance.dwPropertyCount = 1;
         let mut machine = wide("NOT-THE-SYNTHETIC-HOST.local");
         instance.pszHostName = machine.as_mut_ptr();
-        assert!(!unsafe { exact_echo(&instance, &record) });
+        assert_eq!(unsafe { echo_mismatch(&instance, &record) }, Some(EchoMismatch::Names));
     }
 }
