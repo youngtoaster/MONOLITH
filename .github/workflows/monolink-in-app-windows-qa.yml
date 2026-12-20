@@ -1,0 +1,39 @@
+name: MONOLITH Windows in-app MONOLINK readiness QA (non-publishing)
+on:
+  push:
+    branches: [qa/monolink-in-app-windows-verify]
+permissions:
+  contents: read
+jobs:
+  readiness:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/monolink-in-app-windows-verify'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Verify exact product source, frontend and scope
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD^) -cne '0a40405f32d63a1a5fc30911316e5ee6bde4caa3') { throw 'Unexpected product source parent' }
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+      - name: Verify native status and guarded lifecycle, no discovery or pairing
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib monolink
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code -- package-lock.json src-tauri/Cargo.lock
