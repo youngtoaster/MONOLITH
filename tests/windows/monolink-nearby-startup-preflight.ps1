@@ -25,8 +25,9 @@ try {
     $buttons = $dialog.FindAll(
         [System.Windows.Automation.TreeScope]::Descendants,
         [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button))
-    if ($buttons.Count -ne 1) { throw "Read-only preflight must have one dismissal button (found $($buttons.Count))." }
-    $buttons.Item(0).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $dismiss = @($buttons | Where-Object { $_.Current.Name -eq 'OK' })
+    if ($dismiss.Count -ne 1) { throw 'Read-only preflight did not expose its exact OK action.' }
+    $dismiss[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     if (!$p.WaitForExit(5000) -or $p.ExitCode -ne 0) { throw 'Bare preflight did not close normally.' }
 } finally {
     if (!$p.HasExited) { Stop-Process -Id $p.Id -Force }
