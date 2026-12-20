@@ -2,6 +2,8 @@
 //! IP Helper NetworkGuid, adapter ID, connection ID and NLM network ID are
 //! distinct namespaces. Only the IP Helper InterfaceGuid is matched here.
 use super::{GuidParts, PreflightGate, ZERO_GUID};
+#[cfg(all(debug_assertions, feature = "windows-discovery-physical-proof"))]
+use super::ProfileIdentity;
 use ::windows::{
     core::GUID,
     Win32::{
@@ -200,10 +202,39 @@ pub(super) fn private_profile(adapter: GuidParts) -> Result<NlmPin, PreflightGat
 }
 
 #[cfg(all(debug_assertions, feature = "windows-discovery-physical-proof"))]
+fn classify_supervised_listing(
+    observed: Result<Snapshot, PreflightGate>,
+) -> Result<(ProfileIdentity, PreflightGate), PreflightGate> {
+    // NLM is advisory for this synthetic, manually started listing proof.
+    // Its availability never overrides the nonzero pinned NDIS adapter and
+    // network identifiers or the physical-link/source/direct-route checks.
+    match observed.and_then(Snapshot::validated) {
+        Ok(current) if current.category == NLM_NETWORK_CATEGORY_PRIVATE => {
+            Ok((ProfileIdentity::Private(current.pin), PreflightGate::Ready))
+        }
+        Ok(current) if current.category == NLM_NETWORK_CATEGORY_PUBLIC => {
+            Ok((ProfileIdentity::QaPublic(current.pin), PreflightGate::QaPublicReady))
+        }
+        Ok(_) => Err(PreflightGate::NotWindowsPrivate),
+        Err(PreflightGate::ProfileUnavailable) => {
+            Ok((ProfileIdentity::QaProfileUnknown, PreflightGate::QaProfileUnknownReady))
+        }
+        Err(other) => Err(other),
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "windows-discovery-physical-proof"))]
+pub(super) fn supervised_listing_profile(
+    adapter: GuidParts,
+) -> Result<(ProfileIdentity, PreflightGate), PreflightGate> {
+    classify_supervised_listing(Nlm::open().and_then(|nlm| nlm.current(adapter)))
+}
+
+#[cfg(all(debug_assertions, feature = "windows-discovery-physical-proof"))]
 pub(super) fn inbox_readonly_smoke() -> Result<(), PreflightGate> {
     // The hosted runner need not have Private Wi-Fi. Verify the documented
-    // inbox association for an exact live adapter, without allowing any
-    // non-Private profile through the actual discovery gate.
+    // inbox association for an exact live adapter. This smoke check never
+    // starts the supervised listing fixture or a listener.
     let nlm = Nlm::open()?;
     let entries = nlm.connections()?.collect::<Result<Vec<_>, _>>()?;
     for (adapter, _) in &entries {
@@ -257,6 +288,27 @@ mod tests {
             Err(PreflightGate::WindowsPublic),
         );
         assert_eq!(snapshot(NLM_NETWORK_CATEGORY_DOMAIN_AUTHENTICATED).private_pin(), Err(PreflightGate::NotWindowsPrivate));
+    }
+
+    #[cfg(all(debug_assertions, feature = "windows-discovery-physical-proof"))]
+    #[test]
+    fn windows_discovery_supervised_listing_accepts_private_public_and_unavailable_only() {
+        let private = snapshot(NLM_NETWORK_CATEGORY_PRIVATE);
+        let public = snapshot(NLM_NETWORK_CATEGORY_PUBLIC);
+        assert_eq!(classify_supervised_listing(Ok(private)),
+            Ok((ProfileIdentity::Private(private.pin), PreflightGate::Ready)));
+        assert_eq!(classify_supervised_listing(Ok(public)),
+            Ok((ProfileIdentity::QaPublic(public.pin), PreflightGate::QaPublicReady)));
+        assert_eq!(classify_supervised_listing(Err(PreflightGate::ProfileUnavailable)),
+            Ok((ProfileIdentity::QaProfileUnknown, PreflightGate::QaProfileUnknownReady)));
+        let managed = snapshot(NLM_NETWORK_CATEGORY_DOMAIN_AUTHENTICATED);
+        assert_eq!(classify_supervised_listing(Ok(managed)), Err(PreflightGate::NotWindowsPrivate));
+        assert_eq!(classify_supervised_listing(Ok(Snapshot { connected: false, ..private })),
+            Err(PreflightGate::ProfileStale));
+        assert_eq!(classify_supervised_listing(Err(PreflightGate::ProfileAmbiguous)),
+            Err(PreflightGate::ProfileAmbiguous));
+        // Public stays rejected by the ordinary guarded pairing path.
+        assert_eq!(public.private_pin(), Err(PreflightGate::WindowsPublic));
     }
 
     #[test]

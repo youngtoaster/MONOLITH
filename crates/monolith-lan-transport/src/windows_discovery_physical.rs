@@ -10,7 +10,7 @@ use std::{
 };
 use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
 
-const INVOCATION: &str = "--supervised-private-wifi";
+const INVOCATION: &str = "--supervised-wifi";
 const START: &str = "START";
 const ADVERTISE: &str = "ADVERTISE";
 const ACTIVE_LIMIT: Duration = Duration::from_secs(25);
@@ -158,7 +158,7 @@ pub fn run() -> io::Result<()> {
         // Local console only; not included in the service name, TXT or output artifact.
         println!("{}: {}", i + 1, selected.address);
     }
-    let slot = ask(&input, "Select the trusted private Wi-Fi number:", Duration::from_secs(30))
+    let slot = ask(&input, "Select the trusted Wi-Fi number (Public or Private Windows profile):", Duration::from_secs(30))
         .map_err(|_| qa_failure("No Wi-Fi selection was confirmed. No discovery was started."))?
         .trim().parse::<usize>().ok().and_then(|n| n.checked_sub(1))
         .and_then(|i| selections.get(i)).ok_or_else(|| qa_failure("No eligible Wi-Fi number was selected."))?;
@@ -167,14 +167,15 @@ pub fn run() -> io::Result<()> {
         || STOPPING.load(Ordering::Acquire) {
         return Err(qa_failure("START was not approved. No discovery was started."));
     }
-    // The same start implementation used by the private hand-tested host.
-    // No accept or protocol execution occurs; discard the unused invitation.
-    let selected = super::select(&slot.id())
+    // Use the same QA policy on selection, bind, monitor and registration.
+    // The bound synthetic host cannot accept or execute the pairing protocol.
+    let (current, _) = super::qa_interfaces()
+        .map_err(|_| qa_failure("Windows could not inspect network interfaces. No discovery was started."))?;
+    let selected = super::select_from(&slot.id(), current)
         .map_err(|_| qa_failure("The selected Wi-Fi is no longer eligible. No discovery was started."))?;
     if &selected != slot { return Err(qa_failure("The selected Wi-Fi changed. No discovery was started.")); }
-    let (host, _unused_invitation) = selected.start()
+    let host = selected.start_supervised_listing()
         .map_err(|_| qa_failure("The guarded local listener could not start. No discovery was started."))?;
-    drop(_unused_invitation);
     let result = offer_already_bound(&host, &input);
     host.stop();
     result

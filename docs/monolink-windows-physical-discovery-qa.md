@@ -5,10 +5,9 @@ debug console launcher contains no real project, paths, device names,
 pairing prompt, listener for other networks, or accepted connection. No
 browser/service account, package upload, router, firewall, or route changes.
 
-1. On a Windows machine and Samsung tester on the same **trusted private
-   Wi-Fi**, use the private Nearby Android build. On Windows, build/run
+1. On a Windows machine and Samsung tester on the same **trusted Wi-Fi** (Windows may label it Public or Private), use the private Nearby Android build. On Windows, build/run
    the exact branch in an interactive console:
-   `cargo run --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --features windows-discovery-physical-proof --example monolink-nearby-windows-qa -- --supervised-private-wifi`
+   `cargo run --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --features windows-discovery-physical-proof --example monolink-nearby-windows-qa -- --supervised-wifi`
 2. Confirm Nearby is empty. Pick the checked Wi-Fi IPv4 entry, type
    **START**, check Nearby is still empty, then type the displayed
    **ADVERTISE <suffix>**. There are 25 seconds to check one matching
@@ -23,7 +22,7 @@ browser/service account, package upload, router, firewall, or route changes.
    suffix. If the OS refuses the exact scoped record, report unavailable
    and stop; do not change firewall, add network rules or relax the scope.
 
-The selected private physical Wi-Fi and existing bound socket are
+The selected physical Wi-Fi and existing bound socket are
 re-attested; ambiguous callbacks are unavailable, never assumed successful.
 Stop, EOF, Ctrl+C/Break, 25-second expiry and loss all request withdrawal and
 close the listener. Normal exit waits only briefly for a terminal callback.
@@ -54,7 +53,7 @@ dependencies directory, project, network capture, certificate private key or
 plaintext archive goes into any uploaded artifact.
 
 Run in a normal interactive PowerShell window:
-`& .\monolink-nearby-windows-qa.exe --supervised-private-wifi`.
+`& .\monolink-nearby-windows-qa.exe --supervised-wifi`.
 Do not run as administrator. If Windows asks for a firewall exception,
 administrator approval or a protection override, cancel the run. Do not
 change settings for the test.
@@ -65,8 +64,11 @@ Double-clicking the extracted EXE opens a native read-only preflight. It
 cannot open a listener or start discovery. From an ordinary console, the
 same status is available with `& .\monolink-nearby-windows-qa.exe --check-no-network`.
 It reports only a reason, not adapter names, network addresses, or device IDs.
-A Windows Public profile is intentionally refused. Do not run on any
-untrusted network or grant firewall, administrator, or protection exceptions.
+A Windows Public classification or an unavailable profile does not disqualify
+a healthy physical Wi-Fi link from this supervised, synthetic listing test.
+Do not use an untrusted hotspot or grant firewall, administrator, or protection
+exceptions. The Windows firewall and the router's device-isolation rules still
+apply; if either blocks local discovery, stop without changing settings.
 Only the separately supervised command above can enter the unchanged
 selection, START, and ADVERTISE confirmations.
 
@@ -75,9 +77,13 @@ selection, START, and ADVERTISE confirmations.
 The Windows test resolves the profile by matching the IP Helper interface
 GUID against the connected NLM adapter ID. The NLM network ID and connection
 ID are read from that object and retained separately from the NDIS network
-GUID. Missing, stale, ambiguous, Public and Domain profiles never authorize
-a listener. The private physical Wi-Fi, IPv4, selection, lifetime, consent,
-and unchanged runtime routing checks still apply.
+GUID. Public, Private and unavailable Windows profile readings are allowed
+only for this supervised synthetic listing test. Known Domain, stale and
+ambiguous associations are refused. The physical Wi-Fi, preferred private
+IPv4, immutable adapter/network identity, selection, lifetime, consent and
+existing runtime routing checks still apply. The proof cannot accept pairing
+connections, and ordinary guarded pairing retains its Private-only policy.
+No setting, firewall rule or administrative privilege is changed.
 
 Hosted Windows checks the inbox association with read-only properties, even
 if its adapter is not a physical Wi-Fi adapter. That validates the lookup,

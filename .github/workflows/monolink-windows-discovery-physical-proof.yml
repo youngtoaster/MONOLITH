@@ -1,7 +1,7 @@
-name: MONOLINK Windows supervised discovery proof build QA
+name: MONOLINK Windows supervised Wi-Fi profile compatibility QA
 on:
   push:
-    branches: [qa/monolink-windows-nlm-association]
+    branches: [qa/monolink-windows-wifi-profile-advisory]
 permissions:
   contents: read
 jobs:
@@ -21,6 +21,8 @@ jobs:
           cargo test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --lib --features windows-discovery-physical-proof windows_discovery
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --test windows_discovery_policy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo check --locked --release --manifest-path crates/monolith-lan-transport/Cargo.toml --lib
       - name: Exercise actual bare EXE and cmd preflight without discovery
         shell: pwsh
         run: |

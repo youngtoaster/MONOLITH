@@ -53,6 +53,26 @@ enum PreflightGate {
     NotWindowsPrivate,
     WindowsPublic,
     Ready,
+    #[cfg(all(debug_assertions, feature = "windows-discovery-physical-proof"))]
+    QaPublicReady,
+    #[cfg(all(debug_assertions, feature = "windows-discovery-physical-proof"))]
+    QaProfileUnknownReady,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProfilePolicy {
+    PrivateOnly,
+    #[cfg(all(debug_assertions, feature = "windows-discovery-physical-proof"))]
+    SupervisedListing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProfileIdentity {
+    Private(nlm::NlmPin),
+    #[cfg(all(debug_assertions, feature = "windows-discovery-physical-proof"))]
+    QaPublic(nlm::NlmPin),
+    #[cfg(all(debug_assertions, feature = "windows-discovery-physical-proof"))]
+    QaProfileUnknown,
 }
 
 struct Table(*mut MIB_UNICASTIPADDRESS_TABLE);
@@ -105,6 +125,7 @@ fn link_is_physical(row: &MIB_IF_ROW2) -> bool {
         && row.AdminStatus == NET_IF_ADMIN_STATUS_UP
         && row.MediaConnectState == MediaConnectStateConnected
         && row.PhysicalAddressLength == 6
+        && guid(row.InterfaceGuid) != ZERO_GUID
         && guid(row.NetworkGuid) != ZERO_GUID
 }
 
@@ -117,7 +138,8 @@ pub struct Selection {
     index: u32,
     adapter: GuidParts,
     ndis_network: GuidParts,
-    nlm: nlm::NlmPin,
+    profile_policy: ProfilePolicy,
+    profile: ProfileIdentity,
 }
 impl Selection {
     pub fn id(&self) -> String {
@@ -130,10 +152,14 @@ impl Selection {
             && self.index == other.index
             && self.adapter == other.adapter
             && self.ndis_network == other.ndis_network
-            && self.nlm == other.nlm
+            && self.profile_policy == other.profile_policy
+            && self.profile == other.profile
     }
     pub fn still_connected(&self) -> io::Result<()> {
-        if interfaces()?.iter().any(|current| self.same_link(current)) {
+        if interfaces_observed(self.profile_policy, |_| {})?
+            .iter()
+            .any(|current| self.same_link(current))
+        {
             Ok(())
         } else {
             Err(denied())
@@ -183,6 +209,22 @@ impl Selection {
         Ok(())
     }
     pub fn start(&self) -> io::Result<(MonitoredHost, PairingCode)> {
+        if self.profile_policy != ProfilePolicy::PrivateOnly {
+            return Err(denied());
+        }
+        self.start_inner(true)
+    }
+
+    #[cfg(all(debug_assertions, feature = "windows-discovery-physical-proof"))]
+    fn start_supervised_listing(&self) -> io::Result<MonitoredHost> {
+        if self.profile_policy != ProfilePolicy::SupervisedListing {
+            return Err(denied());
+        }
+        let (host, _unused_invitation) = self.start_inner(false)?;
+        Ok(host)
+    }
+
+    fn start_inner(&self, allow_accept: bool) -> io::Result<(MonitoredHost, PairingCode)> {
         self.still_connected()?;
         let selected = self.clone();
         let (host, code) = Host::start_guarded(
@@ -203,6 +245,7 @@ impl Selection {
         Ok((MonitoredHost {
             host,
             monitor,
+            allow_accept,
             #[cfg(all(feature = "windows-discovery-qa", debug_assertions))]
             selected: self.clone(),
         }, code))
@@ -211,7 +254,10 @@ impl Selection {
 
 /// Re-read selection data from Windows; renderer ids are opaque lookup keys.
 pub fn select(id: &str) -> io::Result<Selection> {
-    let items = interfaces()?;
+    select_from(id, interfaces()?)
+}
+
+fn select_from(id: &str, items: Vec<Selection>) -> io::Result<Selection> {
     let mut matches = items.into_iter().filter(|x| x.id() == id);
     let selection = matches.next().ok_or_else(denied)?;
     if matches.next().is_some() {
@@ -221,13 +267,13 @@ pub fn select(id: &str) -> io::Result<Selection> {
 }
 
 pub fn interfaces() -> io::Result<Vec<Selection>> {
-    interfaces_observed(|_| {})
+    interfaces_observed(ProfilePolicy::PrivateOnly, |_| {})
 }
 
 #[cfg(all(debug_assertions, feature = "windows-discovery-physical-proof"))]
 fn qa_interfaces() -> io::Result<(Vec<Selection>, &'static str)> {
     let mut gate = PreflightGate::NoAddress;
-    let selections = interfaces_observed(|observed| gate = gate.max(observed))?;
+    let selections = interfaces_observed(ProfilePolicy::SupervisedListing, |observed| gate = gate.max(observed))?;
     Ok((selections, match gate {
         PreflightGate::NoAddress => "No IPv4 address was found.",
         PreflightGate::NoPreferredPrivateIpv4 => "No preferred private IPv4 address passed the test.",
@@ -235,13 +281,15 @@ fn qa_interfaces() -> io::Result<(Vec<Selection>, &'static str)> {
         PreflightGate::ProfileUnavailable => "Windows did not expose a network profile for the eligible adapter.",
         PreflightGate::ProfileStale => "Windows reports a disconnected or changed network association. No discovery was started.",
         PreflightGate::ProfileAmbiguous => "Windows reports conflicting network associations for the eligible adapter. No discovery was started.",
-        PreflightGate::NotWindowsPrivate => "Windows did not mark the eligible Wi-Fi profile Private.",
-        PreflightGate::WindowsPublic => "Windows marks the eligible Wi-Fi profile Public. This private tester stopped without starting discovery.",
-        PreflightGate::Ready => "An eligible physical Private Wi-Fi adapter is ready.",
+        PreflightGate::NotWindowsPrivate => "Windows reports a managed or unsupported Wi-Fi profile. No discovery was started.",
+        PreflightGate::WindowsPublic => "Windows marks the eligible Wi-Fi profile Public.",
+        PreflightGate::Ready => "An eligible physical Wi-Fi adapter is ready (Windows profile: Private).",
+        PreflightGate::QaPublicReady => "An eligible physical Wi-Fi adapter is ready (Windows profile: Public). No profile change is needed.",
+        PreflightGate::QaProfileUnknownReady => "An eligible physical Wi-Fi adapter is ready. Windows did not report its profile; the supervised listing test can still be used.",
     }))
 }
 
-fn interfaces_observed(mut observe: impl FnMut(PreflightGate)) -> io::Result<Vec<Selection>> {
+fn interfaces_observed(policy: ProfilePolicy, mut observe: impl FnMut(PreflightGate)) -> io::Result<Vec<Selection>> {
     let mut raw = null_mut();
     // Windows owns the allocation until FreeMibTable. Table can include
     // padding before its first entry, so use the generated repr(C) field.
@@ -285,14 +333,20 @@ fn interfaces_observed(mut observe: impl FnMut(PreflightGate)) -> io::Result<Vec
             continue;
         }
         let adapter = guid(row.InterfaceGuid);
-        let nlm = match nlm::private_profile(adapter) {
-            Ok(pin) => pin,
+        let classified = match policy {
+            ProfilePolicy::PrivateOnly => nlm::private_profile(adapter)
+                .map(|pin| (ProfileIdentity::Private(pin), PreflightGate::Ready)),
+            #[cfg(all(debug_assertions, feature = "windows-discovery-physical-proof"))]
+            ProfilePolicy::SupervisedListing => nlm::supervised_listing_profile(adapter),
+        };
+        let (profile, ready) = match classified {
+            Ok(value) => value,
             Err(gate) => {
                 observe(gate);
                 continue;
             }
         };
-        observe(PreflightGate::Ready);
+        observe(ready);
         let guid_len = row
             .Alias
             .iter()
@@ -311,7 +365,8 @@ fn interfaces_observed(mut observe: impl FnMut(PreflightGate)) -> io::Result<Vec
             index: row.InterfaceIndex,
             adapter,
             ndis_network: guid(row.NetworkGuid),
-            nlm,
+            profile_policy: policy,
+            profile,
         });
     }
     out.sort_by_key(Selection::id);
@@ -322,12 +377,13 @@ fn interfaces_observed(mut observe: impl FnMut(PreflightGate)) -> io::Result<Vec
 pub struct MonitoredHost {
     host: Arc<Host>,
     monitor: LinkMonitor,
+    allow_accept: bool,
     #[cfg(all(feature = "windows-discovery-qa", debug_assertions))]
     selected: Selection,
 }
 impl MonitoredHost {
     pub fn try_accept(&self) -> io::Result<Option<crate::PendingHost>> {
-        if self.monitor.is_revoked() {
+        if !self.allow_accept || self.monitor.is_revoked() {
             return Err(io::Error::new(
                 io::ErrorKind::ConnectionRefused,
                 "Windows LAN route was revoked",
@@ -346,8 +402,31 @@ mod tests {
     use windows_sys::Win32::NetworkManagement::IpHelper::IF_TYPE_ETHERNET_CSMACD;
 
 
+    #[cfg(all(debug_assertions, feature = "windows-discovery-physical-proof"))]
     #[test]
-    fn only_physical_wifi_is_eligible_before_private_profile_and_route_checks() {
+    fn windows_discovery_unknown_profile_still_requires_same_network_and_has_no_pairing_start() {
+        let selection = Selection {
+            address: Ipv4Addr::new(192, 168, 2, 17),
+            prefix: 24,
+            label: String::new(),
+            luid: 13,
+            index: 17,
+            adapter: (31, 0, 0, [0; 8]),
+            ndis_network: (47, 0, 0, [0; 8]),
+            profile_policy: ProfilePolicy::SupervisedListing,
+            profile: ProfileIdentity::QaProfileUnknown,
+        };
+        let same_address_different_wifi = Selection {
+            ndis_network: (73, 0, 0, [0; 8]),
+            ..selection.clone()
+        };
+        assert!(!selection.same_link(&same_address_different_wifi));
+        assert!(selection.start().is_err());
+        assert!(select_from(&selection.id(), vec![selection.clone(), same_address_different_wifi]).is_err());
+    }
+
+    #[test]
+    fn windows_discovery_only_physical_wifi_is_eligible_before_private_profile_and_route_checks() {
         let mut row: MIB_IF_ROW2 = unsafe { zeroed() };
         row.InterfaceAndOperStatusFlags._bitfield = 0b0000_0101;
         row.Type = IF_TYPE_IEEE80211;
@@ -356,8 +435,15 @@ mod tests {
         row.AdminStatus = NET_IF_ADMIN_STATUS_UP;
         row.MediaConnectState = MediaConnectStateConnected;
         row.PhysicalAddressLength = 6;
-        row.NetworkGuid.data1 = 1;
+        row.InterfaceGuid.data1 = 1;
+        row.NetworkGuid.data1 = 2;
         assert!(link_is_physical(&row));
+        row.InterfaceGuid.data1 = 0;
+        assert!(!link_is_physical(&row));
+        row.InterfaceGuid.data1 = 1;
+        row.NetworkGuid.data1 = 0;
+        assert!(!link_is_physical(&row));
+        row.NetworkGuid.data1 = 2;
         row.Type = IF_TYPE_ETHERNET_CSMACD;
         assert!(!link_is_physical(&row));
         row.Type = IF_TYPE_IEEE80211;
