@@ -1,0 +1,40 @@
+name: MONOLINK Windows verified candidate readme rezip
+on:
+  push:
+    branches: [qa/monolink-windows-gui-release-repack]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify-and-stage:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/monolink-windows-gui-release-repack'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Repackage instructions while preserving the exact launch-tested EXE
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python tests/windows/monolink-gui-qa-release-repack.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = Join-Path $env:RUNNER_TEMP 'monolink-windows-gui-release-repack/MONOLINK-Windows-Nearby-GUI-QA.zip'
+          $verify = Join-Path $env:RUNNER_TEMP 'monolink-windows-gui-authenticode-proof'
+          [IO.Compression.ZipFile]::ExtractToDirectory($archive, $verify)
+          $signature = Get-AuthenticodeSignature -FilePath (Join-Path $verify 'MONOLINK-Nearby-GUI-QA.exe')
+          if ($signature.Status -ne 'NotSigned' -or $null -ne $signature.SignerCertificate) { throw 'Repacked executable Authenticode status mismatch.' }
+          Remove-Item -Recurse -Force $verify
+      - name: Stage the verified Windows ZIP and receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: monolink-windows-gui-release-repack-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/monolink-windows-gui-release-repack/MONOLINK-Windows-Nearby-GUI-QA.zip
+            ${{ runner.temp }}/monolink-windows-gui-release-repack/windows-release-receipt.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
