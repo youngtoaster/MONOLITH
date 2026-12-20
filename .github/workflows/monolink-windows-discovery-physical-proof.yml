@@ -1,7 +1,7 @@
 name: MONOLINK Windows supervised discovery proof build QA
 on:
   push:
-    branches: [qa/monolink-windows-physical-discovery]
+    branches: [qa/monolink-windows-start-diagnostics]
 permissions:
   contents: read
 jobs:
@@ -21,6 +21,11 @@ jobs:
           cargo test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --lib --features windows-discovery-physical-proof windows_discovery
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --test windows_discovery_policy
+      - name: Exercise actual bare EXE and cmd preflight without discovery
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'crates/monolith-lan-transport/target/debug/examples/monolink-nearby-windows-qa.exe').Path
+          & ./tests/windows/monolink-nearby-startup-preflight.ps1 -Exe $exe
       - name: Reject optimized release builds of the private fixture
         shell: pwsh
         run: |

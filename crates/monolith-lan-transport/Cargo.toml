@@ -8,7 +8,7 @@ publish = false
 physical-device-qa = []
 windows-discovery-qa = ["windows-sys/Win32_NetworkManagement_Dns"]
 windows-discovery-dryrun-qa = ["windows-discovery-qa", "physical-device-qa"]
-windows-discovery-physical-proof = ["windows-discovery-dryrun-qa", "windows-sys/Win32_System_Console"]
+windows-discovery-physical-proof = ["windows-discovery-dryrun-qa", "windows-sys/Win32_System_Console", "windows-sys/Win32_UI_WindowsAndMessaging"]
 
 [dependencies]
 base64 = "0.22"

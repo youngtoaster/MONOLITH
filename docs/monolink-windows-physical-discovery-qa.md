@@ -58,3 +58,14 @@ Run in a normal interactive PowerShell window:
 Do not run as administrator. If Windows asks for a firewall exception,
 administrator approval or a protection override, cancel the run. Do not
 change settings for the test.
+
+## If it does not start
+
+Double-clicking the extracted EXE opens a native read-only preflight. It
+cannot open a listener or start discovery. From an ordinary console, the
+same status is available with `& .\monolink-nearby-windows-qa.exe --check-no-network`.
+It reports only a reason, not adapter names, network addresses, or device IDs.
+A Windows Public profile is intentionally refused. Do not run on any
+untrusted network or grant firewall, administrator, or protection exceptions.
+Only the separately supervised command above can enter the unchanged
+selection, START, and ADVERTISE confirmations.

@@ -43,8 +43,43 @@ impl Drop for Cleanup {
     }
 }
 
+fn startup_reason(args: &[String], input_terminal: bool, output_terminal: bool) -> Option<&'static str> {
+    if !matches!(args, [arg] if arg == INVOCATION) {
+        Some("Open the supervised tester from an ordinary interactive PowerShell or Command Prompt.")
+    } else if !input_terminal {
+        Some("Input is not an interactive console. Open ordinary PowerShell and run the tester there.")
+    } else if !output_terminal {
+        Some("Output is not an interactive console. Do not redirect or pipe the tester.")
+    } else {
+        None
+    }
+}
+
 fn allowed(args: &[String], input_terminal: bool, output_terminal: bool) -> bool {
-    input_terminal && output_terminal && matches!(args, [arg] if arg == INVOCATION)
+    startup_reason(args, input_terminal, output_terminal).is_none()
+}
+
+#[derive(Debug)]
+struct QaFailure(&'static str);
+impl std::fmt::Display for QaFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.0) }
+}
+impl std::error::Error for QaFailure {}
+
+fn qa_failure(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, QaFailure(message))
+}
+
+pub fn safe_failure_message(error: &io::Error) -> &'static str {
+    error.get_ref().and_then(|e| e.downcast_ref::<QaFailure>()).map(|e| e.0)
+        .unwrap_or("Discovery or withdrawal was not confirmed. Do not reuse this run.")
+}
+
+pub fn preflight() -> &'static str {
+    match super::qa_interfaces() {
+        Ok((_, status)) => status,
+        Err(_) => "Windows could not inspect network interfaces. No discovery was started.",
+    }
 }
 
 fn ask(input: &mpsc::Receiver<String>, prompt: &str, limit: Duration) -> io::Result<String> {
@@ -81,15 +116,24 @@ pub fn run() -> io::Result<()> {
         assert!(!allowed(&[INVOCATION.into()], true, false));
         assert!(!allowed(&[INVOCATION.into(), "extra".into()], true, true));
         assert!(allowed(&[INVOCATION.into()], true, true));
+        assert!(startup_reason(&[INVOCATION.into()], false, true).unwrap().starts_with("Input is not"));
+        assert!(startup_reason(&[INVOCATION.into()], true, false).unwrap().starts_with("Output is not"));
+        assert!(!safe_failure_message(&io::Error::other("secret adapter")).contains("secret"));
+        assert_eq!(safe_failure_message(&qa_failure("START was not approved.")), "START was not approved.");
         assert!(describe_without_registration(proof_scope(None, "A1B2C3D4").checked()).is_none());
         println!("No listener, DNS service or production capability invoked.");
         return Ok(());
     }
-    if !allowed(&args, io::stdin().is_terminal(), io::stdout().is_terminal()) {
-        return Err(denied());
+    if args == ["--check-no-network"] {
+        println!("{}", preflight());
+        println!("Read-only check. No listener or discovery started.");
+        return Ok(());
+    }
+    if let Some(reason) = startup_reason(&args, io::stdin().is_terminal(), io::stdout().is_terminal()) {
+        return Err(qa_failure(reason));
     }
     if unsafe { SetConsoleCtrlHandler(Some(ctrl), 1) } == 0 {
-        return Err(io::Error::last_os_error());
+        return Err(qa_failure("Windows refused the console stop handler. No discovery was started."));
     }
     let _cleanup = Cleanup;
     let (send, input) = mpsc::sync_channel(1);
@@ -100,25 +144,30 @@ pub fn run() -> io::Result<()> {
         }
     });
 
-    let selections = super::interfaces()?;
-    if selections.is_empty() { return Err(denied()); }
+    let (selections, status) = super::qa_interfaces()
+        .map_err(|_| qa_failure("Windows could not inspect network interfaces. No discovery was started."))?;
+    if selections.is_empty() { return Err(qa_failure(status)); }
     println!("MONOLINK Nearby QA — synthetic fixture only. No guest pairing is supported.");
     for (i, selected) in selections.iter().enumerate() {
         // Local console only; not included in the service name, TXT or output artifact.
         println!("{}: {}", i + 1, selected.address);
     }
-    let slot = ask(&input, "Select the trusted private Wi-Fi number:", Duration::from_secs(30))?
+    let slot = ask(&input, "Select the trusted private Wi-Fi number:", Duration::from_secs(30))
+        .map_err(|_| qa_failure("No Wi-Fi selection was confirmed. No discovery was started."))?
         .trim().parse::<usize>().ok().and_then(|n| n.checked_sub(1))
-        .and_then(|i| selections.get(i)).ok_or_else(denied)?;
-    if ask(&input, "Type START to bind the existing guarded test transport:", Duration::from_secs(15))?.trim() != START
+        .and_then(|i| selections.get(i)).ok_or_else(|| qa_failure("No eligible Wi-Fi number was selected."))?;
+    if ask(&input, "Type START to bind the existing guarded test transport:", Duration::from_secs(15))
+        .map_err(|_| qa_failure("START was not approved. No discovery was started."))?.trim() != START
         || STOPPING.load(Ordering::Acquire) {
-        return Err(denied());
+        return Err(qa_failure("START was not approved. No discovery was started."));
     }
     // The same start implementation used by the private hand-tested host.
     // No accept or protocol execution occurs; discard the unused invitation.
-    let selected = super::select(&slot.id())?;
-    if &selected != slot { return Err(denied()); }
-    let (host, _unused_invitation) = selected.start()?;
+    let selected = super::select(&slot.id())
+        .map_err(|_| qa_failure("The selected Wi-Fi is no longer eligible. No discovery was started."))?;
+    if &selected != slot { return Err(qa_failure("The selected Wi-Fi changed. No discovery was started.")); }
+    let (host, _unused_invitation) = selected.start()
+        .map_err(|_| qa_failure("The guarded local listener could not start. No discovery was started."))?;
     drop(_unused_invitation);
     let result = offer_already_bound(&host, &input);
     host.stop();
@@ -132,9 +181,10 @@ fn offer_already_bound(host: &MonitoredHost, input: &mpsc::Receiver<String>) -> 
     let suffix = format!("{a:02X}{b:02X}{c:02X}{d:02X}");
     let confirmation = format!("{ADVERTISE} {suffix}");
     let prompt = format!("Type {confirmation} for a 25-second discovery proof (Enter stops):");
-    if ask(input, &prompt, Duration::from_secs(15))?.trim() != confirmation
+    if ask(input, &prompt, Duration::from_secs(15))
+        .map_err(|_| qa_failure("ADVERTISE was not approved. No discovery was started."))?.trim() != confirmation
         || STOPPING.load(Ordering::Acquire) {
-        return Err(denied());
+        return Err(qa_failure("ADVERTISE was not approved. No discovery was started."));
     }
     let scope = || proof_scope(Some(host), &suffix);
     let record = describe_without_registration(scope().checked()).ok_or_else(denied)?;
