@@ -1,0 +1,30 @@
+{
+  "productName": "MONOLINK Nearby QA",
+  "version": "0.1.0",
+  "identifier": "com.monolith.monolink.guiqa",
+  "build": {
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "MONOLINK Nearby QA",
+        "width": 680,
+        "height": 550,
+        "minWidth": 480,
+        "minHeight": 450,
+        "theme": "Dark"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self'; font-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "icons/icon.ico"
+    ]
+  }
+}

@@ -1,0 +1,32 @@
+name: MONOLINK private Windows GUI discovery proof
+on:
+  push:
+    branches: [qa/monolink-windows-gui-sealed]
+permissions:
+  contents: read
+jobs:
+  gui-verify-and-seal:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/monolink-windows-gui-sealed'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Build isolated GUI and exercise Windows launch without advertising
+        shell: pwsh
+        run: ./tests/windows/monolink-gui-qa-seal.ps1
+      - name: Upload ciphertext and sanitized receipt only
+        uses: actions/upload-artifact@v4
+        with:
+          name: monolink-windows-gui-sealed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/monolink-windows-gui-qa/tester.zip.cms
+            ${{ runner.temp }}/monolink-windows-gui-qa/receipt.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
