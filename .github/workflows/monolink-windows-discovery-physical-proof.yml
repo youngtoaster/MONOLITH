@@ -1,7 +1,7 @@
-name: MONOLINK Windows supervised Wi-Fi profile compatibility QA
+name: MONOLINK Windows native DNS status QA (non-publishing)
 on:
   push:
-    branches: [qa/monolink-windows-wifi-profile-advisory]
+    branches: [qa/monolink-native-dns-status-verify]
 permissions:
   contents: read
 jobs:
