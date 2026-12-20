@@ -172,9 +172,9 @@ try {
   Trace "Native process started; test session=$($app.SessionId), interactive=$([Environment]::UserInteractive), no CDP."
   $main = Wait-For {
     foreach ($entry in (Windows).GetEnumerator()) {
-      if ($entry.Value -eq 'Monolith DAW') { return $entry.Key }
+      if ($entry.Value -ceq 'MONOLITH') { return $entry.Key }
     }
-  } 25 'RUNTIME NOT VERIFIED: no visible Monolith DAW HWND'
+  } 25 'RUNTIME NOT VERIFIED: no visible HWND titled exactly MONOLITH'
   Trace "Main native HWND=$main"
   # The workspace button can already be in the UIA tree before the startup
   # dialog appears. RIFF is only offered after boot and when dialogs are clear.
