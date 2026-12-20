@@ -22,11 +22,11 @@ try {
     if (($text -join [Environment]::NewLine) -notmatch 'This read-only check did not start discovery') {
         throw 'No-network preflight text was not visible.'
     }
-    $button = $dialog.FindFirst(
+    $buttons = $dialog.FindAll(
         [System.Windows.Automation.TreeScope]::Descendants,
-        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, '1'))
-    if (!$button) { throw 'Preflight OK button was not exposed.' }
-    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button))
+    if ($buttons.Count -ne 1) { throw "Read-only preflight must have one dismissal button (found $($buttons.Count))." }
+    $buttons.Item(0).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     if (!$p.WaitForExit(5000) -or $p.ExitCode -ne 0) { throw 'Bare preflight did not close normally.' }
 } finally {
     if (!$p.HasExited) { Stop-Process -Id $p.Id -Force }
