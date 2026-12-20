@@ -1,0 +1,33 @@
+name: MONOLINK Windows GUI discovery release candidate
+on:
+  push:
+    branches: [qa/monolink-windows-gui-release-candidate]
+permissions:
+  contents: read
+jobs:
+  gui-verify-and-stage:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/monolink-windows-gui-release-candidate'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Build isolated GUI and exercise Windows launch without advertising
+        shell: pwsh
+        run: ./tests/windows/monolink-gui-qa-release-candidate.ps1
+      - name: Stage exactly the launch-verified Windows candidate and receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: monolink-windows-gui-release-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/monolink-windows-gui-release-candidate/MONOLINK-Windows-Nearby-GUI-QA.zip
+            ${{ runner.temp }}/monolink-windows-gui-release-candidate/windows-release-receipt.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
