@@ -1,0 +1,33 @@
+name: MONOLINK Windows Nearby adapter-profile sealed delivery
+on:
+  push:
+    branches: [qa/monolink-windows-nlm-sealed]
+permissions:
+  contents: read
+jobs:
+  build-seal:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/monolink-windows-nlm-sealed'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 6afb2668158e944fe0fe95b947734ac9ebc56770
+          path: verified-windows-proof
+          persist-credentials: false
+      - name: Build exact x64 debug EXE; verify native, CMD and inbox NLM read-only before sealing
+        shell: pwsh
+        run: ./tests/windows/seal-nearby-nlm-windows.ps1
+      - name: Upload ciphertext and sanitized receipt only
+        uses: actions/upload-artifact@v4
+        with:
+          name: monolink-windows-nlm-sealed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/monolink-windows-nlm-sealed/monolink-windows-nlm.zip.cms
+            ${{ runner.temp }}/monolink-windows-nlm-sealed/sealed-nlm-receipt.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
