@@ -1,0 +1,33 @@
+name: MONOLINK Windows Nearby diagnostic sealed delivery
+on:
+  push:
+    branches: [qa/monolink-windows-start-diagnostics-sealed]
+permissions:
+  contents: read
+jobs:
+  build-seal:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/monolink-windows-start-diagnostics-sealed'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 79d14461022332a8fdf500e8210a88dddaccf7fa
+          path: verified-windows-proof
+          persist-credentials: false
+      - name: Build exact x64 debug EXE; verify native and CMD offline before sealing
+        shell: pwsh
+        run: ./tests/windows/seal-nearby-diagnostics-windows.ps1
+      - name: Upload ciphertext and sanitized receipt only
+        uses: actions/upload-artifact@v4
+        with:
+          name: monolink-windows-start-diagnostics-sealed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/monolink-windows-start-diagnostics-sealed/monolink-windows-start-diagnostics.zip.cms
+            ${{ runner.temp }}/monolink-windows-start-diagnostics-sealed/sealed-diagnostics-receipt.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
