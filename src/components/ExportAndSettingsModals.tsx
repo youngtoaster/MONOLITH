@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { setDiscordDawPresence, useDiscordDawPresence } from '../engine/discordDawPresence';
 import { UpdatesPage } from './UpdatesPage';
+import { MonoLinkInAppListingQa } from './MonoLinkInAppListingQa';
 import { auxFeedbackTrack } from '../engine/auxRouting';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { RECORDING_AUDIO_SETTINGS_LOCK, useDawStore } from '../store/useDawStore';
@@ -899,7 +900,7 @@ export const AudioSettingsModal: React.FC = () => {
             </div>
           </section>
       </>}
-      {page === 'Updates' && <UpdatesPage />}
+      {page === 'Updates' && <><UpdatesPage />{open && <MonoLinkInAppListingQa />}</>}
       {/* Invite to Session — Real-Time Multiplayer Collaboration */}
       {MULTIPLAYER_ENABLED && page === 'Collaboration' && <div
         data-testid="invite-session-section"

@@ -10,6 +10,8 @@ studio-link-native-qa = ["dep:monolith-lan-transport"]
 monolink-windows-physical-qa = ["studio-link-native-qa", "monolith-lan-transport/physical-device-qa"]
 monolink-windows-discovery-dryrun-qa = ["monolink-windows-physical-qa", "monolith-lan-transport/windows-discovery-dryrun-qa"]
 
+monolink-windows-in-app-qa = ["dep:monolith-lan-transport", "monolith-lan-transport/windows-discovery-physical-proof"]
+
 [lib]
 name = "monolith_daw_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]

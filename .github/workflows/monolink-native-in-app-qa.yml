@@ -1,0 +1,41 @@
+name: MONOLITH private in-app native listing QA
+on:
+  push:
+    branches: [qa/monolink-native-in-app-verify]
+permissions:
+  contents: read
+jobs:
+  compile-and-off-gates:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/qa/monolink-native-in-app-verify'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Frontend lint and production build
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+      - name: Run native inactive and ambiguity gates without advertising
+        shell: pwsh
+        run: cargo test --locked --manifest-path crates/monolith-lan-transport/Cargo.toml --lib --features windows-discovery-physical-proof windows_discovery_in_app_
+      - name: Compile actual private Windows DAW with native Start and Stop
+        shell: pwsh
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --lib --features monolink-windows-in-app-qa
+      - name: Reject the discovery feature in optimized product builds
+        shell: pwsh
+        run: |
+          $log = & cargo check --release --locked --manifest-path src-tauri/Cargo.toml --lib --features monolink-windows-in-app-qa 2>&1 | Out-String
+          if ($LASTEXITCODE -eq 0 -or $log -notmatch 'discovery.*(debug|QA)|debug.*(QA|fixture)') { throw 'Expected debug-only compiler gate.' }
+      - name: Lockfiles remain unchanged
+        shell: pwsh
+        run: git diff --exit-code -- src-tauri/Cargo.lock crates/monolith-lan-transport/Cargo.lock package-lock.json

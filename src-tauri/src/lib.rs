@@ -1573,6 +1573,9 @@ fn create_app_state() -> AppState {
 
 #[cfg(all(feature = "monolink-windows-physical-qa", not(all(windows, debug_assertions))))]
 compile_error!("The MonoLink Windows physical-device feature is for debug Windows tester builds only.");
+#[cfg(all(feature="monolink-windows-in-app-qa",not(all(windows,debug_assertions))))]
+compile_error!("The in-app MONOLINK listing proof is for private debug Windows builds only.");
+mod monolink_listing_qa;
 
 // Public builds and disabled integration QA never expose hosting.
 #[cfg(not(all(feature = "monolink-windows-physical-qa", windows, debug_assertions)))]
@@ -1690,6 +1693,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::Focused(false)) {
+                monolink_listing_qa::stop_all();
+            }
             #[cfg(feature = "studio-link-native-qa")]
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 use tauri::Manager;
@@ -1710,6 +1716,10 @@ pub fn run() {
         .manage(discord_daw_presence::DawDiscordPresence::default())
         .invoke_handler(tauri::generate_handler![
             get_lan_native_capability,
+            monolink_listing_qa::monolink_listing_capability,
+            monolink_listing_qa::monolink_listing_start,
+            monolink_listing_qa::monolink_listing_status,
+            monolink_listing_qa::monolink_listing_stop,
             discord_daw_presence::get_discord_daw_presence_capability,
             discord_daw_presence::set_discord_daw_presence,
             start_telemetry_stream,
@@ -1812,6 +1822,7 @@ pub fn run() {
             #[cfg(feature = "studio-link-native-qa")]
             if matches!(event, tauri::RunEvent::Exit) { lan_ipc::app_close(app); }
             if matches!(event, tauri::RunEvent::Exit) {
+                monolink_listing_qa::stop_all();
                 let presence = app.state::<discord_daw_presence::DawDiscordPresence>();
                 tauri::async_runtime::block_on(presence.shutdown());
             }

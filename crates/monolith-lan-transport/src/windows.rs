@@ -455,3 +455,7 @@ mod tests {
 #[cfg(all(debug_assertions, feature = "windows-discovery-physical-proof"))]
 #[path = "windows_discovery_physical.rs"]
 pub mod nearby_windows_qa;
+
+#[cfg(all(debug_assertions, feature = "windows-discovery-physical-proof"))]
+#[path = "windows_in_app_listing.rs"]
+pub mod in_app_listing;
