@@ -2,6 +2,8 @@
 """Exercise MONOLINK's real Connect dialog in an offline disposable emulator."""
 import argparse
 from pathlib import Path
+import re
+import unicodedata
 import sys
 
 from installed_smoke import PreviewEmulator, smoke
@@ -29,16 +31,37 @@ def main():
             labels = {value for node in nodes for value in (node.text, node.description)}
             return APP_LABEL in labels and smoke.app_view(nodes) and smoke.control(nodes, "Connect")
 
+        seen = set()
+        markers = {
+            "heading": "Connect to Windows",
+            "offline": "Couldn’t search this Wi-Fi. Check the connection and try again.",
+            "permission": "MONOLINK doesn’t have local-network access.",
+            "idle": "Ready to search your Wi-Fi.",
+            "searching": "Looking for MONOLITH studios",
+            "none": "No studios found.",
+            "close": "Close",
+            "retry": "Search again",
+        }
+
+        def norm(value):
+            return " ".join(unicodedata.normalize("NFKC", value).replace("’", "'").split())
+
         def offline_dialog():
             nodes = report.trees()
             labels = {value for node in nodes for value in (node.text, node.description)}
             forbidden = {"Pair with Windows", "Codes match · Pair", "Save Project"}
-            return ("Connect to Windows" in labels
-                    and "Couldn’t search this Wi-Fi. Check the connection and try again." in labels
-                    and not forbidden.intersection(labels)
-                    and not any(value.startswith("MONOLITH Studio ") for value in labels)
-                    and smoke.control(nodes, "Close")
-                    and smoke.control(nodes, "Search again"))
+            normalized = {norm(value) for value in labels}
+            found = {key for key, phrase in markers.items()
+                     if any(norm(phrase) in value for value in normalized)}
+            status = any(norm(markers["offline"]) in value for value in normalized)
+            close = smoke.control(nodes, re.compile(r"^Close(?:,.*)?$"))
+            retry = smoke.control(nodes, re.compile(r"^Search again(?:,.*)?$"))
+            forbidden_absent = not forbidden.intersection(labels) and not any(
+                value.startswith("MONOLITH Studio ") for value in labels)
+            seen.add(tuple(sorted(found | ({"close-control"} if close else set())
+                                  | ({"retry-control"} if retry else set())
+                                  | (set() if forbidden_absent else {"unexpected-result"}))))
+            return "heading" in found and status and forbidden_absent and close and retry
 
         for _ in range(2):
             smoke.wait(home, "standalone MONOLINK Connect entry", 90)
@@ -51,6 +74,8 @@ def main():
         print("PASS exact standalone Android APK: Connect checks the native Wi-Fi gate, never pairs/offers live project controls, and retries/closes offline.")
         return 0
     except smoke.Failure as exc:
+        if "seen" in locals():
+            print(f"Offline emulator UI markers observed (fixed labels only): {sorted(seen)}", file=sys.stderr)
         print(f"MONOLINK OFFLINE NEARBY QA FAILED: {exc}", file=sys.stderr)
         return 1
     finally:
