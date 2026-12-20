@@ -31,8 +31,15 @@ avdmanager create avd --force --name "$avd" --package 'system-images;android-35;
 test -s "$ANDROID_AVD_HOME/$avd.ini"
 test -r "$ANDROID_AVD_HOME/$avd.avd/config.ini"
 "$emulator" -list-avds | grep -Fx "$avd"
+# Match the preview's working ANGLE profile. The legacy SwiftShader
+# backend crashes QEMU during WebView startup on the hosted runner.
+if [[ "$profile" == phone ]]; then
+  # Preserve density-independent dimensions while reducing software rendering load.
+  sed -i 's/^hw.lcd.width=.*/hw.lcd.width=540/;s/^hw.lcd.height=.*/hw.lcd.height=1200/;s/^hw.lcd.density=.*/hw.lcd.density=210/' "$ANDROID_AVD_HOME/$avd.avd/config.ini"
+fi
+ulimit -c 0
 log="$RUNNER_TEMP/monolith-android-emulator-$profile.log"
-"$emulator" -avd "$avd" -port 5554 -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$log" 2>&1 &
+"$emulator" -avd "$avd" -port 5554 -no-window -noaudio -no-boot-anim -no-snapshot -memory 3072 -cores 2 -gpu swangle -feature -Vulkan >"$log" 2>&1 &
 pid=$!
 device=emulator-5554
 cleanup() {
