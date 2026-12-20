@@ -1,0 +1,182 @@
+name: Publish verified MONOLINK discovery preview
+on:
+  push:
+    branches: [release/monolink-discovery-preview-1]
+    paths: [.github/workflows/publish-monolink-discovery-preview-1.yml]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: monolink-discovery-v0.1.0-preview.1
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/release/monolink-discovery-preview-1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: monolink-discovery-v0.1.0-preview.1
+      WIN_LAUNCH_RUN: '50648470571'
+      WIN_LAUNCH_HEAD: 'ddab17d5e9c1e24a552f616b67eabaf4fc447acb'
+      WIN_LAUNCH_ARTIFACT: '17374893987'
+      WIN_LAUNCH_ARCHIVE_SHA: '51b3caa856c2537e79552aa2c468b41d914be01957d1444c039b983a98ba2536'
+      WIN_LAUNCH_ZIP_SHA: '615ec3f281dce4ad921355f87747512dfd28b94dda55fa54cfa8056439b6e494'
+      WIN_RUN: '50648877219'
+      WIN_HEAD: '690c543b3d6c27f89a52121d4a3f85465eb2953a'
+      WIN_REF: 'qa/monolink-windows-gui-release-repack'
+      WIN_WORKFLOW: '.github/workflows/monolink-windows-gui-release-repack.yml'
+      WIN_JOB: 'verify-and-stage'
+      WIN_PROOF_STEP: 'Repackage instructions while preserving the exact launch-tested EXE'
+      WIN_UPLOAD_STEP: 'Stage the verified Windows ZIP and receipt'
+      WIN_ARTIFACT: '17375147775'
+      WIN_ARTIFACT_NAME: 'monolink-windows-gui-release-repack-50648877219-1'
+      WIN_ARCHIVE_SHA: '9c39d292968b9f011ce91b9b0b1be7954ee3c7e4267de1eca26ad31d8f23f1da'
+      WIN_PAYLOAD: 'MONOLINK-Windows-Nearby-GUI-QA.zip'
+      WIN_PAYLOAD_SHA: '4ab5627e94d1afd89e66f312096b90228d674e7d6f7717aa5e7c74ea49bf432a'
+      WIN_EXE_SHA: 'ef2196ca736f7605f4fba48389131bfbbc0278dfd04ca9305e6fda0205cc7216'
+      WIN_RECEIPT: 'windows-release-receipt.json'
+      WIN_RECEIPT_SHA: '016dab6957974ecfeebaf92db5afa2600be3252ebac1257d463bada1ac883fa3'
+      ANDROID_RUN: '50649228331'
+      ANDROID_HEAD: '5c023fdb5687f7b6396c47e16080730fe4b4bfb3'
+      ANDROID_REF: 'qa/monolink-connect-android-candidate-verified'
+      ANDROID_WORKFLOW: '.github/workflows/monolink-connect-android-candidate.yml'
+      ANDROID_JOB: 'preview'
+      ANDROID_PROOF_STEP: 'Install and exercise the exact signed APK on an offline emulator'
+      ANDROID_UPLOAD_STEP: 'Upload qualified Android Connect QA candidate (no publish)'
+      ANDROID_ARTIFACT: '17375452260'
+      ANDROID_ARTIFACT_NAME: 'monolink-connect-android-candidate-5c023fdb5687f7b6396c47e16080730fe4b4bfb3-1'
+      ANDROID_ARCHIVE_SHA: '60b3bf3530e9d75d617f9890106187529bf215fdc706ea5b692711d326d0d4a3'
+      ANDROID_PAYLOAD: 'MONOLINK-Connect-QA-1.apk'
+      ANDROID_PAYLOAD_SHA: 'f3320fbfc3eb4fd5903683333ec3d12b0373a1f076e63b3f578cc0d201a34f54'
+      ANDROID_RECEIPT: 'receipt.json'
+      ANDROID_RECEIPT_SHA: '05ab09fbcde3d8d509b48b539f11d39042eb89c6ca862d3a9d5da89506e5832e'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify both completed jobs and exact release payloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          root="$RUNNER_TEMP/monolink-preview-publication"
+          mkdir "$root"
+          cp docs/MONOLINK-DISCOVERY-PREVIEW.md "$root/notes.md"
+          cd "$root"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$WIN_LAUNCH_RUN" | jq -e \
+            --arg head "$WIN_LAUNCH_HEAD" '.head_sha == $head and .head_branch == "qa/monolink-windows-gui-release-candidate" and .path == ".github/workflows/monolink-windows-gui-release-candidate.yml" and .event == "push" and .conclusion == "success"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$WIN_LAUNCH_RUN/jobs" | jq -e \
+            'any(.jobs[]; .name == "gui-verify-and-stage" and .conclusion == "success" and any(.steps[]; .name == "Build isolated GUI and exercise Windows launch without advertising" and .conclusion == "success") and any(.steps[]; .name == "Stage exactly the launch-verified Windows candidate and receipt" and .conclusion == "success"))' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$WIN_LAUNCH_ARTIFACT" | jq -e \
+            --arg head "$WIN_LAUNCH_HEAD" --arg digest "sha256:$WIN_LAUNCH_ARCHIVE_SHA" --argjson run "$WIN_LAUNCH_RUN" \
+            '.expired == false and .digest == $digest and .workflow_run.id == $run and .workflow_run.head_sha == $head' >/dev/null
+          for p in WIN ANDROID; do
+            pick() { local n="${p}_$1"; printf '%s' "${!n}"; }
+            run="$(pick RUN)"; head="$(pick HEAD)"; id="$(pick ARTIFACT)"
+            [[ "$run" =~ ^[0-9]+$ && "$id" =~ ^[0-9]+$ && "$head" =~ ^[0-9a-f]{40}$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e \
+              --arg head "$head" --arg branch "$(pick REF)" --arg flow "$(pick WORKFLOW)" \
+              '.head_sha == $head and .head_branch == $branch and .path == $flow and .event == "push" and .status == "completed" and .conclusion == "success"' >/dev/null
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" | jq -e \
+              --arg job "$(pick JOB)" --arg proof "$(pick PROOF_STEP)" --arg upload "$(pick UPLOAD_STEP)" \
+              'any(.jobs[]; .name == $job and .conclusion == "success" and any(.steps[]; .name == $proof and .conclusion == "success") and any(.steps[]; .name == $upload and .conclusion == "success"))' >/dev/null
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" | jq -e \
+              --arg name "$(pick ARTIFACT_NAME)" --arg head "$head" --arg digest "sha256:$(pick ARCHIVE_SHA)" --argjson run "$run" \
+              '.name == $name and .expired == false and .digest == $digest and .workflow_run.id == $run and .workflow_run.head_sha == $head' >/dev/null
+            curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 180 \
+              -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$p.zip"
+            printf '%s  %s\n' "$(pick ARCHIVE_SHA)" "$p.zip" | sha256sum --check --strict
+          done
+          python3 - <<'PY'
+          import hashlib, io, json, os, re, struct
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          env = os.environ
+          def digest(data): return hashlib.sha256(data).hexdigest()
+          for platform, extension in (("WIN", "windows-x64.zip"), ("ANDROID", "android.apk")):
+              payload, receipt = (env[f"{platform}_{i}"] for i in ("PAYLOAD", "RECEIPT"))
+              filename = "MONOLINK-Discovery-0.1.0-preview.1-" + extension
+              with ZipFile(platform + ".zip") as z:
+                  assert sorted(z.namelist()) == sorted([payload, receipt]), z.namelist()
+                  assert 500_000 < z.getinfo(payload).file_size < 350_000_000
+                  assert 10 < z.getinfo(receipt).file_size < 32_768
+                  raw = z.read(receipt)
+                  data = z.read(payload)
+              for field, content in (("PAYLOAD", data), ("RECEIPT", raw)):
+                  expected = env[f"{platform}_{field}_SHA"]
+                  assert re.fullmatch(r"[0-9a-f]{64}", expected) and digest(content) == expected
+              r = json.loads(raw.decode("utf-8-sig"))
+              assert isinstance(r, dict)
+              with ZipFile(io.BytesIO(data)) as inside:
+                  if platform == "WIN":
+                      assert r["source_commit"] == "78716589d3f0d03154dd837ec0ebc06e5176def8"
+                      assert r["source_tree"] == "71152176ec9fd68336f27b76fc76c22744b64ed6"
+                      assert r["package_commit"] == env["WIN_HEAD"] and str(r["run_id"]) == env["WIN_RUN"]
+                      assert r["launch_package_commit"] == env["WIN_LAUNCH_HEAD"] and str(r["launch_run_id"]) == env["WIN_LAUNCH_RUN"]
+                      assert str(r["launch_artifact_id"]) == env["WIN_LAUNCH_ARTIFACT"] and r["launch_zip_sha256"] == env["WIN_LAUNCH_ZIP_SHA"]
+                      assert r["launch_artifact_sha256"] == env["WIN_LAUNCH_ARCHIVE_SHA"]
+                      assert r["asset_name"] == payload and r["asset_bytes"] == len(data) and r["zip_sha256"] == digest(data)
+                      assert r["authenticode_status"] == "NotSigned" and r["architecture"] == "x64" and r["pe_subsystem"] == "WINDOWS_GUI"
+                      assert r["gui_launch_verified"] is True and all(r[k] is False for k in ("discovery_started", "pairing_supported", "project_access_supported"))
+                      exe = "MONOLINK-Nearby-GUI-QA.exe"
+                      assert sorted(inside.namelist()) == sorted([exe, "START HERE.txt"]), inside.namelist()
+                      assert 1_000_000 < inside.getinfo(exe).file_size < 700_000_000
+                      bin_data = inside.read(exe)
+                      assert digest(bin_data) == env["WIN_EXE_SHA"] == r["exe_sha256"] and len(bin_data) == r["exe_bytes"] and bin_data[:2] == b"MZ"
+                      offset = struct.unpack_from("<I", bin_data, 60)[0]
+                      assert bin_data[offset:offset+4] == b"PE\0\0"
+                      assert struct.unpack_from("<H", bin_data, offset + 4)[0] == 0x8664
+                      assert struct.unpack_from("<H", bin_data, offset + 24 + 68)[0] == 2
+                  else:
+                      assert r["package"] == "com.monolith.monolink.connectqa" and r["launcherLabel"] == "MONOLINK Connect QA"
+                      assert r["asset"] == payload and r["bytes"] == len(data) and r["sha256"] == digest(data)
+                      assert r["source"] == "f5183dbb7039fc6ea7a4d07a1743ac39edfdc33f" and r["sourceTree"] == "44d62469b4ee831d8becdb4d3977dd1d49f118e9"
+                      assert r["stagingCommit"] == env["ANDROID_HEAD"] and str(r["workflowRun"]) == env["ANDROID_RUN"]
+                      assert r["installedEmulatorApi"] == 35 and r["installedEmulatorAbi"] == "x86_64"
+                      assert r["persistentConnectVerified"] is True and r["testOnly"] is True and r["disposableSigner"] is True
+                      assert r["pairingEnabled"] is False and r["physicalWifiVerified"] is False
+                      assert re.fullmatch(r"[0-9a-f]{64}", r["signerSha256"])
+                      assert {"AndroidManifest.xml", "classes.dex"} <= set(inside.namelist())
+              Path(filename).write_bytes(data)
+          PY
+      - name: Publish verified assets together as a non-latest prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/monolink-preview-publication"
+          status=0
+          git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG" >/dev/null || status=$?
+          test "$status" = 2
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > existing-tags.txt
+          if grep -Fxq "$TAG" existing-tags.txt; then echo 'An existing draft or release will not be overwritten.' >&2; exit 1; fi
+          prior="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          windows="MONOLINK-Discovery-0.1.0-preview.1-windows-x64.zip"
+          android="MONOLINK-Discovery-0.1.0-preview.1-android.apk"
+          gh release create "$TAG" "$windows" "$android" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "MONOLINK Discovery Preview 0.1.0-preview.1" --notes-file notes.md --draft --prerelease --latest=false
+          id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id")"
+          [[ "$id" =~ ^[0-9]+$ ]]
+          verify() {
+            local draft="$1" phase="$2"
+            gh api "repos/$GITHUB_REPOSITORY/releases/$id" > "$phase.json"
+            jq -e --arg tag "$TAG" --arg sha "$GITHUB_SHA" --argjson draft "$draft" \
+              '.draft == $draft and .prerelease and .tag_name == $tag and .target_commitish == $sha and (.assets | length == 2)' "$phase.json" >/dev/null
+            for asset in "$windows" "$android"; do
+              local expected="sha256:$(sha256sum "$asset" | cut -d' ' -f1)"
+              jq -e --arg asset "$asset" --arg expected "$expected" \
+                'any(.assets[]; .name == $asset and .digest == $expected and .state == "uploaded")' "$phase.json" >/dev/null
+            done
+          }
+          verify true draft
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=true --latest=false
+          verify false published
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$prior"
+          for asset in "$windows" "$android"; do
+            curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 2 --max-time 180 \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$asset" -o "public-$asset"
+            cmp "$asset" "public-$asset"
+          done
