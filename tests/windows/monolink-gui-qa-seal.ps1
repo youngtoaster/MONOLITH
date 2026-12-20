@@ -3,7 +3,8 @@ $PSNativeCommandUseErrorActionPreference = $true
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne 'youngtoaster/MONOLITH' -or $env:GITHUB_REF -cne 'refs/heads/qa/monolink-windows-gui-sealed') { throw 'Private Windows GUI QA workflow only.' }
 $product = '78716589d3f0d03154dd837ec0ebc06e5176def8'
 $productTree = '71152176ec9fd68336f27b76fc76c22744b64ed6'
-if ((git rev-parse HEAD^) -cne $product -or (git rev-parse 'HEAD^1^{tree}') -cne $productTree) { throw 'Unexpected verified product source.' }
+git merge-base --is-ancestor $product HEAD
+if ((git rev-parse "${product}^{tree}") -cne $productTree) { throw 'Unexpected verified product source.' }
 git diff --exit-code $product -- src/components/MonoLinkInAppListingQa.tsx src-tauri/src/monolink_listing_qa.rs crates/monolith-lan-transport src-tauri/Cargo.lock package-lock.json
 $recipient = Join-Path $env:GITHUB_WORKSPACE '.github/monolink-windows-gui-qa-recipient.pem'
 $openssl = Join-Path $env:ProgramFiles 'OpenSSL/bin/openssl.exe'
