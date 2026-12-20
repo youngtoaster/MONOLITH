@@ -38,6 +38,7 @@ def main():
             "permission": "MONOLINK doesn’t have local-network access.",
             "idle": "Ready to search your Wi-Fi.",
             "searching": "Looking for MONOLITH studios",
+            "interrupted": "Search stopped.",
             "none": "No studios found.",
             "close": "Close",
             "retry": "Search again",
@@ -53,7 +54,7 @@ def main():
             normalized = {norm(value) for value in labels}
             found = {key for key, phrase in markers.items()
                      if any(norm(phrase) in value for value in normalized)}
-            status = any(norm(markers["offline"]) in value for value in normalized)
+            status = bool({"offline", "interrupted", "none"}.intersection(found))
             close = smoke.control(nodes, re.compile(r"^Close(?:,.*)?$"))
             retry = smoke.control(nodes, re.compile(r"^Search again(?:,.*)?$"))
             forbidden_absent = not forbidden.intersection(labels) and not any(
@@ -67,11 +68,13 @@ def main():
             smoke.wait(home, "standalone MONOLINK Connect entry", 90)
             report.tap_control("Connect")
             smoke.wait(offline_dialog, "Connect automatically checks native Wi-Fi and fails closed offline", 40)
-            report.tap_control("Search again")
-            smoke.wait(offline_dialog, "Retry stays offline without showing pairing", 40)
-            report.tap_control("Close")
+            if home():
+                raise smoke.Failure("Connect returned home without explicit dismissal.")
+            report.tap_control(re.compile(r"^Search again(?:,.*)?$"))
+            smoke.wait(offline_dialog, "Retry leaves Connect open through the terminal result", 40)
+            report.tap_control(re.compile(r"^Close(?:,.*)?$"))
         smoke.wait(home, "MONOLINK returns to its home view", 40)
-        print("PASS exact standalone Android APK: Connect checks the native Wi-Fi gate, never pairs/offers live project controls, and retries/closes offline.")
+        print("PASS exact standalone Android APK: Connect stays open through terminal Wi-Fi status and retry, never offers pairing or project controls, and closes explicitly.")
         return 0
     except smoke.Failure as exc:
         if "seen" in locals():

@@ -58,7 +58,8 @@ export function MonoLink({ adapter, wordmarkUrl, discovery }: { adapter?: MonoLi
     </header>
 
     <main className="monolink-main">
-      {connected && adapter ? <>
+      {discovery && nearbyOpen ? <MonoLinkNearby adapter={discovery} close={() => setNearbyOpen(false)} />
+        : connected && adapter ? <>
         <nav className="monolink-nav" aria-label="MONOLINK view">
           <button type="button" aria-pressed={mode === 'controls'} onClick={() => setMode('controls')}>
             <SlidersHorizontal size={20} aria-hidden="true" /> Companion
@@ -101,7 +102,6 @@ export function MonoLink({ adapter, wordmarkUrl, discovery }: { adapter?: MonoLi
       </section>}
     </main>
     <footer className="monolink-footer"><span>LOCAL WI-FI ONLY</span><span>No cloud relay · Windows keeps your project</span></footer>
-    {discovery && nearbyOpen && <MonoLinkNearby adapter={discovery} close={() => setNearbyOpen(false)} />}
     <LanPairingDialog open={capable && dialogOpen} capable={capable} state={state.pairing}
       onClose={() => {
         setDialogOpen(false);

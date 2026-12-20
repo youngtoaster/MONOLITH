@@ -33,7 +33,7 @@ final class NearbyWifiDiscovery {
     private static final long PULSE_MS = 400L;
     private static final String LOCAL_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK";
 
-    enum State { SCANNING, STOPPED, PERMISSION_REQUIRED, UNAVAILABLE }
+    enum State { SCANNING, STOPPED, FINISHED, PERMISSION_REQUIRED, UNAVAILABLE }
 
     interface Observer {
         // Generic label, transient candidate ID and remaining TTL only.
@@ -285,8 +285,12 @@ final class NearbyWifiDiscovery {
 
     private boolean valid(Scan scan) {
         if (current != scan) return false;
-        if (!foreground.getAsBoolean() || SystemClock.elapsedRealtime() >= scan.deadline) {
+        if (!foreground.getAsBoolean()) {
             finish(scan, State.STOPPED);
+            return false;
+        }
+        if (SystemClock.elapsedRealtime() >= scan.deadline) {
+            finish(scan, State.FINISHED);
             return false;
         }
         if (!hasPermission()) {

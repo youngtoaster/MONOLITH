@@ -61,6 +61,7 @@ class MonoLinkNearbyPlugin(private val activity: Activity) : Plugin(activity) {
             phase = when (state) {
                 NearbyWifiDiscovery.State.SCANNING -> "scanning"
                 NearbyWifiDiscovery.State.STOPPED -> "stopped"
+                NearbyWifiDiscovery.State.FINISHED -> "finished"
                 NearbyWifiDiscovery.State.PERMISSION_REQUIRED -> "permission"
                 NearbyWifiDiscovery.State.UNAVAILABLE -> "unavailable"
             }

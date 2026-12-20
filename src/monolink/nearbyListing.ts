@@ -1,5 +1,5 @@
 export type NearbyCandidate = { candidateId: string; label: string; expiresAt: number };
-export type NearbyState = { phase: 'idle' | 'none' | 'searching' | 'permission' | 'error' }
+export type NearbyState = { phase: 'idle' | 'none' | 'searching' | 'permission' | 'interrupted' | 'error' }
   | { phase: 'results'; candidates: readonly NearbyCandidate[] };
 export interface NearbyListing {
   getState(): NearbyState;
@@ -23,7 +23,7 @@ type Timers = {
 };
 
 type Sample = {
-  phase: 'scanning' | 'stopped' | 'permission' | 'unavailable';
+  phase: 'scanning' | 'stopped' | 'finished' | 'permission' | 'unavailable';
   candidates: readonly NearbyCandidate[];
 };
 
@@ -36,7 +36,7 @@ function exactly(value: unknown, keys: string[]): value is Record<string, unknow
 function readFrame(raw: unknown, scanId: string, receivedAt: number, elapsed: number): Sample | undefined {
   if (!exactly(raw, ['scanId', 'phase', 'rows']) || raw.scanId !== scanId || !Array.isArray(raw.rows) ||
       raw.rows.length > 8 || (raw.phase !== 'scanning' && raw.phase !== 'stopped' &&
-       raw.phase !== 'permission' && raw.phase !== 'unavailable') ||
+       raw.phase !== 'finished' && raw.phase !== 'permission' && raw.phase !== 'unavailable') ||
       (raw.phase !== 'scanning' && raw.rows.length !== 0) ||
       !Number.isFinite(receivedAt) || !Number.isFinite(elapsed) || elapsed < 0) return;
   const candidates: NearbyCandidate[] = [];
@@ -103,7 +103,8 @@ export async function probeNearbyListing(invoke: Invoke, timers: Timers = {}): P
       if (active !== run) return;
       const frame = readFrame(raw, run.id, wall(), mono() - start);
       if (!frame) throw new Error('Invalid nearby frame.');
-      if (frame.phase === 'stopped') { await close({ phase: 'none' }); return; }
+      if (frame.phase === 'finished') { await close({ phase: 'none' }); return; }
+      if (frame.phase === 'stopped') { await close({ phase: 'interrupted' }); return; }
       if (frame.phase === 'permission') { await close({ phase: 'permission' }); return; }
       if (frame.phase === 'unavailable') { await close({ phase: 'error' }); return; }
       publish(frame.candidates.length ? { phase: 'results', candidates: frame.candidates }

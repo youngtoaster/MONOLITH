@@ -82,7 +82,7 @@ test('nearby stop invalidates a still-pending native start, no follow-up poll or
 });
 
 test('nearby stops on OS permission and foreground/network-loss terminal notifications', async () => {
-  for (const [native, expected] of [['permission', 'permission'], ['unavailable', 'error'], ['stopped', 'none']]) {
+  for (const [native, expected] of [['permission', 'permission'], ['unavailable', 'error'], ['stopped', 'interrupted'], ['finished', 'none']]) {
     let tick: () => void = () => {};
     const stopped: string[] = [];
     const d = await probeNearbyListing(async name => {

@@ -33,6 +33,7 @@ struct Capability {
 enum Phase {
     Scanning,
     Stopped,
+    Finished,
     Permission,
     Unavailable,
 }

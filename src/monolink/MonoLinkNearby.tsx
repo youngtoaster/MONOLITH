@@ -3,11 +3,10 @@ import type { NearbyListing } from './nearbyListing';
 import './monolink-nearby.css';
 
 export function MonoLinkNearby({ adapter, close }: { adapter: NearbyListing; close: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
   const state = useSyncExternalStore(adapter.subscribe, adapter.getState);
   useEffect(() => {
-    const dialog = ref.current;
-    dialog?.showModal();
+    title.current?.focus();
     const stop = () => { void adapter.stop().catch(() => {}); };
     const onVisibility = () => { if (document.hidden) stop(); };
     if (!document.hidden) void adapter.search();
@@ -17,7 +16,6 @@ export function MonoLinkNearby({ adapter, close }: { adapter: NearbyListing; clo
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', stop);
       stop();
-      dialog?.close();
     };
   }, [adapter]);
 
@@ -30,11 +28,11 @@ export function MonoLinkNearby({ adapter, close }: { adapter: NearbyListing; clo
     results: 'Nearby studios found.',
     permission: 'MONOLINK doesn’t have local-network access.',
     error: 'Couldn’t search this Wi-Fi. Check the connection and try again.',
+    interrupted: 'Search stopped. Stay on the same Wi-Fi and try again.',
   }[state.phase];
 
-  return <dialog ref={ref} className="monolink-nearby" aria-labelledby="monolink-nearby-title"
-    onCancel={event => { event.preventDefault(); close(); }}>
-    <header><div><p className="monolink-eyebrow">LOCAL WI-FI</p><h2 id="monolink-nearby-title">Connect to Windows</h2></div>
+  return <section className="monolink-nearby" aria-labelledby="monolink-nearby-title">
+    <header><div><p className="monolink-eyebrow">LOCAL WI-FI</p><h2 ref={title} tabIndex={-1} id="monolink-nearby-title">Connect to Windows</h2></div>
       <button type="button" onClick={close}>Close</button></header>
     <p>Enable Studio Link on Windows and connect both devices to the same trusted Wi-Fi.</p>
     <p role="status">{candidates.length === 0 && state.phase === 'results' ? 'Looking for MONOLITH studios…' : status}</p>
@@ -43,5 +41,5 @@ export function MonoLinkNearby({ adapter, close }: { adapter: NearbyListing; clo
     <p>Nearby studios are listed only. Pairing and project control aren’t available in this preview.</p>
     <button type="button" disabled={state.phase === 'searching' || state.phase === 'results'}
       onClick={() => { if (!document.hidden) void adapter.search(); }}>Search again</button>
-  </dialog>;
+  </section>;
 }
