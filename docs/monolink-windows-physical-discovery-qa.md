@@ -69,3 +69,16 @@ A Windows Public profile is intentionally refused. Do not run on any
 untrusted network or grant firewall, administrator, or protection exceptions.
 Only the separately supervised command above can enter the unchanged
 selection, START, and ADVERTISE confirmations.
+
+## Windows profile association
+
+The Windows test resolves the profile by matching the IP Helper interface
+GUID against the connected NLM adapter ID. The NLM network ID and connection
+ID are read from that object and retained separately from the NDIS network
+GUID. Missing, stale, ambiguous, Public and Domain profiles never authorize
+a listener. The private physical Wi-Fi, IPv4, selection, lifetime, consent,
+and unchanged runtime routing checks still apply.
+
+Hosted Windows checks the inbox association with read-only properties, even
+if its adapter is not a physical Wi-Fi adapter. That validates the lookup,
+not the real hardware, discovery or pairing.

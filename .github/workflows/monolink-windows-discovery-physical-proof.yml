@@ -1,7 +1,7 @@
 name: MONOLINK Windows supervised discovery proof build QA
 on:
   push:
-    branches: [qa/monolink-windows-start-diagnostics]
+    branches: [qa/monolink-windows-nlm-association]
 permissions:
   contents: read
 jobs:
@@ -26,6 +26,15 @@ jobs:
         run: |
           $exe = (Resolve-Path 'crates/monolith-lan-transport/target/debug/examples/monolink-nearby-windows-qa.exe').Path
           & ./tests/windows/monolink-nearby-startup-preflight.ps1 -Exe $exe
+      - name: Verify real Windows inbox NLM adapter association read-only
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'crates/monolith-lan-transport/target/debug/examples/monolink-nearby-windows-qa.exe').Path
+          $proof = & $exe --verify-nlm-readonly
+          if ($LASTEXITCODE -ne 0 -or $proof -cne 'Windows NLM inbox returned an exact live adapter association. No listener or discovery started.') {
+            throw 'Inbox NLM adapter association verification failed.'
+          }
+          Write-Output $proof
       - name: Reject optimized release builds of the private fixture
         shell: pwsh
         run: |

@@ -35,75 +35,24 @@ use windows_sys::{
     },
 };
 
-use ::windows::{
-    core::GUID as ComGuid,
-    Win32::{
-        Networking::NetworkListManager::{
-            INetworkListManager, NetworkListManager, NLM_NETWORK_CATEGORY_PRIVATE, NLM_NETWORK_CATEGORY_PUBLIC,
-        },
-        System::Com::{
-            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-            COINIT_MULTITHREADED,
-        },
-    },
-};
+#[path = "windows_nlm.rs"]
+mod nlm;
 
-struct ComApartment;
-impl Drop for ComApartment {
-    fn drop(&mut self) {
-        unsafe { CoUninitialize() }
-    }
-}
+type GuidParts = (u32, u16, u16, [u8; 8]);
+const ZERO_GUID: GuidParts = (0, 0, 0, [0; 8]);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum PreflightGate {
+    #[cfg(all(debug_assertions, feature = "windows-discovery-physical-proof"))]
     NoAddress,
     NoPreferredPrivateIpv4,
     NoPhysicalWifi,
     ProfileUnavailable,
+    ProfileStale,
+    ProfileAmbiguous,
     NotWindowsPrivate,
     WindowsPublic,
     Ready,
-}
-
-fn private_profile(g: GUID) -> Result<(), PreflightGate> {
-    // RPC_E_CHANGED_MODE means a caller-owned COM apartment is already
-    // active. Only balance the COM reference acquired by this function.
-    const RPC_E_CHANGED_MODE: i32 = 0x80010106u32 as i32;
-    let result = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    let _com = if result.is_ok() {
-        Some(ComApartment)
-    } else if result.0 == RPC_E_CHANGED_MODE {
-        None
-    } else {
-        return Err(PreflightGate::ProfileUnavailable);
-    };
-    let guid = ComGuid {
-        data1: g.data1,
-        data2: g.data2,
-        data3: g.data3,
-        data4: g.data4,
-    };
-    let category = unsafe {
-        let manager: INetworkListManager =
-            CoCreateInstance(&NetworkListManager, None, CLSCTX_INPROC_SERVER)
-                .map_err(|_| PreflightGate::ProfileUnavailable)?;
-        manager
-            .GetNetwork(guid)
-            .map_err(|_| PreflightGate::ProfileUnavailable)?
-            .GetCategory()
-            .map_err(|_| PreflightGate::ProfileUnavailable)?
-    };
-    check_profile_category(category)
-}
-
-fn check_profile_category(category: ::windows::Win32::Networking::NetworkListManager::NLM_NETWORK_CATEGORY) -> Result<(), PreflightGate> {
-    if category == NLM_NETWORK_CATEGORY_PUBLIC {
-        Err(PreflightGate::WindowsPublic)
-    } else if category == NLM_NETWORK_CATEGORY_PRIVATE {
-        Ok(())
-    } else {
-        Err(PreflightGate::NotWindowsPrivate)
-    }
 }
 
 struct Table(*mut MIB_UNICASTIPADDRESS_TABLE);
@@ -141,7 +90,7 @@ fn make_ip(ip: Ipv4Addr) -> SOCKADDR_INET {
         },
     }
 }
-fn guid(g: GUID) -> (u32, u16, u16, [u8; 8]) {
+fn guid(g: GUID) -> GuidParts {
     (g.data1, g.data2, g.data3, g.data4)
 }
 fn link_is_physical(row: &MIB_IF_ROW2) -> bool {
@@ -156,7 +105,7 @@ fn link_is_physical(row: &MIB_IF_ROW2) -> bool {
         && row.AdminStatus == NET_IF_ADMIN_STATUS_UP
         && row.MediaConnectState == MediaConnectStateConnected
         && row.PhysicalAddressLength == 6
-        && guid(row.NetworkGuid) != (0, 0, 0, [0; 8])
+        && guid(row.NetworkGuid) != ZERO_GUID
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,8 +115,9 @@ pub struct Selection {
     pub label: String,
     luid: u64,
     index: u32,
-    adapter: (u32, u16, u16, [u8; 8]),
-    network: (u32, u16, u16, [u8; 8]),
+    adapter: GuidParts,
+    ndis_network: GuidParts,
+    nlm: nlm::NlmPin,
 }
 impl Selection {
     pub fn id(&self) -> String {
@@ -179,7 +129,8 @@ impl Selection {
             && self.luid == other.luid
             && self.index == other.index
             && self.adapter == other.adapter
-            && self.network == other.network
+            && self.ndis_network == other.ndis_network
+            && self.nlm == other.nlm
     }
     pub fn still_connected(&self) -> io::Result<()> {
         if interfaces()?.iter().any(|current| self.same_link(current)) {
@@ -282,6 +233,8 @@ fn qa_interfaces() -> io::Result<(Vec<Selection>, &'static str)> {
         PreflightGate::NoPreferredPrivateIpv4 => "No preferred private IPv4 address passed the test.",
         PreflightGate::NoPhysicalWifi => "No eligible physical Wi-Fi adapter was found.",
         PreflightGate::ProfileUnavailable => "Windows did not expose a network profile for the eligible adapter.",
+        PreflightGate::ProfileStale => "Windows reports a disconnected or changed network association. No discovery was started.",
+        PreflightGate::ProfileAmbiguous => "Windows reports conflicting network associations for the eligible adapter. No discovery was started.",
         PreflightGate::NotWindowsPrivate => "Windows did not mark the eligible Wi-Fi profile Private.",
         PreflightGate::WindowsPublic => "Windows marks the eligible Wi-Fi profile Public. This private tester stopped without starting discovery.",
         PreflightGate::Ready => "An eligible physical Private Wi-Fi adapter is ready.",
@@ -331,10 +284,14 @@ fn interfaces_observed(mut observe: impl FnMut(PreflightGate)) -> io::Result<Vec
         {
             continue;
         }
-        if let Err(gate) = private_profile(row.NetworkGuid) {
-            observe(gate);
-            continue;
-        }
+        let adapter = guid(row.InterfaceGuid);
+        let nlm = match nlm::private_profile(adapter) {
+            Ok(pin) => pin,
+            Err(gate) => {
+                observe(gate);
+                continue;
+            }
+        };
         observe(PreflightGate::Ready);
         let guid_len = row
             .Alias
@@ -352,8 +309,9 @@ fn interfaces_observed(mut observe: impl FnMut(PreflightGate)) -> io::Result<Vec
             label,
             luid: unsafe { row.InterfaceLuid.Value },
             index: row.InterfaceIndex,
-            adapter: guid(row.InterfaceGuid),
-            network: guid(row.NetworkGuid),
+            adapter,
+            ndis_network: guid(row.NetworkGuid),
+            nlm,
         });
     }
     out.sort_by_key(Selection::id);
@@ -387,13 +345,6 @@ mod tests {
     use super::*;
     use windows_sys::Win32::NetworkManagement::IpHelper::IF_TYPE_ETHERNET_CSMACD;
 
-    #[test]
-    fn windows_discovery_profile_reports_public_but_never_allows_it() {
-        use ::windows::Win32::Networking::NetworkListManager::NLM_NETWORK_CATEGORY_DOMAIN_AUTHENTICATED;
-        assert_eq!(check_profile_category(NLM_NETWORK_CATEGORY_PUBLIC), Err(PreflightGate::WindowsPublic));
-        assert_eq!(check_profile_category(NLM_NETWORK_CATEGORY_DOMAIN_AUTHENTICATED), Err(PreflightGate::NotWindowsPrivate));
-        assert_eq!(check_profile_category(NLM_NETWORK_CATEGORY_PRIVATE), Ok(()));
-    }
 
     #[test]
     fn only_physical_wifi_is_eligible_before_private_profile_and_route_checks() {

@@ -124,6 +124,12 @@ pub fn run() -> io::Result<()> {
         println!("No listener, DNS service or production capability invoked.");
         return Ok(());
     }
+    if args == ["--verify-nlm-readonly"] {
+        super::nlm::inbox_readonly_smoke()
+            .map_err(|_| qa_failure("No unambiguous live adapter association was exposed by Windows."))?;
+        println!("Windows NLM inbox returned an exact live adapter association. No listener or discovery started.");
+        return Ok(());
+    }
     if args == ["--check-no-network"] {
         println!("{}", preflight());
         println!("Read-only check. No listener or discovery started.");
