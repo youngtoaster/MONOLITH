@@ -30,6 +30,17 @@ FIXTURE = f"""<hierarchy rotation="0">
 
 
 class SmokeUnitTests(unittest.TestCase):
+    def test_flattened_home_opens_transport(self):
+        home = FIXTURE.replace('content-desc="Play"', 'content-desc="My studio"').replace(
+            'Tempo 127.0 BPM, click to edit', 'Close modal')
+        editor = FIXTURE.replace('enabled="false"', 'enabled="true"')
+        device = Mock()
+        device.trees.side_effect = [smoke.nodes_from_dump(xml, PACKAGE) for xml in (home, editor)]
+        with patch.object(smoke.time, "sleep"):
+            smoke.Emulator.session_controls(device)
+        device.tap.assert_called_once()
+        self.assertTrue(device.tap.call_args.args[0].exact("Close modal"))
+
     def test_wm_geometry_prefers_effective_override(self):
         self.assertEqual(smoke.geometry("Physical size: 1080x2400\nOverride size: 720x1600"), (720, 1600))
         self.assertEqual(smoke.geometry("Physical size: 2400x1080"), (2400, 1080))

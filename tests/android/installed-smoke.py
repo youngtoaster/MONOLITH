@@ -252,7 +252,10 @@ class Emulator:
                 if close:
                     self.tap(close)
                     return False
-            if any(node.exact("MONOLITH Projects & Templates") or node.exact("Project library") for node in nodes):
+            # Android may flatten the dialog label and only expose its child controls.
+            home_labels = ("MONOLITH Projects & Templates", "Project library", "Studio home",
+                           "My studio", "New project", "Search library", "Resume project")
+            if any(node.exact(label) for node in nodes for label in home_labels):
                 dismiss = control(nodes, "Close modal")
                 if dismiss:
                     self.tap(dismiss)
@@ -413,6 +416,10 @@ def main() -> int:
         print(f"ANDROID SMOKE FAILED: {error}", file=sys.stderr)
         if target:
             target.collect_failure()
+            if target.artifacts:
+                report = target.artifacts / "accessibility.txt"
+                if report.is_file():
+                    print(report.read_text(encoding="utf-8")[:6000], file=sys.stderr)
         return 1
     finally:
         if target:
