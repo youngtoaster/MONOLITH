@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="monolink_app_name" translatable="false">MONOLINK</string>
+    <string name="monolink_app_name" translatable="false">MONOLINK Connect QA</string>
 </resources>

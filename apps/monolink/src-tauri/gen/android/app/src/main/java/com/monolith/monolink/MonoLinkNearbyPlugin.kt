@@ -45,7 +45,7 @@ class MonoLinkNearbyPlugin(private val activity: Activity) : Plugin(activity) {
 
     private fun eligiblePackage() =
         Build.VERSION.SDK_INT >= 34 &&
-            activity.packageName == "com.monolith.monolink.preview" &&
+            activity.packageName == "com.monolith.monolink.connectqa" &&
             lifecycleOwner != null && !activity.isDestroyed
 
     private fun foreground() = lifecycleOwner?.lifecycle?.currentState == Lifecycle.State.RESUMED
