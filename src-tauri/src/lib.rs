@@ -5,6 +5,11 @@ pub mod dsp;
 pub mod midi;
 mod discord_daw_presence;
 mod flstudio;
+// The discovery lifecycle becomes available only when a checked native
+// advertiser is integrated. Compile its seam tests without a live backend.
+#[cfg(test)]
+mod monolink_discovery_lifecycle;
+mod monolink_status;
 pub mod plugins;
 pub mod project;
 pub mod updater;
@@ -1705,6 +1710,7 @@ pub fn run() {
             export_bounce,
             cancel_export_bounce,
             get_update_settings,
+            monolink_status::get_monolink_windows_status,
             set_update_settings,
             dismiss_update_version,
             check_for_updates,

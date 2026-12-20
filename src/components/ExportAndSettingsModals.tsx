@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { setDiscordDawPresence, useDiscordDawPresence } from '../engine/discordDawPresence';
 import { UpdatesPage } from './UpdatesPage';
+import { MonoLinkWindowsSettings } from './MonoLinkWindowsSettings';
 import { auxFeedbackTrack } from '../engine/auxRouting';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { RECORDING_AUDIO_SETTINGS_LOCK, useDawStore } from '../store/useDawStore';
@@ -458,6 +459,7 @@ export const ExportBounceModal: React.FC = () => {
   );
 };
 
+const monolinkSettingsPage = { name: 'MONOLINK', icon: Link2, description: 'Check this PC’s local Wi-Fi for the Android companion.' };
 const settingsPages = [
   { name: 'Audio', icon: Headphones, description: 'Choose your audio devices, session format, and monitoring setup.' },
   { name: 'MIDI', icon: Plug, description: 'Choose how controllers connect and how incoming notes land on the grid.' },
@@ -468,6 +470,9 @@ const settingsPages = [
 
 export const AudioSettingsModal: React.FC = () => {
   const [page, setPage] = useState('Audio');
+  const visiblePages = isTauriRuntime() && /\bWindows\b/i.test(window.navigator.userAgent)
+    ? [...settingsPages, monolinkSettingsPage]
+    : settingsPages;
   const open = useDawStore((s) => s.audioSettingsModalOpen);
   const setOpen = useDawStore((s) => s.setAudioSettingsModalOpen);
   const settings = useDawStore((s) => s.audioSettings);
@@ -588,7 +593,7 @@ export const AudioSettingsModal: React.FC = () => {
     >
       <nav className="studio-preferences-nav" aria-label="Settings pages">
         <span className="studio-preferences-nav-title" aria-hidden="true">Categories</span>
-        {settingsPages.map(({ name, icon: Icon }) => (
+        {visiblePages.map(({ name, icon: Icon }) => (
           <button key={name} type="button" aria-current={page === name ? 'page' : undefined}
             onClick={() => setPage(name)}>
             <Icon size={17} aria-hidden="true" /><span>{name}</span>
@@ -599,7 +604,7 @@ export const AudioSettingsModal: React.FC = () => {
         <header className="studio-preferences-heading">
           <div>
             <h2 id="settings-page-heading">{page}</h2>
-            <p>{settingsPages.find(entry => entry.name === page)?.description}</p>
+            <p>{visiblePages.find(entry => entry.name === page)?.description}</p>
           </div>
           {(page === 'Audio' || page === 'MIDI') && (
         <button
@@ -900,6 +905,7 @@ export const AudioSettingsModal: React.FC = () => {
           </section>
       </>}
       {page === 'Updates' && <UpdatesPage />}
+      {page === 'MONOLINK' && open && <MonoLinkWindowsSettings />}
       {/* Invite to Session — Real-Time Multiplayer Collaboration */}
       {MULTIPLAYER_ENABLED && page === 'Collaboration' && <div
         data-testid="invite-session-section"
