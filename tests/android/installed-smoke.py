@@ -253,8 +253,9 @@ class Emulator:
     def session_controls(self) -> list[Node]:
         # A transient timeline is exposed while the initial workspace scan runs.
         dismissed_home = False
+        last_close = None
         def ready():
-            nonlocal dismissed_home
+            nonlocal dismissed_home, last_close
             nodes = self.trees()
             for action in ("Skip Setup", "Not now"):
                 close = control(nodes, action)
@@ -266,13 +267,17 @@ class Emulator:
                            "My studio", "New project", "Search library", "Resume project")
             if any(node.exact(label) for node in nodes for label in home_labels):
                 dismiss = control(nodes, "Close modal")
-                if dismiss:
+                if dismiss and dismiss.bounds != last_close:
+                    last_close = dismiss.bounds
+                    return False
+                if dismiss and not dismissed_home:
+                    self.snapshot("studio-home")
                     self.tap(dismiss)
                     dismissed_home = True
                 return False
             return nodes if (dismissed_home and control(nodes, BPM_LABEL) and control(nodes, "Play")
                              and control(nodes, "Stop") and app_view(nodes)) else False
-        return wait(ready, "app finish loading with accessible transport", 80)
+        return wait(ready, "app finish loading with accessible transport", 130)
 
     def edit_tempo(self, bpm: str) -> None:
         self.tap_control(BPM_LABEL)

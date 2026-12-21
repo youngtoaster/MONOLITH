@@ -42,7 +42,7 @@ class SmokeUnitTests(unittest.TestCase):
             'Tempo 127.0 BPM, click to edit', 'Close modal')
         editor = FIXTURE.replace('enabled="false"', 'enabled="true"')
         device = Mock()
-        device.trees.side_effect = [smoke.nodes_from_dump(xml, PACKAGE) for xml in (editor, home, editor)]
+        device.trees.side_effect = [smoke.nodes_from_dump(xml, PACKAGE) for xml in (editor, home, home, editor)]
         with patch.object(smoke.time, "sleep"):
             smoke.Emulator.session_controls(device)
         device.tap.assert_called_once()
