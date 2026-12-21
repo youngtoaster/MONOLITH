@@ -665,6 +665,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
           </div>
         </div>
 
+        <span className="compact-session-title" title={projectTitle}>{projectTitle}</span>
         {/* Workspace panel toggles in recessed hardware well */}
         <div className="studio-panel-controls hw-well flex items-center rounded-[5px] p-[2px] gap-[2px]">
           <button

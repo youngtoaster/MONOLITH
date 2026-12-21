@@ -1453,7 +1453,15 @@ export const useDawStore = create<DawState>((set, get) => {
 
   refreshWorkspaceStatus: async () => {
     const request = ++workspaceRequest;
-    const ws = await engineBridge.getWorkspaceStatus();
+    let ws = await engineBridge.getWorkspaceStatus();
+    // Android supports one app-private workspace. Prepare it before first save.
+    if (request === workspaceRequest && isAndroidTauriRuntime() && ws.needs_setup && ws.suggested_default) {
+      try {
+        ws = await engineBridge.initializeWorkspace(ws.suggested_default, true);
+      } catch {
+        // Keep the setup dialog available for a manual retry.
+      }
+    }
     if (request === workspaceRequest) set({ workspace: ws });
   },
 

@@ -90,6 +90,12 @@ def control(nodes: list[Node], name: str | re.Pattern[str]) -> Node | None:
                  (node.clickable or node.focusable) and match(node)), None)
 
 
+def field_control(nodes: list[Node], label: str) -> Node | None:
+    # Android WebView can merge the value and accessible name in EditText.
+    return control([n for n in nodes if n.class_name == "android.widget.EditText"],
+                   re.compile(r"(?:.*, )?" + re.escape(label)))
+
+
 def app_view(nodes: list[Node]) -> tuple[int, int]:
     webviews = [node for node in nodes if node.class_name == "android.webkit.WebView"]
     if not webviews:
@@ -265,7 +271,7 @@ class Emulator:
 
     def edit_tempo(self, bpm: str) -> None:
         self.tap_control(BPM_LABEL)
-        wait(lambda: control(self.trees(), "Project BPM"), "tempo editor")
+        wait(lambda: field_control(self.trees(), "Project BPM"), "tempo editor")
         self.run("shell", "input", "keyevent", "KEYCODE_MOVE_END")
         self.run("shell", "input", "keyevent", *("KEYCODE_DEL" for _ in range(12)))
         self.run("shell", "input", "text", bpm)
@@ -285,7 +291,7 @@ class Emulator:
     def save_reopen(self, bpm: str) -> None:
         title = "AndroidQAFixture" + uuid4().hex[:8]
         self.tap_control("Save Project")
-        field = wait(lambda: control(self.trees(), "Project Name"), "name first saved project", 35)
+        field = wait(lambda: field_control(self.trees(), "Project Name"), "name first saved project", 35)
         self.tap(field)
         self.run("shell", "input", "keyevent", "KEYCODE_MOVE_END")
         self.run("shell", "input", "keyevent", *("KEYCODE_DEL" for _ in range(40)))
@@ -296,7 +302,7 @@ class Emulator:
             nodes = self.trees()
             return control(nodes, "Play") and any(
                 n.exact(title) and "EditText" not in n.class_name for n in nodes
-            ) and not control(nodes, "Project Name")
+            ) and not field_control(nodes, "Project Name")
 
         wait(visible_title, "saved fixture title in the timeline", 35)
         self.wait_tempo(bpm)

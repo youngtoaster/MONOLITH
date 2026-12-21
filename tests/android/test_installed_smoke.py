@@ -30,6 +30,13 @@ FIXTURE = f"""<hierarchy rotation="0">
 
 
 class SmokeUnitTests(unittest.TestCase):
+    def test_webview_labeled_input(self):
+        xml = FIXTURE.replace("android.widget.Button", "android.widget.EditText").replace(
+            'content-desc="Play"', 'text-alt="" content-desc="140.0, Project BPM"')
+        nodes = smoke.nodes_from_dump(xml, PACKAGE)
+        self.assertEqual(smoke.field_control(nodes, "Project BPM").center, (85, 127))
+        self.assertIsNone(smoke.field_control(nodes, "BPM"))
+
     def test_flattened_home_opens_transport(self):
         home = FIXTURE.replace('content-desc="Play"', 'content-desc="My studio"').replace(
             'Tempo 127.0 BPM, click to edit', 'Close modal')

@@ -1331,3 +1331,12 @@ dialog.logic-progress[open] { width:min(440px,92vw); }
   .monolith-shell .studio-primary-controls > .studio-play-controls { flex-basis: auto; }
   .monolith-shell .studio-transport-row > [data-testid="transport-lcd"] { flex: none; flex-wrap: nowrap; }
 }
+
+.compact-session-title {display:none;}
+@media (max-width:720px) and (pointer:coarse) {
+  .compact-session-title {
+    display:block; order:3; flex:1 1 0; min-width:0; overflow:hidden;
+    text-overflow:ellipsis; white-space:nowrap; font-size:12px;
+    color:var(--desk-ink); text-align:right;
+  }
+}
