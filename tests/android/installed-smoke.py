@@ -251,7 +251,10 @@ class Emulator:
             raise Failure("Android did not start MONOLITH's launcher Activity")
 
     def session_controls(self) -> list[Node]:
+        # A transient timeline is exposed while the initial workspace scan runs.
+        dismissed_home = False
         def ready():
+            nonlocal dismissed_home
             nodes = self.trees()
             for action in ("Skip Setup", "Not now"):
                 close = control(nodes, action)
@@ -265,8 +268,10 @@ class Emulator:
                 dismiss = control(nodes, "Close modal")
                 if dismiss:
                     self.tap(dismiss)
-                    return False
-            return nodes if control(nodes, "Play") and control(nodes, "Stop") and app_view(nodes) else False
+                    dismissed_home = True
+                return False
+            return nodes if (dismissed_home and control(nodes, BPM_LABEL) and control(nodes, "Play")
+                             and control(nodes, "Stop") and app_view(nodes)) else False
         return wait(ready, "app finish loading with accessible transport", 80)
 
     def edit_tempo(self, bpm: str) -> None:
@@ -291,7 +296,17 @@ class Emulator:
     def save_reopen(self, bpm: str) -> None:
         title = "AndroidQAFixture" + uuid4().hex[:8]
         self.tap_control("Save Project")
-        field = wait(lambda: field_control(self.trees(), "Project Name"), "name first saved project", 35)
+        def project_name():
+            nodes = self.trees()
+            field = field_control(nodes, "Project Name")
+            if field:
+                return field
+            # WebView sometimes exposes the HTML label and its input separately.
+            fields = [n for n in nodes if n.class_name == "android.widget.EditText" and n.enabled]
+            if len(fields) == 1 and any(n.exact("Project Name") for n in nodes):
+                return fields[0]
+            return None
+        field = wait(project_name, "name first saved project", 35)
         self.tap(field)
         self.run("shell", "input", "keyevent", "KEYCODE_MOVE_END")
         self.run("shell", "input", "keyevent", *("KEYCODE_DEL" for _ in range(40)))
