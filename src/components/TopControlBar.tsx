@@ -20,6 +20,7 @@ import {
   History,
   PanelBottom,
   PanelLeft,
+  Pause,
   Play,
   Plug,
   Redo2,
@@ -40,7 +41,7 @@ import {
 } from 'lucide-react';
 import brandEmblem from '../assets/brand/monolith-emblem.png';
 import brandWordmark from '../assets/brand/monolith-wordmark.png';
-import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
+import { engineBridge, isAndroidTauriRuntime, isTauriRuntime } from '../engine/tauriBridge';
 import { projectImportFormats } from '../engine/projectImportFormats';
 import { useDawStore } from '../store/useDawStore';
 import { NOTE_NAMES, beatsToBarBeatTick, secondsToTimecode } from '../utils/dawMath';
@@ -720,6 +721,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
           </button>
           <button
             type="button"
+            key={isAndroidTauriRuntime() && isPlaying ? 'pause' : 'play'}
             aria-label={isPlaying ? 'Pause' : 'Play'}
             aria-pressed={isPlaying}
             title="Play / Pause (Space)"
@@ -731,7 +733,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                 : 'text-[#C6CAD4] hover:bg-white/[0.06] hover:text-white'
             }`}
           >
-            <Play className="w-3.5 h-3.5 fill-current" />
+            {isPlaying ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
           </button>
           <button
             type="button"

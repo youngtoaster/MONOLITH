@@ -305,19 +305,18 @@ class Emulator:
         self.tap(wait(stable_play, "stable Play target", 40))
         time.sleep(1)
         self.snapshot("transport-tap")
-        retried = False
-        def paused_button():
-            nonlocal retried
-            nodes = self.trees()
-            pause = control(nodes, "Pause")
-            if pause:
-                return pause
-            play = control(nodes, "Play")
-            if play and not retried:
-                retried = True
-                self.tap(play)
-            return False
-        wait(paused_button, "Play changes transport to Pause", 45)
+        time.sleep(2)
+        self.snapshot("transport-playing")
+        def pause_visible():
+            try:
+                nodes = self.trees()
+            except Failure as exc:
+                print("Transport accessibility:", exc)
+                return False
+            print("Transport controls:", [n.text or n.description for n in nodes
+                   if n.exact("Play") or n.exact("Pause") or "Playback unavailable" in n.text])
+            return control(nodes, "Pause")
+        wait(pause_visible, "Play changes transport to Pause", 45)
         self.tap_control("Stop")
         wait(lambda: control(self.trees(), "Play"), "Stop returns transport to Play")
 
