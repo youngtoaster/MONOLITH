@@ -288,8 +288,31 @@ class Emulator:
         wait(lambda: control(self.trees(), expected), f"the unchanged fixture tempo ({bpm} BPM)")
 
     def transport(self) -> None:
-        self.tap_control("Play")
-        wait(lambda: control(self.trees(), "Pause"), "Play changes transport to Pause")
+        # The soft keyboard and system bars can resize the WebView on commit.
+        # Tap only after two fresh reads agree on Play's screen coordinates.
+        previous = None
+        def stable_play():
+            nonlocal previous
+            button = control(self.trees(), "Play")
+            stable = button and previous == button.bounds
+            previous = button.bounds if button else None
+            return button if stable else False
+        self.tap(wait(stable_play, "stable Play target", 40))
+        time.sleep(1)
+        self.snapshot("transport-tap")
+        retried = False
+        def paused_button():
+            nonlocal retried
+            nodes = self.trees()
+            pause = control(nodes, "Pause")
+            if pause:
+                return pause
+            play = control(nodes, "Play")
+            if play and not retried:
+                retried = True
+                self.tap(play)
+            return False
+        wait(paused_button, "Play changes transport to Pause", 45)
         self.tap_control("Stop")
         wait(lambda: control(self.trees(), "Play"), "Stop returns transport to Play")
 
