@@ -12,7 +12,7 @@ on:
       - tools/logic-reader/**
       - src-tauri/Cargo.toml
       - src-tauri/examples/**
-      - tests/layout/factory-editors.py
+      - tests/layout/**
       - tests/windows/installed-editor-uia.ps1
       - .github/workflows/windows-release.yml
   workflow_dispatch:

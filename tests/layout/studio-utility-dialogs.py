@@ -46,7 +46,8 @@ try:
                 assert dialog.locator('.studio-dialog').evaluate('el => el.getBoundingClientRect().bottom <= innerHeight')
                 return dialog
 
-            bounce = open_dialog('Export / Bounce Mix & Stems...', 'Offline Mixdown and Stems Bounce')
+            bounce = open_dialog('Save song / Export mix...', 'Offline Mixdown and Stems Bounce')
+            bounce.get_by_role('button', name='Advanced export').click()
             bounce.get_by_role('button', name='Track Stems').click()
             expect(bounce.get_by_role('button', name='Track Stems')).to_have_attribute('aria-pressed', 'true')
             expect(bounce.get_by_label('16-Bit Dither')).to_be_disabled()

@@ -1,5 +1,6 @@
 """Check workspace bounds and inspector interaction using the bundled frontend."""
 import json
+import os
 from pathlib import Path
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -9,11 +10,13 @@ from playwright.sync_api import sync_playwright
 server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory="dist"))
 Thread(target=server.serve_forever, daemon=True).start()
 with sync_playwright() as playwright:
-    browser = playwright.chromium.launch(channel="msedge")
+    chromium = os.environ.get("MONOLITH_CHROMIUM")
+    browser = playwright.chromium.launch(executable_path=chromium, args=["--no-sandbox"]) if chromium else playwright.chromium.launch(channel="msedge")
     for motion, width in [("no-preference", 1280), ("reduce", 390)]:
         splash = browser.new_page(viewport={"width": width, "height": 720}, reduced_motion=motion)
         splash.clock.install()
         splash.clock.pause_at("2030-01-01T00:00:00")
+        splash.add_init_script(path="tests/layout/layout-demo.js")
         splash.goto(f"http://127.0.0.1:{server.server_port}/")
         desk = splash.locator(".launch-backdrop")
         desk.evaluate("img => img.decode()")
@@ -64,6 +67,7 @@ with sync_playwright() as playwright:
         splash.close()
     for width, height in [(640, 480), (1024, 768), (1440, 900), (2560, 1440)]:
         page = browser.new_page(viewport={"width": width, "height": height})
+        page.add_init_script(path="tests/layout/layout-demo.js")
         page.goto(f"http://127.0.0.1:{server.server_port}/")
         arrange = page.locator(".studio-arrange")
         arrange.wait_for()
@@ -387,6 +391,7 @@ with sync_playwright() as playwright:
                     }
                 }};
             }""")
+            export.get_by_role("button", name="Advanced export").click()
             normalize = export.get_by_role("checkbox")
             assert normalize.is_checked()
             export.get_by_role("button", name="Track Stems").click()
@@ -434,7 +439,10 @@ with sync_playwright() as playwright:
             assert normalize.is_checked()
             export.get_by_role("button", name="Close", exact=True).click()
             rack.get_by_role("button", name="Export mix…").click()
-            assert not normalize.is_checked()
+            export.get_by_role("button", name="Save song").wait_for()
+            export.get_by_role("button", name="Advanced export").click()
+            assert export.get_by_role("button", name="Master Stereo").get_attribute("aria-pressed") == "true"
+            assert normalize.is_checked()
         if width == 2560:
             headers = arrange.locator('[data-testid^="track-header-"]')
             original_ids = headers.evaluate_all("nodes => nodes.map(n => n.dataset.testid)")

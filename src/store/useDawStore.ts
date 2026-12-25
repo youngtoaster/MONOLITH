@@ -24,6 +24,8 @@ import {
   SYNTH_PATCH_CATALOG,
   TRACK_COLOR_PALETTE,
   createEmptyStudioTracks,
+  createInitialRegions,
+  createInitialTracks,
   createStockPlugin,
 } from '../data/defaultSession';
 import { bandLabLengthWarning, placeBandLabStems, suggestBandLabTempo } from '../engine/bandlabImport';
@@ -1162,12 +1164,22 @@ export const useDawStore = create<DawState>((set, get) => {
     },
   });
 
+  // Layout checks set this flag so they keep the previous demo mix.
+  // The live app still opens an empty studio.
+  const layoutDemo = (() => {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem('monolith.layoutDemo') === '1';
+    } catch {
+      return false;
+    }
+  })();
+
   return {
   projectTitle: 'Empty Studio Session',
-  bpm: 120.0,
+  bpm: layoutDemo ? 140.0 : 120.0,
   timeSigNum: 4,
   timeSigDen: 4,
-  keyRoot: 'C',
+  keyRoot: layoutDemo ? 'F' : 'C',
   keyScale: 'Minor',
   totalBars: 16,
 
@@ -1206,10 +1218,10 @@ export const useDawStore = create<DawState>((set, get) => {
   tapTimestamps: [],
   showTempoTrack: false,
 
-  selectedTrackId: 'trk_aud_1',
-  selectedTrackIds: ['trk_aud_1'],
-  selectedRegionId: null,
-  selectedRegionIds: [],
+  selectedTrackId: layoutDemo ? 'trk_drums' : 'trk_aud_1',
+  selectedTrackIds: layoutDemo ? ['trk_drums'] : ['trk_aud_1'],
+  selectedRegionId: layoutDemo ? 'reg_drums_1' : null,
+  selectedRegionIds: layoutDemo ? ['reg_drums_1'] : [],
   commandHistory: createHistoryState(),
   canUndo: false,
   canRedo: false,
@@ -1243,8 +1255,8 @@ export const useDawStore = create<DawState>((set, get) => {
   updateStatusText: '',
   updateError: null,
 
-  tracks: createEmptyStudioTracks(),
-  regions: [],
+  tracks: layoutDemo ? createInitialTracks() : createEmptyStudioTracks(),
+  regions: layoutDemo ? createInitialRegions() : [],
   sourceBeats: DEFAULT_SOURCE_BEATS,
   referenceTrack: DEFAULT_REFERENCE_TRACK,
   referenceImportError: null,
@@ -1256,7 +1268,7 @@ export const useDawStore = create<DawState>((set, get) => {
   midiPortError: null,
   pianoAuditionStopRevision: 0,
   midiRouting: {
-    activeTrackId: 'trk_midi_1',
+    activeTrackId: layoutDemo ? 'trk_drums' : 'trk_midi_1',
     channelFilter: 0,
     transposeSemitones: 0,
     velocityBias: 0,

@@ -1,5 +1,7 @@
 // Desktop event and recording boundary for the bundled-renderer smoke test.
 // Tests supply MIDI packets and control when the WAV finishes; no real device or files.
+// Keep the previous demo session for layout checks. The live app opens an empty studio.
+try { localStorage.setItem('monolith.layoutDemo', '1'); } catch {}
 (() => {
   const callbacks = new Map();
   const listeners = new Map();

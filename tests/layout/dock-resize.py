@@ -11,6 +11,7 @@ with sync_playwright() as pw:
     exe = os.getenv('MONOLITH_CHROMIUM')
     browser = pw.chromium.launch(**({'executable_path': exe} if exe else {'channel': 'msedge'}))
     page = browser.new_page(viewport={'width':1440,'height':900})
+    page.add_init_script(path='tests/layout/layout-demo.js')
     page.goto(f'http://127.0.0.1:{server.server_port}/')
     page.locator('.launch-stage').wait_for(state='detached')
     hub = page.get_by_role('dialog', name='MONOLITH Projects & Templates')
