@@ -14,6 +14,7 @@ test('each phone FX preset has a plain-language name and at least one insert', (
   for (const preset of PHONE_FX_PRESETS) {
     assert.ok(preset.name.length > 2);
     assert.ok(preset.summary.length > 12);
+    assert.ok(preset.accent.startsWith('#'));
     assert.ok(preset.kinds.length >= 1);
     assert.equal(phoneFxPreset(preset.id)?.id, preset.id);
   }

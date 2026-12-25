@@ -14,9 +14,21 @@ function measure(): PhoneLayoutMode {
 }
 
 export function usePhoneLayout(): PhoneLayoutMode {
-  const [layout, setLayout] = useState<PhoneLayoutMode>(measure);
+  return usePhoneViewport().layout;
+}
+
+export function usePhoneViewport(): { layout: PhoneLayoutMode; width: number; height: number } {
+  const [viewport, setViewport] = useState(() => ({
+    layout: measure(),
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 800,
+  }));
   useEffect(() => {
-    const update = () => setLayout(measure());
+    const update = () => setViewport({
+      layout: measure(),
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
     update();
     window.addEventListener('resize', update);
     window.visualViewport?.addEventListener('resize', update);
@@ -28,5 +40,5 @@ export function usePhoneLayout(): PhoneLayoutMode {
       coarse.removeEventListener('change', update);
     };
   }, []);
-  return layout;
+  return viewport;
 }

@@ -10,9 +10,17 @@ keeps that same session open and places the timeline beside the mixer.
 Folding, rotating, or resizing must not reset playback, selection, or
 unsaved edits.
 
-Preview the phone studio in a desktop browser with `?phone=1`. Widths under
-720 CSS pixels use the compact phone layout; wider windows use the split
-inner layout.
+Preview the phone studio in a desktop browser with `?phone=1`. Compact phone
+layout is used under 640 CSS pixels wide, and also on short landscape windows.
+Unfolded inner displays that are at least 640×600 show the timeline beside the
+mixer, with two complete channel strips visible. Wider inner displays keep three
+complete strips, including Stereo Out. Phone mute, solo, record, delete, and
+transport controls stay at least 44px, including on cover screens and landscape.
+Phone FX keeps fader and mute/solo/record pinned above the dock, while inserts,
+sends, and pan scroll above that mix well instead of sitting under it. Add and FX
+sheets stop above the transport so Play stays reachable. Cover screens keep full
+track names and mixer filter labels, and track color plus timeline zoom stay
+easy to tap.
 
 ## Verify on Android before calling the port ready
 

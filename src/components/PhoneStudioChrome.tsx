@@ -3,19 +3,24 @@ import {
   AudioLines,
   Circle,
   Download,
+  Drum,
   FolderOpen,
   Mic,
+  Music2,
   Pause,
   Piano,
   Play,
   Plus,
+  Redo2,
   Settings,
   SlidersHorizontal,
-  Zap,
+  Sparkles,
   Square,
+  Undo2,
   Upload,
   Waves,
   X,
+  Zap,
 } from 'lucide-react';
 import { useDawStore } from '../store/useDawStore';
 import { PHONE_FX_PRESETS } from '../utils/phoneFx';
@@ -37,8 +42,11 @@ export function PhoneStudioChrome({
 }) {
   const isPlaying = useDawStore(s => s.isPlaying);
   const isRecording = useDawStore(s => s.isRecording);
+  const metronomeEnabled = useDawStore(s => s.metronomeEnabled);
   const selectedTrackId = useDawStore(s => s.selectedTrackId);
   const tracks = useDawStore(s => s.tracks);
+  const canUndo = useDawStore(s => s.canUndo);
+  const canRedo = useDawStore(s => s.canRedo);
   const [sheet, setSheet] = useState<'add' | 'fx' | 'more' | null>(null);
   const [hint, setHint] = useState(() => {
     try { return localStorage.getItem(HINT_KEY) !== '1'; } catch { return true; }
@@ -64,6 +72,15 @@ export function PhoneStudioChrome({
     }
   }, [layout, view]);
 
+  useEffect(() => {
+    if (!sheet) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSheet(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [sheet]);
+
   const dismissHint = () => {
     setHint(false);
     try { localStorage.setItem(HINT_KEY, '1'); } catch { /* private mode */ }
@@ -71,8 +88,10 @@ export function PhoneStudioChrome({
 
   const addTrack = (kind: Exclude<TrackKind, 'master'>, vocal = false) => {
     const studio = useDawStore.getState();
-    if (vocal) studio.prepareRecordingTrack();
-    else studio.addTrack(kind);
+    if (vocal) {
+      studio.prepareRecordingTrack();
+      studio.setInspectorOpen(false);
+    } else studio.addTrack(kind);
     setSheet(null);
     onView('tracks');
   };
@@ -91,12 +110,16 @@ export function PhoneStudioChrome({
       {hint && (
         <div className="phone-hint" role="status">
           <p>Tap <strong>Add</strong> to record a vocal, import a beat, or start an instrument. Play stays at the bottom.</p>
-          <button type="button" aria-label="Dismiss studio tip" onClick={dismissHint}><X size={16} /></button>
+          <button type="button" aria-label="Dismiss studio tip" onClick={dismissHint}><X size={18} /></button>
         </div>
       )}
 
       <div className="phone-dock" data-phone-dock={layout}>
         <div className="phone-transport" role="group" aria-label="Playback">
+          <button type="button" aria-label="Undo" disabled={!canUndo} onClick={() => useDawStore.getState().undo()}>
+            <Undo2 size={18} />
+            <span>Undo</span>
+          </button>
           <button type="button" aria-label="Stop" onClick={() => useDawStore.getState().stop()}>
             <Square size={18} fill="currentColor" />
             <span>Stop</span>
@@ -121,6 +144,20 @@ export function PhoneStudioChrome({
             <Circle size={16} fill="currentColor" />
             <span>{isRecording ? 'Stop' : 'Record'}</span>
           </button>
+          <button
+            type="button"
+            className={metronomeEnabled ? 'is-click' : ''}
+            aria-label="Metronome Click"
+            aria-pressed={metronomeEnabled}
+            onClick={() => useDawStore.getState().toggleMetronome()}
+          >
+            <Music2 size={18} />
+            <span>Click</span>
+          </button>
+          <button type="button" aria-label="Redo" disabled={!canRedo} onClick={() => useDawStore.getState().redo()}>
+            <Redo2 size={18} />
+            <span>Redo</span>
+          </button>
         </div>
 
         <nav className="phone-nav" aria-label="Studio sections">
@@ -136,7 +173,7 @@ export function PhoneStudioChrome({
             <Plus size={22} />
             <span>Add</span>
           </button>
-          <button type="button" aria-current={view === 'fx' ? 'page' : undefined} onClick={() => { setSheet('fx'); onView('fx'); }}>
+          <button type="button" aria-current={view === 'fx' ? 'page' : undefined} onClick={() => { setSheet('fx'); onView(view === 'mix' ? 'mix' : 'tracks'); }}>
             <Zap size={18} />
             <span>FX</span>
           </button>
@@ -195,12 +232,20 @@ export function PhoneStudioChrome({
                   {selected ? `One tap adds a chain to ${selected.name}.` : 'Select a track, then tap a sound.'}
                 </p>
                 {PHONE_FX_PRESETS.map(preset => (
-                  <button key={preset.id} type="button" disabled={!selected} onClick={() => applyPreset(preset.id)}>
+                  <button
+                    key={preset.id}
+                    type="button"
+                    disabled={!selected}
+                    style={{ ['--fx-accent' as string]: preset.accent }}
+                    onClick={() => applyPreset(preset.id)}
+                  >
+                    <i aria-hidden="true" />
                     <strong>{preset.name}</strong>
                     <span>{preset.summary}</span>
                   </button>
                 ))}
                 <button type="button" className="phone-sheet-secondary" onClick={() => { setSheet(null); onView('fx'); }}>
+                  <Sparkles size={16} />
                   Open full effect controls
                 </button>
               </div>
@@ -221,13 +266,16 @@ export function PhoneStudioChrome({
                   <Piano size={18} /><span>Piano roll</span>
                 </button>
                 <button type="button" onClick={() => { setSheet(null); useDawStore.getState().setActiveEditorTab('drums'); onView('mix'); }}>
-                  <AudioLines size={18} /><span>Drum grid</span>
+                  <Drum size={18} /><span>Drum grid</span>
                 </button>
                 <button type="button" onClick={() => { setSheet(null); useDawStore.getState().setActiveEditorTab('loops'); onView('mix'); }}>
                   <Waves size={18} /><span>Loops</span>
                 </button>
                 <button type="button" onClick={() => { setSheet(null); useDawStore.getState().setActiveEditorTab('lyrics'); onView('mix'); }}>
                   <AudioLines size={18} /><span>Lyrics</span>
+                </button>
+                <button type="button" onClick={() => { setSheet(null); useDawStore.getState().toggleMetronome(); }}>
+                  <Music2 size={18} /><span>{metronomeEnabled ? 'Click on' : 'Click off'}</span>
                 </button>
                 <button type="button" onClick={() => { setSheet(null); useDawStore.getState().setAudioSettingsModalOpen(true); }}>
                   <Settings size={18} /><span>Studio settings</span>

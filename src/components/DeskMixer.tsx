@@ -5,6 +5,7 @@ import { useDawStore } from '../store/useDawStore';
 import type { Track } from '../types/daw';
 import { formatDb, formatPan } from '../utils/dawMath';
 import { ChannelFader, LedMeterCanvas, RotaryKnob } from './HardwareControls';
+import { usePhoneViewport } from './usePhoneLayout';
 
 type DeskFilter = 'all' | 'tracks' | 'aux' | 'vca';
 
@@ -14,6 +15,11 @@ export const DeskMixer: React.FC = () => {
   const selectedTrackId = useDawStore((s) => s.selectedTrackId);
   const selectedTrackIds = useDawStore((s) => s.selectedTrackIds);
   const mixerStripWidthPx = useDawStore((s) => s.mixerStripWidthPx);
+  const { layout: phoneLayout, height: viewportHeight } = usePhoneViewport();
+  const phoneStudio = phoneLayout !== 'desktop';
+  const phoneFaderHeight = phoneStudio
+    ? (viewportHeight <= 520 ? 44 : viewportHeight <= 760 ? 72 : 112)
+    : 76;
   const setMixerStripWidth = useDawStore((s) => s.setMixerStripWidth);
   const selectTrack = useDawStore((s) => s.selectTrack);
   const updateTrack = useDawStore((s) => s.updateTrack);
@@ -106,7 +112,7 @@ export const DeskMixer: React.FC = () => {
         </div>
         {/* Input Trim + Phase Invert */}
         {!isVca ? (
-          <div className="px-2 py-1 border-b border-white/[0.05] flex items-center justify-between gap-1 shrink-0">
+          <div className="channel-trim-row px-2 py-1 border-b border-white/[0.05] flex items-center justify-between gap-1 shrink-0">
             <div className="flex items-center gap-1">
               <span className="text-[8px] text-studio-muted uppercase">{track.kind === 'master' ? 'MST' : track.kind === 'audio' ? 'AUD' : track.kind}</span>
               <span className="channel-trim text-[8px] text-studio-muted">Trim</span>
@@ -350,7 +356,7 @@ export const DeskMixer: React.FC = () => {
                 max={1}
                 defaultValue={0}
                 step={0.02}
-                size={24}
+                size={phoneStudio ? 44 : 24}
                 bipolar
                 compact
                 accent="cyan"
@@ -369,16 +375,16 @@ export const DeskMixer: React.FC = () => {
             <ChannelFader
               label={`Desk fader ${track.name}`}
               valueDb={track.faderDb}
-              height={76}
+              height={phoneFaderHeight}
               accent={pinnedMaster || isVca ? 'amber' : 'cyan'}
               onChange={(db) => setTrackFaderLinked(track.id, db)}
-              showTicks
+              showTicks={!(phoneStudio && viewportHeight <= 520)}
             />
             {!isVca && (
               <LedMeterCanvas
                 trackIndex={pinnedMaster ? undefined : track.index}
                 width={pinnedMaster ? 19 : 16}
-                height={76}
+                height={phoneFaderHeight}
                 showGainReduction
                 testId={pinnedMaster ? 'master-desk-meter' : undefined}
               />
@@ -553,7 +559,7 @@ export const DeskMixer: React.FC = () => {
 
       {/* Scrollable channel strips + pinned Stereo Master Out */}
       <div className="flex-1 min-h-0 min-w-0 overflow-auto">
-        <div className="channel-bank flex h-full min-h-[330px] min-w-full">
+        <div className={`channel-bank flex h-full min-w-full ${phoneStudio ? 'min-h-0' : 'min-h-[330px]'}`}>
           {!visibleStrips.length && <p className="p-4 text-xs text-studio-muted">No matching channels</p>}
           {visibleStrips.map((t) => renderStrip(t, false))}
           {masterTrack && renderStrip(masterTrack, true)}

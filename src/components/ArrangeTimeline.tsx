@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
+import { usePhoneLayout } from './usePhoneLayout';
 import type { SnapResolution, TimelineRegion, Track } from '../types/daw';
 import { clamp, formatDb, normalizeMarqueeBox, rectsIntersect, snapBeat } from '../utils/dawMath';
 import {
@@ -399,13 +400,20 @@ export const ArrangeTimeline: React.FC = () => {
   const zoomPxPerBeat = useDawStore((s) => s.zoomPxPerBeat);
   const verticalZoom = useDawStore((s) => s.verticalZoom);
   const preferredTrackHeaderWidth = useDawStore((s) => s.trackHeaderWidthPx);
+  const phoneLayout = usePhoneLayout();
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280,
+  );
   const [compactTouch, setCompactTouch] = useState(() =>
     typeof window !== 'undefined' && (window.innerWidth <= 520
       || window.matchMedia('(pointer: coarse) and (max-width: 520px)').matches),
   );
   useEffect(() => {
     const media = window.matchMedia('(pointer: coarse) and (max-width: 520px)');
-    const onChange = () => setCompactTouch(window.innerWidth <= 520 || media.matches);
+    const onChange = () => {
+      setViewportWidth(window.innerWidth);
+      setCompactTouch(window.innerWidth <= 520 || media.matches);
+    };
     onChange();
     media.addEventListener('change', onChange);
     window.addEventListener('resize', onChange);
@@ -416,7 +424,11 @@ export const ArrangeTimeline: React.FC = () => {
   }, []);
   // Use the same width for drawing, scrolling and hit testing. Don't change
   // the stored desktop/inner-screen width when the device folds.
-  const trackHeaderWidthPx = compactTouch ? 180 : preferredTrackHeaderWidth;
+  const trackHeaderWidthPx = phoneLayout === 'phone'
+    ? (viewportWidth <= 360 ? 196 : 204)
+    : phoneLayout === 'inner'
+      ? 196
+      : compactTouch ? 180 : preferredTrackHeaderWidth;
   const totalBars = useDawStore((s) => s.totalBars);
   const timeSigNum = useDawStore((s) => s.timeSigNum);
   const timeSigDen = useDawStore((s) => s.timeSigDen);
@@ -614,13 +626,15 @@ export const ArrangeTimeline: React.FC = () => {
     const map = new Map<string, { top: number; height: number; totalRowHeight: number }>();
     let y = 0;
     for (const trk of arrangeTracks) {
-      const h = computeScaledTrackHeight(trk.heightPx, verticalZoom);
+      const scaled = computeScaledTrackHeight(trk.heightPx, verticalZoom);
+      const phoneMinTrack = viewportWidth > 0 && window.innerHeight <= 520 ? 104 : 120;
+      const h = phoneLayout === 'desktop' ? scaled : Math.max(scaled, phoneMinTrack);
       const totalRowHeight = h + (trk.showAutomation ? AUTO_LANE_HEIGHT : 0);
       map.set(trk.id, { top: y, height: h, totalRowHeight });
       y += totalRowHeight;
     }
     return map;
-  }, [arrangeTracks, verticalZoom]);
+  }, [arrangeTracks, verticalZoom, phoneLayout, viewportWidth]);
 
   const remoteTimelinePeers = useMemo(() => {
     if (collabStatus !== 'connected' || !collabMultiplayerView) return [];
@@ -1798,9 +1812,13 @@ export const ArrangeTimeline: React.FC = () => {
               const beatRegion = youtubeRegions.get(track.id);
               const busLabel = resolveOutputBusLabel(track.outputBusId);
               const isEditingName = editingTrackId === track.id;
-              const effectiveHeight =
+              const scaledHeight =
                 trackRowLayout.get(track.id)?.height ??
                 computeScaledTrackHeight(track.heightPx, verticalZoom);
+              const phoneMinTrack = viewportWidth > 0 && window.innerHeight <= 520 ? 104 : 120;
+              const effectiveHeight = phoneLayout === 'desktop'
+                ? scaledHeight
+                : Math.max(scaledHeight, phoneMinTrack);
               const remotePeersOnTrack =
                 collabStatus === 'connected' && collabMultiplayerView
                   ? collabPeers.filter(
@@ -1854,12 +1872,12 @@ export const ArrangeTimeline: React.FC = () => {
                       className="relative px-2.5 py-1.5 flex flex-col justify-between shrink-0 box-border"
                     >
                       {/* Row 1: Color Swatch + Name + Group + Delete */}
-                      <div className="flex items-center gap-1.5 min-w-0 h-[18px]">
+                      <div className="track-header-name flex items-center gap-1.5 min-w-0 h-[18px]">
                         <span data-track-grip {...trackDragHandlers(track.id)} onClick={e => e.stopPropagation()}
                           title={`Drag to reorder ${track.name}`} className="cursor-grab active:cursor-grabbing shrink-0 text-studio-muted">
                           <GripVertical size={14} />
                         </span>
-                        <label className="relative w-3 h-4 rounded shrink-0 overflow-hidden cursor-pointer" style={{backgroundColor:track.color}}
+                        <label className="track-color relative w-3 h-4 rounded shrink-0 overflow-hidden cursor-pointer" style={{backgroundColor:track.color}}
                           title={'Change color for '+track.name} onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}>
                           <input type="color" aria-label={'Track color for '+track.name} className="absolute inset-0 w-full h-full opacity-0"
                             value={track.color} onChange={e=>state().colorTrack(track.id,e.target.value)}/>
@@ -1934,14 +1952,14 @@ export const ArrangeTimeline: React.FC = () => {
                             e.stopPropagation();
                             confirmTrackRemoval([track.id]);
                           }}
-                          className="w-4 h-4 flex items-center justify-center rounded-[3px] text-[#555A66] hover:text-[#F06C76] hover:bg-[#D64550]/15 disabled:opacity-25 disabled:pointer-events-none shrink-0 transition-colors"
+                          className="track-delete w-4 h-4 flex items-center justify-center rounded-[3px] text-[#555A66] hover:text-[#F06C76] hover:bg-[#D64550]/15 disabled:opacity-25 disabled:pointer-events-none shrink-0 transition-colors"
                         >
                           <Trash2 className="w-2.5 h-2.5" />
                         </button>
                       </div>
 
                       {/* Row 2: Sculpted Recessed M/S/R/I/A Bank + Interactive dB Fader Scrub */}
-                      <div className="flex items-center justify-between gap-1.5 h-[22px]">
+                      <div className="track-header-controls flex items-center justify-between gap-1.5 h-[22px]">
                         <div className="hw-well flex items-center p-[2px] gap-[1px] rounded-[4px] shrink-0">
                           <button
                             type="button"
@@ -2037,7 +2055,7 @@ export const ArrangeTimeline: React.FC = () => {
                       </div>
 
                       {/* Row 3: Live LED Meter + Dynamic Output Bus Label */}
-                      <div className="flex items-center justify-between gap-2 h-[14px]">
+                      <div className="track-header-meter flex items-center justify-between gap-2 h-[14px]">
                         <LedMeterCanvas
                           trackIndex={track.index}
                           width={Math.max(52, trackHeaderWidthPx - 108)}
@@ -2252,7 +2270,9 @@ export const ArrangeTimeline: React.FC = () => {
                         >
                           <Plus className="w-3 h-3" />
                           <span>
-                            {track.kind === 'midi' ? 'Add MIDI Pattern' : 'Import Audio Stem / Clip...'}
+                            {phoneLayout === 'desktop'
+                              ? (track.kind === 'midi' ? 'Add MIDI Pattern' : 'Import Audio Stem / Clip...')
+                              : (track.kind === 'midi' ? 'Add MIDI' : 'Import audio')}
                           </span>
                         </button>
                       )}
