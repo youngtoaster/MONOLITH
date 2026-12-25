@@ -12,6 +12,7 @@ import { startDiscordDawPresence } from './engine/discordDawPresence';
 import './index.css';
 import './studio-black.css';
 import './vector.css';
+import './components/phone-studio.css';
 
 void startDiscordDawPresence();
 

@@ -449,6 +449,7 @@ interface DawState {
 
   // Actions — Plugins (Stock + 3rd-party VST3/CLAP)
   addStockPlugin: (trackId: string, kind: StockPluginKind) => void;
+  addStockPluginChain: (trackId: string, kinds: StockPluginKind[]) => void;
   addExternalPlugin: (trackId: string, plugin: DiscoveredExternalPlugin) => void;
   setExternalPluginParamValue: (trackId: string, pluginId: string, paramId: number, valueNormalized: number) => void;
   captureExternalPluginState: (trackId: string, pluginId: string) => Promise<void>;
@@ -3930,6 +3931,19 @@ export const useDawStore = create<DawState>((set, get) => {
       }));
     });
     get().openPluginWindow(trackId, inst.id);
+  },
+
+  addStockPluginChain: (trackId, kinds) => {
+    if (!kinds.length || !get().tracks.some(track => track.id === trackId)) return;
+    const inserts = kinds.map(kind => createStockPlugin(kind));
+    withHistory(`Add ${inserts.map(insert => insert.name).join(', ')}`, () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, inserts: [...t.inserts, ...inserts] } : t)),
+      }));
+    });
+    const last = inserts[inserts.length - 1];
+    get().openPluginWindow(trackId, last.id);
+    get().showToast(`Added ${inserts.map(insert => insert.name).join(', ')}`);
   },
 
   addExternalPlugin: (trackId, plugin) => {

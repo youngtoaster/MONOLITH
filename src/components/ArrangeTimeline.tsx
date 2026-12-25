@@ -400,14 +400,19 @@ export const ArrangeTimeline: React.FC = () => {
   const verticalZoom = useDawStore((s) => s.verticalZoom);
   const preferredTrackHeaderWidth = useDawStore((s) => s.trackHeaderWidthPx);
   const [compactTouch, setCompactTouch] = useState(() =>
-    typeof window !== 'undefined' && window.matchMedia('(pointer: coarse) and (max-width: 520px)').matches,
+    typeof window !== 'undefined' && (window.innerWidth <= 520
+      || window.matchMedia('(pointer: coarse) and (max-width: 520px)').matches),
   );
   useEffect(() => {
     const media = window.matchMedia('(pointer: coarse) and (max-width: 520px)');
-    const onChange = () => setCompactTouch(media.matches);
+    const onChange = () => setCompactTouch(window.innerWidth <= 520 || media.matches);
     onChange();
     media.addEventListener('change', onChange);
-    return () => media.removeEventListener('change', onChange);
+    window.addEventListener('resize', onChange);
+    return () => {
+      media.removeEventListener('change', onChange);
+      window.removeEventListener('resize', onChange);
+    };
   }, []);
   // Use the same width for drawing, scrolling and hit testing. Don't change
   // the stored desktop/inner-screen width when the device folds.
