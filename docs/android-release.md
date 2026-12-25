@@ -51,6 +51,26 @@ for both platforms. After provisioning, rerun the failed jobs or dispatch
 Existing version tags are never replaced. Keep the signing key backed up
 offline for all future versions. Never commit it.
 
+## Publish an Android GitHub Release from Actions
+
+After this workflow is on `main`, open **Actions → Publish Android GitHub
+Release → Run workflow** and choose the `main` branch. The workflow rebuilds
+the same verified, stably signed APK as the paired release, then publishes a
+GitHub Release with `GITHUB_TOKEN`. It does not fall back to a debug key.
+
+| Input | Default | Purpose |
+| --- | --- | --- |
+| `tag` | empty | `v3.4.0` or `v3.4.0-android-preview.1`. Empty auto-derives `v<version>` or the next unused `v<version>-android-preview.N`. |
+| `release_name` | empty | Release title. Empty uses `MONOLITH DAW <tag>`. |
+| `prerelease` | `true` | Preview tags must stay prereleases. A stable `v<version>` tag requires this off. |
+| `release_notes` | empty | Optional notes. Empty uses the current `CHANGELOG.md` section for this version. |
+
+Stable `v<version>` tags remain the paired Windows and Android release
+identity. Prefer an `android-preview` prerelease unless you intend this
+Android-only publication to occupy that version tag. Existing tags and
+releases are never replaced. `CHANGELOG.md` must start with the current
+package version, matching `scripts/check-release.py`.
+
 The stable app installs separately from preview2. Keep preview projects backed
 up before uninstalling that preview. Settings → Updates controls automatic
 startup checks. After selecting Install Android update, grant Android permission
