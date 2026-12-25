@@ -3,10 +3,12 @@ import { invoke } from '@tauri-apps/api/core';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
-  Megaphone,
+  Drum,
   FolderOpen,
   HardDrive,
   Layers,
+  Megaphone,
+  Mic,
   Music2,
   Pin,
   Plus,
@@ -492,7 +494,7 @@ export const WorkspaceSetupModal: React.FC = () => {
             <label className="block text-[10.5px] font-bold uppercase tracking-[0.09em] text-[#9BA3B5]">
               Projects Root Directory
             </label>
-            <div className="flex items-center gap-2.5">
+            <div className="setup-path-row flex items-center gap-2.5">
               <div className="flex-1 h-10 px-3.5 rounded-[7px] hw-well border border-white/[0.09] focus-within:border-[#E59A3C] flex items-center gap-2.5">
                 <HardDrive size={14} className="text-[#E59A3C] shrink-0" />
                 <input
@@ -588,18 +590,22 @@ export const WorkspaceSetupModal: React.FC = () => {
               </div>
               <div className="home-starters" aria-label="Start a song">
                 <button type="button" disabled={busy} onClick={() => void startStarter('vocal')}>
+                  <Mic size={18} aria-hidden="true" />
                   <strong>Sing over a beat</strong>
                   <span>Drop in a beat, then record your vocal. Nothing leaves this device.</span>
                 </button>
                 <button type="button" disabled={busy} onClick={() => void startStarter('beat')}>
+                  <Drum size={18} aria-hidden="true" />
                   <strong>Make a beat</strong>
                   <span>Drums, bass, and keys are ready. Tap pads on the drum grid.</span>
                 </button>
                 <button type="button" disabled={busy} onClick={() => void startStarter('bandlab')}>
+                  <FolderOpen size={18} aria-hidden="true" />
                   <strong>Bring BandLab stems</strong>
                   <span>Import the BandLab tracks you already made and keep working offline.</span>
                 </button>
                 <button type="button" disabled={busy} onClick={() => void startStarter('empty')}>
+                  <Music2 size={18} aria-hidden="true" />
                   <strong>Empty studio</strong>
                   <span>A blank session with one audio track and one instrument.</span>
                 </button>

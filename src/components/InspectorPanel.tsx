@@ -9,6 +9,7 @@ import { useDawStore } from '../store/useDawStore';
 import type { SynthPatch, Track } from '../types/daw';
 import { formatDb, formatPan } from '../utils/dawMath';
 import { ChannelFader, LedMeterCanvas, RotaryKnob } from './HardwareControls';
+import { usePhoneViewport } from './usePhoneLayout';
 
 interface MiniStripProps {
   track: Track;
@@ -36,6 +37,11 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
   const removeSend = useDawStore((s) => s.removeSend);
   const setPluginSidechain = useDawStore((s) => s.setPluginSidechain);
   const reorderPlugins = useDawStore((s) => s.reorderPlugins);
+  const { layout: phoneLayout, height: viewportHeight } = usePhoneViewport();
+  const phoneStudio = phoneLayout !== 'desktop';
+  const phoneFaderHeight = phoneStudio
+    ? (viewportHeight <= 520 ? 44 : viewportHeight <= 860 ? 56 : 72)
+    : 88;
   const [showAddMenu, setShowAddMenu] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -73,19 +79,20 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
 
   return (
     <div
-      className={`flex-1 min-w-0 flex flex-col ${
-        isDestination ? 'border-l border-white/[0.06] bg-studio-base' : 'bg-[#131417]'
+      className={`inspector-strip flex-1 min-w-0 flex flex-col ${
+        isDestination ? 'inspector-destination border-l border-white/[0.06] bg-studio-base' : 'bg-[#131417]'
       }`}
     >
       {/* Strip top header */}
-      <div className="px-2 py-1.5 border-b border-white/[0.06] bg-studio-surface">
+      <div className="inspector-head px-2 py-1.5 border-b border-white/[0.06] bg-studio-surface">
         <div className="h-[2px] w-full mb-1.5 rounded-full opacity-90" style={{ backgroundColor: track.color }} />
         <div className="text-[10.5px] font-semibold text-studio-ink truncate" title={track.name}>
           {track.name}
         </div>
-        <div className="text-[9px] text-studio-muted truncate mt-0.5">
+        <div className="inspector-source text-[9px] text-studio-muted truncate mt-0.5">
           {isDestination ? 'Output Dest' : track.inputSource}
         </div>
+        <div className="inspector-actions">
         {!isDestination && track.kind === 'audio' && <TrackPresetLibrary key={track.id} track={track}/>}
         {!isDestination && track.kind === 'midi' && (
           <select
@@ -111,10 +118,12 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
             + Import audio…
           </button>
         )}
+        </div>
       </div>
 
+      <div className="inspector-body">
       {/* Trim + Polarity Invert (Ø) */}
-      <div className="px-2 py-2 border-b border-white/[0.05] flex items-center justify-between gap-1">
+      <div className="inspector-trim px-2 py-2 border-b border-white/[0.05] flex items-center justify-between gap-1">
         <RotaryKnob
           label="Trim"
           value={track.trimDb}
@@ -122,7 +131,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
           max={24}
           defaultValue={0}
           step={0.5}
-          size={26}
+          size={phoneStudio ? 44 : 26}
           bipolar
           accent="neutral"
           displayValue={`${formatDb(track.trimDb)}`}
@@ -134,7 +143,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
           aria-pressed={track.phaseInvert}
           title="Invert Phase Polarity (Ø)"
           onClick={() => updateTrack(track.id, { phaseInvert: !track.phaseInvert })}
-          className={`w-6 h-6 text-[11px] font-mono rounded-[4px] transition-colors ${
+          className={`inspector-phase w-6 h-6 text-[11px] font-mono rounded-[4px] transition-colors ${
             track.phaseInvert
               ? 'bg-[#E59A3C]/22 text-[#F2B15B] shadow-[inset_0_0_0_1px_rgba(229,154,60,0.45)]'
               : 'hw-well text-[#8A8F9D] hover:text-studio-ink'
@@ -160,7 +169,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                   setPosition({ left: Math.max(4, Math.min(rect.left, window.innerWidth - 340)), top: Math.max(4, Math.min(rect.bottom + 4, window.innerHeight - 292)) });
                   setShowAddMenu((v) => !v);
                 }}
-                className="w-4 h-4 flex items-center justify-center rounded-[3px] bg-white/[0.06] hover:bg-white/[0.12] text-[#C8CCD6] transition-colors"
+                className="inspector-add-insert w-4 h-4 flex items-center justify-center rounded-[3px] bg-white/[0.06] hover:bg-white/[0.12] text-[#C8CCD6] transition-colors"
               >
                 <Plus className="w-2.5 h-2.5" />
               </button>
@@ -319,7 +328,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                 type="button"
                 aria-label={`Add send on ${track.name}`}
                 onClick={() => addSend(track.id, auxTracks[0].id)}
-                className="w-4 h-4 flex items-center justify-center rounded-[3px] bg-white/[0.06] hover:bg-white/[0.12] text-[#C8CCD6] transition-colors"
+                className="inspector-add-insert w-4 h-4 flex items-center justify-center rounded-[3px] bg-white/[0.06] hover:bg-white/[0.12] text-[#C8CCD6] transition-colors"
               >
                 <Plus className="w-2.5 h-2.5" />
               </button>
@@ -426,8 +435,8 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
         </div>
       )}
 
-      {/* Pan Knob */}
-      <div className="py-2 flex justify-center border-b border-white/[0.05]">
+      {/* Pan Knob: stays in the scroll flow so inserts remain reachable */}
+      <div className="inspector-pan py-2 flex justify-center border-b border-white/[0.05]">
         <RotaryKnob
           label="Pan"
           value={track.pan}
@@ -435,14 +444,16 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
           max={1}
           defaultValue={0}
           step={0.02}
-          size={28}
+          size={phoneStudio ? 44 : 28}
           bipolar
           accent="cyan"
           displayValue={formatPan(track.pan)}
           onChange={(v) => updateTrack(track.id, { pan: v })}
         />
       </div>
+      </div>
 
+      <div className="inspector-mix">
       {/* Fader + 60fps LED Meter */}
       <div className="flex-1 flex flex-col items-center justify-between py-2 px-1 shrink-0">
         <span className="hardware-lcd font-mono tabular-nums text-[9.5px] text-[#E8EAEF] rounded-[3px] px-2 py-0.5 mb-1.5 border border-white/[0.06]">
@@ -452,20 +463,20 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
           <ChannelFader
             label={`${track.name} Fader`}
             valueDb={track.faderDb}
-            height={88}
+            height={phoneFaderHeight}
             accent={track.kind === 'master' ? 'amber' : 'cyan'}
             onChange={(db) => setTrackFaderLinked(track.id, db)}
             showTicks={!isDestination}
           />
           <LedMeterCanvas
             trackIndex={track.kind === 'master' ? undefined : track.index}
-            width={13}
-            height={88}
+            width={phoneStudio ? 16 : 13}
+            height={phoneFaderHeight}
             showGainReduction
           />
         </div>
         {/* M / S / R inside unified recessed well */}
-        <div className="hw-well flex items-center gap-[2px] mt-2 p-[2px] rounded-[4px]">
+        <div className="inspector-switches hw-well flex items-center gap-[2px] mt-2 p-[2px] rounded-[4px]">
           <button
             type="button"
             aria-label={`Mute ${track.name}`}
@@ -510,6 +521,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
             </button>
           )}
         </div>
+      </div>
       </div>
     </div>
   );

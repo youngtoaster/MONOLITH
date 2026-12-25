@@ -5,6 +5,15 @@
 - Android phones get a thumb-first studio: bottom Tracks, Mix, Add, FX, and More, large Play/Stop/Record controls, and one-tap MONOLITH effect chains such as Warmth, VocalTune, Horizon Reverb, and EchoCraft Delay.
 - Fold and unfold keeps the same project, transport, and edits. Cover screens stay compact; the inner display shows the timeline and mixer together.
 - Studio home starter cards use plainer language for singing over a beat, making a beat, bringing BandLab stems, or opening an empty studio.
+- Phone transport now keeps time, BPM, key, and Click in reach. Landscape stays compact so the timeline is not crushed. Mixer strips no longer hide under Stereo Out, and FX opens as a full panel instead of covering the tracks.
+- Cover screens, short phones, and landscape keep mixer faders and mute/solo/record on screen. Setup titles stay visible, empty lanes use shorter labels, and track mute/solo/record buttons are easier to tap.
+- Phone FX, mixer, and track headers keep 44px mute/solo/record and delete targets. Narrow cover transport buttons stay at least 44px wide, and mixer strips are wide enough for those switches.
+- Cover screens keep mixer filter labels, Studio home file actions, and the projects-folder path fully readable. Effect sheets scroll far enough to reach every sound card, and inspector faders stay easy to grab after rotate or fold.
+- Unfolded inner displays keep two complete mixer strips on screen, including mute, solo, and record. Phone FX keeps pan, fader, and mute/solo/record pinned above the dock, and Studio home keeps Open folder, Open file, and Close on a clean header.
+- Phone and cover mixers show complete channel strips instead of clipping meters or Stereo Out. Landscape keeps pan on the mixer, and arrange tools stay reachable by scrolling on narrow cover screens.
+- Phone mute, solo, and record switches stay 44px even when Studio Black would otherwise shrink them. Track presets are a full tap target, Add and FX sheets leave Play visible, and short landscape no longer hides mixer or track switches under the dock.
+- Phone FX keeps inserts, sends, and pan in their own scroll area so the fader and mute/solo/record stay pinned without covering those controls. Short landscape scrolls the whole FX panel so inserts stay reachable.
+- Cover screens show full track names and mixer filter labels. Track color, timeline zoom, and other phone controls stay at least 44px.
 
 ## 3.4.0
 
