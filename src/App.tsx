@@ -6,7 +6,9 @@ import { ProjectSaveNotice } from './components/ProjectSaveNotice';
 import { StemImportBar } from './components/StemImportBar';
 import { SessionAudioStatus } from './components/SessionAudioStatus';
 import { MULTIPLAYER_ENABLED } from './utils/features';
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
+import { PhoneStudioChrome, type PhoneStudioView } from './components/PhoneStudioChrome';
+import { usePhoneLayout } from './components/usePhoneLayout';
 import { ArrangeTimeline } from './components/ArrangeTimeline';
 import { BottomDrawer } from './components/BottomDrawer';
 import {
@@ -41,9 +43,17 @@ export function App() {
     s.youtubeModalOpen || s.bandLabModalOpen || s.bpmModal.open || s.exportModalOpen || s.audioSettingsModalOpen ||
     s.pluginManagerModalOpen || s.bundleModalOpen || (s.updateModalOpen && !!s.updateInfo));
   const inspectorOpen = useDawStore((s) => s.inspectorOpen);
+  const phoneLayout = usePhoneLayout();
+  const phoneStudio = phoneLayout !== 'desktop';
+  const [phoneView, setPhoneView] = useState<PhoneStudioView>('tracks');
   useEffect(() => {
     const compact = window.matchMedia('(max-width: 920px)');
     const fitInspector = () => useDawStore.getState().setInspectorOpen(!compact.matches);
+    if (phoneStudio) {
+      // PhoneStudioChrome owns panel visibility so fold/unfold does not fight
+      // the parent effect after the child has already opened the mixer pane.
+      return;
+    }
     if (window.matchMedia('(pointer: coarse)').matches) {
       // The touch workspace starts uncluttered. Folding, rotating or docking
       // must not reopen panels the user closed or change their active editor.
@@ -58,7 +68,7 @@ export function App() {
     }
     compact.addEventListener('change', fitInspector);
     return () => compact.removeEventListener('change', fitInspector);
-  }, []);
+  }, [phoneStudio]);
   const isPlaying = useDawStore((s) => s.isPlaying);
   const isRecording = useDawStore((s) => s.isRecording);
   const themeMode = useDawStore((s) => s.themeMode);
@@ -260,6 +270,8 @@ export function App() {
   return (
     <div
       data-transport-state={isRecording ? 'recording' : isPlaying ? 'playing' : 'stopped'}
+      data-phone-layout={phoneStudio ? phoneLayout : undefined}
+      data-phone-view={phoneStudio ? phoneView : undefined}
       className="monolith-shell h-dvh w-full overflow-hidden bg-[#0C0C0E] text-[#F1F2F4]"
     >
       {/* 1. Top Control Bar & Hardware LCD Display */}
@@ -292,6 +304,10 @@ export function App() {
       {createPortal(<BottomDrawer detached={!!detachedWindow} openingWindow={opening}
         onWindowToggle={detachedWindow ? redock : detach} />, container)}
       </div>
+
+      {phoneStudio && (
+        <PhoneStudioChrome layout={phoneLayout} view={phoneView} onView={setPhoneView} />
+      )}
 
       {/* Floating Native DSP Plugin Suite & 3rd-Party VST3/CLAP Windows */}
       <PluginWindowLayer />

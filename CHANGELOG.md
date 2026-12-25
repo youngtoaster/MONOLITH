@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Android phones get a thumb-first studio: bottom Tracks, Mix, Add, FX, and More, large Play/Stop/Record controls, and one-tap MONOLITH effect chains such as Warmth, VocalTune, Horizon Reverb, and EchoCraft Delay.
+- Fold and unfold keeps the same project, transport, and edits. Cover screens stay compact; the inner display shows the timeline and mixer together.
+- Studio home starter cards use plainer language for singing over a beat, making a beat, bringing BandLab stems, or opening an empty studio.
+
 ## 3.4.0
 
 - Studio home can start a song four ways: sing over a beat, make a beat, bring BandLab stems, or open an empty studio. A skipped setup now opens that empty studio instead of the demo mix.

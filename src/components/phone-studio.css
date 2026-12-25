@@ -1,0 +1,411 @@
+/* Phone-first MONOLITH studio. Keyed to layout attributes, not a device model. */
+.monolith-shell[data-phone-layout] {
+  --phone-dock: 132px;
+  --frame-gap: 6px;
+  display: flex;
+  flex-direction: column;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  padding-block: env(safe-area-inset-top, 0px) 0;
+  padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
+  background: #101112;
+}
+
+.monolith-shell[data-phone-layout] .studio-console {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.monolith-shell[data-phone-layout] .studio-transport {
+  border-top: 0;
+  background: #171819;
+}
+
+.monolith-shell[data-phone-layout] .studio-transport-row {
+  min-height: 52px;
+  max-height: none;
+  padding: 6px 10px;
+  gap: 8px;
+}
+
+.monolith-shell[data-phone-layout] .studio-session-name {
+  display: none;
+}
+
+.monolith-shell[data-phone-layout] .compact-session-title {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 650;
+  color: #faf7ef;
+}
+
+.monolith-shell[data-phone-layout] .studio-play-controls,
+.monolith-shell[data-phone-layout] .studio-panel-controls,
+.monolith-shell[data-phone-layout] .inspector-handle {
+  display: none;
+}
+
+.monolith-shell[data-phone-layout] .studio-file-controls :is(button, select),
+.monolith-shell[data-phone-layout] .studio-file-controls .hw-well button {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+.monolith-shell[data-phone-layout] .hardware-lcd {
+  height: 44px;
+  padding-inline: 8px;
+}
+
+.monolith-shell[data-phone-layout] .studio-workspace {
+  padding: 6px 6px 0;
+}
+
+.monolith-shell[data-phone-layout] .studio-arrange,
+.monolith-shell[data-phone-layout] .studio-inspector,
+.monolith-shell[data-phone-layout] .studio-drawer {
+  border-radius: 14px;
+}
+
+.monolith-shell[data-phone-layout] .arrange-toolbar,
+.monolith-shell[data-phone-layout] .studio-edit-bar {
+  min-height: 48px;
+}
+
+.monolith-shell[data-phone-layout] .arrange-tool-strip :is(button, select),
+.monolith-shell[data-phone-layout] .studio-editor-tabs :is(button, [role="tab"]) {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+.monolith-shell[data-phone-layout="phone"][data-phone-view="tracks"] .studio-drawer {
+  display: none;
+}
+
+.monolith-shell[data-phone-layout="phone"][data-phone-view="mix"] .studio-workspace {
+  display: none;
+}
+
+.monolith-shell[data-phone-layout="phone"][data-phone-view="mix"] .studio-drawer {
+  display: flex;
+  flex: 1;
+  height: auto !important;
+  max-height: none;
+  margin: 6px;
+  width: auto;
+}
+
+.monolith-shell[data-phone-layout] .studio-workspace > .studio-inspector {
+  position: absolute;
+  z-index: 46;
+  inset: auto 8px calc(var(--phone-dock) + env(safe-area-inset-bottom, 0px) + 8px) 8px;
+  max-width: none;
+  width: auto;
+  max-height: min(72dvh, 640px);
+  box-shadow: 0 -12px 40px #000a;
+}
+
+.monolith-shell[data-phone-layout="inner"] .studio-console {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(280px, 0.9fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.monolith-shell[data-phone-layout="inner"] .studio-console > :not(.studio-workspace):not(.studio-drawer) {
+  grid-column: 1 / -1;
+}
+
+.monolith-shell[data-phone-layout="inner"] .studio-workspace {
+  grid-column: 1;
+  min-height: 0;
+}
+
+.monolith-shell[data-phone-layout="inner"] .studio-drawer {
+  display: flex;
+  grid-column: 2;
+  grid-row: 2;
+  height: auto !important;
+  max-height: none;
+  margin: 6px 6px 6px 0;
+  width: auto;
+}
+
+.monolith-shell[data-phone-layout="inner"][data-phone-view="fx"] .studio-workspace > .studio-inspector {
+  position: relative;
+  inset: auto;
+  max-height: none;
+  height: 100%;
+  width: min(42%, 360px);
+  box-shadow: none;
+}
+
+.monolith-shell[data-phone-layout] .stock-editor,
+.monolith-shell[data-phone-layout] .factory-editor {
+  inset: env(safe-area-inset-top, 0px) 0 calc(var(--phone-dock) + env(safe-area-inset-bottom, 0px)) 0 !important;
+  width: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  border-radius: 16px 16px 0 0;
+}
+
+.phone-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 8px 4px;
+  padding: 10px 12px;
+  border: 1px solid #3a4a4c;
+  border-radius: 12px;
+  background: #1a2428;
+  color: #e7ecec;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.phone-hint p { margin: 0; flex: 1; }
+.phone-hint button {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  color: #c9d4d6;
+}
+
+.phone-dock {
+  flex: none;
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid #2a2c2e;
+  background: linear-gradient(180deg, #1b1c1e, #121314);
+}
+
+.phone-transport {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr 1fr;
+  gap: 8px;
+}
+
+.phone-transport button,
+.phone-nav button {
+  min-height: 48px;
+  border: 1px solid #3a3c3e;
+  border-radius: 12px;
+  background: #242628;
+  color: #f3efe6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 11px;
+  font-weight: 650;
+  touch-action: manipulation;
+}
+
+.phone-transport .phone-play {
+  background: #1f4d46;
+  border-color: #3d8f84;
+  color: #d9fff8;
+}
+
+.phone-transport .is-recording {
+  background: #4a1d24;
+  border-color: #c45460;
+  color: #ffd5d8;
+}
+
+.phone-nav {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.phone-nav button[aria-current="page"] {
+  background: #2a3336;
+  border-color: #8bd8e4;
+  color: #eafcff;
+}
+
+.phone-nav .phone-add {
+  background: #c9853b;
+  border-color: #e0a45a;
+  color: #1a1208;
+}
+
+.phone-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: #05060799;
+  display: flex;
+  align-items: flex-end;
+}
+
+.phone-sheet {
+  width: 100%;
+  max-height: min(78dvh, 640px);
+  overflow: auto;
+  padding: 14px 14px calc(18px + env(safe-area-inset-bottom, 0px));
+  border-radius: 20px 20px 0 0;
+  border: 1px solid #3a3c3e;
+  background: #1a1b1d;
+  color: #faf7ef;
+}
+
+.phone-sheet header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.phone-sheet-kicker {
+  margin: 0;
+  font: 600 10px var(--font-mono);
+  letter-spacing: 0.14em;
+  color: #8bd8e4;
+}
+
+.phone-sheet h2 {
+  margin: 2px 0 0;
+  font-size: 22px;
+  letter-spacing: -0.03em;
+}
+
+.phone-sheet header button {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  background: #2a2c2e;
+  color: #f3efe6;
+}
+
+.phone-sheet-grid,
+.phone-fx-list,
+.phone-more-list {
+  display: grid;
+  gap: 8px;
+}
+
+.phone-sheet-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.phone-sheet-grid button,
+.phone-fx-list button,
+.phone-more-list button {
+  min-height: 72px;
+  padding: 12px;
+  text-align: left;
+  border: 1px solid #3a3c3e;
+  border-radius: 14px;
+  background: #232426;
+  color: inherit;
+}
+
+.phone-sheet-grid button {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+
+.phone-sheet-grid strong,
+.phone-fx-list strong {
+  display: block;
+  font-size: 15px;
+}
+
+.phone-sheet-grid span,
+.phone-fx-list span,
+.phone-sheet-lead {
+  color: #bdbdbb;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.phone-more-list button {
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.phone-sheet-secondary {
+  text-align: center !important;
+  min-height: 48px !important;
+}
+
+.monolith-shell[data-phone-layout] .studio-dialog {
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 0;
+}
+
+.monolith-shell[data-phone-layout] .home-starters {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.monolith-shell[data-phone-layout] .home-starters button {
+  min-height: 84px;
+  padding: 14px 16px;
+}
+
+.monolith-shell[data-phone-layout] .home-starters button strong {
+  font-size: 16px;
+}
+
+.monolith-shell[data-phone-layout] .home-starters button span {
+  font-size: 13px;
+}
+
+.monolith-shell[data-phone-layout="inner"] .home-starters {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.monolith-shell[data-phone-layout] [role="status"].fixed {
+  bottom: calc(148px + env(safe-area-inset-bottom, 0px));
+  right: 10px;
+  left: 10px;
+}
+
+.monolith-shell[data-phone-layout] .studio-dialog > header {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+
+.monolith-shell[data-phone-layout] .dialog-heading {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: unset;
+}
+
+.monolith-shell[data-phone-layout="phone"] .dialog-heading img,
+.monolith-shell[data-phone-layout="phone"] .dialog-heading .h-3\.5 {
+  display: none;
+}
+
+.monolith-shell[data-phone-layout] .riff-avatar-choice {
+  left: 10px;
+  right: 10px;
+  width: auto;
+  max-width: none;
+}
+
+@media (horizontal-viewport-segments: 2) {
+  .monolith-shell[data-phone-layout] .studio-console {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}

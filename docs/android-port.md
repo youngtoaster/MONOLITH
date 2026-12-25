@@ -3,9 +3,16 @@
 Use one source tree and the same project model, timeline, piano roll, mixer,
 built-in effects, themes, and release version on Windows and Android. The
 Android layout adapts to the **window**, not the model name or whether a
-device claims to be a tablet. The cover display should prioritize editing
-and transport controls; a larger inner display should offer room for the
-timeline and editing workspace together.
+device claims to be a tablet. Phones and Fold cover displays use a
+thumb-first studio: compact top bar, Tracks / Mix / Add / FX / More at the
+bottom, and large Play, Stop, and Record controls. A larger inner display
+keeps that same session open and places the timeline beside the mixer.
+Folding, rotating, or resizing must not reset playback, selection, or
+unsaved edits.
+
+Preview the phone studio in a desktop browser with `?phone=1`. Widths under
+720 CSS pixels use the compact phone layout; wider windows use the split
+inner layout.
 
 ## Verify on Android before calling the port ready
 

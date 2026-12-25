@@ -589,19 +589,19 @@ export const WorkspaceSetupModal: React.FC = () => {
               <div className="home-starters" aria-label="Start a song">
                 <button type="button" disabled={busy} onClick={() => void startStarter('vocal')}>
                   <strong>Sing over a beat</strong>
-                  <span>Open a beat and a vocal track, then press Record.</span>
+                  <span>Drop in a beat, then record your vocal. Nothing leaves this device.</span>
                 </button>
                 <button type="button" disabled={busy} onClick={() => void startStarter('beat')}>
                   <strong>Make a beat</strong>
-                  <span>Start with drums, bass, and a pad, then use the drum grid.</span>
+                  <span>Drums, bass, and keys are ready. Tap pads on the drum grid.</span>
                 </button>
                 <button type="button" disabled={busy} onClick={() => void startStarter('bandlab')}>
                   <strong>Bring BandLab stems</strong>
-                  <span>Place downloaded BandLab tracks together at the start of the song.</span>
+                  <span>Import the BandLab tracks you already made and keep working offline.</span>
                 </button>
                 <button type="button" disabled={busy} onClick={() => void startStarter('empty')}>
                   <strong>Empty studio</strong>
-                  <span>Start with one audio track and one instrument.</span>
+                  <span>A blank session with one audio track and one instrument.</span>
                 </button>
               </div>
               <div className="session-launch">
