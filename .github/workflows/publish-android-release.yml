@@ -1,0 +1,294 @@
+# Manually build the verified Android APK and publish it as a GitHub Release.
+#
+# Trigger: Actions → Publish Android GitHub Release → Run workflow (main only).
+# Signing uses the same provisioned identity as the paired Windows/Android
+# release. Missing secrets or a mismatched signer pin fail the run; a debug
+# key is never used. Existing tags and releases are never replaced.
+#
+# Tag conventions:
+#   v3.4.0                         stable, matching package.json
+#   v3.4.0-android-preview.1       Android prerelease
+# Leave tag empty to auto-derive from package.json and the prerelease flag.
+name: Publish Android GitHub Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag such as v3.4.0-android-preview.1. Leave empty to auto-derive from package.json.
+        required: false
+        type: string
+        default: ''
+      release_name:
+        description: GitHub Release title. Leave empty to use MONOLITH DAW <tag>.
+        required: false
+        type: string
+        default: ''
+      prerelease:
+        description: Publish as a GitHub prerelease. Preview tags require this; stable vX.Y.Z tags require it off.
+        type: boolean
+        default: true
+      release_notes:
+        description: Optional release notes. Leave empty to use the current CHANGELOG.md section for this version.
+        required: false
+        type: string
+        default: ''
+
+concurrency:
+  group: monolith-android-github-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  guard:
+    if: github.repository != 'youngtoaster/MONOLITH' || github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the canonical repository and main
+        shell: bash
+        run: |
+          echo 'Dispatch Publish Android GitHub Release from youngtoaster/MONOLITH on main.' >&2
+          exit 1
+
+  plan:
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      release_name: ${{ steps.resolve.outputs.release_name }}
+      apk_name: ${{ steps.resolve.outputs.apk_name }}
+      prerelease: ${{ steps.resolve.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require the same pinned Android signing identity as the paired release
+        env:
+          SIGNER_PIN: ${{ vars.MONOLITH_ANDROID_SIGNER_SHA256 }}
+          KEYSTORE_BASE64: ${{ secrets.MONOLITH_ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.MONOLITH_ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.MONOLITH_ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.MONOLITH_ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$SIGNER_PIN" =~ ^[0-9a-f]{64}$ || ! "$KEY_ALIAS" =~ ^[A-Za-z0-9._-]{1,80}$ || -z "$KEYSTORE_BASE64" || -z "$KEYSTORE_PASS" || -z "$KEY_PASS" ]]; then
+            echo 'Stable Android signing is not configured. No Android GitHub Release can publish. See docs/android-release.md.' >&2
+            exit 1
+          fi
+      - id: resolve
+        name: Resolve tag, title, APK name and release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_RELEASE_NAME: ${{ inputs.release_name }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check-release.py "$RUNNER_TEMP/changelog-notes.md"
+          version="$(jq -er .version package.json)"
+          prerelease="$INPUT_PRERELEASE"
+          tag="$(printf '%s' "$INPUT_TAG" | tr -d '[:space:]')"
+
+          tag_exists() {
+            local status=0
+            git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$1" >/dev/null || status=$?
+            if [[ "$status" == 0 ]]; then return 0; fi
+            if [[ "$status" == 2 ]]; then return 1; fi
+            echo "GitHub could not verify whether tag $1 exists." >&2
+            exit 1
+          }
+
+          if [[ -z "$tag" ]]; then
+            if [[ "$prerelease" == true ]]; then
+              next=1
+              while tag_exists "v${version}-android-preview.${next}"; do
+                next=$((next + 1))
+              done
+              tag="v${version}-android-preview.${next}"
+            else
+              tag="v${version}"
+            fi
+          fi
+
+          if [[ "$tag" =~ ^v${version}-android-preview\.[1-9][0-9]*$ ]]; then
+            if [[ "$prerelease" != true ]]; then
+              echo "Preview tag $tag must be published as a prerelease." >&2
+              exit 1
+            fi
+            apk_name="Monolith-Setup-${tag#v}-android.apk"
+          elif [[ "$tag" == "v${version}" ]]; then
+            if [[ "$prerelease" == true ]]; then
+              echo "Stable tag $tag cannot be published as a prerelease. Use a v${version}-android-preview.N tag, or set prerelease to false." >&2
+              exit 1
+            fi
+            apk_name="Monolith-Setup-${version}-android.apk"
+          else
+            echo "Tag must be v${version} or v${version}-android-preview.N. Received: ${tag:-<empty>}" >&2
+            exit 1
+          fi
+
+          if tag_exists "$tag"; then
+            echo "$tag already exists. No release was changed." >&2
+            exit 1
+          fi
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[].tag_name" > "$RUNNER_TEMP/existing-release-tags.txt"
+          if grep -Fxq "$tag" "$RUNNER_TEMP/existing-release-tags.txt"; then
+            echo "$tag already has a release or draft. No release was changed." >&2
+            exit 1
+          fi
+
+          release_name="$(printf '%s' "$INPUT_RELEASE_NAME" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          if [[ -z "$release_name" ]]; then
+            release_name="MONOLITH DAW $tag"
+          fi
+          if [[ "$release_name" == *$'\n'* ]]; then
+            echo 'release_name must be a single line.' >&2
+            exit 1
+          fi
+
+          notes="$RUNNER_TEMP/android-release-notes.md"
+          if [[ -n "${INPUT_RELEASE_NOTES//[$'\t\r\n ']/}" ]]; then
+            printf '%s\n' "$INPUT_RELEASE_NOTES" > "$notes"
+          else
+            cat "$RUNNER_TEMP/changelog-notes.md" > "$notes"
+          fi
+          {
+            printf '\n'
+            printf 'Android APK: %s\n' "$apk_name"
+            printf 'Source commit: %s\n' "$GITHUB_SHA"
+          } >> "$notes"
+          test -s "$notes"
+
+          {
+            echo "tag=$tag"
+            echo "release_name=$release_name"
+            echo "apk_name=$apk_name"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+          echo "Resolved Android release $tag ($apk_name)."
+
+  android:
+    needs: plan
+    uses: ./.github/workflows/android-release-build.yml
+    with:
+      signer_sha256: ${{ vars.MONOLITH_ANDROID_SIGNER_SHA256 }}
+    secrets:
+      keystore_base64: ${{ secrets.MONOLITH_ANDROID_KEYSTORE_BASE64 }}
+      keystore_password: ${{ secrets.MONOLITH_ANDROID_KEYSTORE_PASSWORD }}
+      key_alias: ${{ secrets.MONOLITH_ANDROID_KEY_ALIAS }}
+      key_password: ${{ secrets.MONOLITH_ANDROID_KEY_PASSWORD }}
+
+  publish:
+    needs: [plan, android]
+    if: github.repository == 'youngtoaster/MONOLITH' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: monolith-android-release-${{ github.sha }}
+          path: ${{ runner.temp }}/monolith-android
+      - name: Verify the signed APK receipt before any release mutation
+        env:
+          SIGNER_PIN: ${{ vars.MONOLITH_ANDROID_SIGNER_SHA256 }}
+          APK_NAME: ${{ needs.plan.outputs.apk_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check-release.py "$RUNNER_TEMP/changelog-notes.md"
+          version="$(jq -er .version package.json)"
+          built="$RUNNER_TEMP/monolith-android/Monolith-Setup-$version-android.apk"
+          receipt="$RUNNER_TEMP/monolith-android/receipt.json"
+          test -f "$built"
+          test -f "$receipt"
+          python3 - "$version" "$GITHUB_SHA" "$SIGNER_PIN" "$built" "$receipt" <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+          version, source, signer, apk, receipt_path = sys.argv[1:]
+          receipt = json.loads(Path(receipt_path).read_text(encoding="utf-8"))
+          digest = hashlib.sha256(Path(apk).read_bytes()).hexdigest()
+          expected_asset = f"Monolith-Setup-{version}-android.apk"
+          if (receipt.get("version"), receipt.get("gitSha"), receipt.get("asset"), receipt.get("sha256")) != (version, source, expected_asset, digest):
+              raise SystemExit("Android build receipt does not match the verified APK, version or commit.")
+          if receipt.get("appId") != "com.monolith.daw" or receipt.get("abi") != ["arm64-v8a", "x86_64"] or receipt.get("signerSha256") != signer:
+              raise SystemExit("Android artifact does not represent the expected signed app and ABIs.")
+          print(f"Verified signed Android APK {expected_asset} for {version}.")
+          PY
+          mkdir -p "$RUNNER_TEMP/publish"
+          cp "$built" "$RUNNER_TEMP/publish/$APK_NAME"
+          printf 'ANDROID_RELEASE_APK=%s\n' "$RUNNER_TEMP/publish/$APK_NAME" >> "$GITHUB_ENV"
+      - name: Stage one complete draft, verify the APK, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_NAME: ${{ needs.plan.outputs.release_name }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_status=0
+          git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG" >/dev/null || tag_status=$?
+          if [[ "$tag_status" == 0 ]]; then
+            echo "$TAG already exists. No release was changed." >&2
+            exit 1
+          fi
+          test "$tag_status" = 2 || { echo "GitHub could not verify whether $TAG exists. No release was changed." >&2; exit 1; }
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[].tag_name" > "$RUNNER_TEMP/existing-release-tags.txt"
+          if grep -Fxq "$TAG" "$RUNNER_TEMP/existing-release-tags.txt"; then
+            echo "$TAG already has a release or draft. No release was changed." >&2
+            exit 1
+          fi
+
+          notes="$RUNNER_TEMP/android-release-notes.md"
+          if [[ -n "${INPUT_RELEASE_NOTES//[$'\t\r\n ']/}" ]]; then
+            printf '%s\n' "$INPUT_RELEASE_NOTES" > "$notes"
+          else
+            python3 scripts/check-release.py "$notes"
+          fi
+          {
+            printf '\n'
+            printf 'Android APK: %s\n' "$(basename "$ANDROID_RELEASE_APK")"
+            printf 'Source commit: %s\n' "$GITHUB_SHA"
+          } >> "$notes"
+
+          create_args=("$TAG" "$ANDROID_RELEASE_APK" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "$RELEASE_NAME" --notes-file "$notes")
+          if [[ "$PRERELEASE" == true ]]; then
+            create_args+=(--prerelease)
+          fi
+          gh release create "${create_args[@]}"
+
+          draft="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id")"
+          [[ "$draft" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$draft" > "$RUNNER_TEMP/monolith-android-release-draft.json"
+          expected_prerelease=false
+          if [[ "$PRERELEASE" == true ]]; then expected_prerelease=true; fi
+          jq -e --arg target "$GITHUB_SHA" --argjson prerelease "$expected_prerelease" \
+            ".draft == true and .prerelease == \$prerelease and .target_commitish == \$target and (.assets | length == 1)" \
+            "$RUNNER_TEMP/monolith-android-release-draft.json" >/dev/null
+          expected="$(sha256sum "$ANDROID_RELEASE_APK" | cut -d' ' -f1)"
+          jq -e --arg leaf "$(basename "$ANDROID_RELEASE_APK")" --arg hash "sha256:$expected" \
+            "any(.assets[]; .name == \$leaf and .digest == \$hash and .state == \"uploaded\")" \
+            "$RUNNER_TEMP/monolith-android-release-draft.json" >/dev/null
+
+          if [[ "$PRERELEASE" == true ]]; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=true --latest=false
+          else
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest=true
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          leaf="$(basename "$ANDROID_RELEASE_APK")"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 2 --max-time 120 \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$leaf" -o "$RUNNER_TEMP/verified-$leaf"
+          cmp "$ANDROID_RELEASE_APK" "$RUNNER_TEMP/verified-$leaf"
+          echo "Verified the public Android download for $TAG."
