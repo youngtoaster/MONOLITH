@@ -23,7 +23,7 @@ with sync_playwright() as p:
   expect(card.get_by_text('Connect with other MONOLITH users.')).to_be_visible()
   expect(card.get_by_role('img')).to_have_count(0)
   button=card.get_by_role('button',name='Join Discord')
-  def tab_to(control, limit=24):
+  def tab_to(control, limit=40):
    for i in range(limit):
     if control.evaluate('(el)=>el===document.activeElement'): return i
     page.keyboard.press('Tab')

@@ -15,7 +15,7 @@ server = ThreadingHTTPServer(("127.0.0.1", 0), partial(QuietHandler, directory="
 Thread(target=server.serve_forever, daemon=True).start()
 try:
     with sync_playwright() as playwright:
-        chromium = os.environ.get("MONO_CHROMIUM")
+        chromium = os.environ.get("MONOLITH_CHROMIUM") or os.environ.get("MONO_CHROMIUM")
         browser = playwright.chromium.launch(**({"executable_path": chromium} if chromium else {"channel": "msedge"}))
         page = browser.new_page(viewport={"width": 1440, "height": 900}, reduced_motion="reduce")
         page.add_init_script("""

@@ -265,6 +265,7 @@ with sync_playwright() as playwright:
         page = browser.new_page(viewport={"width":width, "height":height}, reduced_motion="reduce")
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
+        page.add_init_script(path="tests/layout/layout-demo.js")
         page.goto(f"http://127.0.0.1:{server.server_port}/")
         page.locator(".studio-arrange").wait_for()
         page.locator(".launch-stage").wait_for(state="detached")
