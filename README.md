@@ -2,11 +2,13 @@
   <img src="./docs/brand/monolith-lockup.png" alt="MONOLITH DAW" width="640" />
 </div>
 
-# MONOLITH DAW `v3.3.63`
+# MONOLITH DAW `v3.4.0`
 
 [Official website](https://monolith.fatgoats.xyz) · Open it from the startup window, Announcements or **File → MONOLITH Website**.
 
 **MONOLITH** is an offline-first, standalone Windows desktop Digital Audio Workstation built with **Rust** (real-time audio mixing, synthesis, DSP, EBU R128 loudness metering, multi-format decoding & offline bounce), **Tauri v2**, and **React / TypeScript**.
+
+Studio home can start with **Sing over a beat**, **Make a beat**, **Bring BandLab stems**, or **Empty studio**. BandLab can still download stems and mixdowns after Studio leaves the free plan. Use **File → Import BandLab stems…**, keep the silence at the start of each file, and confirm the song tempo. WAV is best; M4A and MP3 also import.
 
 Use **Project → Import FL Studio project…** to choose an FLP or a folder containing projects and samples. Pick an arrangement, review missing media and mixer effects, and save the imported session as a separate MONOLITH project. For a zipped project pack, extract it first. MIDI instruments, plug-in presets, sends, tempo automation and stretching need manual review. **Import Logic Pro project…** accepts either a file or folder through one menu entry.
 
@@ -21,7 +23,7 @@ Every transport control, MIDI instrument, WASAPI audio stream, insert processor,
 Open **Studio home** at startup or from **File → Project library**. Announcements appear beside your projects. In narrow windows use **My studio** and **Announcements** to jump between sections of the same page. Opening this window checks GitHub in the background. **Refresh** requests all three sources immediately. Project access works offline.
 
 - **Post news** — [edit ANNOUNCEMENTS.md](https://github.com/youngtoaster/MONOLITH/edit/main/ANNOUNCEMENTS.md) on main. Put the newest post first. Use a line starting with `## ` followed by the headline, then a plain text paragraph on the next line. The first post is featured. Keep at least one post. Up to 10 posts are shown. No new installer is needed.
-- **Update the changelog** — publish or edit stable GitHub Releases with version tags like `v3.3.63`. The feed shows up to five releases and links to the full history.
+- **Update the changelog** — publish or edit stable GitHub Releases with version tags like `v3.4.0`. The feed shows up to five releases and links to the full history.
 - **Manage reports** — users select **Report a bug**, enter a summary and steps, then sign in and submit the public issue on GitHub. The draft URL includes their text and application version. No session data or attachments are collected. Keep the `[Bug]` title prefix for new reports. Add the `bug` label to confirm a known issue. Close it to remove it. The board shows up to 20 matches from the 100 most recently updated open issues and pull requests, excluding pull requests.
 - **Refresh timing** — posts refresh every two minutes, releases and issues every six. Public GitHub API limits, caching or offline periods may delay changes. Saved content is used if a request fails. Without saved data the app includes the news and changelog from its build.
 

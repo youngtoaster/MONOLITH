@@ -271,7 +271,11 @@ test('without an armed track, Record arms the selected instrument only', () => {
 });
 
 test('a conflict between explicit MIDI input and armed track is not a silent empty take', () => {
-  useDawStore.setState(useDawStore.getInitialState(), true);
+  useDawStore.setState({
+    ...useDawStore.getInitialState(),
+    tracks: createInitialTracks(),
+    regions: createInitialRegions(),
+  }, true);
   state().updateMidiRouting({ activeTrackId: 'trk_808', channelFilter: 7 });
   state().toggleRecord();
   assert.equal(state().isRecording, false);

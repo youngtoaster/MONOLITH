@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AudioLines, Cable, Command, Download, FolderOpen, Library, Map, Bookmark, Layers, Piano, Plus, Save, Search, Settings2, SlidersHorizontal, X } from 'lucide-react';
+import { isAndroidTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import { SessionNavigator } from './SessionNavigator';
 import { SessionWorkspace } from './SessionWorkspace';
@@ -8,7 +9,9 @@ const state = useDawStore.getState;
 const actions = [
   { label: 'Projects', group: 'Session', icon: FolderOpen, run: () => state().setWorkspaceModalOpen(true, 'hub') },
   { label: 'Import audio', group: 'Session', icon: AudioLines, run: () => state().importLocalAudioToTrack(undefined) },
-  { label: 'Plug-ins', group: 'Studio', icon: Library, run: () => state().setPluginManagerModalOpen(true) },
+  { label: 'Import BandLab stems', group: 'Session', icon: AudioLines, run: () => state().setBandLabModalOpen(true) },
+  ...(!isAndroidTauriRuntime() ? [{ label: 'Plug-ins', group: 'Studio', icon: Library, run: () => state().setPluginManagerModalOpen(true) }] : []),
+  { label: 'Save song', group: 'Session', icon: Download, run: () => state().setExportModalOpen(true) },
   { label: 'Export mix', group: 'Session', icon: Download, run: () => state().setExportModalOpen(true) },
   { label: 'Settings', group: 'Studio', icon: Settings2, run: () => state().setAudioSettingsModalOpen(true) },
   { label: 'Save project', group: 'Session', icon: Save, run: () => state().requestSaveProject() },
@@ -18,6 +21,8 @@ const actions = [
   { label: 'Add MIDI track', group: 'Tracks', icon: Piano, run: () => state().addTrack('midi') },
   { label: 'Open mixer', group: 'Editors', icon: SlidersHorizontal, run: () => state().setActiveEditorTab('desk') },
   { label: 'Open piano roll', group: 'Editors', icon: Piano, run: () => state().setActiveEditorTab('keymatrix') },
+  { label: 'Open drum grid', group: 'Editors', icon: Piano, run: () => state().setActiveEditorTab('drums') },
+  { label: 'Open loops', group: 'Editors', icon: AudioLines, run: () => state().setActiveEditorTab('loops') },
   { label: 'Open lyrics', group: 'Editors', icon: Library, run: () => state().setActiveEditorTab('lyrics') },
   { label: 'Edit waveform', group: 'Editors', icon: AudioLines, run: () => state().setActiveEditorTab('waveform') },
   { label: 'Open master rack', group: 'Editors', icon: Cable, run: () => state().setActiveEditorTab('master') },

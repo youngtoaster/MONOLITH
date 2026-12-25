@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.4.0
+
+- Studio home can start a song four ways: sing over a beat, make a beat, bring BandLab stems, or open an empty studio. A skipped setup now opens that empty studio instead of the demo mix.
+- Import BandLab stems from File, Studio home, or Commands. Choose the downloaded tracks, confirm the tempo, and MONOLITH places every stem at the start of the song. A mixdown can be loaded for comparison. Shorter trimmed files are flagged because they will not line up.
+- The Loops editor lists real audio in the Library folder, including starter drum, bass, and pad loops installed with the Projects Folder. Add your own loops to that folder.
+- The Drums editor is a 16-step grid for the Studio Drum Kit. The piano roll is still there for detailed edits.
+- Record arms the vocal track when nothing is armed. Save song writes one stereo WAV of the mix; advanced export is still available.
+- Android hides YouTube beat import, Logic import, and Windows plug-in scanning, and audio settings describe the device instead of Windows WASAPI.
+
 ## 3.3.63
 
 - Studio Home on Android brings projects, pinned templates, announcements, release notes and bug reports together. Open the MONOLITH website from Home or the File menu.

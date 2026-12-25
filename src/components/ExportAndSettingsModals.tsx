@@ -29,7 +29,8 @@ import {
 import { setDiscordDawPresence, useDiscordDawPresence } from '../engine/discordDawPresence';
 import { UpdatesPage } from './UpdatesPage';
 import { auxFeedbackTrack } from '../engine/auxRouting';
-import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
+import { engineBridge, isAndroidTauriRuntime, isTauriRuntime } from '../engine/tauriBridge';
+import { songExportDefaults } from '../engine/songExport';
 import { RECORDING_AUDIO_SETTINGS_LOCK, useDawStore } from '../store/useDawStore';
 import type { DitherMode, ExportFormat, ExportProgress, ExportResult, ExportScope } from '../types/daw';
 import { computeLatencyMs, STREAMING_LUFS_PRESETS } from '../utils/dawMath';
@@ -59,6 +60,7 @@ export const ExportBounceModal: React.FC = () => {
     setDoneResult(null);
   }, [open, target, initialCeiling]);
 
+  const [advanced, setAdvanced] = useState(false);
   const [scope, setScope] = useState<ExportScope>('master');
   const [format, setFormat] = useState<ExportFormat>('wav-24');
   const [dither, setDither] = useState<DitherMode>('noise-shaped');
@@ -85,6 +87,12 @@ export const ExportBounceModal: React.FC = () => {
 
   useEffect(() => {
     if (!open) return;
+    const defaults = songExportDefaults();
+    setAdvanced(false);
+    setScope(defaults.scope);
+    setFormat(defaults.format);
+    setDither(defaults.dither);
+    setNormalizeByScope({ master: defaults.normalizeLoudness, 'track-stems': false, 'bus-stems': false });
     setBaseName(projectTitle || 'Monolith_Mix');
     setExportSr(sampleRate);
     setCancelled(false);
@@ -92,8 +100,7 @@ export const ExportBounceModal: React.FC = () => {
   }, [open, projectTitle, sampleRate]);
 
   useEffect(() => {
-    if (open) setOutputDir(current => current || workspace?.bounces_dir || '');
-    else setNormalizeByScope(prev => ({ master: prev.master, 'track-stems': false, 'bus-stems': false }));
+    if (open) setOutputDir(workspace?.bounces_dir || '');
   }, [open, workspace?.bounces_dir]);
 
   if (!open) return null;
@@ -138,7 +145,7 @@ export const ExportBounceModal: React.FC = () => {
 
   const handleBounce = async () => {
     if (bouncing || engineBridge.bounceBusy) return;
-    const dest = outputDir.trim() || workspace?.bounces_dir || '';
+    const dest = (!advanced ? workspace?.bounces_dir : outputDir.trim()) || outputDir.trim() || workspace?.bounces_dir || '';
     if (!dest) {
       setErrorMsg('Choose an output folder first (or initialize your Projects Folder).');
       return;
@@ -151,12 +158,13 @@ export const ExportBounceModal: React.FC = () => {
     setErrorMsg(null);
     setDoneResult(null);
     try {
+      const defaults = songExportDefaults();
       const res = await engineBridge.bounceOffline({
-        scope,
-        format,
-        dither: is16Bit ? dither : 'none',
+        scope: advanced ? scope : defaults.scope,
+        format: advanced ? format : defaults.format,
+        dither: advanced ? (is16Bit ? dither : 'none') : defaults.dither,
         sampleRate: exportSr,
-        normalizeLoudness,
+        normalizeLoudness: advanced ? normalizeLoudness : defaults.normalizeLoudness,
         targetLufs,
         ceilingDbtp,
         outputDir: dest,
@@ -191,7 +199,6 @@ export const ExportBounceModal: React.FC = () => {
       bodyClassName="studio-tools-body"
       accent="amber"
       icon={<Download size={15} className="text-[#E59A3C]" />}
-      title="Export audio"
       footer={
         <div className="flex w-full flex-wrap items-center justify-end gap-2">
           {bouncing && (
@@ -218,12 +225,13 @@ export const ExportBounceModal: React.FC = () => {
           ) : (
             <button type="button" disabled={!isTauriRuntime()} onClick={() => void handleBounce()}
               className="studio-tools-button studio-tools-emphasis">
-              Start Bounce
+              {advanced ? 'Start Bounce' : 'Save song'}
             </button>
           )}
         </div>
       }
-      subtitle={cleanLogic ? 'Clean playback is on. Export uses the full mix with effects and routing, without the live volume limit.' : 'Export your mix or individual tracks as WAV, FLAC, or MP3.'}
+      subtitle={cleanLogic ? 'Clean playback is on. Export uses the full mix with effects and routing, without the live volume limit.' : advanced ? 'Export your mix or individual tracks as WAV, FLAC, or MP3.' : 'Save a stereo WAV of the song. Advanced export stays one click away.'}
+      title={advanced ? 'Export audio' : 'Save song'}
     >
       {errorMsg && (
         <div role="alert" className="px-3.5 py-2.5 rounded-[7px] bg-[#D64550]/14 border border-[#D64550]/45 text-[#FCA5A5]">
@@ -237,7 +245,18 @@ export const ExportBounceModal: React.FC = () => {
         </div>
       )}
 
-        <fieldset disabled={bouncing} className="studio-tools-stack">
+        {!advanced && (
+          <div className="studio-tools-stack">
+            <section className="studio-tools-card">
+              <h3 className="studio-tools-heading">Save song</h3>
+              <p className="text-[12px] leading-relaxed text-studio-muted">
+                Writes one stereo WAV of the mix into {outputDir || workspace?.bounces_dir || 'your bounce folder'}.
+              </p>
+              <button type="button" className="studio-tools-button" onClick={() => setAdvanced(true)}>Advanced export</button>
+            </section>
+          </div>
+        )}
+        <fieldset disabled={bouncing} hidden={!advanced} className="studio-tools-stack">
           {/* Export Scope */}
           <section className="studio-tools-card" aria-labelledby="bounce-scope-heading">
             <h3 id="bounce-scope-heading" className="studio-tools-heading">Bounce scope</h3>
@@ -620,7 +639,7 @@ export const AudioSettingsModal: React.FC = () => {
           <div>
             <span className="studio-preferences-eyebrow">Engine status</span>
             <strong>{settings.streamActive
-              ? 'WASAPI Hardware Output Active'
+              ? (isAndroidTauriRuntime() ? 'Device audio output active' : 'WASAPI Hardware Output Active')
               : 'Offline / Virtual Clock Active (no audio device bound)'}</strong>
           </div>
         </div>
@@ -638,7 +657,10 @@ export const AudioSettingsModal: React.FC = () => {
           <h3 id="audio-devices-heading">Hardware and format</h3>
           <div className="studio-preferences-grid">
             <label className="studio-preferences-field">
-              <span className="text-studio-muted">Windows Audio Backend</span>
+              <span className="text-studio-muted">{isAndroidTauriRuntime() ? 'Device audio' : 'Windows Audio Backend'}</span>
+              {isAndroidTauriRuntime() ? (
+                <p className="studio-preferences-select">Android audio output and microphone</p>
+              ) : (
               <select
                 value={settings.driver}
                 onChange={(e) =>
@@ -649,6 +671,7 @@ export const AudioSettingsModal: React.FC = () => {
                 <option value="WASAPI">Windows WASAPI</option>
                 <option value="WASAPI Shared">WASAPI Shared Low-Latency</option>
               </select>
+              )}
             </label>
 
             <label className="studio-preferences-field">

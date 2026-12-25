@@ -20,6 +20,7 @@ import {
   ExternalPluginParamInfo,
   ImportedAudioAsset,
   ImporterToolStatus,
+  LibraryLoop,
   MidiMonitorEvent,
   MonoProjectBundle,
   PluginInstance,
@@ -1309,6 +1310,16 @@ class NativeEngineBridge {
 
   async showImportMessage(message: string): Promise<void> {
     return invoke<void>('show_project_import_message', { message });
+  }
+
+  async listLibraryLoops(): Promise<LibraryLoop[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<LibraryLoop[]>('list_library_loops');
+  }
+
+  async importLibraryLoop(sourcePath: string, bundleDir: string): Promise<ImportedAudioAsset> {
+    if (!isTauriRuntime()) throw new Error('Library loops can be added in the MONOLITH app.');
+    return invoke<ImportedAudioAsset>('import_library_loop', { sourcePath, bundleDir });
   }
 
   async importLocalAudio(sourcePath: string, bundleDir: string): Promise<ImportedAudioAsset> {

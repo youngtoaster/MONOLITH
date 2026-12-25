@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createInitialRegions, createInitialTracks } from '../data/defaultSession';
 import { useDawStore } from '../store/useDawStore';
 
 const state = useDawStore.getState;
@@ -35,7 +36,9 @@ function setup(t: test.TestContext, connected = false) {
   });
   const initial = useDawStore.getInitialState();
   useDawStore.setState({
-    ...initial, audioSettings: {
+    ...initial, tracks: createInitialTracks(), regions: createInitialRegions(),
+    selectedTrackId: 'trk_drums', selectedRegionId: 'reg_drums_1',
+    audioSettings: {
       ...initial.audioSettings, midiInputs: [{ id: '3', name: port.name, enabled: connected }],
     },
   }, true);

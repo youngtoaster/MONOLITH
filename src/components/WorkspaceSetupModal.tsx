@@ -25,6 +25,7 @@ import { EditRecoveryPanel } from './EditRecoveryPanel';
 import { StudioModalShell } from './StudioModalShell';
 import { StudioNews } from './StudioNews';
 import './studio-home.css';
+import './song-starters.css';
 
 type HubFilter = 'projects' | 'templates' | 'recovery' | 'trash';
 type HubSort = 'recent' | 'name' | 'bpm';
@@ -212,6 +213,38 @@ export const WorkspaceSetupModal: React.FC = () => {
     setFileOperation('Checking the unsaved session…');
     try {
       await useDawStore.getState().openProjectFile(recovery);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFileOperation(null);
+      setBusy(false);
+    }
+  };
+
+  const startStarter = async (kind: 'vocal' | 'beat' | 'bandlab' | 'empty') => {
+    const name = newProjectName.trim() || 'Untitled Session';
+    const title = kind === 'vocal' ? 'Vocal + Beat Session' : kind === 'beat' ? 'Beat & 808 Lab' : kind === 'empty' ? 'Empty Studio' : null;
+    const template = title ? templates.find(item => item.title === title)?.bundle_dir ?? null : null;
+    if (title && !template) {
+      setErrorMsg('That starter template is not installed. Create an empty project, or set up the Projects Folder again with starter templates.');
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    setFileOperation('Creating project…');
+    try {
+      await createProjectFromTemplate(template, name);
+      if (useDawStore.getState().workspaceModalOpen) return;
+      if (kind === 'bandlab') useDawStore.getState().setBandLabModalOpen(true);
+      if (kind === 'vocal') {
+        const studio = useDawStore.getState();
+        const vocal = studio.tracks.find(track => track.kind === 'audio' && /vocal/i.test(track.name));
+        if (vocal) {
+          studio.selectTrack(vocal.id);
+          studio.updateTrack(vocal.id, { recordArm: true });
+        }
+      }
+      if (kind === 'beat') useDawStore.getState().setActiveEditorTab('drums');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -552,6 +585,24 @@ export const WorkspaceSetupModal: React.FC = () => {
             <div className="session-library" ref={libraryRef} tabIndex={-1}>
               <div className="home-heading"><h2>My studio</h2>
                 <span>{projects.length} {projects.length === 1 ? 'project' : 'projects'} · {templates.length} {templates.length === 1 ? 'template' : 'templates'}</span>
+              </div>
+              <div className="home-starters" aria-label="Start a song">
+                <button type="button" disabled={busy} onClick={() => void startStarter('vocal')}>
+                  <strong>Sing over a beat</strong>
+                  <span>Open a beat and a vocal track, then press Record.</span>
+                </button>
+                <button type="button" disabled={busy} onClick={() => void startStarter('beat')}>
+                  <strong>Make a beat</strong>
+                  <span>Start with drums, bass, and a pad, then use the drum grid.</span>
+                </button>
+                <button type="button" disabled={busy} onClick={() => void startStarter('bandlab')}>
+                  <strong>Bring BandLab stems</strong>
+                  <span>Place downloaded BandLab tracks together at the start of the song.</span>
+                </button>
+                <button type="button" disabled={busy} onClick={() => void startStarter('empty')}>
+                  <strong>Empty studio</strong>
+                  <span>Start with one audio track and one instrument.</span>
+                </button>
               </div>
               <div className="session-launch">
                 <section className="resume-session">

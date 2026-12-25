@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createInitialRegions, createInitialTracks } from '../data/defaultSession';
 import { useDawStore } from '../store/useDawStore';
 import { engineBridge } from './tauriBridge';
 
@@ -124,6 +125,7 @@ test('Logic opens clean, plays without a second graph build and restores full as
     if (cmd === 'transport_command') transport.push(args.action);
     if (cmd === 'workspace_status') return state().workspace;
   });
+  useDawStore.setState({ tracks: createInitialTracks(), regions: createInitialRegions() });
   const bundle = state().exportMonoBundleJson('Imported Logic');
   bundle.tracks.find(track => track.kind === 'master')!.logicProjectData = 'original';
   bundle.regions[0].clipGainDb = 12;
