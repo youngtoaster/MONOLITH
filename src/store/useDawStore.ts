@@ -23,10 +23,11 @@ import {
   DEFAULT_SOURCE_BEATS,
   SYNTH_PATCH_CATALOG,
   TRACK_COLOR_PALETTE,
-  createInitialRegions,
-  createInitialTracks,
+  createEmptyStudioTracks,
   createStockPlugin,
 } from '../data/defaultSession';
+import { bandLabLengthWarning, placeBandLabStems, suggestBandLabTempo } from '../engine/bandlabImport';
+import { toggleDrumStep as toggleDrumGridStep } from '../engine/drumGrid';
 import { engineBridge, isAndroidTauriRuntime, isTauriRuntime, type MidiPortInfoRaw, type RestartBackup } from '../engine/tauriBridge';
 import type {
   ActivePluginWindow,
@@ -41,6 +42,7 @@ import type {
   EqBand,
   ImportedAudioAsset,
   ImporterToolStatus,
+  LibraryLoop,
   MidiMonitorEvent,
   MidiNote,
   MidiRoutingState,
@@ -245,6 +247,7 @@ interface DawState {
   // Floating plugin windows & modals
   openPluginWindows: ActivePluginWindow[];
   youtubeModalOpen: boolean;
+  bandLabModalOpen: boolean;
   exportModalOpen: boolean;
   audioSettingsModalOpen: boolean;
   pluginManagerModalOpen: boolean;
@@ -368,6 +371,11 @@ interface DawState {
     startBeat?: number,
     explicitPaths?: string[],
   ) => Promise<void>;
+  decodeBandLabStems: (paths: string[]) => Promise<ImportedAudioAsset[]>;
+  commitBandLabStems: (assets: ImportedAudioAsset[], bpm: number, mixdownPath?: string | null) => Promise<void>;
+  listLibraryLoops: () => Promise<LibraryLoop[]>;
+  importLibraryLoop: (path: string) => Promise<void>;
+  toggleDrumStep: (pitch: number, step: number) => void;
   pickAndLoadReferenceTrack: () => Promise<void>;
   setTrackSynthPatch: (trackId: string, synthPatch: SynthPatch) => void;
 
@@ -488,6 +496,7 @@ interface DawState {
 
   // Actions — YouTube Importer & BPM Finder
   setYoutubeModalOpen: (open: boolean) => void;
+  setBandLabModalOpen: (open: boolean) => void;
   addImportedYouTubeBeat: (meta: SourceBeatMetadata, syncTempo: boolean) => void;
   openFindBpmForRegion: (regionId: string) => Promise<void>;
   setBpmModalMultiplier: (mult: 0.5 | 1 | 2) => void;
@@ -1155,10 +1164,10 @@ export const useDawStore = create<DawState>((set, get) => {
 
   return {
   projectTitle: 'Empty Studio Session',
-  bpm: 140.0,
+  bpm: 120.0,
   timeSigNum: 4,
   timeSigDen: 4,
-  keyRoot: 'F',
+  keyRoot: 'C',
   keyScale: 'Minor',
   totalBars: 16,
 
@@ -1197,10 +1206,10 @@ export const useDawStore = create<DawState>((set, get) => {
   tapTimestamps: [],
   showTempoTrack: false,
 
-  selectedTrackId: 'trk_drums',
-  selectedTrackIds: ['trk_drums'],
-  selectedRegionId: 'reg_drums_1',
-  selectedRegionIds: ['reg_drums_1'],
+  selectedTrackId: 'trk_aud_1',
+  selectedTrackIds: ['trk_aud_1'],
+  selectedRegionId: null,
+  selectedRegionIds: [],
   commandHistory: createHistoryState(),
   canUndo: false,
   canRedo: false,
@@ -1234,8 +1243,8 @@ export const useDawStore = create<DawState>((set, get) => {
   updateStatusText: '',
   updateError: null,
 
-  tracks: createInitialTracks(),
-  regions: createInitialRegions(),
+  tracks: createEmptyStudioTracks(),
+  regions: [],
   sourceBeats: DEFAULT_SOURCE_BEATS,
   referenceTrack: DEFAULT_REFERENCE_TRACK,
   referenceImportError: null,
@@ -1247,7 +1256,7 @@ export const useDawStore = create<DawState>((set, get) => {
   midiPortError: null,
   pianoAuditionStopRevision: 0,
   midiRouting: {
-    activeTrackId: 'trk_drums',
+    activeTrackId: 'trk_midi_1',
     channelFilter: 0,
     transposeSemitones: 0,
     velocityBias: 0,
@@ -1264,6 +1273,7 @@ export const useDawStore = create<DawState>((set, get) => {
 
   openPluginWindows: [],
   youtubeModalOpen: false,
+  bandLabModalOpen: false,
   exportModalOpen: false,
   audioSettingsModalOpen: false,
   pluginManagerModalOpen: false,
@@ -1402,7 +1412,12 @@ export const useDawStore = create<DawState>((set, get) => {
       ]);
 
     try {
-      set({ bootStageLabel: 'Connecting WASAPI & MIDI Supervisor...', bootProgressPct: 34 });
+      set({
+        bootStageLabel: isAndroidTauriRuntime()
+          ? 'Connecting device audio and MIDI...'
+          : 'Connecting WASAPI and MIDI Supervisor...',
+        bootProgressPct: 34,
+      });
       await withStepTimeout(engineBridge.start(), undefined, 4000);
       engineBridge.subscribeMidi((evt) => {
         get().handleIncomingMidiEvent(evt);
@@ -1419,8 +1434,13 @@ export const useDawStore = create<DawState>((set, get) => {
       ]);
 
       if (isTauriRuntime()) {
-        set({ bootStageLabel: 'Scanning VST3 / CLAP & Stock DSP Racks...', bootProgressPct: 80 });
-        await withStepTimeout(get().scanExternalPlugins(), undefined, 4500);
+        set({
+          bootStageLabel: isAndroidTauriRuntime()
+            ? 'Loading built-in studio effects...'
+            : 'Scanning VST3 / CLAP and stock DSP racks...',
+          bootProgressPct: 80,
+        });
+        if (!isAndroidTauriRuntime()) await withStepTimeout(get().scanExternalPlugins(), undefined, 4500);
         set({
           workspaceModalOpen: true,
           workspaceModalMode: get().workspace?.needs_setup ? 'setup' : 'hub',
@@ -2320,6 +2340,130 @@ export const useDawStore = create<DawState>((set, get) => {
     get().showToast('Installed yt-dlp + ffmpeg into Monolith local bin');
   },
 
+  decodeBandLabStems: async (paths) => {
+    if (!isTauriRuntime()) throw new Error('BandLab stem import runs in the MONOLITH app.');
+    if (!paths.length) return [];
+    const bundleDir = await get().ensureWorkingBundleDir();
+    if (!bundleDir) throw new Error('Set your Projects Folder first so imported audio stays organized.');
+    const assets: ImportedAudioAsset[] = [];
+    const skipped: string[] = [];
+    for (const path of paths) {
+      const filename = path.split(/[\\/]/).pop() || 'Audio file';
+      try {
+        const asset = await engineBridge.importLocalAudio(path, bundleDir);
+        if (!asset?.wav_relative_path || !Number.isFinite(asset.duration_seconds) || asset.duration_seconds <= 0) {
+          throw new Error('No playable audio.');
+        }
+        assets.push(asset);
+      } catch (err) {
+        skipped.push(filename + ': ' + (err instanceof Error ? err.message : String(err)));
+      }
+    }
+    if (skipped.length) get().showToast('Skipped ' + skipped.length + ' file' + (skipped.length === 1 ? '' : 's') + '. ' + skipped[0]);
+    if (!assets.length) throw new Error(skipped[0] || 'No BandLab stems could be read.');
+    return assets;
+  },
+
+  commitBandLabStems: async (assets, bpm, mixdownPath) => {
+    if (!assets.length) throw new Error('Choose the BandLab stems first.');
+    const warning = bandLabLengthWarning(assets);
+    const tempo = Math.round(Math.min(260, Math.max(40, bpm || suggestBandLabTempo(assets))) * 10) / 10;
+    const patch = placeBandLabStems({ ...get(), bpm: tempo }, assets);
+    withHistory('Import BandLab stems', () => set({ ...patch, bpm: tempo }));
+    engineBridge.sendTransport('bpm', tempo);
+    scheduleEngineSync(true);
+    if (mixdownPath) {
+      const bundleDir = get().currentBundleDir ?? await get().ensureWorkingBundleDir();
+      if (bundleDir) {
+        try {
+          const ref = await engineBridge.analyzeReferenceAudio(mixdownPath, bundleDir);
+          if (ref?.name && /^audio\/[^/\\:]+\.wav$/i.test(ref.wav_relative_path) && Number.isFinite(ref.integrated_lufs)) {
+            withHistory('Load BandLab mixdown', () => set(s => ({
+              referenceTrack: withReferenceGain({
+                ...s.referenceTrack, loaded: true, name: ref.name, filePath: ref.wav_relative_path,
+                integratedLufs: ref.integrated_lufs, truePeakDbtp: ref.true_peak_dbtp,
+              }),
+              hasUnsavedChanges: true,
+            })));
+          }
+        } catch (err) {
+          get().showToast('Stems imported. The mixdown could not be loaded: ' + (err instanceof Error ? err.message : String(err)));
+        }
+      }
+    }
+    get().showToast(warning
+      ? 'Imported ' + assets.length + ' BandLab stems at the start of the song. ' + warning
+      : 'Imported ' + assets.length + ' BandLab stems at the start of the song.');
+    set({ bandLabModalOpen: false });
+  },
+
+  listLibraryLoops: async () => {
+    if (!isTauriRuntime()) return [];
+    return engineBridge.listLibraryLoops();
+  },
+
+  importLibraryLoop: async (path) => {
+    if (!isTauriRuntime()) {
+      get().showToast('Library loops can be added in the MONOLITH app.');
+      return;
+    }
+    const bundleDir = await get().ensureWorkingBundleDir();
+    if (!bundleDir) {
+      get().showToast('Set your Projects Folder first so imported audio stays organized.');
+      return;
+    }
+    let asset;
+    try {
+      asset = await engineBridge.importLibraryLoop(path, bundleDir);
+    } catch (err) {
+      get().showToast('Could not add that loop: ' + (err instanceof Error ? err.message : String(err)));
+      return;
+    }
+    const startBeat = Math.max(0, engineBridge.getLatestFrame().playheadBeats);
+    const patch = placeStemBatch(get(), [asset], startBeat, get().selectedTrackId);
+    withHistory('Add loop "' + asset.title + '"', () => set(patch));
+    scheduleEngineSync(true);
+    get().showToast('Added loop "' + asset.title + '"');
+  },
+
+  toggleDrumStep: (pitch, step) => {
+    const state = get();
+    let track = state.tracks.find(item => item.id === state.selectedTrackId && item.kind === 'midi' && item.synthPatch === 'studio-kit')
+      ?? state.tracks.find(item => item.kind === 'midi' && item.synthPatch === 'studio-kit');
+    if (!track) {
+      get().addTrack('midi');
+      const created = get().tracks.find(item => item.id === get().selectedTrackId);
+      if (!created || created.kind !== 'midi') return;
+      get().updateTrack(created.id, { name: 'Studio Drum Kit', synthPatch: 'studio-kit' });
+      get().showToast('Studio Drum Kit ready for the drum grid');
+      track = get().tracks.find(item => item.id === created.id);
+    }
+    if (!track) return;
+    let region = state.regions.find(item => item.id === state.selectedRegionId && item.trackId === track!.id && item.kind === 'midi')
+      ?? get().regions.find(item => item.trackId === track!.id && item.kind === 'midi');
+    if (!region) {
+      const id = 'reg_drums_' + crypto.randomUUID();
+      const blank: TimelineRegion = {
+        id, trackId: track.id, name: 'Drum pattern', kind: 'midi',
+        startBeat: 0, durationBeats: 4, offsetBeats: 0, clipGainDb: 0,
+        fadeInBeats: 0, fadeOutBeats: 0, fadeInCurve: 0, fadeOutCurve: 0, crossfadeOutBeats: 0,
+        color: track.color, muted: false, midiNotes: [],
+      };
+      set(s => ({ regions: [...s.regions, blank], totalBars: Math.max(s.totalBars, 4) }));
+      region = blank;
+    }
+    const notes = toggleDrumGridStep(region.midiNotes, pitch, step, () => 'mn_' + crypto.randomUUID());
+    withHistory('Edit drum grid', () => set(s => ({
+      selectedTrackId: track!.id,
+      selectedTrackIds: [track!.id],
+      selectedRegionId: region!.id,
+      selectedRegionIds: [region!.id],
+      regions: s.regions.map(item => item.id === region!.id ? { ...item, midiNotes: notes, durationBeats: Math.max(item.durationBeats, 4) } : item),
+      hasUnsavedChanges: true,
+    })));
+    scheduleEngineSync(true);
+  },
+
   importLocalAudioToTrack: async (trackId, startBeat = 0, explicitPaths) => {
     if (!isTauriRuntime()) {
       get().showToast('Local WAV/MP3/FLAC/M4A import runs in Monolith Desktop.');
@@ -2729,7 +2873,21 @@ export const useDawStore = create<DawState>((set, get) => {
       state.tracks.find((t) => t.id === state.selectedTrackId && t.kind === 'midi');
 
     if (!armedAudio && !armedMidi) {
-      get().showToast('Arm an Audio or MIDI track (R) before recording');
+      const vocal = state.tracks.find(track => track.kind === 'audio' && /vocal/i.test(track.name));
+      if (vocal) {
+        set(s => ({
+          selectedTrackId: vocal.id,
+          selectedTrackIds: [vocal.id],
+          tracks: s.tracks.map(track => track.id === vocal.id ? { ...track, recordArm: true } : track),
+        }));
+      } else {
+        get().prepareRecordingTrack();
+      }
+      if (!get().tracks.some(track => track.recordArm && (track.kind === 'audio' || track.kind === 'midi'))) {
+        get().showToast('Arm an Audio or MIDI track (R) before recording');
+        return;
+      }
+      get().toggleRecord();
       return;
     }
 
@@ -3319,7 +3477,7 @@ export const useDawStore = create<DawState>((set, get) => {
       color,
       inputSource:
         kind === 'audio'
-          ? 'ASIO In 1-2'
+          ? (state.audioSettings.inputDevice || 'Audio input')
           : kind === 'midi'
             ? 'All MIDI Inputs'
             : kind === 'aux'
@@ -4855,6 +5013,7 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   setYoutubeModalOpen: (open) => set({ youtubeModalOpen: open }),
+  setBandLabModalOpen: (open) => set({ bandLabModalOpen: open }),
 
   addImportedYouTubeBeat: (meta, syncTempo) => {
     const state = get();

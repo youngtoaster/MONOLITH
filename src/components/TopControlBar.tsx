@@ -100,6 +100,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
   const setInspectorOpen = useDawStore((s) => s.setInspectorOpen);
   const setDrawerOpen = useDawStore((s) => s.setDrawerOpen);
   const setYoutubeModalOpen = useDawStore((s) => s.setYoutubeModalOpen);
+  const setBandLabModalOpen = useDawStore((s) => s.setBandLabModalOpen);
   const setExportModalOpen = useDawStore((s) => s.setExportModalOpen);
   const setAudioSettingsModalOpen = useDawStore((s) => s.setAudioSettingsModalOpen);
   const setPluginManagerModalOpen = useDawStore((s) => s.setPluginManagerModalOpen);
@@ -430,7 +431,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                     <span>Review imported plug-in assignments…</span>
                   </button>
                 )}
-                {Object.entries(projectImportFormats).map(([format, { name, icon, fileType }]) => (
+                {Object.entries(projectImportFormats).filter(([format]) => format !== 'logic' || !isAndroidTauriRuntime()).map(([format, { name, icon, fileType }]) => (
                   <button
                     key={format}
                     type="button"
@@ -543,13 +544,25 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                   role="menuitem" tabIndex={-1}
                   onClick={() => {
                     setFileMenuOpen(false);
+                    setBandLabModalOpen(true);
+                  }}
+                  className="text-[#EEF1F6] hover:bg-white/[0.07]"
+                >
+                  <FileAudio className="w-3.5 h-3.5 text-[#38B2C4]" />
+                  <span>Import BandLab stems...</span>
+                </button>
+                {!isAndroidTauriRuntime() && <button
+                  type="button"
+                  role="menuitem" tabIndex={-1}
+                  onClick={() => {
+                    setFileMenuOpen(false);
                     setYoutubeModalOpen(true);
                   }}
                   className="text-[#EEF1F6] hover:bg-white/[0.07]"
                 >
                   <Youtube className="w-3.5 h-3.5 text-[#E59A3C]" />
                   <span>YT Beat Importer (Online)...</span>
-                </button>
+                </button>}
                 <button
                   type="button"
                   role="menuitem" tabIndex={-1}
@@ -560,14 +573,14 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                   className="font-semibold text-[#F2B15B] hover:bg-[#E59A3C]/14"
                 >
                   <Download className="w-3.5 h-3.5 text-[#E59A3C]" />
-                  <span>Export / Bounce Mix &amp; Stems...</span>
+                  <span>Save song / Export mix...</span>
                 </button>
 
                 <div className="my-1.5 mx-3 border-t border-white/[0.07]" />
                 <div className="studio-menu-heading">
                   Engine &amp; System
                 </div>
-                <button
+                {!isAndroidTauriRuntime() && <button
                   type="button"
                   role="menuitem" tabIndex={-1}
                   onClick={() => {
@@ -578,7 +591,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                 >
                   <Plug className="w-3.5 h-3.5 text-[#9098AA]" />
                   <span>VST3 / CLAP Plugin Host...</span>
-                </button>
+                </button>}
                 <button
                   type="button"
                   role="menuitem" tabIndex={-1}

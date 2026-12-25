@@ -23,6 +23,7 @@ import { SplashScreen } from './components/SplashScreen';
 import { TopControlBar } from './components/TopControlBar';
 import { UpdateModal } from './components/UpdateModal';
 import { WorkspaceSetupModal } from './components/WorkspaceSetupModal';
+import { BandLabImportModal } from './components/BandLabImportModal';
 import { FindBpmModal, YouTubeImportModal } from './components/YouTubeImportModal';
 import { collabClient } from './engine/collabClient';
 import { engineBridge } from './engine/tauriBridge';
@@ -37,7 +38,7 @@ export function App() {
   // StudioModalShell overlays are not native dialogs. Keep the timeline from
   // acting on keys (including Delete and Enter) while focus moves to the modal.
   const modalOpen = useDawStore(s => s.workspaceModalOpen || s.saveModalOpen ||
-    s.youtubeModalOpen || s.bpmModal.open || s.exportModalOpen || s.audioSettingsModalOpen ||
+    s.youtubeModalOpen || s.bandLabModalOpen || s.bpmModal.open || s.exportModalOpen || s.audioSettingsModalOpen ||
     s.pluginManagerModalOpen || s.bundleModalOpen || (s.updateModalOpen && !!s.updateInfo));
   const inspectorOpen = useDawStore((s) => s.inspectorOpen);
   useEffect(() => {
@@ -302,6 +303,7 @@ export function App() {
       <WorkspaceSetupModal />
       <ProjectCloseGuard />
       <YouTubeImportModal />
+      <BandLabImportModal />
       <FindBpmModal />
       <ExportBounceModal />
       <AudioSettingsModal />

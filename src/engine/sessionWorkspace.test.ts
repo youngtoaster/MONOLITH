@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createInitialRegions, createInitialTracks } from '../data/defaultSession';
 import { useDawStore } from '../store/useDawStore';
 
 test('session sections and mix balances survive project round-trip, recall and undo', () => {
@@ -24,6 +25,7 @@ test('session sections and mix balances survive project round-trip, recall and u
 
 test('stem crossfade aligns the incoming clip, survives save and undoes in one step', () => {
   const state = useDawStore.getState;
+  useDawStore.setState({ tracks: createInitialTracks(), regions: createInitialRegions() });
   const [a,b] = state().regions.slice(0,2).map((r,i)=>({...r, kind:'audio' as const,trackId:state().tracks[i].id}));
   useDawStore.setState({regions:[a,b]});
   const length=Math.min(1,a.durationBeats,b.durationBeats);
@@ -77,7 +79,7 @@ test('applying grouped imported inserts keeps selected tracks independent and un
   const gain = { Name: 'Gain', Manufacturer: 'EMAG', Subtype: 'gain', Setting: '', Slot: 1, Raw: '', GainDb: -2 };
   original[0].inserts = [mapLogicInsert(gain, '', [])];
   original[1].inserts = [mapLogicInsert({...gain, GainDb: -11}, '', [])];
-  useDawStore.setState({ tracks: original, selectedTrackId: original[0].id, selectedTrackIds: original.slice(0, 2).map(t => t.id) });
+  useDawStore.setState({ tracks: original, regions: [], selectedTrackId: original[0].id, selectedTrackIds: original.slice(0, 2).map(t => t.id) });
   const state = useDawStore.getState;
   state().applyImportedPluginAssignments(original, replaceLogicAssignments(original, gain, 'stock:gain', []));
   assert.deepEqual(state().tracks.slice(0, 2).map(t => t.inserts[0].params.gainDb), [-2, -11]);

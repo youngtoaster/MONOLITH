@@ -1,0 +1,37 @@
+.home-starters {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0 0 14px;
+}
+.home-starters button {
+  min-height: 72px;
+  padding: 10px 12px;
+  text-align: left;
+  border: 1px solid var(--desk-line);
+  border-radius: 8px;
+  background: var(--desk-surface);
+  color: var(--desk-ink);
+}
+.home-starters button strong { display: block; font-size: 13px; }
+.home-starters button span { display: block; margin-top: 4px; color: var(--desk-muted); font-size: 11px; line-height: 1.35; }
+.home-starters button:hover { border-color: var(--mono-accent); }
+.drum-grid, .loop-browser { height: 100%; overflow: auto; padding: 12px 14px; color: var(--desk-ink); }
+.drum-grid-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: baseline; margin-bottom: 10px; }
+.drum-grid-head span, .loop-browser p { color: var(--desk-muted); font-size: 12px; }
+.drum-grid-row { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 8px; align-items: center; margin-bottom: 6px; }
+.drum-grid-row > div { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 4px; }
+.drum-grid-row button { height: 28px; border-radius: 4px; border: 1px solid var(--desk-line); background: #12151b; }
+.drum-grid-row button.is-on { background: #e59a3c; border-color: #f2b15b; }
+.loop-browser ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.loop-browser li { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 8px 10px; border: 1px solid var(--desk-line); border-radius: 7px; background: var(--desk-surface); }
+.loop-browser button, .drum-grid-head button { border: 1px solid var(--desk-line); border-radius: 6px; padding: 5px 8px; color: var(--desk-ink); background: var(--desk-raised); }
+@container (max-width: 720px) {
+  .home-starters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .home-starters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (pointer: coarse) {
+  .drum-grid-row button, .loop-browser button, .home-starters button { min-height: 44px; }
+}

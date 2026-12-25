@@ -47,6 +47,7 @@ use tokio::time::{interval, Duration};
 use workspace::{
     clear_recovery_session_json, create_and_open_empty_project, move_workspace_bundle,
     get_workspace_status, initialize_workspace, load_app_settings, load_recovery_session_json,
+    resolve_library_loop,
     open_path_in_explorer,
     record_last_opened_bundle, save_app_settings, save_project_as_bundle,
     save_project_as_template, save_recovery_session_json, WorkspaceBundleSummary, WorkspaceStatus,
@@ -542,6 +543,30 @@ async fn get_region_waveform(
     })
     .await
     .map_err(|e| format!("Waveform extraction join failed: {e}"))?
+}
+
+#[tauri::command]
+async fn list_library_loops() -> Result<Vec<workspace::LibraryLoop>, String> {
+    tokio::task::spawn_blocking(workspace::list_library_loops).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn import_library_loop(
+    state: State<'_, AppState>,
+    source_path: String,
+    bundle_dir: String,
+) -> Result<ImportedAudioAsset, String> {
+    let sr = state.engine.current_sample_rate();
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || {
+        let source = resolve_library_loop(&source_path)?;
+        let bundle_path = PathBuf::from(&bundle_dir);
+        let (asset, decoded) = import_audio_to_bundle_with_pcm(&source, &bundle_path, sr)?;
+        engine.cache_decoded_audio(&bundle_path, &asset.wav_relative_path, decoded);
+        Ok(asset)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1714,6 +1739,8 @@ pub fn run() {
             dialog_pick_folder,
             dialog_pick_audio_file,
             dialog_pick_audio_files,
+            list_library_loops,
+            import_library_loop,
             dialog_pick_mono_bundle,
             export_bounce,
             cancel_export_bounce,

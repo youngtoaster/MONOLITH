@@ -506,7 +506,12 @@ fn workspace_status_for(settings: AppPersistedSettings) -> WorkspaceStatus {
             last_opened_bundle,
             suggested_default: suggested,
             bounces_dir: Some(root_path.join("Bounces").to_string_lossy().to_string()),
-            library_dir: Some(root_path.join("Library").to_string_lossy().to_string()),
+            library_dir: {
+                let library = root_path.join("Library");
+                let _ = std::fs::create_dir_all(&library);
+                let _ = ensure_starter_loops(&library);
+                Some(library.to_string_lossy().to_string())
+            },
             projects,
             templates,
             custom_plugin_paths: settings.custom_plugin_paths,
@@ -547,6 +552,7 @@ pub fn initialize_workspace(root_dir: &str, install_templates: bool) -> Result<W
     if install_templates {
         ensure_starter_templates(&root.join("Templates"))?;
     }
+    let _ = ensure_starter_loops(&root.join("Library"));
 
     let mut settings = load_app_settings();
     settings.projects_root = Some(root.to_string_lossy().to_string());
@@ -1789,7 +1795,7 @@ pub fn build_empty_studio_json(title: &str) -> String {
       "tracks": [
         {
           "id": "trk_aud_1", "index": 0, "name": "Audio 1", "kind": "audio", "color": "#C9853B",
-          "inputSource": "WASAPI In 1-2", "outputBusId": "master", "trimDb": 0, "faderDb": 0, "pan": 0,
+          "inputSource": "Audio input", "outputBusId": "master", "trimDb": 0, "faderDb": 0, "pan": 0,
           "mute": false, "solo": false, "soloSafe": false, "recordArm": true, "inputMonitor": false, "phaseInvert": false,
           "groupId": null, "synthPatch": "analog-pad", "automationMode": "Read", "showAutomation": false,
           "automationLanes": [{ "param": "volume", "visible": true, "points": [{ "id": "ap_1", "beat": 0, "value": 0.78 }, { "id": "ap_2", "beat": 16, "value": 0.78 }] }],
@@ -2068,6 +2074,122 @@ fn build_mastering_template_json() -> String {
       "directories": { "audio": [], "peaks": [] }
     });
     serde_json::to_string_pretty(&val).unwrap_or_default()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LibraryLoop {
+    pub name: String,
+    pub path: String,
+}
+
+fn library_dir() -> Result<PathBuf, String> {
+    let status = get_workspace_status();
+    status
+        .library_dir
+        .map(PathBuf::from)
+        .ok_or_else(|| "Set your Projects Folder first so the loop library stays organized.".to_string())
+}
+
+fn ensure_starter_loops(library: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(library).map_err(|e| format!("Cannot create Library folder: {e}"))?;
+    let loops = [
+        ("Drum loop 90.wav", 90.0, LoopKind::Drums),
+        ("Drum loop 120.wav", 120.0, LoopKind::Drums),
+        ("Drum loop 140.wav", 140.0, LoopKind::Drums),
+        ("Bass loop 120.wav", 120.0, LoopKind::Bass),
+        ("Pad loop 120.wav", 120.0, LoopKind::Pad),
+    ];
+    for (name, bpm, kind) in loops {
+        let path = library.join(name);
+        if path.exists() {
+            continue;
+        }
+        synthesize_library_loop(&path, bpm, kind)?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum LoopKind {
+    Drums,
+    Bass,
+    Pad,
+}
+
+fn synthesize_library_loop(path: &Path, bpm: f64, kind: LoopKind) -> Result<(), String> {
+    let sr = 48_000_u32;
+    let beats = 8.0_f64;
+    let frames = ((beats * 60.0 / bpm) * sr as f64).round() as usize;
+    let mut left = vec![0.0_f32; frames];
+    let mut right = vec![0.0_f32; frames];
+    let spb = sr as f64 * 60.0 / bpm;
+    let mut rng = 0x51F0_1234_u32;
+    let mut noise = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        (rng as f32 / u32::MAX as f32) * 2.0 - 1.0
+    };
+    for i in 0..frames {
+        let beat = i as f64 / spb;
+        let t = (i as f64 / sr as f64) as f32;
+        let step = beat.fract();
+        let sample = match kind {
+            LoopKind::Drums => {
+                let kick = if (beat % 1.0) < 0.08 || ((beat - 2.5).rem_euclid(4.0)) < 0.06 {
+                    let env = (-(step.min((beat - 2.5).rem_euclid(4.0)) as f32) * 18.0).exp();
+                    (t * 52.0 * std::f32::consts::TAU).sin() * env * 0.72
+                } else { 0.0 };
+                let snare = if ((beat - 1.0).rem_euclid(2.0)) < 0.05 {
+                    noise() * (-(step as f32) * 22.0).exp() * 0.38
+                } else { 0.0 };
+                let hat = noise() * (-( (beat * 2.0).fract() as f32) * 40.0).exp() * 0.12;
+                kick + snare + hat
+            }
+            LoopKind::Bass => {
+                let freq = if beat < 4.0 { 55.0 } else { 49.0 };
+                let env = 0.55 + 0.2 * (-(step as f32) * 3.0).exp();
+                (t * freq * std::f32::consts::TAU).sin() * env * 0.42
+            }
+            LoopKind::Pad => {
+                let chord = if beat < 4.0 { [220.0, 261.63, 329.63] } else { [196.0, 246.94, 293.66] };
+                chord.iter().map(|freq| (t * freq * std::f32::consts::TAU).sin()).sum::<f32>() * 0.12
+            }
+        };
+        left[i] = sample;
+        right[i] = sample * 0.97;
+    }
+    write_stereo_wav_24(path, &left, &right, sr)
+}
+
+pub fn list_library_loops() -> Result<Vec<LibraryLoop>, String> {
+    let library = library_dir()?;
+    ensure_starter_loops(&library)?;
+    let mut loops = Vec::new();
+    let entries = std::fs::read_dir(&library).map_err(|e| format!("Cannot read the loop library: {e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let lower = name.to_ascii_lowercase();
+        if path.is_file() && [".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac"].iter().any(|ext| lower.ends_with(ext)) {
+            loops.push(LibraryLoop {
+                name: path.file_stem().and_then(|s| s.to_str()).unwrap_or(name).to_string(),
+                path: path.to_string_lossy().to_string(),
+            });
+        }
+    }
+    loops.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(loops)
+}
+
+pub fn resolve_library_loop(source_path: &str) -> Result<PathBuf, String> {
+    let library = library_dir()?.canonicalize().map_err(|e| format!("Cannot open the loop library: {e}"))?;
+    let source = PathBuf::from(source_path).canonicalize().map_err(|_| "That loop is not in the Library folder.".to_string())?;
+    if !source.starts_with(&library) || !source.is_file() {
+        return Err("That loop is not in the Library folder.".into());
+    }
+    Ok(source)
 }
 
 #[cfg(test)]
@@ -3936,5 +4058,23 @@ mod tests {
         assert!(err.contains("already exists"));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn starter_loops_are_real_wav_files_and_are_not_replaced() {
+        let dir = std::env::temp_dir().join(format!(
+            "monolith-loops-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        ensure_starter_loops(&dir).unwrap();
+        let drum = dir.join("Drum loop 120.wav");
+        let first = std::fs::read(&drum).unwrap();
+        assert!(first.len() > 44);
+        assert_eq!(&first[0..4], b"RIFF");
+        std::fs::write(&drum, b"keep").unwrap();
+        ensure_starter_loops(&dir).unwrap();
+        assert_eq!(std::fs::read(&drum).unwrap(), b"keep");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

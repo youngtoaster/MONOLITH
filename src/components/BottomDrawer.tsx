@@ -1,5 +1,8 @@
 import React, { useRef } from 'react';
-import { AudioWaveform, ChevronDown, NotebookPen, Maximize2, Minimize2, ExternalLink, PanelBottom, Gauge, Piano, Sliders } from 'lucide-react';
+import { AudioWaveform, ChevronDown, NotebookPen, Maximize2, Minimize2, ExternalLink, PanelBottom, Gauge, Piano, Sliders, Grid3x3, AudioLines } from 'lucide-react';
+import { DrumGrid } from './DrumGrid';
+import { LoopBrowser } from './LoopBrowser';
+import './song-starters.css';
 import { useDawStore } from '../store/useDawStore';
 import type { EditorTab } from '../types/daw';
 import { DockSplitter, useDockHeight } from './DockSplitter';
@@ -12,6 +15,8 @@ const TABS: Array<{ id: EditorTab; label: string; icon: React.ComponentType<{ cl
   { id: 'desk', label: 'Mixer', icon: Sliders },
   { id: 'waveform', label: 'Waveform', icon: AudioWaveform },
   { id: 'keymatrix', label: 'Piano roll', icon: Piano },
+  { id: 'drums', label: 'Drums', icon: Grid3x3 },
+  { id: 'loops', label: 'Loops', icon: AudioLines },
   { id: 'lyrics', label: 'Lyrics', icon: NotebookPen },
   { id: 'master', label: 'Master Rack', icon: Gauge },
 ];
@@ -108,6 +113,8 @@ export const BottomDrawer: React.FC<{ detached: boolean; openingWindow: boolean;
           {activeTab === 'desk' && <DeskMixer />}
           {activeTab === 'waveform' && <WaveformEditor />}
           {activeTab === 'keymatrix' && <KeyMatrixEditor />}
+          {activeTab === 'drums' && <DrumGrid />}
+          {activeTab === 'loops' && <LoopBrowser />}
           {activeTab === 'master' && <MasterRackView />}
         </div>
       )}

@@ -10,7 +10,7 @@ export type AutomationParam = 'volume' | 'pan' | 'mute' | 'send1';
 
 export type SnapResolution = 'Bar' | '1/2' | '1/4' | '1/8' | '1/16' | 'Off';
 
-export type EditorTab = 'desk' | 'waveform' | 'keymatrix' | 'master' | 'lyrics';
+export type EditorTab = 'desk' | 'waveform' | 'keymatrix' | 'drums' | 'loops' | 'master' | 'lyrics';
 
 export type StockPluginKind =
   | keyof typeof import('../data/studioEffects').studioEffects
@@ -482,6 +482,11 @@ export interface ImporterToolStatus {
   ffmpeg_found: boolean;
   ffmpeg_path: string | null;
   bin_dir: string;
+}
+
+export interface LibraryLoop {
+  name: string;
+  path: string;
 }
 
 export interface ImportedAudioAsset {
