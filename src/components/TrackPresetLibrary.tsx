@@ -41,7 +41,7 @@ export function TrackPresetLibrary({track}:{track:Track}) {
     setStatus('Canceling…');
   };
   return <>
-    <button className="hw-keycap px-1 mt-1 text-[10px]" onClick={open}>Track presets…</button>
+    <button className="hw-keycap track-presets-open px-1 mt-1 text-[10px]" onClick={open}>Track presets…</button>
     <dialog ref={dialog} className="track-presets" aria-label="Track presets" onCancel={e=>{
       if(busy){e.preventDefault();if(applying)cancelApply();}
     }}>

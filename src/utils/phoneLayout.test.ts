@@ -25,8 +25,23 @@ test('fold cover stays compact and the inner display opens a split studio', () =
     android: true, coarsePointer: true, width: 412, height: 915,
   }), 'phone');
   assert.equal(detectPhoneLayout({
+    android: true, coarsePointer: true, width: 344, height: 882,
+  }), 'phone');
+  assert.equal(detectPhoneLayout({
+    android: true, coarsePointer: true, width: 673, height: 841,
+  }), 'inner');
+  assert.equal(detectPhoneLayout({
     android: true, coarsePointer: true, width: 884, height: 1104,
   }), 'inner');
+});
+
+test('phone landscape stays compact instead of opening the fold split', () => {
+  assert.equal(detectPhoneLayout({
+    android: true, coarsePointer: true, width: 844, height: 390,
+  }), 'phone');
+  assert.equal(detectPhoneLayout({
+    android: true, coarsePointer: true, width: 915, height: 412,
+  }), 'phone');
 });
 
 test('folding changes layout from window size without requiring a device name', () => {

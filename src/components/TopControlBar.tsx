@@ -868,7 +868,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
         </div>
 
         {/* Time Signature */}
-        <div className="flex flex-col items-center pr-3.5 border-r border-white/[0.06] shrink-0">
+        <div className="studio-lcd-meter flex flex-col items-center pr-3.5 border-r border-white/[0.06] shrink-0">
           <select
             aria-label="Time Signature"
             value={`${timeSigNum}/${timeSigDen}`}
@@ -888,7 +888,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
         </div>
 
         {/* Project Key */}
-        <div className="hidden xl:flex flex-col items-center pr-3.5 border-r border-white/[0.06] shrink-0">
+        <div className="studio-lcd-key hidden xl:flex flex-col items-center pr-3.5 border-r border-white/[0.06] shrink-0">
           <div className="flex items-center gap-0.5">
             <select
               aria-label="Project Key Root"
@@ -948,7 +948,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
           style={{ display: 'none' }}
           className="h-7 px-2.5 items-center rounded-[5px] border font-mono tabular-nums text-[10.5px] font-bold tracking-wide whitespace-nowrap shrink-0"
         />
-        <div className="hw-well flex items-center rounded-[6px] p-[2px] gap-[2px]">
+        <div className="studio-monitor-controls hw-well flex items-center rounded-[6px] p-[2px] gap-[2px]">
           <button
             type="button"
             aria-label="Low-Latency Mode"

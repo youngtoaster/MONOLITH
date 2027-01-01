@@ -10,9 +10,26 @@ keeps that same session open and places the timeline beside the mixer.
 Folding, rotating, or resizing must not reset playback, selection, or
 unsaved edits.
 
-Preview the phone studio in a desktop browser with `?phone=1`. Widths under
-720 CSS pixels use the compact phone layout; wider windows use the split
-inner layout.
+Preview the phone studio in a desktop browser with `?phone=1`. Compact phone
+layout is used under 640 CSS pixels wide, and also on short landscape windows.
+Unfolded inner displays that are at least 640×600 show the timeline beside the
+mixer, with two complete channel strips visible. Wider inner displays keep three
+complete strips, including Stereo Out. Phone mute, solo, record, delete, and
+transport controls stay at least 44px, including on cover screens and landscape.
+Phone FX keeps pan, fader, and mute/solo/record pinned above the dock, while
+inserts and sends scroll above that mix well instead of sitting under it. Short
+landscape keeps both starter track headers and their mute, solo, and record
+switches above the dock, and landscape FX keeps the same pinned mix well so
+Stereo Out is not trapped under the transport. Add and FX sheets stop above the
+transport so Play stays reachable. Cover screens keep full track names and mixer
+filter labels, and track color plus timeline zoom stay easy to tap. Projects
+folder setup keeps the path field and starter-templates checkbox easy to tap,
+and short landscape does not clip Browse. Phone and inner arrange bars keep
+horizontal zoom on the first screen, and Magnetic Snap plus Follow playhead stay
+fully visible on cover and inner arrange bars. Cover More sheets keep Studio
+settings fully visible, setup pins Initialize Projects Folder above the fold,
+Add cards keep their labels unclipped, and Studio home starter cards stay on
+screen on cover and landscape.
 
 ## Verify on Android before calling the port ready
 

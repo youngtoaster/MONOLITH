@@ -13,6 +13,7 @@
   background: var(--desk-surface);
   color: var(--desk-ink);
 }
+.home-starters button svg { color: var(--mono-accent); margin-bottom: 6px; }
 .home-starters button strong { display: block; font-size: 13px; }
 .home-starters button span { display: block; margin-top: 4px; color: var(--desk-muted); font-size: 11px; line-height: 1.35; }
 .home-starters button:hover { border-color: var(--mono-accent); }

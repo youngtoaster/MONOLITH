@@ -8,8 +8,9 @@ export interface PhoneLayoutInput {
   previewPhone?: boolean;
 }
 
-/** Unfolded inner displays and wide landscape phones get a split studio. */
-export const PHONE_INNER_MIN_WIDTH = 720;
+/** Unfolded inner displays get a split studio. Short landscape stays compact. */
+export const PHONE_INNER_MIN_WIDTH = 640;
+export const PHONE_INNER_MIN_HEIGHT = 600;
 
 export function isPhoneStudio(input: PhoneLayoutInput): boolean {
   if (input.previewPhone || input.android) return true;
@@ -18,7 +19,7 @@ export function isPhoneStudio(input: PhoneLayoutInput): boolean {
 
 export function detectPhoneLayout(input: PhoneLayoutInput): PhoneLayoutMode {
   if (!isPhoneStudio(input)) return 'desktop';
-  if (input.width >= PHONE_INNER_MIN_WIDTH) return 'inner';
+  if (input.width >= PHONE_INNER_MIN_WIDTH && input.height >= PHONE_INNER_MIN_HEIGHT) return 'inner';
   return 'phone';
 }
 

@@ -3,10 +3,12 @@ import { invoke } from '@tauri-apps/api/core';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
-  Megaphone,
+  Drum,
   FolderOpen,
   HardDrive,
   Layers,
+  Megaphone,
+  Mic,
   Music2,
   Pin,
   Plus,
@@ -24,6 +26,7 @@ import { WorkspaceTrashPanel } from './WorkspaceTrashPanel';
 import { EditRecoveryPanel } from './EditRecoveryPanel';
 import { StudioModalShell } from './StudioModalShell';
 import { StudioNews } from './StudioNews';
+import { usePhoneViewport } from './usePhoneLayout';
 import './studio-home.css';
 import './song-starters.css';
 
@@ -72,6 +75,8 @@ export const WorkspaceSetupModal: React.FC = () => {
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: 'start' });
   };
+  const { layout: phoneLayout } = usePhoneViewport();
+  const phoneStudio = phoneLayout !== 'desktop';
   const [filter, setFilter] = useState<HubFilter>('projects');
   const [cardView, setCardView] = useState(() => {
     try { return localStorage.getItem('monolith.libraryLayout') === 'cards'; } catch { return false; }
@@ -387,6 +392,32 @@ export const WorkspaceSetupModal: React.FC = () => {
   const lastTitle = projects.find(p => lastPath && normalizePath(p.bundle_dir) === normalizePath(lastPath))?.title
     ?? lastPath?.split(/[\\/]/).filter(Boolean).pop()?.replace(/\.mono$/i, '') ?? '';
 
+  const setupActions = (
+    <div className="setup-actions flex items-center justify-between pt-1">
+      {workspace?.projects_root ? (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => setOpen(true, 'hub')}
+          className="h-9 px-4 rounded-[7px] hw-keycap border border-white/[0.08] text-[12px] font-medium text-[#D5DCE6] hover:text-white"
+        >
+          Back to Projects Hub
+        </button>
+      ) : (
+        <div />
+      )}
+      <button
+        type="button"
+        onClick={handleInitFolder}
+        disabled={busy}
+        className="h-10 px-5 rounded-[7px] bg-[#E59A3C] hover:bg-[#EEAC54] text-[#08090E] text-[12.5px] font-bold flex items-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] disabled:opacity-50 transition-colors"
+      >
+        <span>{busy ? 'Initializing Vault...' : 'Initialize Projects Folder'}</span>
+        <ArrowRight size={15} />
+      </button>
+    </div>
+  );
+
   return (
     <StudioModalShell
       open={open}
@@ -419,6 +450,7 @@ export const WorkspaceSetupModal: React.FC = () => {
           ? 'Configure local offline project storage (.mono self-contained bundles)'
           : undefined
       }
+      footer={isSetupView && phoneStudio ? setupActions : undefined}
       headerRight={
         !isSetupView ? (
           <div className="flex gap-2 library-file-actions"><button type="button" disabled={busy || !isTauriRuntime()} onClick={() => void handleBrowseAnyBundle(true)} className="hw-well rounded-md px-2 text-xs">Open folder…</button>
@@ -461,14 +493,14 @@ export const WorkspaceSetupModal: React.FC = () => {
       )}
 
       {isSetupView ? (
-        <div className="space-y-5">
+        <div className="setup-stack space-y-5">
           {restartAction}
           {/* Welcome Hero Console */}
-          <div className="p-5 rounded-[10px] hw-well border border-white/[0.08] flex flex-col sm:flex-row items-center gap-5">
+          <div className="setup-hero p-5 rounded-[10px] hw-well border border-white/[0.08] flex flex-col sm:flex-row items-center gap-5">
             <img
               src={brandLockup}
               alt="MONOLITH Studio"
-              className="h-24 w-auto rounded-[8px] object-contain shrink-0"
+              className="setup-hero-mark h-24 w-auto rounded-[8px] object-contain shrink-0"
             />
             <div className="min-w-0 text-center sm:text-left">
               <div className="text-[10px] font-mono uppercase tracking-[0.14em] text-[#E59A3C] mb-1">
@@ -477,7 +509,7 @@ export const WorkspaceSetupModal: React.FC = () => {
               <h2 className="text-[16px] font-semibold text-studio-ink leading-snug">
                 Choose where MONOLITH stores your projects, templates, and audio stems
               </h2>
-              <p className="mt-1.5 text-[12px] text-[#A2AAB8] leading-relaxed">
+              <p className="setup-hero-copy mt-1.5 text-[12px] text-[#A2AAB8] leading-relaxed">
                 Every session lives inside its own portable{' '}
                 <code className="font-mono text-[#E59A3C] bg-[#E59A3C]/10 px-1.5 py-0.5 rounded">
                   .mono
@@ -492,7 +524,7 @@ export const WorkspaceSetupModal: React.FC = () => {
             <label className="block text-[10.5px] font-bold uppercase tracking-[0.09em] text-[#9BA3B5]">
               Projects Root Directory
             </label>
-            <div className="flex items-center gap-2.5">
+            <div className="setup-path-row flex items-center gap-2.5">
               <div className="flex-1 h-10 px-3.5 rounded-[7px] hw-well border border-white/[0.09] focus-within:border-[#E59A3C] flex items-center gap-2.5">
                 <HardDrive size={14} className="text-[#E59A3C] shrink-0" />
                 <input
@@ -514,7 +546,7 @@ export const WorkspaceSetupModal: React.FC = () => {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1 text-[11px] font-mono">
+            <div className="setup-dirs grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1 text-[11px] font-mono">
               {[
                 { dir: 'Projects/', desc: 'Saved .mono sessions', color: 'text-[#E59A3C]' },
                 { dir: 'Templates/', desc: 'Starter racks & chains', color: 'text-[#38B2C4]' },
@@ -532,47 +564,25 @@ export const WorkspaceSetupModal: React.FC = () => {
             </div>
           </div>
 
-          <label className="flex items-start gap-3 p-4 rounded-[10px] bg-[#14171E] border border-white/[0.08] cursor-pointer hover:border-[#E59A3C]/40 transition-colors">
+          <label className="setup-templates flex items-start gap-3 p-4 rounded-[10px] bg-[#14171E] border border-white/[0.08] cursor-pointer hover:border-[#E59A3C]/40 transition-colors">
             <input
               type="checkbox"
               checked={installTemplates}
               onChange={(e) => setInstallTemplates(e.target.checked)}
-              className="mt-1 accent-[#E59A3C] w-4 h-4"
+              className="mt-1 accent-[#E59A3C] w-4 h-4 shrink-0"
             />
             <div>
               <div className="text-[12.5px] font-semibold text-studio-ink">
                 Install 4 Offline Starter Templates (Recommended)
               </div>
-              <div className="text-[11.5px] text-[#9BA3B5] mt-1 leading-relaxed">
+              <div className="setup-templates-copy text-[11.5px] text-[#9BA3B5] mt-1 leading-relaxed">
                 Provisions Empty Studio, Vocal + Beat Trap (with synthesized 142 BPM 24-bit WAV beat),
                 Beat &amp; 808 Lab (MIDI instruments), and Mastering Suite ready for immediate offline use.
               </div>
             </div>
           </label>
 
-          <div className="flex items-center justify-between pt-1">
-            {workspace?.projects_root ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setOpen(true, 'hub')}
-                className="h-9 px-4 rounded-[7px] hw-keycap border border-white/[0.08] text-[12px] font-medium text-[#D5DCE6] hover:text-white"
-              >
-                Back to Projects Hub
-              </button>
-            ) : (
-              <div />
-            )}
-            <button
-              type="button"
-              onClick={handleInitFolder}
-              disabled={busy}
-              className="h-10 px-5 rounded-[7px] bg-[#E59A3C] hover:bg-[#EEAC54] text-[#08090E] text-[12.5px] font-bold flex items-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] disabled:opacity-50 transition-colors"
-            >
-              <span>{busy ? 'Initializing Vault...' : 'Initialize Projects Folder'}</span>
-              <ArrowRight size={15} />
-            </button>
-          </div>
+          {!phoneStudio && setupActions}
           <StudioNews busy={busy} />
         </div>
       ) : (
@@ -588,18 +598,22 @@ export const WorkspaceSetupModal: React.FC = () => {
               </div>
               <div className="home-starters" aria-label="Start a song">
                 <button type="button" disabled={busy} onClick={() => void startStarter('vocal')}>
+                  <Mic size={18} aria-hidden="true" />
                   <strong>Sing over a beat</strong>
                   <span>Drop in a beat, then record your vocal. Nothing leaves this device.</span>
                 </button>
                 <button type="button" disabled={busy} onClick={() => void startStarter('beat')}>
+                  <Drum size={18} aria-hidden="true" />
                   <strong>Make a beat</strong>
                   <span>Drums, bass, and keys are ready. Tap pads on the drum grid.</span>
                 </button>
                 <button type="button" disabled={busy} onClick={() => void startStarter('bandlab')}>
+                  <FolderOpen size={18} aria-hidden="true" />
                   <strong>Bring BandLab stems</strong>
                   <span>Import the BandLab tracks you already made and keep working offline.</span>
                 </button>
                 <button type="button" disabled={busy} onClick={() => void startStarter('empty')}>
+                  <Music2 size={18} aria-hidden="true" />
                   <strong>Empty studio</strong>
                   <span>A blank session with one audio track and one instrument.</span>
                 </button>
