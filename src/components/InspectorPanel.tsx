@@ -37,10 +37,10 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
   const removeSend = useDawStore((s) => s.removeSend);
   const setPluginSidechain = useDawStore((s) => s.setPluginSidechain);
   const reorderPlugins = useDawStore((s) => s.reorderPlugins);
-  const { layout: phoneLayout, height: viewportHeight } = usePhoneViewport();
+  const { layout: phoneLayout, height: viewportHeight, width: viewportWidth } = usePhoneViewport();
   const phoneStudio = phoneLayout !== 'desktop';
   const phoneFaderHeight = phoneStudio
-    ? (viewportHeight <= 520 ? 44 : viewportHeight <= 860 ? 56 : 72)
+    ? (viewportHeight <= 520 || viewportWidth <= 360 ? 44 : viewportHeight <= 860 ? 56 : 72)
     : 88;
   const [showAddMenu, setShowAddMenu] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -435,7 +435,9 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
         </div>
       )}
 
-      {/* Pan Knob: stays in the scroll flow so inserts remain reachable */}
+      {/* Desktop keeps pan in the scroll flow. Phone pins pan with the fader so
+          short and cover screens do not hide it under a tiny insert scroller. */}
+      {!phoneStudio && (
       <div className="inspector-pan py-2 flex justify-center border-b border-white/[0.05]">
         <RotaryKnob
           label="Pan"
@@ -444,18 +446,36 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
           max={1}
           defaultValue={0}
           step={0.02}
-          size={phoneStudio ? 44 : 28}
+          size={28}
           bipolar
           accent="cyan"
           displayValue={formatPan(track.pan)}
           onChange={(v) => updateTrack(track.id, { pan: v })}
         />
       </div>
+      )}
       </div>
 
       <div className="inspector-mix">
+      {phoneStudio && (
+      <div className="inspector-pan inspector-pan-phone">
+        <RotaryKnob
+          label="Pan"
+          value={track.pan}
+          min={-1}
+          max={1}
+          defaultValue={0}
+          step={0.02}
+          size={44}
+          bipolar
+          accent="cyan"
+          displayValue={formatPan(track.pan)}
+          onChange={(v) => updateTrack(track.id, { pan: v })}
+        />
+      </div>
+      )}
       {/* Fader + 60fps LED Meter */}
-      <div className="flex-1 flex flex-col items-center justify-between py-2 px-1 shrink-0">
+      <div className="inspector-fader flex-1 flex flex-col items-center justify-between py-2 px-1 shrink-0">
         <span className="hardware-lcd font-mono tabular-nums text-[9.5px] text-[#E8EAEF] rounded-[3px] px-2 py-0.5 mb-1.5 border border-white/[0.06]">
           {formatDb(track.faderDb)}
         </span>
@@ -466,7 +486,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
             height={phoneFaderHeight}
             accent={track.kind === 'master' ? 'amber' : 'cyan'}
             onChange={(db) => setTrackFaderLinked(track.id, db)}
-            showTicks={!isDestination}
+            showTicks={!isDestination && !(phoneStudio && phoneFaderHeight <= 44)}
           />
           <LedMeterCanvas
             trackIndex={track.kind === 'master' ? undefined : track.index}

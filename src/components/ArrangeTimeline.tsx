@@ -627,7 +627,7 @@ export const ArrangeTimeline: React.FC = () => {
     let y = 0;
     for (const trk of arrangeTracks) {
       const scaled = computeScaledTrackHeight(trk.heightPx, verticalZoom);
-      const phoneMinTrack = viewportWidth > 0 && window.innerHeight <= 520 ? 104 : 120;
+      const phoneMinTrack = viewportWidth > 0 && window.innerHeight <= 520 ? 90 : 120;
       const h = phoneLayout === 'desktop' ? scaled : Math.max(scaled, phoneMinTrack);
       const totalRowHeight = h + (trk.showAutomation ? AUTO_LANE_HEIGHT : 0);
       map.set(trk.id, { top: y, height: h, totalRowHeight });
@@ -1242,9 +1242,9 @@ export const ArrangeTimeline: React.FC = () => {
             <button type="button" aria-pressed={fadeTool} aria-label="Fade tool"
               title="Fade tool · drag an audio edge to draw, drag inside a fade vertically to bend, or drag across a join to crossfade. Ctrl+Shift temporarily enables the tool. Alt-click a fade to remove it."
               className={`hw-keycap h-6 px-2 text-[10.5px] rounded shrink-0 ${fadeTool ? 'text-cyan-300 ring-1 ring-cyan-400' : ''}`}
-              onClick={()=>setFadeTool(active=>!active)}>Fade tool</button>
-            {/* Add Track Dropdown */}
-            <div ref={addMenuRef} className="shrink-0">
+              onClick={()=>setFadeTool(active=>!active)}>{phoneLayout === 'desktop' ? 'Fade tool' : 'Fade'}</button>
+            {/* Add Track Dropdown. Phone layouts use the dock Add sheet instead. */}
+            <div ref={addMenuRef} className="arrange-add-track shrink-0">
               <button
                 type="button"
                 aria-label="Add New Track"
@@ -1815,7 +1815,7 @@ export const ArrangeTimeline: React.FC = () => {
               const scaledHeight =
                 trackRowLayout.get(track.id)?.height ??
                 computeScaledTrackHeight(track.heightPx, verticalZoom);
-              const phoneMinTrack = viewportWidth > 0 && window.innerHeight <= 520 ? 104 : 120;
+              const phoneMinTrack = viewportWidth > 0 && window.innerHeight <= 520 ? 90 : 120;
               const effectiveHeight = phoneLayout === 'desktop'
                 ? scaledHeight
                 : Math.max(scaledHeight, phoneMinTrack);

@@ -15,10 +15,10 @@ export const DeskMixer: React.FC = () => {
   const selectedTrackId = useDawStore((s) => s.selectedTrackId);
   const selectedTrackIds = useDawStore((s) => s.selectedTrackIds);
   const mixerStripWidthPx = useDawStore((s) => s.mixerStripWidthPx);
-  const { layout: phoneLayout, height: viewportHeight } = usePhoneViewport();
+  const { layout: phoneLayout, height: viewportHeight, width: viewportWidth } = usePhoneViewport();
   const phoneStudio = phoneLayout !== 'desktop';
   const phoneFaderHeight = phoneStudio
-    ? (viewportHeight <= 520 ? 44 : viewportHeight <= 760 ? 72 : 112)
+    ? (viewportHeight <= 520 ? 44 : viewportWidth <= 344 ? (viewportHeight <= 760 ? 96 : 140) : viewportWidth <= 360 ? 120 : viewportHeight <= 760 ? 72 : viewportHeight <= 900 ? 160 : 176)
     : 76;
   const setMixerStripWidth = useDawStore((s) => s.setMixerStripWidth);
   const selectTrack = useDawStore((s) => s.selectTrack);
@@ -378,7 +378,7 @@ export const DeskMixer: React.FC = () => {
               height={phoneFaderHeight}
               accent={pinnedMaster || isVca ? 'amber' : 'cyan'}
               onChange={(db) => setTrackFaderLinked(track.id, db)}
-              showTicks={!(phoneStudio && viewportHeight <= 520)}
+              showTicks={!(phoneStudio && (viewportHeight <= 760 || viewportWidth <= 360))}
             />
             {!isVca && (
               <LedMeterCanvas

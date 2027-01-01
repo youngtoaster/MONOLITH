@@ -14,6 +14,14 @@
 - Phone mute, solo, and record switches stay 44px even when Studio Black would otherwise shrink them. Track presets are a full tap target, Add and FX sheets leave Play visible, and short landscape no longer hides mixer or track switches under the dock.
 - Phone FX keeps inserts, sends, and pan in their own scroll area so the fader and mute/solo/record stay pinned without covering those controls. Short landscape scrolls the whole FX panel so inserts stay reachable.
 - Cover screens show full track names and mixer filter labels. Track color, timeline zoom, and other phone controls stay at least 44px.
+- Short landscape keeps both starter tracks and their mute, solo, and record switches above the dock. Phone FX pins pan beside the fader so cover and 360px screens do not hide pan under a short insert scroller.
+- Phone fader readouts stay compact so cover FX can show Stereo Out, and narrow mixer faders drop overlapping tick labels.
+- Short landscape keeps pan, fader, and mute/solo/record pinned in FX, mixer switches sit fully above the dock, and cover mixers keep filter labels on one scrollable row so faders stay easy to grab.
+- Studio home selects stay 44px, and Add, FX, and More sheets leave the last action fully above the dock.
+- Projects folder setup keeps a full-size path field and a tappable starter-templates checkbox. Short landscape shows Browse without clipping it, and tall phone mixers use the extra height for easier faders.
+- Phone and fold arrange tools keep timeline zoom on the first screen. Cover More sheets show Studio settings without clipping, setup keeps Initialize Projects Folder pinned, and landscape Studio home shows the starter cards in two columns.
+- Cover and inner arrange bars keep Magnetic Snap fully on the first screen. Phone Add cards show their full labels, and unfolded setup no longer lets announcements sit under Initialize Projects Folder.
+- Cover arrange bars keep Follow playhead fully on the first screen. Studio home starter cards stay fully visible on cover and landscape, and phone tool spacing no longer picks up the wider Studio Black desktop gaps.
 
 ## 3.4.0
 

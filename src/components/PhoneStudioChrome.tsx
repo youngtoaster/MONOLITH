@@ -206,22 +206,22 @@ export function PhoneStudioChrome({
                 <button type="button" onClick={() => addTrack('audio', true)}>
                   <Mic size={20} />
                   <strong>Vocals</strong>
-                  <span>Arm a vocal track and get ready to record.</span>
+                  <span>Arm a vocal track and record.</span>
                 </button>
                 <button type="button" onClick={() => { setSheet(null); void useDawStore.getState().importLocalAudioToTrack(); }}>
                   <Upload size={20} />
                   <strong>Beat or audio</strong>
-                  <span>Import a WAV, MP3, or other audio file from this phone.</span>
+                  <span>Import a WAV, MP3, or other audio file.</span>
                 </button>
                 <button type="button" onClick={() => addTrack('midi')}>
                   <Piano size={20} />
                   <strong>MIDI / instrument</strong>
-                  <span>Add keys, bass, or drums you can play on the piano roll.</span>
+                  <span>Add keys, bass, or drums for the piano roll.</span>
                 </button>
                 <button type="button" onClick={() => { setSheet(null); useDawStore.getState().setBandLabModalOpen(true); }}>
                   <FolderOpen size={20} />
                   <strong>BandLab stems</strong>
-                  <span>Bring downloaded BandLab tracks into this session.</span>
+                  <span>Import BandLab tracks into this session.</span>
                 </button>
               </div>
             )}
