@@ -1,5 +1,15 @@
 import { clonePluginForInsert } from '../utils/pluginMetadata';
 import {
+  loadAiMixConfig,
+  saveAiMixConfig,
+  type AiMixConfig,
+} from '../utils/aiMixConfig';
+import {
+  executeAiMixPrompt,
+  materializeAiInserts,
+  testAiProviderLink,
+} from '../engine/aiMixPlanner';
+import {
   loadRecentPlugins,
   recordRecentPlugin,
   saveRecentPlugins,
@@ -48,6 +58,9 @@ import type {
   AudioDeviceInventory,
   AudioDeviceSettings,
   AutomationMode,
+  AiMixRevision,
+  AiMixTrackSnapshot,
+  AiMixTrackState,
   BpmAnalysisModalState,
   DiscoveredExternalPlugin,
   EditorTab,
@@ -257,6 +270,11 @@ interface DawState {
   externalPlugins: DiscoveredExternalPlugin[];
   recentPlugins: RecentPluginEntry[];
   copiedFxChain: PluginInstance[] | null;
+  aiMixConfig: AiMixConfig;
+  aiMixBusy: boolean;
+  aiMixError: string | null;
+  aiMixConnectionStatus: string | null;
+  aiMixByTrack: Record<string, AiMixTrackState>;
   scanningPlugins: boolean;
   skippedPluginModules: string[];
   pluginTargetId: string | null;
@@ -570,6 +588,15 @@ interface DawState {
   importMonoBundleJson: (json: string | MonoProjectBundle) => { ok: boolean; error?: string; playheadBeat?: number };
   showToast: (msg: string, action?: NonNullable<DawState['toastAction']>) => void;
   clearToast: () => void;
+
+  // Actions — AI Mixing & Compare / Revert
+  updateAiMixConfig: (patch: Partial<AiMixConfig>) => void;
+  testAiMixConnection: () => Promise<void>;
+  runAiTrackMix: (trackId: string, prompt: string) => Promise<void>;
+  setAiMixCompareView: (trackId: string, view: 'original' | 'ai', revisionIndex?: number) => void;
+  revertTrackFromAiMix: (trackId: string, removeBackupTrack?: boolean) => void;
+  finalizeAiMix: (trackId: string, deleteBackupTrack?: boolean) => void;
+  auditionAiBackupTrack: (trackId: string, listenToBackup: boolean) => void;
 }
 
 export const RECORDING_AUDIO_SETTINGS_LOCK =
@@ -1338,6 +1365,11 @@ export const useDawStore = create<DawState>((set, get) => {
   externalPlugins: DEFAULT_EXTERNAL_PLUGINS,
   recentPlugins: loadRecentPlugins(),
   copiedFxChain: null,
+  aiMixConfig: loadAiMixConfig(),
+  aiMixBusy: false,
+  aiMixError: null,
+  aiMixConnectionStatus: null,
+  aiMixByTrack: {},
   scanningPlugins: false,
   skippedPluginModules: [],
   pluginTargetId: null,
@@ -5941,6 +5973,374 @@ export const useDawStore = create<DawState>((set, get) => {
     });
   },
 
+  updateAiMixConfig: (patch) => {
+    const next: AiMixConfig = {
+      ...get().aiMixConfig,
+      ...patch,
+    };
+    saveAiMixConfig(next);
+    set({
+      aiMixConfig: next,
+      aiMixConnectionStatus: null,
+      aiMixError: null,
+      ...(patch.enabled === false && get().activeEditorTab === 'ai-mix' ? { activeEditorTab: 'desk' } : {}),
+    });
+  },
+
+  testAiMixConnection: async () => {
+    const config = get().aiMixConfig;
+    set({ aiMixBusy: true, aiMixError: null, aiMixConnectionStatus: null });
+    try {
+      const status = await testAiProviderLink(config);
+      set({ aiMixBusy: false, aiMixConnectionStatus: status, aiMixError: null });
+      get().showToast(status);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ aiMixBusy: false, aiMixConnectionStatus: null, aiMixError: msg });
+      get().showToast(`AI link check failed: ${msg}`);
+    }
+  },
+
+  runAiTrackMix: async (trackId, prompt) => {
+    const start = get();
+    if (!start.aiMixConfig.enabled) {
+      const msg = 'Enable AI Mixing in Studio Settings first.';
+      set({ aiMixError: msg });
+      start.showToast(msg);
+      return;
+    }
+    const cleanPrompt = prompt.trim();
+    if (!cleanPrompt) {
+      const msg = 'Describe how you want this track mixed before running AI Mix.';
+      set({ aiMixError: msg });
+      start.showToast(msg);
+      return;
+    }
+    const sourceTrack = start.tracks.find((t) => t.id === trackId);
+    if (!sourceTrack) return;
+
+    set({ aiMixBusy: true, aiMixError: null });
+    try {
+      const auxTracks = start.tracks.filter((t) => t.kind === 'aux');
+      const plan = await executeAiMixPrompt(start.aiMixConfig, {
+        track: sourceTrack,
+        regions: start.regions,
+        auxTracks,
+        bpm: start.bpm,
+        keyRoot: start.keyRoot,
+        keyScale: start.keyScale,
+        prompt: cleanPrompt,
+      });
+
+      const current = get();
+      const targetTrack = current.tracks.find((t) => t.id === trackId);
+      if (!targetTrack) {
+        set({ aiMixBusy: false });
+        return;
+      }
+
+      const captureSnapshot = (trk: Track, regs: TimelineRegion[]): AiMixTrackSnapshot => ({
+        faderDb: trk.faderDb,
+        pan: trk.pan,
+        trimDb: trk.trimDb,
+        inserts: structuredClone(trk.inserts),
+        sends: structuredClone(trk.sends),
+        regionGains: Object.fromEntries(
+          regs.filter((r) => r.trackId === trk.id).map((r) => [r.id, r.clipGainDb]),
+        ),
+      });
+
+      const existingAiState = current.aiMixByTrack[trackId];
+      // Preserve untouched original baseline BEFORE the first AI revision mutates the track.
+      const originalSnapshot = existingAiState
+        ? existingAiState.original
+        : captureSnapshot(targetTrack, current.regions);
+
+      const generatedInserts = materializeAiInserts(plan);
+      const nextInserts =
+        plan.replaceInserts === false
+          ? [...structuredClone(targetTrack.inserts), ...generatedInserts]
+          : generatedInserts;
+
+      const nextSends = structuredClone(targetTrack.sends);
+      if (typeof plan.sendLevelDb === 'number' && nextSends.length > 0) {
+        const activeIdx = nextSends.findIndex((s) => s.enabled);
+        const idx = activeIdx >= 0 ? activeIdx : 0;
+        nextSends[idx] = { ...nextSends[idx], enabled: true, levelDb: plan.sendLevelDb };
+      }
+
+      const nextRegionGains: Record<string, number> = { ...originalSnapshot.regionGains };
+      if (typeof plan.clipGainDb === 'number') {
+        for (const r of current.regions) {
+          if (r.trackId === trackId && r.kind === 'audio') {
+            nextRegionGains[r.id] = clamp(plan.clipGainDb, -24, 24);
+          }
+        }
+      }
+
+      const aiSnapshot: AiMixTrackSnapshot = {
+        faderDb: plan.faderDb ?? targetTrack.faderDb,
+        pan: plan.pan ?? targetTrack.pan,
+        trimDb: plan.trimDb ?? targetTrack.trimDb,
+        inserts: nextInserts,
+        sends: nextSends,
+        regionGains: nextRegionGains,
+      };
+
+      const revision: AiMixRevision = {
+        id: `aimix_${crypto.randomUUID()}`,
+        prompt: cleanPrompt,
+        summary: plan.summary,
+        changes: plan.changes,
+        providerLabel: plan.providerLabel,
+        timestamp: Date.now(),
+        state: aiSnapshot,
+      };
+
+      const nextRevisions = [...(existingAiState?.revisions ?? []), revision];
+      let backupTrackId = existingAiState?.backupTrackId;
+      let nextTracks = current.tracks;
+      let nextRegions = current.regions;
+
+      const canCreateBackup =
+        !existingAiState &&
+        current.aiMixConfig.keepOriginalBackupTrack &&
+        (targetTrack.kind === 'audio' || targetTrack.kind === 'midi');
+
+      if (canCreateBackup) {
+        const copied = copyArrangeTrack(targetTrack, current.tracks, current.regions);
+        const existingNames = new Set(current.tracks.map((t) => t.name));
+        let backupName = `${targetTrack.name} (Original)`;
+        for (let n = 2; existingNames.has(backupName); n++) {
+          backupName = `${targetTrack.name} (Original ${n})`;
+        }
+        copied.track.name = backupName;
+        copied.track.mute = true;
+        copied.track.solo = false;
+        copied.track.recordArm = false;
+        backupTrackId = copied.track.id;
+        nextTracks = copied.tracks;
+        nextRegions = copied.clips.length > 0 ? [...current.regions, ...copied.clips] : current.regions;
+      }
+
+      const applySnapshotToTracks = (tracksIn: Track[], regsIn: TimelineRegion[], snap: AiMixTrackSnapshot) => {
+        const updatedTracks = tracksIn.map((t) =>
+          t.id === trackId
+            ? {
+                ...t,
+                faderDb: snap.faderDb,
+                pan: snap.pan,
+                trimDb: snap.trimDb,
+                inserts: structuredClone(snap.inserts),
+                sends: structuredClone(snap.sends),
+              }
+            : t,
+        );
+        const updatedRegions = regsIn.map((r) =>
+          r.trackId === trackId && r.id in snap.regionGains
+            ? { ...r, clipGainDb: snap.regionGains[r.id] }
+            : r,
+        );
+        return { updatedTracks, updatedRegions };
+      };
+
+      const applied = applySnapshotToTracks(nextTracks, nextRegions, aiSnapshot);
+      const validIds = new Set(aiSnapshot.inserts.map((p) => p.id));
+
+      withHistory(`AI Mix "${targetTrack.name}"`, () => {
+        set((s) => ({
+          tracks: applied.updatedTracks,
+          regions: applied.updatedRegions,
+          openPluginWindows: s.openPluginWindows.filter(
+            (w) => w.trackId !== trackId || validIds.has(w.pluginId),
+          ),
+          aiMixBusy: false,
+          aiMixError: null,
+          aiMixByTrack: {
+            ...s.aiMixByTrack,
+            [trackId]: {
+              trackId,
+              ...(backupTrackId ? { backupTrackId } : {}),
+              activeView: 'ai',
+              activeRevisionIndex: nextRevisions.length - 1,
+              original: originalSnapshot,
+              revisions: nextRevisions,
+            },
+          },
+          hasUnsavedChanges: true,
+        }));
+      });
+
+      void scheduleEngineSync(true);
+      get().showToast(
+        backupTrackId && !existingAiState
+          ? `AI mixed "${targetTrack.name}" · Muted "(Original)" backup saved`
+          : `AI mixed "${targetTrack.name}"`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ aiMixBusy: false, aiMixError: msg });
+      get().showToast(`AI Mix failed: ${msg}`);
+    }
+  },
+
+  setAiMixCompareView: (trackId, view, revisionIndex) => {
+    const s = get();
+    const aiState = s.aiMixByTrack[trackId];
+    if (!aiState || aiState.revisions.length === 0) return;
+
+    const targetRevIdx =
+      typeof revisionIndex === 'number'
+        ? Math.max(0, Math.min(aiState.revisions.length - 1, revisionIndex))
+        : aiState.activeRevisionIndex;
+    const snap =
+      view === 'original'
+        ? aiState.original
+        : aiState.revisions[targetRevIdx]?.state ?? aiState.original;
+    const validIds = new Set(snap.inserts.map((p) => p.id));
+
+    set((prev) => ({
+      tracks: prev.tracks.map((t) =>
+        t.id === trackId
+          ? {
+              ...t,
+              faderDb: snap.faderDb,
+              pan: snap.pan,
+              trimDb: snap.trimDb,
+              inserts: structuredClone(snap.inserts),
+              sends: structuredClone(snap.sends),
+            }
+          : t,
+      ),
+      regions: prev.regions.map((r) =>
+        r.trackId === trackId && r.id in snap.regionGains
+          ? { ...r, clipGainDb: snap.regionGains[r.id] }
+          : r,
+      ),
+      openPluginWindows: prev.openPluginWindows.filter(
+        (w) => w.trackId !== trackId || validIds.has(w.pluginId),
+      ),
+      aiMixByTrack: {
+        ...prev.aiMixByTrack,
+        [trackId]: {
+          ...aiState,
+          activeView: view,
+          activeRevisionIndex: targetRevIdx,
+        },
+      },
+      hasUnsavedChanges: true,
+    }));
+    void scheduleEngineSync(true);
+  },
+
+  revertTrackFromAiMix: (trackId, removeBackupTrack = false) => {
+    const s = get();
+    const aiState = s.aiMixByTrack[trackId];
+    const track = s.tracks.find((t) => t.id === trackId);
+    if (!aiState || !track) return;
+
+    const orig = aiState.original;
+    const validIds = new Set(orig.inserts.map((p) => p.id));
+    const backupId = removeBackupTrack ? aiState.backupTrackId : undefined;
+
+    withHistory(`Revert AI Mix "${track.name}"`, () => {
+      set((prev) => {
+        const nextMap = { ...prev.aiMixByTrack };
+        delete nextMap[trackId];
+        const remainingTracks = prev.tracks
+          .filter((t) => !backupId || t.id !== backupId)
+          .map((t, index) => {
+            const base =
+              t.id === trackId
+                ? {
+                    ...t,
+                    faderDb: orig.faderDb,
+                    pan: orig.pan,
+                    trimDb: orig.trimDb,
+                    mute: false,
+                    inserts: structuredClone(orig.inserts),
+                    sends: structuredClone(orig.sends),
+                  }
+                : t;
+            return base.index === index ? base : { ...base, index };
+          });
+        const remainingRegions = prev.regions
+          .filter((r) => !backupId || r.trackId !== backupId)
+          .map((r) =>
+            r.trackId === trackId && r.id in orig.regionGains
+              ? { ...r, clipGainDb: orig.regionGains[r.id] }
+              : r,
+          );
+        return {
+          tracks: remainingTracks,
+          regions: remainingRegions,
+          openPluginWindows: prev.openPluginWindows.filter(
+            (w) =>
+              w.trackId !== backupId &&
+              (w.trackId !== trackId || validIds.has(w.pluginId)),
+          ),
+          aiMixByTrack: nextMap,
+          hasUnsavedChanges: true,
+        };
+      });
+    });
+    void scheduleEngineSync(true);
+    s.showToast(`Reverted "${track.name}" back to original mix`);
+  },
+
+  finalizeAiMix: (trackId, deleteBackupTrack = false) => {
+    const s = get();
+    const aiState = s.aiMixByTrack[trackId];
+    const track = s.tracks.find((t) => t.id === trackId);
+    if (!aiState || !track) return;
+
+    const backupId = deleteBackupTrack ? aiState.backupTrackId : undefined;
+    set((prev) => {
+      const nextMap = { ...prev.aiMixByTrack };
+      delete nextMap[trackId];
+      return {
+        tracks: backupId
+          ? prev.tracks
+              .filter((t) => t.id !== backupId)
+              .map((t, index) => (t.index === index ? t : { ...t, index }))
+          : prev.tracks,
+        regions: backupId
+          ? prev.regions.filter((r) => r.trackId !== backupId)
+          : prev.regions,
+        aiMixByTrack: nextMap,
+        hasUnsavedChanges: backupId ? true : prev.hasUnsavedChanges,
+      };
+    });
+    if (backupId) void scheduleEngineSync(true);
+    s.showToast(
+      deleteBackupTrack && backupId
+        ? `Kept AI mix on "${track.name}" and removed backup track`
+        : `Kept AI mix on "${track.name}"`,
+    );
+  },
+
+  auditionAiBackupTrack: (trackId, listenToBackup) => {
+    const s = get();
+    const aiState = s.aiMixByTrack[trackId];
+    if (!aiState?.backupTrackId) return;
+    const backupId = aiState.backupTrackId;
+    const mainTrack = s.tracks.find((t) => t.id === trackId);
+    if (!mainTrack) return;
+
+    set((prev) => ({
+      tracks: prev.tracks.map((t) => {
+        if (t.id === trackId) {
+          return { ...t, mute: listenToBackup };
+        }
+        if (t.id === backupId) {
+          return { ...t, mute: !listenToBackup, solo: listenToBackup ? mainTrack.solo : false };
+        }
+        return t;
+      }),
+    }));
+    void scheduleEngineSync(true);
+  },
+
   exportMonoBundleJson: (titleOverride) => {
     const s = get();
     return buildMonoProjectBundle({
@@ -6006,6 +6406,9 @@ export const useDawStore = create<DawState>((set, get) => {
       stemSaveQueued: false,
       monitoredInserts: new Set<string>(),
       openPluginWindows: [],
+      aiMixByTrack: {},
+      aiMixBusy: false,
+      aiMixError: null,
       cleanLogicPlayback: b.tracks.some(track => track.logicProjectData != null),
       logicPlaybackBusy: false,
       projectTitle: b.session.title,

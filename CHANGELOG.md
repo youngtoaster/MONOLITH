@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.6.0
+
+- Added optional **Mixing with AI** toggle and provider linking under **Studio Settings → AI Mixing**, supporting **OpenAI**, **Anthropic Claude**, **Google Gemini**, **Ollama / LM Studio**, **Custom OpenAI-Compatible** endpoints, and a deterministic offline **Monolith Built-In Mix Engineer** (`apiKey` stored strictly in local machine storage and excluded from `.mono` project files).
+- Added a dedicated **AI Mix** bottom console tab (with Top Control Bar and Track Inspector entry points when enabled) where you can describe the vocal or track mix you want via natural language or quick direction presets, generate DSP insert/level/EQ/compression/reverb plans, and iteratively refine across revisions (`Rev 1..N`).
+- Added automatic preservation of your pre-AI mix and untouched **"(Original)" muted backup track**, live **A · Original / B · AI Mix** instant compare switching during playback, direct backup-track auditioning (`Audition Backup Track`), clickable active insert chains, and one-click **Revert to Original** or **Keep AI Mix**.
+
 ## 3.5.1
 
 - Added cross-track plug-in **Move** (plain drag) and **Copy with all settings** (**Shift + Drag**) across the Mixer, Track Inspector, Master Bus Chain, and Timeline Track Headers, with live `MOVE` / `COPY` destination highlighting and full Undo/Redo support.

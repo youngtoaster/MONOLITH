@@ -1,6 +1,6 @@
 import {TrackPresetLibrary} from './TrackPresetLibrary';
 import React, { useEffect, useState } from 'react';
-import { Activity, ArrowDown, ArrowUp, ClipboardPaste, Copy, CopyPlus, ExternalLink, Plus, Power, Save, Trash2 } from 'lucide-react';
+import { Activity, ArrowDown, ArrowUp, ClipboardPaste, Copy, CopyPlus, ExternalLink, Plus, Power, Save, Trash2, Wand2 } from 'lucide-react';
 import { SYNTH_PATCH_CATALOG } from '../data/defaultSession';
 import { AUX_SIDECHAIN_LOOP, auxSidechainFeedbackSources, blockedAuxDestinations, supportsExternalSidechain } from '../engine/auxRouting';
 import { engineBridge } from '../engine/tauriBridge';
@@ -49,6 +49,12 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
   const setPluginSidechain = useDawStore((s) => s.setPluginSidechain);
   const transferPlugin = useDawStore((s) => s.transferPlugin);
   const transferSend = useDawStore((s) => s.transferSend);
+  const aiMixEnabled = useDawStore((s) => s.aiMixConfig.enabled);
+  const aiMixState = useDawStore((s) => s.aiMixByTrack[track.id]);
+  const setAiMixCompareView = useDawStore((s) => s.setAiMixCompareView);
+  const selectTrack = useDawStore((s) => s.selectTrack);
+  const setActiveEditorTab = useDawStore((s) => s.setActiveEditorTab);
+  const setDrawerOpen = useDawStore((s) => s.setDrawerOpen);
   const { layout: phoneLayout, height: viewportHeight, width: viewportWidth } = usePhoneViewport();
   const phoneStudio = phoneLayout !== 'desktop';
   const phoneFaderHeight = phoneStudio
@@ -110,6 +116,60 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
           >
             + Import audio…
           </button>
+        )}
+        {!isDestination && track.kind !== 'vca' && aiMixEnabled && (
+          aiMixState ? (
+            <div className="mt-1.5 flex items-center gap-1" data-testid="inspector-ai-compare">
+              <button
+                type="button"
+                onClick={() => setAiMixCompareView(track.id, 'original')}
+                className={`flex-1 h-5 rounded-[3px] text-[9px] font-semibold border transition-colors ${
+                  aiMixState.activeView === 'original'
+                    ? 'bg-[#E59A3C]/22 border-[#E59A3C]/55 text-[#F2B15B]'
+                    : 'bg-studio-base border-white/[0.08] text-studio-muted hover:text-white'
+                }`}
+              >
+                Orig
+              </button>
+              <button
+                type="button"
+                onClick={() => setAiMixCompareView(track.id, 'ai')}
+                className={`flex-1 h-5 rounded-[3px] text-[9px] font-semibold border transition-colors ${
+                  aiMixState.activeView === 'ai'
+                    ? 'bg-[#38B2C4]/22 border-[#38B2C4]/55 text-[#72DCEB]'
+                    : 'bg-studio-base border-white/[0.08] text-studio-muted hover:text-white'
+                }`}
+              >
+                AI
+              </button>
+              <button
+                type="button"
+                title="Open AI Mix Assistant"
+                onClick={() => {
+                  selectTrack(track.id);
+                  setActiveEditorTab('ai-mix');
+                  setDrawerOpen(true);
+                }}
+                className="w-5 h-5 flex items-center justify-center rounded-[3px] bg-studio-base border border-white/[0.08] text-[#72DCEB] hover:border-[#38B2C4]"
+              >
+                <Wand2 className="w-2.5 h-2.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              data-testid="inspector-ai-mix-btn"
+              onClick={() => {
+                selectTrack(track.id);
+                setActiveEditorTab('ai-mix');
+                setDrawerOpen(true);
+              }}
+              className="mt-1.5 w-full min-h-5 px-1 rounded bg-[#162028] hover:bg-[#1C2A35] border border-[#38B2C4]/30 text-[9.5px] font-medium text-[#7ADCE9] flex items-center justify-center gap-1"
+            >
+              <Wand2 className="w-2.5 h-2.5" />
+              <span>AI Mix…</span>
+            </button>
+          )
         )}
         </div>
       </div>

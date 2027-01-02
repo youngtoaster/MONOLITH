@@ -38,6 +38,7 @@ import {
   Undo2,
   Users,
   VolumeX,
+  Wand2,
   Youtube,
   Zap,
 } from 'lucide-react';
@@ -84,6 +85,8 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
   const collabPeers = useDawStore((s) => s.collabPeers);
   const collabRoomCode = useDawStore((s) => s.collabRoomCode);
   const studioTheme = useDawStore((s) => s.studioTheme);
+  const aiMixEnabled = useDawStore((s) => s.aiMixConfig.enabled);
+  const aiMixByTrack = useDawStore((s) => s.aiMixByTrack);
 
   const togglePlay = useDawStore((s) => s.togglePlay);
   const stop = useDawStore((s) => s.stop);
@@ -102,6 +105,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
   const setProjectKey = useDawStore((s) => s.setProjectKey);
   const setInspectorOpen = useDawStore((s) => s.setInspectorOpen);
   const setDrawerOpen = useDawStore((s) => s.setDrawerOpen);
+  const setActiveEditorTab = useDawStore((s) => s.setActiveEditorTab);
   const setYoutubeModalOpen = useDawStore((s) => s.setYoutubeModalOpen);
   const setBandLabModalOpen = useDawStore((s) => s.setBandLabModalOpen);
   const setExportModalOpen = useDawStore((s) => s.setExportModalOpen);
@@ -713,6 +717,25 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
           >
             <PanelBottom className="w-3.5 h-3.5" />
           </button>
+          {aiMixEnabled && (
+            <button
+              type="button"
+              data-testid="topbar-ai-mix-btn"
+              aria-label="Open AI Mix Console"
+              title="Open AI Mix Assistant"
+              onClick={() => {
+                setActiveEditorTab('ai-mix');
+                setDrawerOpen(true);
+              }}
+              className="h-6 px-2 flex items-center gap-1 rounded-[3px] text-[10px] font-medium text-[#7ADCE9] hover:bg-white/[0.06] hover:text-white transition-colors whitespace-nowrap"
+            >
+              <Wand2 className="w-3 h-3" />
+              <span>AI Mix</span>
+              {Object.keys(aiMixByTrack).length > 0 && (
+                <span className="w-1.5 h-1.5 rounded-full bg-[#38B2C4]" />
+              )}
+            </button>
+          )}
         </div>
 
         {/* Unified Recessed Transport Deck */}

@@ -9,6 +9,7 @@ import {
   CopyPlus,
   Download,
   Eye,
+  EyeOff,
   FolderArchive,
   FolderOpen,
   HardDrive,
@@ -26,7 +27,9 @@ import {
   Upload,
   UserPlus,
   Users,
+  Wand2,
 } from 'lucide-react';
+import { AI_PROVIDER_SPECS, type AiMixProvider } from '../utils/aiMixConfig';
 import { STOCK_PLUGIN_CATALOG } from '../data/defaultSession';
 import { pluginAccentColor } from '../utils/pluginMetadata';
 import { resolveRecentPlugins } from '../utils/recentPlugins';
@@ -486,6 +489,7 @@ const settingsPages = [
   { name: 'Audio', icon: Headphones, description: 'Choose your audio devices, session format, and monitoring setup.' },
   { name: 'MIDI', icon: Plug, description: 'Choose how controllers connect and how incoming notes land on the grid.' },
   { name: 'Appearance', icon: Palette, description: 'Match the studio to your workflow and choose whether RIFF joins you.' },
+  { name: 'AI Mixing', icon: Wand2, description: 'Turn on prompt-driven AI track mixing, link your AI provider, and manage backups.' },
   { name: 'Updates', icon: Download, description: 'See what is installed, review release notes, and check for updates.' },
   ...(MULTIPLAYER_ENABLED ? [{ name: 'Collaboration', icon: Users, description: 'Manage invitations, live sessions, and how collaborators appear.' }] : []),
 ];
@@ -513,6 +517,13 @@ export const AudioSettingsModal: React.FC = () => {
   const setRiffEnabled = useDawStore(s => s.setRiffEnabled);
   const setThemeMode = useDawStore((s) => s.setThemeMode);
   const setStudioTheme = useDawStore((s) => s.setStudioTheme);
+  const aiMixConfig = useDawStore((s) => s.aiMixConfig);
+  const aiMixBusy = useDawStore((s) => s.aiMixBusy);
+  const aiMixError = useDawStore((s) => s.aiMixError);
+  const aiMixConnectionStatus = useDawStore((s) => s.aiMixConnectionStatus);
+  const updateAiMixConfig = useDawStore((s) => s.updateAiMixConfig);
+  const testAiMixConnection = useDawStore((s) => s.testAiMixConnection);
+  const [showAiKey, setShowAiKey] = useState(false);
 
   const collabStatus = useDawStore((s) => s.collabStatus);
   const collabRoomCode = useDawStore((s) => s.collabRoomCode);
@@ -927,6 +938,198 @@ export const AudioSettingsModal: React.FC = () => {
             </div>
           </section>
       </>}
+      {page === 'AI Mixing' && (() => {
+        const providerSpec = AI_PROVIDER_SPECS[aiMixConfig.provider];
+        return (
+          <>
+            <section
+              className="studio-preferences-health"
+              data-active={aiMixConfig.enabled}
+            >
+              <div className="studio-preferences-health-state">
+                <span className="studio-preferences-led" aria-hidden="true" />
+                <div>
+                  <strong>{aiMixConfig.enabled ? 'AI Mixing enabled' : 'AI Mixing turned off'}</strong>
+                  <span className="studio-preferences-help">
+                    {aiMixConfig.enabled
+                      ? `Linked to ${providerSpec.label} (${aiMixConfig.model || providerSpec.defaultModel})`
+                      : 'Enable AI Mixing to prompt mix chains and run instant A/B compare on any track.'}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="ai-mix-test-link-btn"
+                disabled={aiMixBusy || !aiMixConfig.enabled}
+                onClick={() => void testAiMixConnection()}
+                className="studio-preferences-action"
+              >
+                <Link2 size={14} />
+                <span>{aiMixBusy ? 'Testing…' : 'Test Link'}</span>
+              </button>
+            </section>
+
+            <section className="studio-preferences-card">
+              <h3>Feature &amp; Safety</h3>
+              <label className="studio-preferences-toggle">
+                <div>
+                  <span>Turn on Mixing with AI</span>
+                  <span className="studio-preferences-help">
+                    Adds the AI Mix console tab to the bottom dock and quick-mix controls in Track Inspector.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  aria-label="Turn on Mixing with AI"
+                  data-testid="ai-mix-enable-toggle"
+                  className="studio-preferences-check"
+                  checked={aiMixConfig.enabled}
+                  onChange={(e) => updateAiMixConfig({ enabled: e.target.checked })}
+                />
+              </label>
+
+              <label className="studio-preferences-toggle">
+                <div>
+                  <span>Keep muted (Original) backup track</span>
+                  <span className="studio-preferences-help">
+                    Automatically duplicates the untouched track and vocal clips into a muted backup track before applying AI edits.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  aria-label="Keep muted original backup track"
+                  data-testid="ai-mix-backup-toggle"
+                  className="studio-preferences-check"
+                  checked={aiMixConfig.keepOriginalBackupTrack}
+                  onChange={(e) => updateAiMixConfig({ keepOriginalBackupTrack: e.target.checked })}
+                />
+              </label>
+            </section>
+
+            <section className="studio-preferences-card">
+              <h3>Link Your AI Provider</h3>
+              <div className="studio-preferences-grid">
+                <label className="studio-preferences-field">
+                  <span>Provider</span>
+                  <select
+                    aria-label="AI Provider"
+                    data-testid="ai-mix-provider-select"
+                    value={aiMixConfig.provider}
+                    onChange={(e) => {
+                      const provider = e.target.value as AiMixProvider;
+                      const nextSpec = AI_PROVIDER_SPECS[provider];
+                      updateAiMixConfig({
+                        provider,
+                        model: nextSpec.defaultModel,
+                        customEndpoint:
+                          provider === 'ollama' || provider === 'custom'
+                            ? aiMixConfig.customEndpoint || nextSpec.defaultEndpoint
+                            : '',
+                      });
+                    }}
+                    className="studio-preferences-select"
+                  >
+                    {(Object.keys(AI_PROVIDER_SPECS) as AiMixProvider[]).map((key) => (
+                      <option key={key} value={key}>
+                        {AI_PROVIDER_SPECS[key].label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="studio-preferences-field">
+                  <span>Model</span>
+                  <input
+                    type="text"
+                    aria-label="AI Model"
+                    data-testid="ai-mix-model-input"
+                    value={aiMixConfig.model}
+                    placeholder={providerSpec.defaultModel}
+                    disabled={aiMixConfig.provider === 'builtin'}
+                    onChange={(e) => updateAiMixConfig({ model: e.target.value })}
+                    className="studio-preferences-select font-mono"
+                  />
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {providerSpec.quickModels.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => updateAiMixConfig({ model: m })}
+                    className={`studio-preferences-mode-button text-[11px] font-mono ${
+                      aiMixConfig.model === m ? 'border-[var(--pref-accent)] text-white' : ''
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+
+              {providerSpec.requiresKey && (
+                <label className="studio-preferences-field">
+                  <span>API Key (stored locally on this machine only)</span>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type={showAiKey ? 'text' : 'password'}
+                      aria-label="AI Provider API Key"
+                      data-testid="ai-mix-apikey-input"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={aiMixConfig.apiKey}
+                      placeholder="Paste your provider API key…"
+                      onChange={(e) => updateAiMixConfig({ apiKey: e.target.value })}
+                      className="studio-preferences-select font-mono flex-1"
+                    />
+                    <button
+                      type="button"
+                      aria-label={showAiKey ? 'Hide API key' : 'Show API key'}
+                      onClick={() => setShowAiKey((v) => !v)}
+                      className="studio-preferences-action shrink-0"
+                    >
+                      {showAiKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                      <span>{showAiKey ? 'Hide' : 'Show'}</span>
+                    </button>
+                  </div>
+                </label>
+              )}
+
+              {(aiMixConfig.provider === 'ollama' || aiMixConfig.provider === 'custom') && (
+                <label className="studio-preferences-field">
+                  <span>Endpoint URL</span>
+                  <input
+                    type="url"
+                    aria-label="AI Endpoint URL"
+                    data-testid="ai-mix-endpoint-input"
+                    value={aiMixConfig.customEndpoint}
+                    placeholder={providerSpec.defaultEndpoint}
+                    onChange={(e) => updateAiMixConfig({ customEndpoint: e.target.value })}
+                    className="studio-preferences-select font-mono"
+                  />
+                </label>
+              )}
+
+              <span className="studio-preferences-help">
+                {providerSpec.hint} Keys stay inside browser/app local storage and are never written into `.mono` project files.
+              </span>
+
+              {aiMixConnectionStatus && (
+                <div className="studio-preferences-notice flex items-center gap-2" data-testid="ai-mix-link-status">
+                  <CheckCircle2 size={14} className="text-[#45C486] shrink-0" />
+                  <span>{aiMixConnectionStatus}</span>
+                </div>
+              )}
+
+              {aiMixError && (
+                <div className="studio-preferences-notice studio-preferences-alert" data-testid="ai-mix-link-error">
+                  {aiMixError}
+                </div>
+              )}
+            </section>
+          </>
+        );
+      })()}
       {page === 'Updates' && <UpdatesPage />}
       {/* Invite to Session — Real-Time Multiplayer Collaboration */}
       {MULTIPLAYER_ENABLED && page === 'Collaboration' && <div

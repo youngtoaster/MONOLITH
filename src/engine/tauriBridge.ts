@@ -1936,6 +1936,26 @@ class NativeEngineBridge {
     });
   }
 
+  async aiMixRequest(
+    url: string,
+    headers: Array<[string, string]>,
+    body: string,
+  ): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke<string>('ai_mix_request', { url, headers, body });
+    }
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: Object.fromEntries(headers),
+      body,
+    });
+    const text = await resp.text();
+    if (!resp.ok) {
+      throw new Error(`AI provider returned HTTP ${resp.status}: ${text.slice(0, 280)}`);
+    }
+    return text;
+  }
+
   private async invokeSafe(cmd: string, args: Record<string, unknown>): Promise<void> {
     if (!isTauriRuntime()) return;
     try {

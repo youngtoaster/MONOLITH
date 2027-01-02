@@ -10,7 +10,7 @@ export type AutomationParam = 'volume' | 'pan' | 'mute' | 'send1';
 
 export type SnapResolution = 'Bar' | '1/2' | '1/4' | '1/8' | '1/16' | 'Off';
 
-export type EditorTab = 'desk' | 'waveform' | 'keymatrix' | 'drums' | 'loops' | 'master' | 'lyrics';
+export type EditorTab = 'desk' | 'waveform' | 'keymatrix' | 'drums' | 'loops' | 'master' | 'lyrics' | 'ai-mix';
 
 export type StockPluginKind =
   | keyof typeof import('../data/studioEffects').studioEffects
@@ -411,6 +411,34 @@ export interface DecodedTelemetryFrame {
   tracks: TrackMeterValues[];
   fftBins: Float32Array;
   goniometer: Float32Array; // 64 floats = 32 (l, r) pairs
+}
+
+export interface AiMixTrackSnapshot {
+  faderDb: number;
+  pan: number;
+  trimDb: number;
+  inserts: PluginInstance[];
+  sends: TrackSend[];
+  regionGains: Record<string, number>;
+}
+
+export interface AiMixRevision {
+  id: string;
+  prompt: string;
+  summary: string;
+  changes: string[];
+  providerLabel: string;
+  timestamp: number;
+  state: AiMixTrackSnapshot;
+}
+
+export interface AiMixTrackState {
+  trackId: string;
+  backupTrackId?: string;
+  activeView: 'original' | 'ai';
+  activeRevisionIndex: number;
+  original: AiMixTrackSnapshot;
+  revisions: AiMixRevision[];
 }
 
 export interface BpmAnalysisModalState {

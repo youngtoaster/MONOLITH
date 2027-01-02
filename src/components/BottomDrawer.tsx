@@ -1,5 +1,6 @@
 import React, { useRef } from 'react';
-import { AudioWaveform, ChevronDown, NotebookPen, Maximize2, Minimize2, ExternalLink, PanelBottom, Gauge, Piano, Sliders, Grid3x3, AudioLines } from 'lucide-react';
+import { AudioWaveform, ChevronDown, NotebookPen, Maximize2, Minimize2, ExternalLink, PanelBottom, Gauge, Piano, Sliders, Grid3x3, AudioLines, Wand2 } from 'lucide-react';
+import { AiMixPanel } from './AiMixPanel';
 import { DrumGrid } from './DrumGrid';
 import { LoopBrowser } from './LoopBrowser';
 import './song-starters.css';
@@ -40,6 +41,10 @@ export const BottomDrawer: React.FC<{ detached: boolean; openingWindow: boolean;
   const setActiveTab = useDawStore((s) => s.setActiveEditorTab);
   const setDrawerOpen = useDawStore((s) => s.setDrawerOpen);
   const setDrawerHeight = useDawStore((s) => s.setDrawerHeight);
+  const aiMixEnabled = useDawStore((s) => s.aiMixConfig.enabled);
+  const visibleTabs = aiMixEnabled
+    ? [...TABS, { id: 'ai-mix' as EditorTab, label: 'AI Mix', icon: Wand2 }]
+    : TABS;
 
   const drawerRef = useRef<HTMLElement>(null);
   const dock = useDockHeight(drawerRef, drawerHeightPx, !detached);
@@ -57,7 +62,7 @@ export const BottomDrawer: React.FC<{ detached: boolean; openingWindow: boolean;
       {/* Sleek Underline Tab Bar */}
       <div className="studio-editor-tabs studio-panel-bar h-[36px] border-b border-white/[0.06] px-3 flex items-center justify-between shrink-0">
         <div role="tablist" aria-label="Editor views" className="flex items-stretch gap-1 h-full min-w-0 overflow-x-auto">
-          {TABS.map((tab) => {
+          {visibleTabs.map((tab) => {
             const Icon = tab.icon;
             const active = drawerOpen && activeTab === tab.id;
             return (
@@ -116,6 +121,7 @@ export const BottomDrawer: React.FC<{ detached: boolean; openingWindow: boolean;
           {activeTab === 'drums' && <DrumGrid />}
           {activeTab === 'loops' && <LoopBrowser />}
           {activeTab === 'master' && <MasterRackView />}
+          {activeTab === 'ai-mix' && aiMixEnabled && <AiMixPanel />}
         </div>
       )}
     </section>

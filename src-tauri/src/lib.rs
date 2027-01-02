@@ -168,6 +168,97 @@ fn set_loop_region(state: State<'_, AppState>, enabled: bool, start_beat: f64, e
 }
 
 #[tauri::command]
+async fn ai_mix_request(
+    url: String,
+    headers: Vec<(String, String)>,
+    body: String,
+) -> Result<String, String> {
+    let trimmed = url.trim();
+    let allowed = trimmed.starts_with("https://")
+        || trimmed.starts_with("http://127.0.0.1")
+        || trimmed.starts_with("http://localhost");
+    if !allowed {
+        return Err("AI endpoint must use HTTPS or localhost / 127.0.0.1.".into());
+    }
+
+    let tmp_path = std::env::temp_dir().join(format!(
+        "monolith-ai-req-{}-{}.json",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    tokio::fs::write(&tmp_path, body.as_bytes())
+        .await
+        .map_err(|e| format!("Failed preparing AI request payload: {e}"))?;
+
+    let mut cfg = String::new();
+    for (k, v) in headers {
+        let clean_k = k.replace(['\r', '\n', '"'], "");
+        let clean_v = v.replace(['\r', '\n', '"'], "");
+        if !clean_k.is_empty() {
+            cfg.push_str(&format!("header = \"{clean_k}: {clean_v}\"\n"));
+        }
+    }
+
+    let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
+    let mut cmd = tokio::process::Command::new(curl_bin);
+    cmd.args([
+        "-sSL",
+        "--max-time",
+        "75",
+        "-w",
+        "\n__MONOLITH_STATUS:%{http_code}",
+        "-K",
+        "-",
+        "-X",
+        "POST",
+        "--data-binary",
+        &format!("@{}", tmp_path.to_string_lossy()),
+        trimmed,
+    ]);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    cmd.stdin(std::process::Stdio::piped());
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(format!("Could not invoke curl for AI request: {e}"));
+        }
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        use tokio::io::AsyncWriteExt;
+        let _ = stdin.write_all(cfg.as_bytes()).await;
+    }
+
+    let output = child.wait_with_output().await;
+    let _ = tokio::fs::remove_file(&tmp_path).await;
+    let output = output.map_err(|e| format!("AI network request failed: {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+
+    if let Some((resp_body, status_str)) = stdout.rsplit_once("\n__MONOLITH_STATUS:") {
+        let code = status_str.trim().parse::<u16>().unwrap_or(0);
+        if (200..300).contains(&code) {
+            return Ok(resp_body.to_string());
+        }
+        return Err(format!(
+            "AI provider returned HTTP {code}: {}",
+            resp_body.chars().take(320).collect::<String>()
+        ));
+    }
+    if !output.status.success() {
+        return Err(format!(
+            "AI request failed: {}",
+            stderr.trim().chars().take(240).collect::<String>()
+        ));
+    }
+    Ok(stdout)
+}
+
+#[tauri::command]
 async fn set_reference_ab(
     state: State<'_, AppState>,
     bundle_dir: Option<String>,
@@ -1753,6 +1844,7 @@ pub fn run() {
             check_for_updates,
             install_android_update,
             download_and_install_update,
+            ai_mix_request,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Monolith DAW")
