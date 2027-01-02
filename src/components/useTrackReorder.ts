@@ -19,6 +19,7 @@ export function useTrackReorder(
   const active = useRef<Gesture | null>(null);
   const suppressClick = useRef<string | null>(null);
   const [trackDrop, setTrackDrop] = useState<{ id: string; after: boolean } | null>(null);
+  const [draggingTrackId, setDraggingTrackId] = useState<string | null>(null);
   const clear = () => {
     const drag = active.current;
     if (!drag) return;
@@ -26,6 +27,7 @@ export function useTrackReorder(
     if (drag.moved) suppressClick.current = drag.id;
     active.current = null;
     setTrackDrop(null);
+    setDraggingTrackId(null);
   };
 
   useEffect(() => {
@@ -49,11 +51,21 @@ export function useTrackReorder(
     const rows = lanes.current;
     if (!scroll || !rows?.contains(drag.row)) return null;
     const box = scroll.getBoundingClientRect();
-    if (drag.x < box.left || drag.x > box.right || drag.y < box.top || drag.y > box.bottom) return null;
     const top = box.top + stickyHeight;
     const bottom = Math.min(box.top + scroll.clientHeight, rows.getBoundingClientRect().bottom);
+    if (drag.y < box.top || drag.y > box.bottom) return null;
     const y = Math.max(top + 1, Math.min(bottom - 2, drag.y));
-    const row = document.elementFromPoint(drag.x, y)?.closest<HTMLElement>('[data-reorder-track]');
+    let row = document.elementFromPoint(drag.x, y)?.closest<HTMLElement>('[data-reorder-track]') ?? null;
+    if (!row || !rows.contains(row)) {
+      const candidates = rows.querySelectorAll<HTMLElement>('[data-reorder-track]');
+      for (const candidate of candidates) {
+        const rect = candidate.getBoundingClientRect();
+        if (y >= rect.top && y <= rect.bottom) {
+          row = candidate;
+          break;
+        }
+      }
+    }
     if (!row || row === drag.row || !rows.contains(row)) return null;
     // Dropping name-to-name must move even one row down. The destination
     // is the row's current position, including its expanded automation lane.
@@ -94,7 +106,10 @@ export function useTrackReorder(
     onPointerMove: (e: PointerEvent<HTMLElement>) => {
       const drag = active.current;
       if (!drag || drag.pointer !== e.pointerId || (!drag.moved && Math.abs(e.clientY - drag.startY) < 4)) return;
-      drag.moved = true;
+      if (!drag.moved) {
+        drag.moved = true;
+        setDraggingTrackId(id);
+      }
       drag.x = e.clientX;
       drag.y = e.clientY;
       if (drag.frame !== undefined) cancelAnimationFrame(drag.frame);
@@ -119,5 +134,5 @@ export function useTrackReorder(
     onLostPointerCapture: (e: PointerEvent) => { if (active.current?.pointer === e.pointerId) clear(); },
     onPointerCancel: (e: PointerEvent) => { if (active.current?.pointer === e.pointerId) clear(); },
   });
-  return { trackDrop, trackDragHandlers };
+  return { trackDrop, draggingTrackId, trackDragHandlers };
 }

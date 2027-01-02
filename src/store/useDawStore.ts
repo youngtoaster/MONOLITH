@@ -3087,7 +3087,7 @@ export const useDawStore = create<DawState>((set, get) => {
     set({ midiInputTiming: timing });
   },
 
-  setCountInBars: bars => set(s => ({ countInEnabled: bars > 0, countInBars: [1,2,4].includes(bars) ? bars : s.countInBars })),
+  setCountInBars: bars => set(s => ({ countInEnabled: bars > 0, countInBars: [1,2,3,4].includes(bars) ? bars : s.countInBars })),
   toggleCountIn: () => set((s) => ({ countInEnabled: !s.countInEnabled })),
 
   toggleLowLatency: () => {

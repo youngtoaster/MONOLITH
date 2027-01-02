@@ -1036,6 +1036,7 @@ dialog.track-presets { inset:0;margin:auto;width:min(490px,94vw);max-height:85dv
 }
 [data-track-drop="before"] > div::after { top: 0; }
 [data-track-drop="after"] > div::after { bottom: 0; }
+[data-track-dragging="true"] { opacity: 0.55; outline: 1px solid rgba(98, 215, 223, 0.55); outline-offset: -1px; }
 [data-track-grip] { touch-action: none; user-select: none; cursor: grab; }
 [data-track-grip]:active { cursor: grabbing; }
 button[data-track-grip] { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; }

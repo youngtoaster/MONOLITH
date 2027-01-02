@@ -23,6 +23,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { recordDestination } from '../engine/recordDestination';
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import { usePhoneLayout } from './usePhoneLayout';
@@ -446,6 +447,7 @@ export const ArrangeTimeline: React.FC = () => {
   const isRecording = useDawStore((s) => s.isRecording);
   const activeRecordTrackId = useDawStore((s) => s.activeRecordTrackId);
   const activeRecordBeatStart = useDawStore((s) => s.activeRecordBeatStart);
+  const recordTarget = useDawStore(recordDestination);
   const collabStatus = useDawStore((s) => s.collabStatus);
   const collabSelfPeerId = useDawStore((s) => s.collabSelfPeerId);
   const collabPeers = useDawStore((s) => s.collabPeers);
@@ -571,7 +573,7 @@ export const ArrangeTimeline: React.FC = () => {
   const rulerPlayheadCapRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const timelineLanesRef = useRef<HTMLDivElement | null>(null);
-  const { trackDrop, trackDragHandlers } = useTrackReorder(
+  const { trackDrop, draggingTrackId, trackDragHandlers } = useTrackReorder(
     scrollContainerRef, timelineLanesRef, RULER_HEIGHT + (showTempoTrack ? TEMPO_ROW_HEIGHT : 0),
   );
 
@@ -815,14 +817,38 @@ export const ArrangeTimeline: React.FC = () => {
     };
   };
 
+  const findTrackIdAtPoint = (clientX: number, clientY: number): string | null => {
+    const lanes = timelineLanesRef.current;
+    if (!lanes) return null;
+    const hit = document.elementFromPoint(clientX, clientY);
+    const lane = hit?.closest<HTMLElement>('[data-region-lane]');
+    if (lane && lanes.contains(lane)) return lane.dataset.regionLane ?? null;
+    const row = hit?.closest<HTMLElement>('[data-reorder-track]');
+    if (row && lanes.contains(row)) return row.dataset.reorderTrack ?? null;
+    const lanesRect = lanes.getBoundingClientRect();
+    if (clientY < lanesRect.top - 16 || clientY > lanesRect.bottom + 16) return null;
+    const rows = Array.from(lanes.querySelectorAll<HTMLElement>('[data-reorder-track]'));
+    for (const r of rows) {
+      const box = r.getBoundingClientRect();
+      if (clientY >= box.top && clientY <= box.bottom) return r.dataset.reorderTrack ?? null;
+    }
+    if (rows.length > 0 && clientY >= lanesRect.top - 16 && clientY < rows[0].getBoundingClientRect().top) {
+      return rows[0].dataset.reorderTrack ?? null;
+    }
+    if (rows.length > 0 && clientY > rows[rows.length - 1].getBoundingClientRect().bottom && clientY <= lanesRect.bottom + 16) {
+      return rows[rows.length - 1].dataset.reorderTrack ?? null;
+    }
+    return null;
+  };
+
   const regionDrop = (d: RegionDrag, e: NonNullable<RegionDrag['pointer']>) => {
-    // Capture keeps events on the original clip. Hit-test the lane under the
-    // pointer independently, including when the destination already has clips.
-    const lane = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-region-lane]');
-    if (!lane || !timelineLanesRef.current?.contains(lane)) return [];
+    // Capture keeps events on the original clip. Hit-test the lane or row
+    // independently, including automation strips and row edges across tracks.
+    const destTrackId = findTrackIdAtPoint(e.clientX, e.clientY);
+    if (!destTrackId) return [];
     const source = d.origins.find(r => r.id === d.regionId)!;
     const from = arrangeTracks.findIndex(t => t.id === source.trackId);
-    const to = arrangeTracks.findIndex(t => t.id === lane.dataset.regionLane);
+    const to = arrangeTracks.findIndex(t => t.id === destTrackId);
     if (from < 0 || to < 0) return [];
     const dx = e.clientX - d.startX + (scrollContainerRef.current?.scrollLeft ?? 0) - d.startScrollLeft;
     const raw = d.origStart + dx / zoomPxPerBeat;
@@ -922,7 +948,19 @@ export const ArrangeTimeline: React.FC = () => {
     if (d.mode === 'move' && (d.moved || Math.hypot(e.clientX - d.startX, e.clientY - d.startY) >= 4)) {
       // Read release coordinates directly. There may be no final pointermove.
       const drop = regionDrop(d, e);
-      moveSelectedRegions(drop.map(({ region, startBeat, trackId }) => ({ regionId: region.id, startBeat, trackId })));
+      if (drop.length > 0) {
+        moveSelectedRegions(drop.map(({ region, startBeat, trackId }) => ({ regionId: region.id, startBeat, trackId })));
+      } else {
+        const destTrackId = findTrackIdAtPoint(e.clientX, e.clientY);
+        const destTrack = destTrackId ? arrangeTracks.find((t) => t.id === destTrackId) : undefined;
+        if (destTrack && destTrack.kind !== region.kind) {
+          useDawStore.getState().showToast(
+            region.kind === 'audio'
+              ? `Audio clips drop onto Audio tracks (${destTrack.name} is MIDI)`
+              : `MIDI clips drop onto MIDI tracks (${destTrack.name} is Audio)`,
+          );
+        }
+      }
       return;
     }
     if (d.moved && d.draw?.neighbor) {
@@ -1892,6 +1930,7 @@ export const ArrangeTimeline: React.FC = () => {
                   key={track.id}
                   data-testid={`track-row-${track.id}`}
                   data-track-drop={trackDrop?.id === track.id ? (trackDrop.after ? 'after' : 'before') : undefined}
+                  data-track-dragging={draggingTrackId === track.id ? 'true' : undefined}
                   data-reorder-track={track.id}
                   className="flex shrink-0"
                 >
@@ -2008,6 +2047,33 @@ export const ArrangeTimeline: React.FC = () => {
                             ))}
                           </div>
                         )}
+                        {recordTarget?.id === track.id && (
+                          <span
+                            data-testid={`track-rec-badge-${track.id}`}
+                            title={track.recordArm ? 'Active recording destination' : 'Selected recording destination (will auto-arm on Record)'}
+                            className={`px-1 py-[1px] rounded-[3px] text-[8px] font-bold tracking-wider shrink-0 border ${
+                              track.recordArm
+                                ? 'bg-[#D64550]/28 text-[#FCA5A5] border-[#D64550]/55'
+                                : 'bg-[#D64550]/14 text-[#F47F88] border-[#D64550]/35'
+                            }`}
+                          >
+                            REC
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          aria-label={`Duplicate track ${track.name}`}
+                          title={`Duplicate ${track.name} (with clips or settings & plug-ins only)`}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const bounds = e.currentTarget.getBoundingClientRect();
+                            openTrackMenu(track.id, bounds.left, bounds.bottom);
+                          }}
+                          className="w-4 h-4 flex items-center justify-center rounded-[3px] text-[#7A808D] hover:text-[#38B2C4] hover:bg-[#38B2C4]/15 shrink-0 transition-colors"
+                        >
+                          <Copy className="w-2.5 h-2.5" />
+                        </button>
                         <button
                           type="button"
                           aria-label={`Delete track ${track.name}`}
@@ -2316,6 +2382,10 @@ export const ArrangeTimeline: React.FC = () => {
                       style={{ height: effectiveHeight }}
                       className={`relative w-full shrink-0 transition-opacity ${
                         isDimmedByMuteOrSolo ? 'opacity-40' : 'opacity-100'
+                      } ${
+                        regionPreview?.some((p) => p.trackId === track.id && p.region.trackId !== track.id)
+                          ? 'bg-[#38B2C4]/[0.07] ring-1 ring-inset ring-[#38B2C4]/50'
+                          : ''
                       }`}
                     >
                       {trackRegions.length === 0 && !regionPreview?.some(p => p.trackId === track.id) && !(isRecording && activeRecordTrackId === track.id) && (

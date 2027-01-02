@@ -332,3 +332,13 @@ test('stopping during pre-roll leaves no clip, retry alert or failed take', asyn
   assert.equal(recordingBusy(), false);
   assert.match(state().toastMessage!, /Count-in cancelled/);
 });
+
+test('setCountInBars accepts 1 through 4 pre-roll bars and toggles off at 0', () => {
+  useDawStore.setState({ ...useDawStore.getInitialState() }, true);
+  state().setCountInBars(3);
+  assert.equal(state().countInEnabled, true);
+  assert.equal(state().countInBars, 3);
+  state().setCountInBars(0);
+  assert.equal(state().countInEnabled, false);
+  assert.equal(state().countInBars, 3);
+});

@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.4.2
+
+- Made cross-track clip drag-and-drop hit full track rows cleanly (even over expanded automation lanes or row borders), added live destination lane highlighting, and surfaced a clear notice when dropping onto an incompatible track kind.
+- Improved track header vertical drag reordering with row-geometry fallback and active-drag row visual feedback, plus added a direct Duplicate button in every track header (opening both **Duplicate track with clips** and **Duplicate settings & plug-ins only**).
+- Added 3-bar pre-roll alongside 1, 2, and 4 bars (`Pre-roll 1–4 bars`) so count-in plays the preceding mix up to your punch point and begins recording right where you started.
+- Added a clear `REC` destination badge directly on the active recording track header and highlighted the TopControlBar recording destination selector so it is always clear which track will record.
+
 ## 3.4.1
 
 - Drag vocal clips between audio tracks, including onto overlapping takes. Turn off Snap or hold Alt/Option while dragging to place a clip between grid lines.
