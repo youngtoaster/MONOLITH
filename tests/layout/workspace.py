@@ -640,7 +640,31 @@ with sync_playwright() as playwright:
     page.keyboard.press("Control+y")
     assert options.all_text_contents() == recorded
     page.close()
-    # Reorder while playing a hardware note with two armed instruments.
+    # The transport picker arms a single destination, even if another strip
+    # is selected. The punch request must survive microphone setup latency.
+    page = browser.new_page(viewport={"width": 1440, "height": 900}, reduced_motion="reduce")
+    page.add_init_script(path="tests/layout/recording-ipc.js")
+    page.goto(f"http://127.0.0.1:{server.server_port}/")
+    page.locator(".launch-stage").wait_for(state="detached")
+    page.get_by_role("dialog", name="MONOLITH Projects & Templates").get_by_role("button", name="Close modal").click()
+    destination = page.get_by_label("Recording destination")
+    destination.select_option("trk_vox")
+    page.get_by_label("Audio recording count-in").select_option("2")
+    page.evaluate("mockRecorder.frame(0, false, 12.25)")
+    page.get_by_role("button", name="Record", exact=True).click()
+    page.wait_for_function("!!mockRecorder.startTake")
+    assert destination.is_disabled()
+    assert page.evaluate("mockRecorder.startTake.punchBeat") == 12.25
+    assert page.evaluate("mockRecorder.startTake.timeSigNum") == 8
+    assert page.evaluate("mockRecorder.session.tracks.filter(t => t.record_arm).map(t => t.id)") == ["trk_vox"]
+    page.get_by_role("button", name="Stop Recording", exact=True).click()
+    page.wait_for_function("typeof mockRecorder.finish === 'function'")
+    page.evaluate("mockRecorder.finish(true)")
+    page.wait_for_function("mockRecorder.session.regions.some(r => r.wav_path === 'audio/rec01.wav' && r.start_beat === 12.25)")
+    assert destination.is_enabled()
+    page.close()
+
+    # Reorder while playing a hardware note on the armed instrument.
     # The receiving strip and held gate follow the instrument, not the row.
     page = browser.new_page(viewport={"width": 1440, "height": 900}, reduced_motion="reduce")
     page.add_init_script(path="tests/layout/recording-ipc.js")

@@ -1,3 +1,5 @@
+import { RecordingControls } from './RecordingControls';
+import { recordDestination } from '../engine/recordDestination';
 import { StudioCommands } from './StudioCommands';
 import { MONOLITH_WEBSITE, openMonolithDiscord, openMonolithWebsite } from './RiffCommunity';
 import {FadeEditor} from './FadeEditor';
@@ -57,7 +59,6 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
   const isRecording = useDawStore((s) => s.isRecording);
   const loopEnabled = useDawStore((s) => s.loopEnabled);
   const metronomeEnabled = useDawStore((s) => s.metronomeEnabled);
-  const countInEnabled = useDawStore((s) => s.countInEnabled);
   const lowLatencyMode = useDawStore((s) => s.lowLatencyMode);
   const monoCheck = useDawStore((s) => s.monoCheck);
   const refActiveB = useDawStore((s) => s.referenceTrack.activeB);
@@ -89,7 +90,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
   const toggleRecord = useDawStore((s) => s.toggleRecord);
   const toggleLoop = useDawStore((s) => s.toggleLoop);
   const toggleMetronome = useDawStore((s) => s.toggleMetronome);
-  const countInBars = useDawStore(s => s.countInBars);
+  const recordTarget = useDawStore(recordDestination);
   const toggleLowLatency = useDawStore((s) => s.toggleLowLatency);
   const toggleMonoCheck = useDawStore((s) => s.toggleMonoCheck);
   const toggleReferenceAB = useDawStore((s) => s.toggleReferenceAB);
@@ -752,7 +753,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
             type="button"
             aria-label={isRecording ? 'Stop Recording' : 'Record'}
             aria-pressed={isRecording}
-            title="Record Armed Track (R)"
+            title={recordTarget ? "Record → " + recordTarget.name + " (R)" : "Choose a recording track (R)"}
             disabled={logicPlaybackBusy || (!!sessionAudio && !isRecording)}
             onClick={toggleRecord}
             className={`w-7 h-7 flex items-center justify-center rounded-[4px] active:scale-[0.95] transition-colors duration-150 ${
@@ -778,12 +779,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
           >
             <Repeat className="w-3.5 h-3.5" />
           </button>
-          <select aria-label="Audio recording count-in" title="Count-in before audio recording"
-            className="hw-well rounded px-1 h-7 text-[10px]" value={countInEnabled ? countInBars : 0}
-            onChange={e=>useDawStore.getState().setCountInBars(Number(e.target.value))}>
-            <option value={0}>Count off</option>
-            {[1,2,4].map(bars=><option key={bars} value={bars}>Count {bars} {bars === 1 ? 'bar' : 'bars'}</option>)}
-          </select>
+          <RecordingControls />
           <button
             type="button"
             aria-label="Metronome Click"

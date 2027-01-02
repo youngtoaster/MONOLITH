@@ -270,6 +270,12 @@
 }
 
 .monolith-shell[data-phone-layout] .track-header-name > [data-track-grip]:first-child {
+  width: 44px;
+  height: 44px;
+}
+
+/* The grip opens the full track menu, including Delete, on touch screens. */
+.monolith-shell[data-phone-layout] .track-header-name .track-delete {
   display: none;
 }
 
@@ -1555,4 +1561,17 @@
   min-height: 44px;
   width: 44px;
   height: 44px;
+}
+
+.phone-recording-options {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(112px, 38%);
+  gap: 8px;
+}
+.phone-recording-options select {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  font-size: 12px;
 }

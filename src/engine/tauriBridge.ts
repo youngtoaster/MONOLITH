@@ -488,6 +488,7 @@ class NativeEngineBridge {
           if (this.pendingSeekBeat !== null) {
             const now = performance.now();
             if (
+              !this.latestFrame.isCountingIn &&
               now < this.pendingSeekUntilMs &&
               Math.abs(this.latestFrame.playheadBeats - this.pendingSeekBeat) > 0.25
             ) {
@@ -775,17 +776,18 @@ class NativeEngineBridge {
   async startRecordingTake(
     bundleDir: string,
     countIn: boolean,
-    timeSigNum: number
+    timeSigNum: number,
+    punchBeat: number | null = null
   ): Promise<string> {
     if (!isTauriRuntime()) {
       throw new Error('Microphone & audio recording require the Monolith Desktop runtime.');
     }
-    return invoke<string>('start_recording_take', { bundleDir, countIn, timeSigNum });
+    return invoke<string>('start_recording_take', { bundleDir, countIn, timeSigNum, punchBeat });
   }
 
-  async stopRecordingTake(bundleDir: string, expectedWav: string): Promise<RecordedTakeResult | { pending: true } | null> {
+  async stopRecordingTake(bundleDir: string, expectedWav: string): Promise<RecordedTakeResult | { pending: true } | { cancelled: true } | null> {
     if (!isTauriRuntime()) return null;
-    return invoke<RecordedTakeResult | { pending: true } | null>('stop_recording_take', { bundleDir, expectedWav });
+    return invoke<RecordedTakeResult | { pending: true } | { cancelled: true } | null>('stop_recording_take', { bundleDir, expectedWav });
   }
 
   async getAudioInventory(): Promise<AudioDeviceInventory> {
@@ -1059,8 +1061,13 @@ class NativeEngineBridge {
 
   async snapshotProjectPlugins(bundle: MonoProjectBundle): Promise<MonoProjectBundle> {
     if (!isTauriRuntime()) return bundle;
+    return { ...bundle, tracks: await this.snapshotTrackPlugins(bundle.tracks) };
+  }
+
+  async snapshotTrackPlugins(tracks: Track[]): Promise<Track[]> {
+    if (!isTauriRuntime()) return tracks;
     const playback = this.stateProvider?.();
-    const tracks = await Promise.all(bundle.tracks.map(async (track) => ({
+    return Promise.all(tracks.map(async (track) => ({
       ...track,
       inserts: await Promise.all(track.inserts.map(async (insert) => {
         if (insert.kind !== 'external' ||
@@ -1102,7 +1109,6 @@ class NativeEngineBridge {
         }
       })),
     })));
-    return { ...bundle, tracks };
   }
 
   // Native editors change the live worker without touching the document.

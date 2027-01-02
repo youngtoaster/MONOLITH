@@ -1,4 +1,4 @@
-import type { TimelineRegion } from '../types/daw';
+import type { TimelineRegion, Track } from '../types/daw';
 
 export interface BeatSpan {
   id: string;
@@ -97,6 +97,37 @@ export function resolveNonOverlappingMove(
     }
   }
   return best;
+}
+
+export interface RegionMove {
+  regionId: string;
+  startBeat: number;
+  trackId?: string;
+}
+
+/** Preview and commit must agree, even when another clip occupies the drop point. */
+export function resolveRegionMoves(
+  regions: TimelineRegion[],
+  tracks: Track[],
+  moves: RegionMove[],
+) {
+  const moving = new Set(moves.map(m => m.regionId));
+  const byId = new Map(regions.map(r => [r.id, r]));
+  const resolved: { region: TimelineRegion; trackId: string; startBeat: number }[] = [];
+  for (const move of moves) {
+    const region = byId.get(move.regionId);
+    if (!region || !Number.isFinite(move.startBeat)) return [];
+    const trackId = move.trackId ?? region.trackId;
+    // Reject the whole group if even one destination is missing or incompatible.
+    if (!tracks.some(t => t.id === trackId && t.kind === region.kind)) return [];
+    // The audio engine mixes overlapping takes. Only MIDI uses free slots.
+    const startBeat = region.kind === 'audio'
+      ? Math.max(0, move.startBeat)
+      : resolveNonOverlappingMove(region, move.startBeat,
+          regions.filter(r => r.trackId === trackId && !moving.has(r.id)));
+    resolved.push({ region, trackId, startBeat });
+  }
+  return resolved;
 }
 
 /**

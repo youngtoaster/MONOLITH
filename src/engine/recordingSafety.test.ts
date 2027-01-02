@@ -30,9 +30,9 @@ async function record(t: test.TestContext, scratch = false, prepareVocal = false
   const tracks = createInitialTracks();
   const track = tracks.find(t => t.kind === 'audio')!;
   for (const t of tracks) t.recordArm = t === track;
-  let finish!: (result: RecordedTakeResult | null) => void;
+  let finish!: (result: RecordedTakeResult | { cancelled: true } | null) => void;
   let fail!: (error: Error) => void;
-  const writing = new Promise<RecordedTakeResult | null>((ok, err) => { finish = ok; fail = err; });
+  const writing = new Promise<RecordedTakeResult | { cancelled: true } | null>((ok, err) => { finish = ok; fail = err; });
   const commands: string[] = [];
   const saves: Array<{ projectJson: string; namingScratch?: boolean }> = [];
   Object.defineProperty(globalThis, 'window', {
@@ -269,4 +269,66 @@ test('the finalized audio follows the first captured transport beat, not a stale
   assert.equal(state().regions.length, 0);
   state().redo();
   assert.equal(state().regions[0].startBeat, 9.5);
+});
+
+test('R on a multi-selection arms only that track and holds it through a vocal take', async t => {
+  const tracks = createInitialTracks();
+  const first = tracks.find(track => track.kind === "audio")!;
+  const vocal = { ...first, id: "second-vocal", index: tracks.length, name: "Double" };
+  tracks.push(vocal);
+  const calls: Record<string, unknown>[] = [];
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { __TAURI_INTERNALS__: { invoke: async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === 'start_recording_take') { calls.push(args); return take.wav_relative_path; }
+      if (cmd === 'stop_recording_take') return take;
+    } } },
+  });
+  t.after(async () => {
+    if (state().isRecording) state().stop();
+    await turn();
+    state().clearToast();
+    Reflect.deleteProperty(globalThis, 'window');
+  });
+  useDawStore.setState({
+    ...useDawStore.getInitialState(), tracks, selectedTrackId: first.id, regions: [],
+    selectedTrackIds: [first.id, vocal.id], currentBundleDir: source, workspace,
+    countInEnabled: true, countInBars: 2, timeSigNum: 3,
+  }, true);
+  state().updateTrack(vocal.id, { recordArm: true });
+  const armed = () => state().tracks.filter(t => t.recordArm).map(t => t.id);
+  assert.deepEqual(armed(), [vocal.id]);
+  engineBridge.setPlayheadBeats(6);
+  state().toggleRecord();
+  state().updateTrack(first.id, { recordArm: true });
+  await turn();
+  assert.equal(state().activeRecordTrackId, vocal.id);
+  assert.deepEqual(calls, [{ bundleDir: source, countIn: true, timeSigNum: 6, punchBeat: 6 }]);
+  state().selectTrack(first.id);
+  state().updateTrack(first.id, { recordArm: true });
+  assert.deepEqual(armed(), [vocal.id]);
+  state().stop();
+  await turn();
+  assert.equal(state().regions[0].trackId, vocal.id);
+  assert.equal(state().regions[0].startBeat, 6);
+});
+
+test('ambiguous legacy arms never fall back to track order or a guessed vocal', () => {
+  const tracks = createInitialTracks().map(t => ({ ...t, recordArm: t.kind === 'audio' || t.kind === 'midi' }));
+  useDawStore.setState({ ...useDawStore.getInitialState(), tracks, selectedTrackId: 'master' }, true);
+  state().toggleRecord();
+  assert.equal(state().isRecording, false);
+  assert.match(state().toastMessage!, /Choose one/);
+  state().clearToast();
+});
+
+test('stopping during pre-roll leaves no clip, retry alert or failed take', async t => {
+  const { finish } = await record(t);
+  state().stop();
+  finish({ cancelled: true });
+  await turn();
+  assert.equal(state().regions.length, 0);
+  assert.equal(state().recordingStopAwaitingRetry, false);
+  assert.equal(recordingBusy(), false);
+  assert.match(state().toastMessage!, /Count-in cancelled/);
 });

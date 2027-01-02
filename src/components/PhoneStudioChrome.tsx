@@ -1,3 +1,4 @@
+import { RecordingControls } from './RecordingControls';
 import React, { useEffect, useState } from 'react';
 import {
   AudioLines,
@@ -65,7 +66,7 @@ export function PhoneStudioChrome({
       studio.setInspectorOpen(false);
     } else if (view === 'mix') {
       studio.setInspectorOpen(false);
-      studio.setActiveEditorTab('desk');
+      studio.setDrawerOpen(true);
     } else {
       studio.setDrawerOpen(false);
       studio.setInspectorOpen(true);
@@ -165,7 +166,7 @@ export function PhoneStudioChrome({
             <Waves size={18} />
             <span>Tracks</span>
           </button>
-          <button type="button" aria-current={view === 'mix' ? 'page' : undefined} onClick={() => { setSheet(null); onView('mix'); }}>
+          <button type="button" aria-current={view === 'mix' ? 'page' : undefined} onClick={() => { setSheet(null); useDawStore.getState().setActiveEditorTab('desk'); onView('mix'); }}>
             <SlidersHorizontal size={18} />
             <span>Mix</span>
           </button>
@@ -253,6 +254,7 @@ export function PhoneStudioChrome({
 
             {sheet === 'more' && (
               <div className="phone-more-list">
+                <div className="phone-recording-options"><RecordingControls phone /></div>
                 <button type="button" onClick={() => { setSheet(null); useDawStore.getState().setWorkspaceModalOpen(true, 'hub'); }}>
                   <FolderOpen size={18} /><span>Studio home</span>
                 </button>

@@ -1,3 +1,4 @@
+import { armOnly, canRecord, recordDestination } from '../engine/recordDestination';
 import { loadRiffPreference, saveRiffPreference } from '../utils/riffPreference';
 import { manifestUsesMedia, readProjectManifest, sameBundlePath } from '../engine/manifestImport';
 import { canMoveWorkspaceItem, workspacePath } from '../engine/workspaceRemoval';
@@ -12,6 +13,7 @@ import { loadMidiInputTiming, saveMidiInputTiming, MIDI_TICKS, type MidiInputTim
 import { MidiTakeHistory } from '../engine/midiTakeHistory';
 import { AUX_SIDECHAIN_LOOP, auxFeedbackTrack, auxSidechainFeedbackSources, blockedAuxDestinations, supportsExternalSidechain } from '../engine/auxRouting';
 import { applyTrackPreset, type TrackPreset } from '../engine/trackPresets';
+import { copyArrangeTrack } from '../engine/trackEdits';
 import { departingPlugins, rememberHistoryDeparture, rememberPresets, restoreDormantPresets } from '../utils/pluginHistory';
 import { isSessionNotebook } from '../utils/sessionNotebook';
 import type { SessionNotebook, SongSection } from '../types/daw';
@@ -86,7 +88,8 @@ import {
 import { applyVelocityPreset } from '../utils/midiVelocity';
 import {
   findNonOverlappingStartBeat,
-  resolveNonOverlappingMove,
+  type RegionMove,
+  resolveRegionMoves,
   resolveNonOverlappingTrim,
   resolveSmartSplitBeat,
 } from '../utils/timelineLayout';
@@ -390,7 +393,7 @@ interface DawState {
   deleteSelectedTracks: (ids?: string[]) => void | Promise<void>;
   selectRegion: (regionId: string | null, opts?: { toggle?: boolean }) => void;
   setSelectedRegions: (regionIds: string[]) => void;
-  moveSelectedRegions: (moves: Array<{ regionId: string; startBeat: number }>) => void;
+  moveSelectedRegions: (moves: RegionMove[]) => void;
   duplicateSelectedRegions: () => void;
   deleteSelectedRegions: () => void;
   nudgeSelectedRegions: (direction: -1 | 1) => void;
@@ -429,6 +432,7 @@ interface DawState {
   // Actions — Tracks & Mixer
   prepareRecordingTrack: () => void;
   moveTimelineTrack: (id: string, targetId: string, after: boolean) => void;
+  duplicateTrack: (trackId: string, includeClips: boolean) => Promise<void>;
   addTrack: (kind: Exclude<TrackKind, 'master'>) => void;
   deleteTrack: (trackId: string) => void | Promise<void>;
   loadTrackPreset: (id: string, preset: TrackPreset, signal?: AbortSignal) => Promise<string[]>;
@@ -468,7 +472,7 @@ interface DawState {
   // Actions — Regions, Vocal Comping & MIDI
   createRegionOnTrack: (trackId: string, preferredStartBeat: number) => void;
   updateRegion: (regionId: string, patch: Partial<TimelineRegion>) => void;
-  moveRegion: (regionId: string, newStartBeat: number) => void;
+  moveRegion: (regionId: string, newStartBeat: number, trackId?: string) => void;
   trimRegionEdge: (regionId: string, edge: 'left' | 'right', desiredBeat: number) => void;
   splitRegionAtBeat: (regionId: string, splitBeat: number) => void;
   duplicateRegion: (regionId: string) => void;
@@ -967,6 +971,14 @@ export const useDawStore = create<DawState>((set, get) => {
       velocityBias: reconciled.midiRouting.velocityBias,
       midiThru: reconciled.midiRouting.midiThru,
     });
+    // Undo/redo may move the selected clip while both tracks remain valid.
+    // Follow its owner only if the inspector was following that clip already.
+    const primary = state.selectedRegionId;
+    if (primary && primary === reconciled.selectedRegionId &&
+        state.regions.find(r => r.id === primary)?.trackId === state.selectedTrackId &&
+        snapshot.regions.find(r => r.id === primary)?.trackId !== state.selectedTrackId) {
+      get().setSelectedRegions([primary, ...reconciled.selectedRegionIds]);
+    }
     scheduleEngineSync(true);
   };
 
@@ -2703,6 +2715,10 @@ export const useDawStore = create<DawState>((set, get) => {
       set({ recordingTransition: true, recordingStopAwaitingRetry: false });
       finalizingTake = engineBridge.stopRecordingTake(bundleDir, wavRel).then((rec) => {
         if (!rec) throw new Error('The recorder returned no take.');
+        if ('cancelled' in rec) {
+          get().showToast('Count-in cancelled. No audio was recorded.');
+          return true;
+        }
         if ('pending' in rec) {
           pendingStop = take;
           needsRetry = true;
@@ -2878,35 +2894,16 @@ export const useDawStore = create<DawState>((set, get) => {
       return;
     }
 
-    const armedAudio =
-      state.tracks.find((t) => t.recordArm && t.kind === 'audio') ??
-      state.tracks.find((t) => t.id === state.selectedTrackId && t.kind === 'audio');
-    const armedMidi =
-      state.tracks.find((t) => t.recordArm && t.kind === 'midi') ??
-      state.tracks.find((t) => t.id === state.selectedTrackId && t.kind === 'midi');
-
-    if (!armedAudio && !armedMidi) {
-      const vocal = state.tracks.find(track => track.kind === 'audio' && /vocal/i.test(track.name));
-      if (vocal) {
-        set(s => ({
-          selectedTrackId: vocal.id,
-          selectedTrackIds: [vocal.id],
-          tracks: s.tracks.map(track => track.id === vocal.id ? { ...track, recordArm: true } : track),
-        }));
-      } else {
-        get().prepareRecordingTrack();
-      }
-      if (!get().tracks.some(track => track.recordArm && (track.kind === 'audio' || track.kind === 'midi'))) {
-        get().showToast('Arm an Audio or MIDI track (R) before recording');
-        return;
-      }
-      get().toggleRecord();
+    const destination = recordDestination(state);
+    if (!destination) {
+      state.showToast('Choose one Audio or MIDI track with its R button before recording.');
       return;
     }
-
+    const armedAudio = destination.kind === 'audio' ? destination : undefined;
+    const armedMidi = destination.kind === 'midi' ? destination : undefined;
     const startBeat = engineBridge.getLatestFrame().playheadBeats;
 
-    if (armedAudio && isTauriRuntime() && !(armedMidi?.recordArm && !armedAudio.recordArm)) {
+    if (armedAudio && isTauriRuntime()) {
       set({ recordingTransition: true });
       void (async () => {
         try {
@@ -2915,19 +2912,15 @@ export const useDawStore = create<DawState>((set, get) => {
             get().showToast('Select your Projects Folder before recording audio.');
             return;
           }
-          if (!armedAudio.recordArm) {
-            set((s) => ({
-              tracks: s.tracks.map((t) =>
-                t.id === armedAudio.id ? { ...t, recordArm: true } : t
-              ),
-            }));
+          if (!get().tracks.some(t => t.id === armedAudio.id && t.kind === 'audio')) {
+            throw new Error('The selected recording track is no longer available.');
           }
+          set(s => ({ tracks: armOnly(s.tracks, armedAudio.id) }));
           await scheduleEngineSync(true, true);
-          const countInOn = get().countInEnabled;
+          const countInOn = state.countInEnabled;
+          const beats = state.timeSigNum * state.countInBars;
           const wavRel = await engineBridge.startRecordingTake(
-            bundleDir,
-            countInOn,
-            get().timeSigNum * get().countInBars
+            bundleDir, countInOn, beats, countInOn ? startBeat : null
           );
           set({
             isPlaying: true,
@@ -2938,7 +2931,7 @@ export const useDawStore = create<DawState>((set, get) => {
           });
           get().showToast(
             countInOn
-              ? `Count-in (${get().timeSigNum * get().countInBars} beats) -> Recording on ${armedAudio.name}`
+              ? `Pre-roll (${beats} beats) → Recording on ${armedAudio.name}`
               : `Recording 24-bit WAV on ${armedAudio.name}`,
           );
         } catch (err) {
@@ -2949,7 +2942,7 @@ export const useDawStore = create<DawState>((set, get) => {
     }
 
     if (armedMidi) {
-      const target = state.tracks.find(t => t.kind === 'midi' && t.id === state.midiRouting.activeTrackId) ?? armedMidi;
+      const target = (armedMidi.recordArm && state.tracks.find(t => t.kind === 'midi' && t.id === state.midiRouting.activeTrackId)) || armedMidi;
       if (armedMidi.recordArm && !target.recordArm) {
         get().showToast(`Arm ${target.name} or route MIDI to ${armedMidi.name} before recording.`);
         return;
@@ -2958,7 +2951,7 @@ export const useDawStore = create<DawState>((set, get) => {
       get().updateMidiRouting({ activeTrackId: target.id });
       set({
         ...recordMidiAtBeat(state, target, startBeat, midiTake),
-        tracks: target.recordArm ? state.tracks : state.tracks.map(t => t === target ? { ...t, recordArm: true } : t),
+        tracks: armOnly(state.tracks, target.id),
         isPlaying: true, isRecording: true, activeRecordTrackId: target.id,
       });
       scheduleEngineSync(true);
@@ -3469,6 +3462,54 @@ export const useDawStore = create<DawState>((set, get) => {
     withHistory('Reorder tracks', () => set({ tracks: ordered, hasUnsavedChanges: true }));
   },
 
+  duplicateTrack: async (trackId, includeClips) => {
+    const start = get();
+    const source = start.tracks.find(t => t.id === trackId);
+    if (!source || (source.kind !== 'audio' && source.kind !== 'midi')) return;
+    const blocked = recordingBlocker();
+    if (blocked) return start.showToast(blocked);
+    let settings = source;
+    if (isTauriRuntime() && source.inserts.some(p => p.kind === 'external')) {
+      // Snapshot only this channel. Editing a live plug-in can change its
+      // sound without changing the last preset stored in the document.
+      const generation = projectGeneration;
+      const changed = trackDocumentEdits();
+      const current = () => generation === projectGeneration && start.currentBundleDir === get().currentBundleDir;
+      try {
+        const snapshot = await sequenceCapture(async () => {
+          if (!current() || changed()) return;
+          return engineBridge.snapshotTrackPlugins(engineBridge.recallLogicMix([source]));
+        });
+        if (!current()) return;
+        if (!snapshot || changed() || recordingBlocker() || get().commandHistory.activeTransaction) {
+          return get().showToast('The session changed. Try duplicating the track again.');
+        }
+        settings = snapshot[0];
+      } catch (error) {
+        if (current()) get().showToast('Could not duplicate track. ' + (error instanceof Error ? error.message : String(error)));
+        return;
+      }
+    }
+    const s = get();
+    const { track, tracks, clips } = copyArrangeTrack(settings, s.tracks, includeClips ? s.regions : []);
+    const monitored = new Set(s.monitoredInserts);
+    source.inserts.forEach((insert, i) => {
+      if (monitored.has(insert.id)) monitored.add(track.inserts[i].id);
+    });
+    const first = clips[0]?.id;
+    withHistory(`Duplicate Track "${source.name}"`, () => set({
+      tracks, regions: clips.length ? [...s.regions, ...clips] : s.regions,
+      selectedTrackId: track.id, selectedTrackIds: [track.id],
+      selectedRegionId: first ?? null, selectedRegionIds: first ? [first] : [],
+      beatInfoRegionId: null, monitoredInserts: monitored, hasUnsavedChanges: true,
+    }));
+    // Selecting an unarmed copy must not divert input from a live instrument.
+    if (track.kind === 'midi' && !s.tracks.some(t => t.kind === 'midi' && t.recordArm)) {
+      get().updateMidiRouting({ activeTrackId: track.id });
+    }
+    s.showToast(`Created "${track.name}" ${includeClips ? 'with clips' : 'with settings and plug-ins only'}`);
+  },
+
   addTrack: (kind) => {
     const state = get();
     const nonMaster = state.tracks.filter((t) => t.kind !== 'master');
@@ -3625,7 +3666,23 @@ export const useDawStore = create<DawState>((set, get) => {
     const keys = Object.keys(patch);
     const isVisualOnly = keys.length === 1 && keys[0] === 'showAutomation';
     const { selectedTrackIds, tracks } = get();
-    const applyBatch = patch.name === undefined && selectedTrackIds.length > 1 && selectedTrackIds.includes(trackId);
+    const changingArm = patch.recordArm !== undefined;
+    if (changingArm) {
+      // Keep deliberate live MIDI instrument changes possible. A microphone
+      // take always stays on its original strip until the file is finalized.
+      const switchingMidi = get().isRecording && patch.recordArm &&
+        tracks.some(t => t.id === get().activeRecordTrackId && t.kind === 'midi') &&
+        tracks.some(t => t.id === trackId && t.kind === 'midi');
+      if ((get().isRecording && !switchingMidi) || recordingBusy()) {
+        get().showToast('Stop the take before changing the recording track.');
+        return;
+      }
+      if (patch.recordArm && !tracks.some(t => t.id === trackId && canRecord(t))) {
+        get().showToast('Choose an Audio or MIDI track for recording.');
+        return;
+      }
+    }
+    const applyBatch = !changingArm && patch.name === undefined && selectedTrackIds.length > 1 && selectedTrackIds.includes(trackId);
     const batchSet = applyBatch ? new Set(selectedTrackIds) : null;
     if (patch.outputBusId && blockedAuxDestinations(tracks, applyBatch ? selectedTrackIds : [trackId]).has(patch.outputBusId)) {
       get().showToast('That output would create feedback. Choose a different bus or Stereo Out.');
@@ -3639,8 +3696,17 @@ export const useDawStore = create<DawState>((set, get) => {
           engineBridge.sendTrackChannel(updated);
           return updated;
         });
-        return { tracks: nextTracks };
+        return { tracks: patch.recordArm ? armOnly(nextTracks, trackId) : nextTracks };
       });
+      if (patch.recordArm) {
+        const target = tracks.find(t => t.id === trackId)!;
+        if (target.kind === 'midi') {
+          get().updateMidiRouting({ activeTrackId: trackId });
+          if (get().isRecording) set({ activeRecordTrackId: trackId });
+        }
+        get().showToast('Record → ' + target.name);
+      }
+      if (changingArm || patch.inputMonitor !== undefined) void scheduleEngineSync();
     };
 
     if (isVisualOnly) {
@@ -4385,53 +4451,36 @@ export const useDawStore = create<DawState>((set, get) => {
     );
   },
 
-  moveRegion: (regionId, newStartBeat) => {
-    const state = get();
-    const target = state.regions.find((r) => r.id === regionId);
-    if (!target || recordingIntoClip(regionId)) return;
-    const siblings = state.regions.filter((r) => r.trackId === target.trackId);
-    const resolvedStart = resolveNonOverlappingMove(target, newStartBeat, siblings);
-    const neededBars = Math.max(
-      state.totalBars,
-      Math.ceil((resolvedStart + target.durationBeats + 2) / state.timeSigNum),
-    );
-    withHistory(
-      `Move "${target.name}"`,
-      () => {
-        set((s) => ({
-          regions: s.regions.map((r) => (r.id === regionId ? { ...r, startBeat: resolvedStart } : r)),
-          totalBars: neededBars,
-        }));
-      },
-      { coalesceKey: `move-region:${regionId}` },
-    );
+  moveRegion: (regionId, startBeat, trackId) => {
+    get().moveSelectedRegions([{ regionId, startBeat, trackId }]);
   },
 
   moveSelectedRegions: (moves) => {
     if (!moves.length || moves.some(m => recordingIntoClip(m.regionId))) return;
     const state = get();
-    const moveMap = new Map(moves.map((m) => [m.regionId, Math.max(0, m.startBeat)]));
+    const placements = resolveRegionMoves(state.regions, state.tracks, moves);
+    const changed = placements.filter(p => p.region.trackId !== p.trackId || p.region.startBeat !== p.startBeat);
+    if (!changed.length) return;
+    const moveMap = new Map(changed.map(p => [p.region.id, p]));
     let neededBars = state.totalBars;
     const nextRegions = state.regions.map((r) => {
-      const desired = moveMap.get(r.id);
-      if (desired === undefined) return r;
-      const staticSiblings = state.regions.filter(
-        (s) => s.trackId === r.trackId && !moveMap.has(s.id),
-      );
-      const resolvedStart = resolveNonOverlappingMove(r, desired, [...staticSiblings, r]);
+      const move = moveMap.get(r.id);
+      if (!move) return r;
       neededBars = Math.max(
         neededBars,
-        Math.ceil((resolvedStart + r.durationBeats + 2) / state.timeSigNum),
+        Math.ceil((move.startBeat + r.durationBeats + 2) / state.timeSigNum),
       );
-      return { ...r, startBeat: resolvedStart };
+      return { ...r, trackId: move.trackId, startBeat: move.startBeat };
     });
-    const key = moves.map((m) => m.regionId).sort().join(',');
     withHistory(
-      moves.length > 1 ? `Move ${moves.length} Clips` : 'Move Clip',
+      moves.length > 1 ? `Move ${moves.length} Clips` : `Move "${changed[0].region.name}"`,
       () => {
         set({ regions: nextRegions, totalBars: neededBars });
+        if (state.selectedRegionId && changed.some(p =>
+          p.trackId !== p.region.trackId && state.selectedRegionIds.includes(p.region.id))) {
+          state.setSelectedRegions([state.selectedRegionId, ...state.selectedRegionIds]);
+        }
       },
-      { coalesceKey: `move-multi:${key}` },
     );
   },
 

@@ -42,6 +42,60 @@ function takes() {
   return sync().map(r => r.take_segments.map(s => [s.start_beat, s.end_beat, s.wav_path]));
 }
 
+test('a vocal comp drops at the exact target beat over another take and follows the destination through undo', t => {
+  const original = begin(t);
+  const source = state().tracks.find(track => track.id === original.trackId)!;
+  const destination = { ...source, id: 'doubles', name: 'Doubles' };
+  const other = { ...original, id: 'other', trackId: destination.id };
+  useDawStore.setState({
+    tracks: [source, destination], regions: [original, other],
+    selectedTrackId: source.id, selectedTrackIds: [source.id],
+  });
+  const before = sync();
+  const startBeat = 4.00625;
+  state().moveRegion(original.id, startBeat, destination.id);
+  assert.deepEqual(state().regions, [{ ...original, trackId: destination.id, startBeat }, other]);
+  assert.deepEqual(sync(), [{ ...before[0], start_beat: startBeat, track_index: 1 }, before[1]]);
+  assert.equal(state().selectedTrackId, destination.id);
+  assert.deepEqual(state().selectedTrackIds, [destination.id]);
+  state().moveRegion(original.id, 5.5);
+  state().undo();
+  assert.equal(state().regions[0].startBeat, startBeat, 'each drop is a separate command');
+  state().undo();
+  assert.deepEqual(sync(), before);
+  assert.equal(state().selectedTrackId, source.id);
+  assert.deepEqual(state().selectedTrackIds, [source.id]);
+  state().redo();
+  assert.equal(state().selectedTrackId, destination.id);
+  assert.equal(sync()[0].start_beat, startBeat);
+});
+
+test('invalid or unchanged destinations leave the entire clip group and its history intact', t => {
+  const original = begin(t);
+  const second = { ...original, id: 'other', startBeat: 16 };
+  useDawStore.setState({ regions: [original, second] });
+  const before = state();
+  for (const trackId of ['trk_drums', 'master', 'missing']) {
+    state().moveSelectedRegions([
+      { regionId: original.id, startBeat: 2 },
+      { regionId: second.id, startBeat: 14, trackId },
+    ]);
+  }
+  state().moveRegion(original.id, Number.NaN);
+  state().moveRegion(original.id, original.startBeat);
+  assert.equal(state().regions, before.regions);
+  assert.equal(state().commandHistory, before.commandHistory);
+  state().moveSelectedRegions([
+    { regionId: original.id, startBeat: 0 },
+    { regionId: second.id, startBeat: 400 },
+  ]);
+  assert.deepEqual(state().regions.map(r => r.startBeat), [0, 400]);
+  assert.ok(state().totalBars * state().timeSigNum >= 408);
+  state().undo();
+  assert.deepEqual(state().regions, before.regions);
+  assert.equal(state().totalBars, before.totalBars);
+});
+
 test('splitting a vocal comp preserves both take lanes, selected phrases, source offsets and gates', t => {
   const original = begin(t);
   const prior = sync();

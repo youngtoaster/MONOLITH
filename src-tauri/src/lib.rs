@@ -261,10 +261,11 @@ fn start_recording_take(
     bundle_dir: String,
     count_in: bool,
     time_sig_num: u32,
+    punch_beat: Option<f64>,
 ) -> Result<String, String> {
     state
         .engine
-        .start_recording_take(&PathBuf::from(bundle_dir), count_in, time_sig_num)
+        .start_recording_take(&PathBuf::from(bundle_dir), count_in, time_sig_num, punch_beat)
 }
 
 #[cfg(not(target_os = "android"))]
@@ -287,6 +288,7 @@ async fn start_recording_take(
     bundle_dir: String,
     count_in: bool,
     time_sig_num: u32,
+    punch_beat: Option<f64>,
 ) -> Result<String, String> {
     state.engine.check_audio_config_idle()?;
     android::request_microphone(&app).await?;
@@ -297,7 +299,7 @@ async fn start_recording_take(
         android::set_capture_requested(true);
         let cfg = engine.config.lock().map_err(|e| e.to_string())?.clone();
         let result = engine.apply_audio_config(cfg.clone(), |_| ())
-            .and_then(|_| engine.start_recording_take(&PathBuf::from(bundle_dir), count_in, time_sig_num));
+            .and_then(|_| engine.start_recording_take(&PathBuf::from(bundle_dir), count_in, time_sig_num, punch_beat));
         if result.is_err() {
             android::set_capture_requested(false);
             let _ = engine.apply_audio_config(cfg, |_| ());

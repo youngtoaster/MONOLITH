@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 3.4.1
+
+- Drag vocal clips between audio tracks, including onto overlapping takes. Turn off Snap or hold Alt/Option while dragging to place a clip between grid lines.
+- Drag track headers to rearrange the session or use the track menu to move a row. Duplicate a track with all clips or start an empty copy with its plug-ins and mix settings. Copies begin disarmed.
+- Choose the recording destination beside Record, or in More on phones. Arming a track clears the previous arm, even in a multi-selection. A vocal take stays on that track until Stop.
+- Audio count-in plays the preceding 1, 2, or 4 bars of the arrangement. Capture begins at the requested playhead position. When the count starts before the song, the click covers the missing lead-in.
 
 - Android phones get a thumb-first studio: bottom Tracks, Mix, Add, FX, and More, large Play/Stop/Record controls, and one-tap MONOLITH effect chains such as Warmth, VocalTune, Horizon Reverb, and EchoCraft Delay.
 - Fold and unfold keeps the same project, transport, and edits. Cover screens stay compact; the inner display shows the timeline and mixer together.

@@ -1030,13 +1030,16 @@ dialog.track-presets { inset:0;margin:auto;width:min(490px,94vw);max-height:85dv
 
 .monolith-shell[data-transport-state] { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
 
-[data-track-drop] > .track-label::after {
+[data-track-drop] > div::after {
   content: ''; position: absolute; inset-inline: 0; height: 3px;
   background: #62d7df; pointer-events: none; z-index: 32;
 }
-[data-track-drop="before"] > .track-label::after { top: 0; }
-[data-track-drop="after"] > .track-label::after { bottom: 0; }
-[data-track-grip] { touch-action: none; user-select: none; }
+[data-track-drop="before"] > div::after { top: 0; }
+[data-track-drop="after"] > div::after { bottom: 0; }
+[data-track-grip] { touch-action: none; user-select: none; cursor: grab; }
+[data-track-grip]:active { cursor: grabbing; }
+button[data-track-grip] { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; }
+button[data-track-grip]:is(:hover,:focus-visible,[aria-expanded=true]) { background: var(--desk-raised); color: var(--desk-ink); }
 
 .settings-layout { display:grid; grid-template-columns:168px minmax(0,1fr); overflow:hidden; }
 .settings-pages { display:flex; flex-direction:column; gap:5px; padding:18px 10px; border-right:1px solid var(--studio-edge); background:var(--desk-base); overflow:auto; }

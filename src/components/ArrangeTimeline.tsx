@@ -26,8 +26,10 @@ import {
 import { engineBridge, isTauriRuntime } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import { usePhoneLayout } from './usePhoneLayout';
+import { useTrackReorder } from './useTrackReorder';
 import type { SnapResolution, TimelineRegion, Track } from '../types/daw';
 import { clamp, formatDb, normalizeMarqueeBox, rectsIntersect, snapBeat } from '../utils/dawMath';
+import { resolveRegionMoves } from '../utils/timelineLayout';
 import {
   clampHorizontalZoom,
   DEFAULT_HORIZONTAL_ZOOM,
@@ -476,7 +478,6 @@ export const ArrangeTimeline: React.FC = () => {
   const setLoopRange = useDawStore((s) => s.setLoopRange);
   const createRegionOnTrack = useDawStore((s) => s.createRegionOnTrack);
   const importLocalAudioToTrack = useDawStore((s) => s.importLocalAudioToTrack);
-  const moveRegion = useDawStore((s) => s.moveRegion);
   const moveSelectedRegions = useDawStore((s) => s.moveSelectedRegions);
   const trimRegionEdge = useDawStore((s) => s.trimRegionEdge);
   const updateRegion = useDawStore((s) => s.updateRegion);
@@ -488,59 +489,6 @@ export const ArrangeTimeline: React.FC = () => {
   const openFindBpmForRegion = useDawStore((s) => s.openFindBpmForRegion);
   const setActiveEditorTab = useDawStore((s) => s.setActiveEditorTab);
 
-  const trackGesture = useRef<{ id: string; startY: number; moved: boolean } | null>(null);
-  const draggedTrackClick = useRef<string | null>(null);
-  const [trackDrop, setTrackDrop] = useState<{ id: string; after: boolean } | null>(null);
-  const endTrackDrag = () => {
-    trackGesture.current = null;
-    setTrackDrop(null);
-  };
-  const trackTargetAt = (e: React.PointerEvent) => {
-    const row = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-reorder-track]');
-    if (!row || !arrangeRef.current?.contains(row)) return null;
-    const bounds = row.getBoundingClientRect();
-    return { id: row.dataset.reorderTrack!, after: e.clientY >= bounds.top + bounds.height / 2 };
-  };
-  const trackDragHandlers = (id: string) => ({
-    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
-      if (!e.isPrimary || e.button !== 0) return;
-      draggedTrackClick.current = null;
-      trackGesture.current = { id, startY: e.clientY, moved: false };
-      e.currentTarget.setPointerCapture(e.pointerId);
-    },
-    onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
-      const gesture = trackGesture.current;
-      if (!gesture || !e.isPrimary || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
-      if (!gesture.moved && Math.abs(e.clientY - gesture.startY) < 4) return;
-      gesture.moved = true;
-      const scroll = scrollContainerRef.current;
-      if (scroll) {
-        const bounds = scroll.getBoundingClientRect();
-        if (e.clientY < bounds.top + 32) scroll.scrollTop -= 18;
-        if (e.clientY > bounds.bottom - 32) scroll.scrollTop += 18;
-      }
-      setTrackDrop(trackTargetAt(e));
-    },
-    onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
-      if (!e.isPrimary || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
-      const target = trackTargetAt(e);
-      if (trackGesture.current?.moved) {
-        // Pointer capture can send a click back to the track name after a
-        // reorder. Do not change the performer’s MIDI target on that click.
-        draggedTrackClick.current = id;
-        if (target) state().moveTimelineTrack(id, target.id, target.after);
-      }
-      endTrackDrag();
-    },
-    onClick: (e: React.MouseEvent<HTMLElement>) => {
-      if (draggedTrackClick.current === id) {
-        draggedTrackClick.current = null;
-        e.stopPropagation();
-      }
-    },
-    onLostPointerCapture: endTrackDrag,
-    onPointerCancel: endTrackDrag,
-  });
   const [addTrackOpen, setAddTrackOpen] = useState(false);
   const [editingTrackId, setEditingTrackId] = useState<string | null>(null);
   const [editingTrackName, setEditingTrackName] = useState('');
@@ -573,19 +521,42 @@ export const ArrangeTimeline: React.FC = () => {
   const clipboard = useDawStore(s => s.regionClipboard);
   const bundle = useDawStore(s => s.currentBundleDir);
   const addMenuRef = useRef<HTMLDivElement | null>(null);
-  const dragStateRef = useRef<{
+  interface RegionDrag {
     mode: 'move' | 'trim-right' | 'trim-left' | 'fade-in' | 'fade-out';
+    pointerId: number;
+    pointer?: { clientX: number; clientY: number; altKey: boolean };
+    scrollFrame?: number;
     regionId: string;
     startX: number;
     startY: number;
+    startScrollLeft: number;
     moved: boolean;
     seekEligible: boolean;
+    removeFade?: 'in' | 'out';
     origStart: number;
     origDur: number;
     origFade: number;
     draw?: {side: 'in'|'out'; localBeat: number; curve?: number; neighbor?: TimelineRegion};
-    groupOrigins?: Array<{ regionId: string; origStart: number }>;
-  } | null>(null);
+    origins: TimelineRegion[];
+  }
+  const dragStateRef = useRef<RegionDrag | null>(null);
+  const [regionPreview, setRegionPreview] = useState<ReturnType<typeof resolveRegionMoves> | null>(null);
+  const cancelRegionDrag = () => {
+    const frame = dragStateRef.current?.scrollFrame;
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    dragStateRef.current = null;
+    setRegionPreview(null);
+  };
+  const cancelCapturedRegion = (e: React.PointerEvent) => {
+    if (dragStateRef.current?.pointerId === e.pointerId) cancelRegionDrag();
+  };
+  useEffect(() => {
+    window.addEventListener('blur', cancelRegionDrag);
+    return () => {
+      window.removeEventListener('blur', cancelRegionDrag);
+      cancelRegionDrag();
+    };
+  }, []);
 
   const autoDragRef = useRef<{ trackId: string; rect: DOMRect } | null>(null);
   const loopDragRef = useRef<{ edge: 'start' | 'end' | 'draw' | 'move'; anchor: number; moved: boolean; origStart: number; origEnd: number } | null>(
@@ -600,6 +571,9 @@ export const ArrangeTimeline: React.FC = () => {
   const rulerPlayheadCapRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const timelineLanesRef = useRef<HTMLDivElement | null>(null);
+  const { trackDrop, trackDragHandlers } = useTrackReorder(
+    scrollContainerRef, timelineLanesRef, RULER_HEIGHT + (showTempoTrack ? TEMPO_ROW_HEIGHT : 0),
+  );
 
   const sourceBeats = useDawStore(s => s.sourceBeats);
   const infoRegionId = useDawStore(s => s.beatInfoRegionId);
@@ -659,7 +633,7 @@ export const ArrangeTimeline: React.FC = () => {
     const unsub = engineBridge.subscribe((frame) => {
       applyPos(frame.playheadBeats);
       const viewport = scrollContainerRef.current;
-      if (viewport && follow && frame.isPlaying) {
+      if (viewport && follow && frame.isPlaying && !dragStateRef.current?.moved) {
         const visibleWidth = viewport.clientWidth - trackHeaderWidthPx;
         const x = frame.playheadBeats * zoomPxPerBeat;
         if (visibleWidth > 0 && (x < viewport.scrollLeft || x > viewport.scrollLeft + visibleWidth * .94)) {
@@ -777,13 +751,14 @@ export const ArrangeTimeline: React.FC = () => {
     region: TimelineRegion,
     mode: 'move' | 'trim-right' | 'trim-left' | 'fade-in' | 'fade-out',
   ) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || !e.isPrimary || dragStateRef.current) return;
     e.stopPropagation();
     e.preventDefault();
     arrangeRef.current?.focus({ preventScroll: true });
     const clip = (e.currentTarget as HTMLElement).closest<HTMLElement>('[data-region-id]');
     const drawing = region.kind === 'audio' && (fadeTool || (e.ctrlKey && e.shiftKey));
-    let draw: NonNullable<typeof dragStateRef.current>['draw'];
+    let draw: RegionDrag['draw'];
+    let removeFade: 'in' | 'out' | undefined;
     if (clip && region.kind === 'audio' && (drawing || e.altKey)) {
       const localBeat = clamp((e.clientX - clip.getBoundingClientRect().left) / zoomPxPerBeat, 0, region.durationBeats);
       const existing = localBeat < region.fadeInBeats ? 'in' :
@@ -791,10 +766,14 @@ export const ArrangeTimeline: React.FC = () => {
       const side = mode === 'fade-in' ? 'in' : mode === 'fade-out' ? 'out' :
         existing ?? (localBeat <= region.durationBeats / 2 ? 'in' : 'out');
       if (e.altKey && (existing || mode.startsWith('fade-'))) {
-        updateRegion(region.id, side === 'in' ? {fadeInBeats:0} : {fadeOutBeats:0,crossfadeOutBeats:0});
-        return;
+        if (mode !== 'move') {
+          updateRegion(region.id, side === 'in' ? {fadeInBeats:0} : {fadeOutBeats:0,crossfadeOutBeats:0});
+          return;
+        }
+        // Wait for a click, since Alt-drag also bypasses the grid inside a fade.
+        removeFade = side;
       }
-      if (drawing && !mode.startsWith('fade-')) {
+      if (drawing && !removeFade && !mode.startsWith('fade-')) {
         const boundary = side === 'in' ? region.startBeat : region.startBeat + region.durationBeats;
         const neighbor = regions.find(r => r.id !== region.id && r.trackId === region.trackId && r.kind === 'audio' &&
           Math.abs((side === 'in' ? r.startBeat + r.durationBeats : r.startBeat) - boundary) < 0.0001);
@@ -820,26 +799,80 @@ export const ArrangeTimeline: React.FC = () => {
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     dragStateRef.current = {
       mode,
+      pointerId: e.pointerId,
       regionId: region.id,
       startX: e.clientX,
       startY: e.clientY,
+      startScrollLeft: scrollContainerRef.current?.scrollLeft ?? 0,
       moved: false,
       seekEligible,
+      removeFade,
       origStart: region.startBeat,
       origDur: region.durationBeats,
       draw,
       origFade: mode === 'fade-in' ? region.fadeInBeats : region.fadeOutBeats,
-      groupOrigins: inMultiGroup
-        ? regions
-            .filter((r) => selectedRegionIds.includes(r.id))
-            .map((r) => ({ regionId: r.id, origStart: r.startBeat }))
-        : undefined,
+      origins: inMultiGroup ? regions.filter(r => selectedRegionIds.includes(r.id)) : [region],
     };
+  };
+
+  const regionDrop = (d: RegionDrag, e: NonNullable<RegionDrag['pointer']>) => {
+    // Capture keeps events on the original clip. Hit-test the lane under the
+    // pointer independently, including when the destination already has clips.
+    const lane = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-region-lane]');
+    if (!lane || !timelineLanesRef.current?.contains(lane)) return [];
+    const source = d.origins.find(r => r.id === d.regionId)!;
+    const from = arrangeTracks.findIndex(t => t.id === source.trackId);
+    const to = arrangeTracks.findIndex(t => t.id === lane.dataset.regionLane);
+    if (from < 0 || to < 0) return [];
+    const dx = e.clientX - d.startX + (scrollContainerRef.current?.scrollLeft ?? 0) - d.startScrollLeft;
+    const raw = d.origStart + dx / zoomPxPerBeat;
+    // A vertical lane change must preserve an off-grid recording's exact time.
+    const free = e.altKey || snap === 'Off';
+    const desired = Math.abs(dx) < 4 && !free ? d.origStart : free ? raw : snapBeat(raw, snap, timeSigNum);
+    const delta = Math.max(desired - d.origStart, -Math.min(...d.origins.map(r => r.startBeat)));
+    const moves = [];
+    for (const r of d.origins) {
+      const row = arrangeTracks.findIndex(t => t.id === r.trackId);
+      const dest = arrangeTracks[row + to - from];
+      if (row < 0 || !dest) return [];
+      moves.push({ regionId: r.id, startBeat: r.startBeat + delta, trackId: dest.id });
+    }
+    return resolveRegionMoves(regions, arrangeTracks, moves);
+  };
+
+  // Re-test on scroll as well as pointer movement. A stationary finger at
+  // either edge can then reach a later bar or another page of tracks.
+  const previewRegionMove = () => {
+    const d = dragStateRef.current;
+    const scroll = scrollContainerRef.current;
+    if (!d?.pointer || !scroll) return;
+    setRegionPreview(regionDrop(d, d.pointer));
+    if (d.scrollFrame !== undefined) cancelAnimationFrame(d.scrollFrame);
+    const bounds = scroll.getBoundingClientRect();
+    const x = d.pointer.clientX - bounds.left;
+    const y = d.pointer.clientY - bounds.top;
+    const top = RULER_HEIGHT + (showTempoTrack ? TEMPO_ROW_HEIGHT : 0);
+    if (x < trackHeaderWidthPx || x > scroll.clientWidth || y < top || y > scroll.clientHeight) return;
+    const dx = x < trackHeaderWidthPx + 18 ? -10 : x > scroll.clientWidth - 18 ? 10 : 0;
+    const dy = y < top + 18 ? -8 : y > scroll.clientHeight - 18 ? 8 : 0;
+    if (dx || dy) d.scrollFrame = requestAnimationFrame(() => {
+      d.scrollFrame = undefined;
+      // Keep the preview's own overflow from extending the scroll range.
+      if (dx) scroll.scrollLeft = Math.min(scroll.scrollLeft + dx, trackHeaderWidthPx + timelineWidth - scroll.clientWidth);
+      if (dy) scroll.scrollTop += dy;
+    });
+  };
+
+  const updateSnapBypass = (e: React.KeyboardEvent) => {
+    const pointer = dragStateRef.current?.pointer;
+    if (e.key !== 'Alt' || !pointer) return;
+    pointer.altKey = e.altKey;
+    previewRegionMove();
   };
 
   const handleRegionPointerMove = (e: React.PointerEvent) => {
     const d = dragStateRef.current;
-    if (!d) return;
+    if (!d || e.pointerId !== d.pointerId) return;
     if (!d.moved && Math.hypot(e.clientX - d.startX, e.clientY - d.startY) >= 4) {
       d.moved = true;
     }
@@ -860,19 +893,8 @@ export const ArrangeTimeline: React.FC = () => {
       return;
     }
     if (d.mode === 'move') {
-      if (d.groupOrigins && d.groupOrigins.length > 1) {
-        const primaryNext = snapBeat(Math.max(0, d.origStart + deltaBeats), snap, timeSigNum);
-        const snappedDelta = primaryNext - d.origStart;
-        moveSelectedRegions(
-          d.groupOrigins.map((g) => ({
-            regionId: g.regionId,
-            startBeat: Math.max(0, g.origStart + snappedDelta),
-          })),
-        );
-      } else {
-        const next = snapBeat(Math.max(0, d.origStart + deltaBeats), snap, timeSigNum);
-        moveRegion(d.regionId, next);
-      }
+      d.pointer = { clientX: e.clientX, clientY: e.clientY, altKey: e.altKey };
+      previewRegionMove();
     } else if (d.mode === 'trim-right') {
       const nextEnd = snapBeat(Math.max(d.origStart + 0.5, d.origStart + d.origDur + deltaBeats), snap, timeSigNum);
       trimRegionEdge(d.regionId, 'right', nextEnd);
@@ -894,8 +916,16 @@ export const ArrangeTimeline: React.FC = () => {
 
   const handleRegionPointerUp = (e: React.PointerEvent, region: TimelineRegion) => {
     const d = dragStateRef.current;
-    dragStateRef.current = null;
-    if (d?.moved && d.draw?.neighbor) {
+    if (!d || d.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    cancelRegionDrag();
+    if (d.mode === 'move' && (d.moved || Math.hypot(e.clientX - d.startX, e.clientY - d.startY) >= 4)) {
+      // Read release coordinates directly. There may be no final pointermove.
+      const drop = regionDrop(d, e);
+      moveSelectedRegions(drop.map(({ region, startBeat, trackId }) => ({ regionId: region.id, startBeat, trackId })));
+      return;
+    }
+    if (d.moved && d.draw?.neighbor) {
       const {side, localBeat, neighbor} = d.draw;
       const delta = (e.clientX - d.startX) / zoomPxPerBeat;
       const at = localBeat + delta;
@@ -904,8 +934,12 @@ export const ArrangeTimeline: React.FC = () => {
           side === 'in' ? region.id : neighbor.id, Math.min(Math.abs(delta), neighbor.durationBeats, d.origDur), true);
       }
     }
-    if (!d || d.moved) return;
-    if (d.groupOrigins && d.groupOrigins.length > 1) {
+    if (d.moved) return;
+    if (d.removeFade) {
+      updateRegion(region.id, d.removeFade === 'in' ? {fadeInBeats:0} : {fadeOutBeats:0,crossfadeOutBeats:0});
+      return;
+    }
+    if (d.origins.length > 1) {
       selectRegion(region.id);
     }
     if (!d.seekEligible) return;
@@ -1175,25 +1209,50 @@ export const ArrangeTimeline: React.FC = () => {
     { label: 'Zoom in', key: '=', enabled: true, run: () => zoomTo(zoomPxPerBeat * 1.25) },
     { label: 'Zoom out', key: '-', enabled: true, run: () => zoomTo(zoomPxPerBeat / 1.25) },
   ];
-  const trackCommands = targetTrack ? [
+  const menuIndex = arrangeTracks.findIndex(t => t.id === trackId);
+  const above = arrangeTracks[menuIndex - 1];
+  const below = arrangeTracks[menuIndex + 1];
+  const trackCommands = targetTrack && menuIndex >= 0 ? [
     {label:'Rename track',run:()=>{setEditingTrackName(targetTrack.name);setEditingTrackId(trackId);}},
+    {label:'Duplicate track with clips',disabled:isRecording,run:()=>void state().duplicateTrack(trackId,true)},
+    {label:'Duplicate settings & plug-ins only',disabled:isRecording,run:()=>void state().duplicateTrack(trackId,false)},
+    {label:'Move track up',disabled:!above,run:()=>state().moveTimelineTrack(trackId,above.id,false)},
+    {label:'Move track down',disabled:!below,run:()=>state().moveTimelineTrack(trackId,below.id,true)},
     {label:targetTrack.mute?'Unmute track':'Mute track',run:()=>toggleTrackMuteLinked(trackId)},
     {label:targetTrack.solo?'Unsolo track':'Solo track',run:()=>state().toggleTrackSolo(trackId)},
     {label:targetTrack.recordArm?'Disarm recording':'Arm for recording',run:()=>updateTrack(trackId,{recordArm:!targetTrack.recordArm})},
     ...(targetTrack.kind==='audio'?[{label:'Import audio to track…',run:()=>void state().importLocalAudioToTrack(trackId)}]:[]),
     {label:targetTrack.showAutomation?'Hide automation':'Show automation',run:()=>toggleTrackAutomationVisible(trackId)},
     {label:'Select clips on track',run:()=>setSelectedRegions(regions.filter(r=>r.trackId===trackId).map(r=>r.id))},
-    {label:'Delete track',run:()=>confirmTrackRemoval([trackId])},
+    {label:'Delete track',disabled:arrangeTracks.length <= 1,run:()=>confirmTrackRemoval([trackId])},
   ] : [];
+  const openTrackMenu = (id: string, x: number, y: number) => {
+    if (!isRecording) selectTrack(id);
+    setContextMenu({ x, y, trackId: id, clickBeat: engineBridge.getLatestFrame().playheadBeats });
+  };
   const closeMenu = () => {
     setContextMenu(null);
     arrangeRef.current?.focus({ preventScroll: true });
   };
   const onTimelineKey = (e: React.KeyboardEvent<HTMLElement>) => {
+    updateSnapBypass(e);
+    if (e.key === 'Escape' && dragStateRef.current?.mode === 'move') {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelRegionDrag();
+      return;
+    }
     const el = e.target as HTMLElement;
     if (e.nativeEvent.isComposing || el.closest('input, textarea, select, [contenteditable="true"], [role="slider"]')) return;
     if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
       e.preventDefault(); e.stopPropagation();
+      const header = el.closest('.track-label');
+      const id = header?.closest<HTMLElement>('[data-reorder-track]')?.dataset.reorderTrack;
+      if (header && id) {
+        const bounds = header.getBoundingClientRect();
+        openTrackMenu(id, bounds.left + 16, bounds.top + 32);
+        return;
+      }
       const rect = (el.closest('[data-region-id]') ?? arrangeRef.current)?.getBoundingClientRect();
       if (rect) setContextMenu({ x: rect.left + 16, y: rect.top + 32, trackId, regionId: selectedRegionId ?? undefined, clickBeat: engineBridge.getLatestFrame().playheadBeats });
       return;
@@ -1233,6 +1292,7 @@ export const ArrangeTimeline: React.FC = () => {
       ref={arrangeRef}
       tabIndex={0}
       onKeyDown={onTimelineKey}
+      onKeyUp={updateSnapBypass}
       aria-label="Arrange Timeline"
       className="studio-arrange flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
     >
@@ -1423,7 +1483,7 @@ export const ArrangeTimeline: React.FC = () => {
           </div>
 
           <div className="arrange-tool-group arrange-view-tools" role="group" aria-label="Timeline view controls">
-            <label className="arrange-snap" title="Magnetic snap resolution">
+            <label className="arrange-snap" title="Magnetic snap resolution · Hold Alt or Option while dragging a clip for free placement">
               <Magnet aria-hidden="true" className={`size-3.5 ${snap === 'Off' ? 'text-studio-muted' : 'text-[#E59A3C]'}`} />
               <select
                 id="snap-select"
@@ -1559,6 +1619,7 @@ export const ArrangeTimeline: React.FC = () => {
         ref={scrollContainerRef}
         data-testid="tracks-scroll-container"
         onPointerMove={handleTimelinePointerMove}
+        onScroll={previewRegionMove}
         className="flex-1 min-h-0 overflow-auto relative z-0 isolate bg-studio-base"
       >
         <div
@@ -1837,7 +1898,8 @@ export const ArrangeTimeline: React.FC = () => {
                   {/* STICKY LEFT TRACK HEADER (z-20, exact 2-part height matching right lane) */}
                   <div
                     data-testid={`track-header-${track.id}`}
-                    onContextMenu={e=>{e.preventDefault();selectTrack(track.id);setContextMenu({x:e.clientX,y:e.clientY,trackId:track.id,clickBeat:engineBridge.getLatestFrame().playheadBeats});}}
+                    {...trackDragHandlers(track.id)}
+                    onContextMenu={e=>{e.preventDefault();openTrackMenu(track.id,e.clientX,e.clientY);}}
                     data-selected={isSelected ? 'true' : 'false'}
                     onClick={(e) =>
                       selectTrack(track.id, {
@@ -1845,7 +1907,7 @@ export const ArrangeTimeline: React.FC = () => {
                         range: e.shiftKey,
                       })
                     }
-                    title="Click to select · Ctrl+Click to multi-select · Shift+Click for range"
+                    title="Drag to reorder · Click to select · Ctrl+Click to multi-select · Shift+Click for range"
                     style={{ width: trackHeaderWidthPx }}
                     className={`track-label sticky left-0 z-20 shrink-0 border-b border-r border-white/[0.07] flex flex-col cursor-pointer transition-colors relative ${
                       isPrimary
@@ -1873,10 +1935,17 @@ export const ArrangeTimeline: React.FC = () => {
                     >
                       {/* Row 1: Color Swatch + Name + Group + Delete */}
                       <div className="track-header-name flex items-center gap-1.5 min-w-0 h-[18px]">
-                        <span data-track-grip {...trackDragHandlers(track.id)} onClick={e => e.stopPropagation()}
-                          title={`Drag to reorder ${track.name}`} className="cursor-grab active:cursor-grabbing shrink-0 text-studio-muted">
+                        <button type="button" data-track-grip aria-label={`Track options for ${track.name}`}
+                          aria-haspopup="menu" aria-expanded={contextMenu?.trackId === track.id && !contextMenu.regionId}
+                          onClick={e => {
+                            e.stopPropagation();
+                            const bounds = e.currentTarget.getBoundingClientRect();
+                            openTrackMenu(track.id, bounds.left, bounds.bottom);
+                          }}
+                          title={`Drag to reorder ${track.name} · Click for track options`}
+                          className="cursor-grab active:cursor-grabbing shrink-0 text-studio-muted">
                           <GripVertical size={14} />
-                        </span>
+                        </button>
                         <label className="track-color relative w-3 h-4 rounded shrink-0 overflow-hidden cursor-pointer" style={{backgroundColor:track.color}}
                           title={'Change color for '+track.name} onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}>
                           <input type="color" aria-label={'Track color for '+track.name} className="absolute inset-0 w-full h-full opacity-0"
@@ -1899,7 +1968,7 @@ export const ArrangeTimeline: React.FC = () => {
                           />
                         ) : (
                           <span
-                            data-track-grip {...trackDragHandlers(track.id)}
+                            data-track-grip
                             title="Drag to reorder · Double-click to rename track"
                             onDoubleClick={(e) => {
                               e.stopPropagation();
@@ -2233,6 +2302,7 @@ export const ArrangeTimeline: React.FC = () => {
 
                     {/* Primary Regions Lane — EXACTLY effectiveHeight (zoom-scaled) */}
                     <div
+                      data-region-lane={track.id}
                       onDoubleClick={(e) => {
                         if (e.target !== e.currentTarget) return;
                         const rect = e.currentTarget.getBoundingClientRect();
@@ -2248,7 +2318,7 @@ export const ArrangeTimeline: React.FC = () => {
                         isDimmedByMuteOrSolo ? 'opacity-40' : 'opacity-100'
                       }`}
                     >
-                      {trackRegions.length === 0 && !(isRecording && activeRecordTrackId === track.id) && (
+                      {trackRegions.length === 0 && !regionPreview?.some(p => p.trackId === track.id) && !(isRecording && activeRecordTrackId === track.id) && (
                         <button
                           type="button"
                           aria-label={
@@ -2293,10 +2363,12 @@ export const ArrangeTimeline: React.FC = () => {
                             role="button"
                             tabIndex={0}
                             aria-label={`${region.kind === 'audio' ? 'Audio' : 'MIDI'} region ${region.name}`}
+                            title="Drag to move between compatible tracks · Hold Alt or Option for free placement · Escape to cancel"
                             onPointerDown={(e) => handleRegionPointerDown(e, region, 'move')}
                             onPointerMove={handleRegionPointerMove}
                             onPointerUp={(e) => handleRegionPointerUp(e, region)}
-                            onPointerCancel={()=>{dragStateRef.current=null;}}
+                            onPointerCancel={cancelCapturedRegion}
+                            onLostPointerCapture={cancelCapturedRegion}
                             onFocus={() => {
                               if (!useDawStore.getState().selectedRegionIds.includes(region.id)) selectRegion(region.id);
                             }}
@@ -2324,6 +2396,10 @@ export const ArrangeTimeline: React.FC = () => {
                               left,
                               width,
                               top: 4,
+                              zIndex: rSelected ? 1 : undefined,
+                              opacity: rSelected && regionPreview?.length ? 0.25 : undefined,
+                              cursor: rSelected && regionPreview?.length === 0 ? 'not-allowed' : undefined,
+                              touchAction: 'none',
                               height: effectiveHeight - 8,
                               backgroundColor: `${region.color}20`,
                               borderColor: rSelected ? 'rgba(244, 245, 247, 0.92)' : `${region.color}78`,
@@ -2410,7 +2486,7 @@ export const ArrangeTimeline: React.FC = () => {
                                 onPointerDown={e=>handleRegionPointerDown(e,region,start?'fade-in':'fade-out')}
                                 onPointerMove={e=>{e.stopPropagation();handleRegionPointerMove(e);}}
                                 onPointerUp={e=>{e.stopPropagation();handleRegionPointerUp(e,region);}}
-                                onPointerCancel={()=>{dragStateRef.current=null;}}
+                                onPointerCancel={cancelCapturedRegion}
                                 onClick={e=>e.stopPropagation()}
                                 onDoubleClick={e=>{e.stopPropagation();setFadeSide(side);setFadeIds([region.id]);}}
                                 onContextMenu={e=>{e.preventDefault();e.stopPropagation();selectRegion(region.id);
@@ -2433,6 +2509,25 @@ export const ArrangeTimeline: React.FC = () => {
                               title="Drag to trim region end"
                               className="absolute right-0 bottom-0 top-[30px] w-1.5 cursor-ew-resize hover:bg-white/35 transition-colors"
                             />
+                          </div>
+                        );
+                      })}
+                      {/* The captured clip stays mounted until release, even across tracks. */}
+                      {regionPreview?.filter(p => p.trackId === track.id).map(({ region, startBeat }) => {
+                        const width = Math.max(22, region.durationBeats * zoomPxPerBeat);
+                        return (
+                          <div key={region.id} data-region-preview={region.id} data-start-beat={startBeat}
+                            aria-hidden="true" data-keep-dark="true"
+                            className="pointer-events-none absolute z-10 flex flex-col overflow-hidden rounded-[5px] border border-white bg-[#10151C]/90 shadow-lg"
+                            style={{ left: startBeat * zoomPxPerBeat, width, top: 4, height: effectiveHeight - 8 }}>
+                            <div className="h-[19px] shrink-0 truncate px-2 text-[10px] font-semibold leading-[19px] text-white"
+                              style={{ backgroundColor: region.color + 'C0' }}>
+                              {track.name} · Beat {Number(startBeat.toFixed(3))} · {region.name}
+                            </div>
+                            <div className="relative min-h-0 flex-1">
+                              <RegionWaveformCanvas region={region} widthPx={width - 2} heightPx={effectiveHeight - 29}
+                                zoomPxPerBeat={zoomPxPerBeat} verticalZoom={verticalZoom} selected />
+                            </div>
                           </div>
                         );
                       })}
@@ -2539,7 +2634,7 @@ export const ArrangeTimeline: React.FC = () => {
           <div className="studio-menu-title timeline-menu-title">{contextMenu.edge ? 'Fade '+contextMenu.edge+' · '+activeClip?.name :
             !contextMenu.regionId ? targetTrack?.name : selected.length>1 ? selected.length+' selected clips' : activeClip?.name}</div>
           <div className="timeline-menu-items">
-          {!contextMenu.regionId ? trackCommands.map(c=><button key={c.label} role="menuitem" data-tone={c.label === 'Delete track' ? 'danger' : undefined} onClick={()=>{closeMenu();c.run();}}>{c.label}</button>) :
+          {!contextMenu.regionId ? trackCommands.map(c=><button key={c.label} role="menuitem" disabled={c.disabled} data-tone={c.label === 'Delete track' ? 'danger' : undefined} onClick={()=>{closeMenu();c.run();}}>{c.label}</button>) :
             contextMenu.edge && activeClip ? <>
               {(['Pitch','Rate'] as const).map(property => {
                 const key = `fade${contextMenu.edge === 'in' ? 'In' : 'Out'}${property}` as const;

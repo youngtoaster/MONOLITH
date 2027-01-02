@@ -184,6 +184,7 @@ try { localStorage.setItem('monolith.layoutDemo', '1'); } catch {}
           if (args.action === 'seek') mock.playhead = args.value;
           return;
         case 'start_recording_take':
+          mock.startTake = args;
           mock.finish = null;
           audio = 'audio/rec' + String(++take).padStart(2, '0') + '.wav';
           return audio;

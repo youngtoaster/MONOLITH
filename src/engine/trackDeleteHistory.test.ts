@@ -67,6 +67,7 @@ async function studio(t: test.TestContext) {
           assert.ok(current);
           return { editor_closed: args.finishEditing, parameters: [{ id: 7, read_only: false, value_normalized: current.value }] };
         }
+        case 'snapshot_external_plugin':
         case 'capture_logic_plugin': {
           const id = localId(args.slotId);
           captures.push(id);
@@ -96,6 +97,48 @@ async function studio(t: test.TestContext) {
     pause: (id: string) => { hold = id; },
   };
 }
+
+test('Duplicate snapshots only the source inserts and creates independent live hosts', async t => {
+  const f = await studio(t);
+  f.live.set('A', { value: 0.625, chunk: 'QQ==' });
+  f.live.set('B', { value: 0.5, chunk: 'Qg==' });
+  await state().duplicateTrack(f.first.id, false);
+  const copy = state().tracks[1];
+  assert.deepEqual(f.captures, ['A', 'B']);
+  assert.deepEqual(copy.inserts.map(p => p.stateChunkB64), ['QQ==', 'Qg==']);
+  assert.deepEqual(copy.inserts.map(p => p.externalParams?.[7]), [0.625, 0.5]);
+  assert.equal(copy.inserts[0].sidechainSourceId, f.second.id);
+  assert.notEqual(copy.inserts[0].id, 'A');
+  assert.equal(f.first.inserts[0].stateChunkB64, 'b2xk');
+  await engineBridge.syncSession(true);
+  const slot = copy.inserts[0].id;
+  assert.deepEqual(f.live.get(slot), f.live.get('A'));
+  f.live.set(slot, { value: 0.8, chunk: 'RQ==' });
+  await state().undo();
+  await tick();
+  assert.equal(f.live.has(slot), false);
+  assert.equal(f.live.get('A')?.value, 0.625);
+  await state().redo();
+  await tick();
+  assert.equal(f.live.get(slot)?.value, 0.8);
+  assert.equal(f.live.get('A')?.value, 0.625);
+  assert.deepEqual(f.writes, []);
+});
+
+test('a late plug-in snapshot cannot duplicate a track into a replacement project', async t => {
+  const f = await studio(t);
+  f.pause('A');
+  const pending = state().duplicateTrack(f.first.id, true);
+  await tick();
+  assert.ok(f.captures.includes('A'));
+  assert.ok(state().importMonoBundleJson(f.replacement).ok);
+  const replacement = state();
+  f.resume();
+  await pending;
+  assert.equal(state().tracks, replacement.tracks);
+  assert.equal(state().regions, replacement.regions);
+  assert.equal(state().commandHistory, replacement.commandHistory);
+});
 
 test('Delete track preserves the latest presets of every removed insert without editing the source snapshot', async t => {
   const f = await studio(t);

@@ -371,6 +371,7 @@ pub struct RecordedTakeResult {
 pub enum StopRecordingResult {
     Complete(RecordedTakeResult),
     Pending { pending: bool },
+    Cancelled { cancelled: bool },
 }
 
 pub enum EngineCommand {
@@ -380,6 +381,7 @@ pub enum EngineCommand {
     StartRecording {
         tx: Option<ringbuf::HeapProd<f32>>,
         count_in_beats: f64,
+        punch_beat: Option<f64>,
         gate: Arc<RecordingGate>,
     },
     SeekBeats(f64),
@@ -549,6 +551,7 @@ fn push_stereo(tx: &mut ringbuf::HeapProd<f32>, left: f32, right: f32) {
 fn read_live_input(
     rx: &mut ringbuf::HeapCons<f32>,
     dest: &mut [f32],
+    callback_frames_left: usize,
     input_rate: u32,
     output_rate: u32,
     phase: &mut u64,
@@ -556,10 +559,10 @@ fn read_live_input(
     let frames = dest.len() / 2;
     let input = u64::from(input_rate);
     let output = u64::from(output_rate);
-    let needed = (frames as u64 * input).div_ceil(output) as usize;
+    let needed = (callback_frames_left as u64 * input).div_ceil(output) as usize;
     let queued = rx.occupied_len() / 2;
-    // An input packet can span several output callbacks, especially when a
-    // callback is split at a loop boundary. Don't discard it as stale audio.
+    // A short split at song zero, the punch or a loop seam still needs the
+    // rest of this callback's input packet. Only discard genuinely stale PCM.
     let keep = needed.max(input_rate as usize / 100) * 3;
     if queued > keep {
         rx.skip((queued - needed) * 2);
@@ -824,6 +827,12 @@ impl RtProcessor {
         self.meter_reset_pending = true;
     }
 
+    // Keep the punch fixed while the monitor rolls up to it. Cancelling the
+    // count-in leaves the transport at the chosen start for the next attempt.
+    fn monitor_frame(&self) -> u64 {
+        self.playhead_samples.saturating_sub(self.count_in_samples_left)
+    }
+
     fn stop_transport(&mut self) {
         self.reset_monitor_measurement();
         self.reference_monitor = ReferenceMonitor::default();
@@ -857,7 +866,7 @@ impl RtProcessor {
                 self.synth.clear_timeline();
                 self.chase_midi = false;
             }
-            EngineCommand::StartRecording { tx, count_in_beats, gate } => {
+            EngineCommand::StartRecording { tx, count_in_beats, punch_beat, gate } => {
                 // Stop can close a take before its Start reaches this callback.
                 if gate.is_closed() {
                     self.stop_transport();
@@ -878,8 +887,16 @@ impl RtProcessor {
                 self.live_input_peak = 0.0;
                 self.count_in_total_beats = count_in_beats.max(0.0);
                 if count_in_beats > 0.1 {
-                    let secs = count_in_beats * 60.0 / self.bpm;
-                    self.count_in_samples_left = (secs * self.sample_rate).round() as u64;
+                    let samples_per_beat = self.sample_rate * 60.0 / self.bpm;
+                    // A device restart or graph sync may have moved the native
+                    // cursor since Record was pressed. Immediate takes still
+                    // use the callback's current position.
+                    if let Some(frame) = punch_beat.map(|beat| (beat * samples_per_beat).round())
+                        .filter(|frame| (0.0..u64::MAX as f64).contains(frame))
+                    {
+                        self.playhead_samples = frame as u64;
+                    }
+                    self.count_in_samples_left = (count_in_beats * samples_per_beat).round() as u64;
                     self.count_in_click_pos = 0;
                     self.recording = false;
                     self.playing = true;
@@ -1044,7 +1061,19 @@ impl RtProcessor {
         let mut remaining = output;
         while !remaining.is_empty() {
             let mut count = remaining.len();
-            if self.playing && self.loop_enabled && self.count_in_samples_left == 0 {
+            let callback_frames_left = count / ch;
+            if self.count_in_samples_left > 0 {
+                // Lead-in before song zero is click-only. Split again exactly
+                // at the punch, even when both fall in this device callback.
+                let until_boundary = if self.count_in_samples_left > self.playhead_samples {
+                    self.count_in_samples_left - self.playhead_samples
+                } else {
+                    self.count_in_samples_left
+                };
+                if until_boundary < callback_frames_left as u64 {
+                    count = until_boundary as usize * ch;
+                }
+            } else if self.playing && self.loop_enabled {
                 let end = (self.loop_end * 60.0 / self.bpm * self.sample_rate) as u64;
                 if end > self.playhead_samples {
                     let frames = (end - self.playhead_samples).min((count / ch) as u64) as usize;
@@ -1052,12 +1081,14 @@ impl RtProcessor {
                 }
             }
             let (block, rest) = remaining.split_at_mut(count);
-            self.render_interleaved_block(block, ch, emit_sound);
+            self.render_interleaved_block(block, ch, emit_sound, callback_frames_left);
             remaining = rest;
         }
     }
 
-    fn render_interleaved_block(&mut self, output: &mut [f32], ch: usize, emit_sound: bool) {
+    fn render_interleaved_block(
+        &mut self, output: &mut [f32], ch: usize, emit_sound: bool, callback_frames_left: usize,
+    ) {
         let t0 = Instant::now();
         let n = output.len() / ch;
         self.ensure_block_capacity(n);
@@ -1076,6 +1107,7 @@ impl RtProcessor {
                 input_len_frames = read_live_input(
                     rx,
                     &mut self.input_scratch[..n * 2],
+                    callback_frames_left,
                     self.input_sr.load(Ordering::Relaxed).max(8_000),
                     self.sample_rate as u32,
                     &mut self.input_phase,
@@ -1092,7 +1124,7 @@ impl RtProcessor {
         };
 
         // Write live mic/line input to disk recorder when actively recording
-        if let Some(lease) = record_lease {
+        if let Some(lease) = record_lease.as_ref() {
             if let Some(ref mut rec_tx) = self.record_tx {
                 if self.recorded_samples == 0 && n != 0 {
                     let samples_per_beat = self.sample_rate * 60.0 / self.bpm.max(30.0);
@@ -1109,6 +1141,7 @@ impl RtProcessor {
                 self.recorded_samples += n as u64;
             }
         }
+        drop(record_lease);
 
         // Drain hardware & virtual MIDI events into polyphonic SynthBank
         while let Ok(evt) = self.midi_rx.try_recv() {
@@ -1151,10 +1184,11 @@ impl RtProcessor {
         self.master_r[..n].fill(0.0);
 
         let counting_in = self.count_in_samples_left > 0;
-        let active_roll = self.playing && !counting_in;
+        let active_roll = self.playing && self.count_in_samples_left <= self.playhead_samples;
+        let first_frame = self.monitor_frame();
         let samples_per_beat = self.sample_rate * 60.0 / self.bpm.max(30.0);
-        let beat_start = self.playhead_samples as f64 / samples_per_beat;
-        let beat_end = (self.playhead_samples + n as u64) as f64 / samples_per_beat;
+        let beat_start = first_frame as f64 / samples_per_beat;
+        let beat_end = (first_frame + n as u64) as f64 / samples_per_beat;
 
         // 1. Render audio regions into per-track buffers
         if active_roll {
@@ -1169,7 +1203,7 @@ impl RtProcessor {
 
                 let t_idx = region.track_index;
                 for i in 0..n {
-                    let b = (self.playhead_samples + i as u64) as f64 / samples_per_beat;
+                    let b = (first_frame + i as u64) as f64 / samples_per_beat;
                     if b < region.start_beat || b >= reg_end {
                         continue;
                     }
@@ -1187,7 +1221,7 @@ impl RtProcessor {
         if self.chase_midi && active_roll && n > 0 {
             self.graph.midi_timeline.chase(
                 &mut self.synth, &self.graph.tracks[..track_count],
-                self.playhead_samples, samples_per_beat,
+                first_frame, samples_per_beat,
             );
             self.chase_midi = false;
         }
@@ -1196,7 +1230,7 @@ impl RtProcessor {
             tracks: &self.graph.tracks[..track_count],
             left: &mut self.track_bufs_l,
             right: &mut self.track_bufs_r,
-            first_frame: self.playhead_samples, frames: n, samples_per_beat,
+            first_frame, frames: n, samples_per_beat,
             sample_rate: self.sample_rate as f32, pitch_bend: self.pitch_bend_semitones,
             rolling: active_roll,
         });
@@ -1411,7 +1445,7 @@ impl RtProcessor {
                 let pos_f = if counting_in {
                     (self.count_in_click_pos + i as u64) as f64
                 } else {
-                    (self.playhead_samples + i as u64) as f64
+                    (first_frame + i as u64) as f64
                 };
                 let beat_idx = (pos_f / spb_f).floor() as u64;
                 let in_beat_sample = pos_f - (beat_idx as f64 * spb_f);
@@ -1472,7 +1506,7 @@ impl RtProcessor {
                 self.ref_b && reference.is_some(), self.ref_match_lin, self.sample_rate,
             );
             if let Some(buf) = reference.filter(|_| !self.reference_monitor.only_a()) {
-                let secs0 = self.playhead_samples as f64 / self.sample_rate;
+                let secs0 = first_frame as f64 / self.sample_rate;
                 let scale = buf.sample_rate as f64 / self.sample_rate;
                 for i in 0..n {
                     let idx = (secs0 * buf.sample_rate as f64 + i as f64 * scale)
@@ -1582,19 +1616,13 @@ impl RtProcessor {
 
         // 12. Advance count-in or playhead & honor loop bounds
         if counting_in {
-            if self.count_in_samples_left <= n as u64 {
-                self.count_in_samples_left = 0;
-                if let Ok(mut guard) = self.input_rx.try_lock() {
-                    if let Some(ref mut rx) = *guard {
-                        rx.clear();
-                    }
-                }
-                self.recorded_samples = 0;
-                self.input_phase = 0;
+            self.count_in_samples_left -= n as u64;
+            self.count_in_click_pos += n as u64;
+            if self.count_in_samples_left == 0 {
+                // The monitor already consumed the lead-in. Keep the input
+                // tail and resampler phase for the first frame of the take.
+                self.honor_recording_stop();
                 self.recording = self.record_tx.is_some();
-            } else {
-                self.count_in_samples_left -= n as u64;
-                self.count_in_click_pos += n as u64;
             }
         } else if self.playing {
             let prev_samples = self.playhead_samples;
@@ -1644,7 +1672,7 @@ impl RtProcessor {
                 };
             }
 
-            let secs = self.playhead_samples as f64 / self.sample_rate;
+            let secs = self.monitor_frame() as f64 / self.sample_rate;
             let beats = secs * self.bpm / 60.0;
             let budget_us = (n as f64 / self.sample_rate) * 1_000_000.0;
             let cpu_pct = ((t0.elapsed().as_micros() as f64 / budget_us.max(1.0)) * 100.0) as f32;
@@ -1754,6 +1782,7 @@ struct ActiveRecording {
     absolute_wav: PathBuf,
     relative_wav: String,
     sample_rate: u32,
+    count_in: bool,
     gate: Arc<RecordingGate>,
 }
 
@@ -2565,7 +2594,9 @@ impl AudioEngineHandle {
         self.audio_cache.warm(bundle_dir.join(rel), decoded);
     }
 
-    pub fn start_recording_take(&self, bundle_dir: &Path, count_in: bool, time_sig_num: u32) -> Result<String, String> {
+    pub fn start_recording_take(
+        &self, bundle_dir: &Path, count_in: bool, time_sig_num: u32, punch_beat: Option<f64>,
+    ) -> Result<String, String> {
         let mut recorder = self.active_recorder.try_lock().map_err(|_| {
             "Wait for the audio device change or the previous take to finish, then press Record again."
                 .to_string()
@@ -2578,7 +2609,10 @@ impl AudioEngineHandle {
             return Err("Choose an active input and output in Studio settings before recording.".into());
         }
         let count_in_beats = if count_in { time_sig_num.max(1) as f64 } else { 0.0 };
-        Self::arm_recording(&mut recorder, &self.cmd_tx, bundle_dir, self.current_sample_rate(), count_in_beats)
+        Self::arm_recording(
+            &mut recorder, &self.cmd_tx, bundle_dir, self.current_sample_rate(), count_in_beats,
+            if count_in { punch_beat } else { None },
+        )
     }
 
     fn arm_recording(
@@ -2587,6 +2621,7 @@ impl AudioEngineHandle {
         bundle_dir: &Path,
         sr: u32,
         count_in_beats: f64,
+        punch_beat: Option<f64>,
     ) -> Result<String, String> {
         if active.is_some() {
             return Err("Stop the current recording before starting a new take.".into());
@@ -2602,7 +2637,7 @@ impl AudioEngineHandle {
         // A full transport queue is a failed start, not a silent recording.
         let gate = Arc::new(RecordingGate::default());
         let command = EngineCommand::StartRecording {
-            tx: Some(rec_tx), count_in_beats, gate: Arc::clone(&gate),
+            tx: Some(rec_tx), count_in_beats, punch_beat, gate: Arc::clone(&gate),
         };
         if commands.try_send(command).is_err() {
             let _ = recorder.stop();
@@ -2610,7 +2645,8 @@ impl AudioEngineHandle {
             return Err("The audio engine did not accept the recording. Try again.".into());
         }
         *active = Some(ActiveRecording {
-            recorder, absolute_wav: abs_wav, relative_wav: wav_rel.clone(), sample_rate: sr, gate,
+            recorder, absolute_wav: abs_wav, relative_wav: wav_rel.clone(), sample_rate: sr,
+            count_in: count_in_beats > 0.1, gate,
         });
         Ok(wav_rel)
     }
@@ -2644,6 +2680,16 @@ impl AudioEngineHandle {
         }
         let take = active.take().expect("recording held until its write fence closed");
         let finalized = take.recorder.stop()?;
+        let capture_start_beat = take.gate.capture_start_beat();
+        // The writer creates the WAV when armed. Only discard a verified
+        // empty file after Stop has excluded and drained every producer.
+        if take.count_in && capture_start_beat.is_none() {
+            let frames = hound::WavReader::open(&finalized).map_err(|e| e.to_string())?.duration();
+            if frames == 0 {
+                std::fs::remove_file(&finalized).map_err(|e| e.to_string())?;
+                return Ok(Some(StopRecordingResult::Cancelled { cancelled: true }));
+            }
+        }
         let decoded = decode_audio_file(&finalized, take.sample_rate)?;
         let (peaks, transients) = compute_peaks_and_transients(&decoded.left, &decoded.right, 220);
 
@@ -2658,7 +2704,7 @@ impl AudioEngineHandle {
             wav_relative_path: take.relative_wav,
             peak_relative_path: peak_rel,
             duration_seconds,
-            capture_start_beat: take.gate.capture_start_beat(),
+            capture_start_beat,
             peaks,
             transients,
         })))
@@ -2682,7 +2728,7 @@ mod tests {
         ));
         let mut active = None;
         let (commands, receiver) = bounded(1);
-        let start = |active: &mut Option<ActiveRecording>| AudioEngineHandle::arm_recording(active, &commands, &tmp, 48_000, 4.0);
+        let start = |active: &mut Option<ActiveRecording>| AudioEngineHandle::arm_recording(active, &commands, &tmp, 48_000, 4.0, Some(8.0));
         commands.try_send(EngineCommand::Stop).unwrap();
         assert!(start(&mut active).unwrap_err().contains("did not accept"));
         assert!(active.is_none());
@@ -2690,10 +2736,11 @@ mod tests {
         receiver.try_recv().unwrap();
 
         let wav_rel = start(&mut active).unwrap();
-        let EngineCommand::StartRecording { tx: Some(mut tx), count_in_beats, .. } = receiver.try_recv().unwrap() else {
+        let EngineCommand::StartRecording { tx: Some(mut tx), count_in_beats, punch_beat, .. } = receiver.try_recv().unwrap() else {
             panic!("missing recording command");
         };
         assert_eq!(count_in_beats, 4.0);
+        assert_eq!(punch_beat, Some(8.0));
         assert!(start(&mut active).unwrap_err().contains("current recording"));
         assert!(receiver.is_empty());
         tx.try_push(0.25).unwrap();
@@ -2812,7 +2859,7 @@ mod tests {
         // The retained track still records the raw stereo input and monitors it.
         let (tx, mut captured) = HeapRb::<f32>::new(16).split();
         rt.apply_command(EngineCommand::StartRecording {
-            tx: Some(tx), count_in_beats: 0.0, gate: Arc::new(RecordingGate::default()),
+            tx: Some(tx), count_in_beats: 0.0, punch_beat: None, gate: Arc::new(RecordingGate::default()),
         }, true);
         push_stereo(&mut mic, 0.25, -0.5);
         let mut out = [0.0; 2];
@@ -2844,7 +2891,7 @@ mod tests {
         });
         let (tx, mut recorded) = HeapRb::<f32>::new(8192).split();
         rt.apply_command(EngineCommand::StartRecording {
-            tx: Some(tx), count_in_beats: 0.0, gate: Arc::new(RecordingGate::default()),
+            tx: Some(tx), count_in_beats: 0.0, punch_beat: None, gate: Arc::new(RecordingGate::default()),
         }, true);
         let ratio = input_rate as f64 / output_rate as f64;
         let mut supplied = 0usize;
@@ -2906,7 +2953,7 @@ mod tests {
         push_stereo(&mut tx, 4.0, -4.0);
         let mut phase = 0;
         let mut buf = [0.0; 6];
-        assert_eq!(read_live_input(&mut rx, &mut buf, 72_000, 48_000, &mut phase), 3);
+        assert_eq!(read_live_input(&mut rx, &mut buf, 3, 72_000, 48_000, &mut phase), 3);
         assert_eq!(buf, [1.0, -1.0, 2.5, -2.5, 4.0, -4.0]);
         assert!(rx.is_empty());
     }
@@ -2919,8 +2966,8 @@ mod tests {
         }
         let mut phase = 0;
         let mut buf = [0.0; 960];
-        assert_eq!(read_live_input(&mut rx, &mut buf[..2], 48_000, 48_000, &mut phase), 1);
-        assert_eq!(read_live_input(&mut rx, &mut buf[2..], 48_000, 48_000, &mut phase), 479);
+        assert_eq!(read_live_input(&mut rx, &mut buf[..2], 480, 48_000, 48_000, &mut phase), 1);
+        assert_eq!(read_live_input(&mut rx, &mut buf[2..], 479, 48_000, 48_000, &mut phase), 479);
         for (i, frame) in buf.chunks_exact(2).enumerate() {
             assert_eq!(frame, [i as f32, -(i as f32)]);
         }
