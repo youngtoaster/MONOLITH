@@ -28,8 +28,8 @@ const ACCENT_LINE: Record<NonNullable<StudioModalShellProps['accent']>, string> 
 
 /**
  * Shared machined-hardware chassis shell used across all MONOLITH studio dialogs
- * and menus so typography, top bevel contrast, keyboard dismissal, and spacing
- * follow one consistent architectural system.
+ * and menus so typography, hairline contrast, keyboard dismissal, and spacing
+ * follow one consistent theme-aware design system.
  */
 export const StudioModalShell: React.FC<StudioModalShellProps> = ({
   open,
@@ -46,7 +46,7 @@ export const StudioModalShell: React.FC<StudioModalShellProps> = ({
   subtitle,
   headerRight,
   footer,
-  bodyClassName = 'p-6 overflow-y-auto space-y-5 text-[12px]',
+  bodyClassName = 'p-5 sm:p-6 overflow-y-auto space-y-4 text-[12px]',
   children,
 }) => {
   useEffect(() => {
@@ -79,31 +79,31 @@ export const StudioModalShell: React.FC<StudioModalShellProps> = ({
           onClose();
         }
       }}
-      className={`studio-modal-overlay fixed inset-0 ${zIndexClass} bg-[#050608]/82 backdrop-blur-md flex items-center justify-center p-4 sm:p-6`}
+      className={`studio-modal-overlay fixed inset-0 ${zIndexClass} bg-[#04060A]/76 backdrop-blur-[10px] flex items-center justify-center p-3 sm:p-6`}
     >
       <div
-        className={`relative w-full ${maxWidthClass} ${heightClass} studio-dialog rounded-[12px] border border-white/[0.11] shadow-[0_32px_90px_rgba(0,0,0,0.88),inset_0_1px_0_rgba(255,255,255,0.08)] overflow-hidden flex flex-col`}
+        className={`relative w-full ${maxWidthClass} ${heightClass} studio-dialog rounded-[14px] border border-studio-line bg-studio-base text-studio-ink shadow-[0_24px_70px_rgba(0,0,0,0.62)] overflow-hidden flex flex-col`}
       >
-        {/* Top precision anodized accent hairline */}
+        {/* Top precision accent hairline */}
         <div
           aria-hidden="true"
           className={`h-[2px] w-full bg-gradient-to-r ${ACCENT_LINE[accent]} theme-accent-bar opacity-90 shrink-0`}
         />
 
         {/* Header Strip */}
-        <header className="studio-panel-bar px-3 sm:px-6 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-4 shrink-0">
+        <header className="studio-modal-header px-4 sm:px-6 py-4 bg-studio-surface border-b border-studio-line flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             {icon && (
-              <div className="w-8 h-8 rounded-[7px] hw-well border border-white/[0.08] flex items-center justify-center shrink-0">
+              <div className="w-9 h-9 rounded-[9px] bg-studio-base border border-studio-line flex items-center justify-center shrink-0 text-studio-ink">
                 {icon}
               </div>
             )}
             <div className="min-w-0">
-              <div className="dialog-heading text-[17px] font-semibold tracking-tight text-studio-ink truncate flex items-center gap-2">
+              <div className="dialog-heading text-[16px] sm:text-[17px] font-semibold tracking-tight text-studio-ink truncate flex items-center gap-2">
                 {title}
               </div>
               {subtitle && (
-                <div className="text-[12px] text-[#8E96A8] leading-snug mt-0.5">
+                <div className="text-[12px] text-studio-muted leading-snug mt-0.5 truncate">
                   {subtitle}
                 </div>
               )}
@@ -118,7 +118,7 @@ export const StudioModalShell: React.FC<StudioModalShellProps> = ({
                 disabled={closeDisabled}
                 onClick={onClose}
                 aria-label="Close modal"
-                className="w-8 h-8 rounded-[7px] hw-well border border-white/[0.07] flex items-center justify-center text-[#949CAE] hover:text-white hover:border-white/[0.16] transition-colors disabled:opacity-40"
+                className="w-8 h-8 rounded-[8px] bg-studio-base border border-studio-line flex items-center justify-center text-studio-muted hover:text-studio-ink hover:bg-studio-raised hover:border-[var(--mono-accent)]/60 transition-colors disabled:opacity-40"
               >
                 <X size={15} />
               </button>
@@ -131,7 +131,7 @@ export const StudioModalShell: React.FC<StudioModalShellProps> = ({
 
         {/* Footer */}
         {footer && (
-          <footer className="px-3 sm:px-6 py-3.5 bg-[#0D0F13]/95 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <footer className="px-4 sm:px-6 py-3.5 bg-studio-surface border-t border-studio-line flex flex-wrap items-center justify-between gap-3 shrink-0">
             {footer}
           </footer>
         )}

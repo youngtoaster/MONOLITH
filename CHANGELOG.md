@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.6.1
+
+- Overhauled the Studio Settings modal, File dropdown menus, Updates page, Save Project / Export / Plugin dialogs, and Projects Hub / Workspace Setup screens with unified theme-aware surfaces across Dark Mode, Light Mode, and all 7 Studio Themes.
+- Replaced legacy checkboxes in Settings (`Audio`, `MIDI`, `Appearance`, `AI Mixing`, `Collaboration`, and `Setup`) with clean tactile pill switches, widened sidebar navigation with an active indicator rail, added framed dual-swatch theme cards with active badges, and standardized nested card/input/button radii and spacing.
+
 ## 3.6.0
 
 - Added optional **Mixing with AI** toggle and provider linking under **Studio Settings → AI Mixing**, supporting **OpenAI**, **Anthropic Claude**, **Google Gemini**, **Ollama / LM Studio**, **Custom OpenAI-Compatible** endpoints, and a deterministic offline **Monolith Built-In Mix Engineer** (`apiKey` stored strictly in local machine storage and excluded from `.mono` project files).

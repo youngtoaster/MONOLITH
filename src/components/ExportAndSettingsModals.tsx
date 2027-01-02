@@ -911,26 +911,27 @@ export const AudioSettingsModal: React.FC = () => {
                     onClick={() => setStudioTheme(t.id)}
                     className="studio-preferences-theme"
                   >
-                    <div className="flex flex-col gap-1 shrink-0">
+                    <div className="flex flex-col gap-1 shrink-0 p-1 rounded-[7px] bg-studio-surface border border-studio-line">
                       <span
-                        className="w-3.5 h-3.5 rounded-full border border-black/30"
+                        className="w-3.5 h-3.5 rounded-[4px]"
                         style={{ backgroundColor: t.accentPrimary }}
                       />
                       <span
-                        className="w-3.5 h-3.5 rounded-full border border-black/30"
+                        className="w-3.5 h-3.5 rounded-[4px]"
                         style={{ backgroundColor: t.accentSecondary }}
                       />
                     </div>
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="studio-preferences-theme-title">
                         <span>{t.name}</span>
                         {active && (
-                          <span className="studio-preferences-theme-active" aria-hidden="true">
+                          <span className="studio-preferences-theme-active inline-flex items-center gap-1" aria-hidden="true">
+                            <Check size={10} />
                             Active
                           </span>
                         )}
                       </div>
-                      <div className="studio-preferences-help">{t.tagline}</div>
+                      <div className="studio-preferences-help mt-0.5">{t.tagline}</div>
                     </div>
                   </button>
                 );
@@ -973,7 +974,7 @@ export const AudioSettingsModal: React.FC = () => {
               <h3>Feature &amp; Safety</h3>
               <label className="studio-preferences-toggle">
                 <div>
-                  <span>Turn on Mixing with AI</span>
+                  <span className="font-medium text-[13px] text-studio-ink block">Turn on Mixing with AI</span>
                   <span className="studio-preferences-help">
                     Adds the AI Mix console tab to the bottom dock and quick-mix controls in Track Inspector.
                   </span>
@@ -990,7 +991,7 @@ export const AudioSettingsModal: React.FC = () => {
 
               <label className="studio-preferences-toggle">
                 <div>
-                  <span>Keep muted (Original) backup track</span>
+                  <span className="font-medium text-[13px] text-studio-ink block">Keep muted (Original) backup track</span>
                   <span className="studio-preferences-help">
                     Automatically duplicates the untouched track and vocal clips into a muted backup track before applying AI edits.
                   </span>
@@ -1132,206 +1133,196 @@ export const AudioSettingsModal: React.FC = () => {
       })()}
       {page === 'Updates' && <UpdatesPage />}
       {/* Invite to Session — Real-Time Multiplayer Collaboration */}
-      {MULTIPLAYER_ENABLED && page === 'Collaboration' && <div
-        data-testid="invite-session-section"
-        className="studio-preferences-card"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <UserPlus size={14} className="text-[#38B2C4]" />
-            <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-[#ECEEF4]">
-              Invite to Session · Live Multiplayer
-            </span>
+      {MULTIPLAYER_ENABLED && page === 'Collaboration' && <>
+        <section className="studio-preferences-health" data-active={collabStatus === 'connected'}>
+          <div className="studio-preferences-health-state">
+            <span className="studio-preferences-led" aria-hidden="true" />
+            <div>
+              <span className="studio-preferences-eyebrow">Session presence</span>
+              <strong data-testid="collab-status-badge">
+                {collabStatus === 'connected'
+                  ? `Live · ${collabPeers.length} Online`
+                  : collabStatus === 'reconnecting'
+                    ? 'Reconnecting…'
+                    : collabStatus === 'connecting'
+                      ? 'Connecting…'
+                      : 'Solo Mode'}
+              </strong>
+            </div>
           </div>
-          <span
-            data-testid="collab-status-badge"
-            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] font-mono text-[10px] ${
-              collabStatus === 'connected'
-                ? 'bg-[#45C486]/18 text-[#7CE7B2] border border-[#45C486]/35'
-                : collabStatus === 'reconnecting' || collabStatus === 'connecting'
-                  ? 'bg-[#E59A3C]/18 text-[#F2B15B] border border-[#E59A3C]/35'
-                  : 'bg-white/[0.05] text-studio-muted border border-white/[0.08]'
-            }`}
-          >
-            <Radio size={10} />
-            <span>
-              {collabStatus === 'connected'
-                ? `Live · ${collabPeers.length} Online`
-                : collabStatus === 'reconnecting'
-                  ? 'Reconnecting...'
-                  : collabStatus === 'connecting'
-                    ? 'Connecting...'
-                    : 'Solo Mode'}
-            </span>
+          <span className="studio-preferences-readout inline-flex items-center gap-1.5">
+            <Radio size={11} />
+            <span>{isCollabActive ? `Room ${collabRoomCode ?? 'Active'}` : 'WebSocket Ready'}</span>
           </span>
-        </div>
+        </section>
 
-        <p className="text-[11px] text-studio-muted leading-relaxed">
-          Collaborate in real time over WebSockets. Invited producers see your live cursor on the
-          timeline and receive instant project updates across tracks, clips, mixer faders, and MIDI.
-        </p>
+        <div
+          data-testid="invite-session-section"
+          className="studio-preferences-card"
+        >
+          <h3>Live Multiplayer Workspace</h3>
+          <p className="studio-preferences-help">
+            Collaborate in real time over WebSockets. Invited producers see your live cursor on the
+            timeline and receive instant project updates across tracks, clips, mixer faders, and MIDI.
+          </p>
 
-        {collabError && (
-          <div
-            role="alert"
-            className="px-3 py-2 rounded-[6px] bg-[#D64550]/15 border border-[#D64550]/45 text-[11px] text-[#FCA5A5]"
-          >
-            {collabError}
+          {collabError && (
+            <div role="alert" className="studio-preferences-notice studio-preferences-alert">
+              {collabError}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="studio-preferences-field flex-1 min-w-[180px]">
+              <span>Your Studio Name</span>
+              <input
+                type="text"
+                data-testid="collab-display-name-input"
+                value={nameDraft}
+                maxLength={28}
+                onChange={(e) => setNameDraft(e.target.value)}
+                onBlur={() => setCollabDisplayName(nameDraft)}
+                placeholder="Producer"
+                className="studio-preferences-select"
+              />
+            </label>
+
+            {!isCollabActive ? (
+              <button
+                type="button"
+                data-testid="create-session-btn"
+                disabled={collabBusy}
+                onClick={() => void handleCreateCollab()}
+                className="studio-tools-button studio-tools-emphasis"
+              >
+                <Link2 size={14} />
+                <span>{collabBusy ? 'Starting…' : 'Create & Invite to Session'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="leave-session-btn"
+                onClick={leaveMultiplayerSession}
+                className="studio-preferences-action text-[#ef6470] border-[#ef6470]/45"
+              >
+                <LogOut size={13} />
+                <span>Leave Session</span>
+              </button>
+            )}
           </div>
-        )}
-
-        <div className="flex flex-wrap items-end gap-2">
-          <label className="flex-1 min-w-[160px] flex flex-col gap-1">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.07em] text-studio-muted">
-              Your Studio Name
-            </span>
-            <input
-              type="text"
-              data-testid="collab-display-name-input"
-              value={nameDraft}
-              maxLength={28}
-              onChange={(e) => setNameDraft(e.target.value)}
-              onBlur={() => setCollabDisplayName(nameDraft)}
-              placeholder="Producer"
-              className="hw-well h-8 px-2.5 rounded-[5px] border border-white/[0.09] text-[11.5px] text-studio-ink"
-            />
-          </label>
 
           {!isCollabActive ? (
-            <button
-              type="button"
-              data-testid="create-session-btn"
-              disabled={collabBusy}
-              onClick={() => void handleCreateCollab()}
-              className="h-8 px-3.5 rounded-[6px] bg-[#38B2C4] hover:bg-[#49C2D4] disabled:opacity-50 text-[#07090C] text-[11px] font-bold flex items-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-colors whitespace-nowrap"
-            >
-              <Link2 size={13} />
-              <span>{collabBusy ? 'Starting...' : 'Create & Invite to Session'}</span>
-            </button>
+            <form onSubmit={(e) => void handleJoinCollab(e)} className="flex flex-wrap items-center gap-2 pt-1">
+              <input
+                type="text"
+                data-testid="join-session-input"
+                value={joinInput}
+                onChange={(e) => setJoinInput(e.target.value)}
+                placeholder="Paste session invite link or code (e.g. MONO-4F9A1C2E)"
+                className="studio-preferences-select font-mono flex-1 min-w-[200px]"
+              />
+              <button
+                type="submit"
+                data-testid="join-session-btn"
+                disabled={collabBusy || !joinInput.trim()}
+                className="studio-preferences-action"
+              >
+                Join Session
+              </button>
+            </form>
           ) : (
-            <button
-              type="button"
-              data-testid="leave-session-btn"
-              onClick={leaveMultiplayerSession}
-              className="h-8 px-3 rounded-[6px] bg-[#D64550]/18 hover:bg-[#D64550]/30 border border-[#D64550]/45 text-[#FCA5A5] text-[11px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
-            >
-              <LogOut size={12} />
-              <span>Leave Session</span>
-            </button>
-          )}
-        </div>
+            <div className="space-y-3 pt-2 border-t border-studio-line">
+              <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2 items-center">
+                <div className="flex items-center gap-2 min-w-0 h-9 px-3 rounded-[8px] bg-studio-base border border-studio-line">
+                  <span className="text-[11px] font-medium text-studio-muted shrink-0">
+                    Invite URL
+                  </span>
+                  <input
+                    type="text"
+                    readOnly
+                    data-testid="collab-invite-link"
+                    aria-label="Session Invite Link"
+                    value={collabInviteUrl ?? ''}
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="flex-1 min-w-0 bg-transparent font-mono text-[11px] text-[var(--mono-accent)] outline-none"
+                  />
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="copy-invite-link-btn"
+                    onClick={() => collabInviteUrl && void handleCopyValue(collabInviteUrl, 'link')}
+                    className="studio-tools-button studio-tools-emphasis"
+                  >
+                    {copiedTarget === 'link' ? <Check size={13} /> : <Copy size={13} />}
+                    <span>{copiedTarget === 'link' ? 'Copied Link' : 'Copy Invite Link'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="collab-room-code"
+                    title="Copy Session Code"
+                    onClick={() => collabRoomCode && void handleCopyValue(collabRoomCode, 'code')}
+                    className="studio-preferences-action font-mono"
+                  >
+                    <span>{collabRoomCode}</span>
+                    {copiedTarget === 'code' ? (
+                      <Check size={12} className="text-[#45C486]" />
+                    ) : (
+                      <Copy size={12} className="text-studio-muted" />
+                    )}
+                  </button>
+                </div>
+              </div>
 
-        {!isCollabActive ? (
-          <form onSubmit={(e) => void handleJoinCollab(e)} className="flex items-center gap-2 pt-1">
-            <input
-              type="text"
-              data-testid="join-session-input"
-              value={joinInput}
-              onChange={(e) => setJoinInput(e.target.value)}
-              placeholder="Paste session invite link or code (e.g. MONO-4F9A1C2E)"
-              className="hw-well flex-1 h-8 px-2.5 rounded-[5px] border border-white/[0.08] font-mono text-[11px] text-studio-ink placeholder:text-[#5C6270]"
-            />
-            <button
-              type="submit"
-              data-testid="join-session-btn"
-              disabled={collabBusy || !joinInput.trim()}
-              className="h-8 px-3.5 rounded-[6px] hw-keycap border border-white/[0.1] text-[11px] font-semibold text-studio-ink hover:text-white disabled:opacity-40 whitespace-nowrap"
-            >
-              Join Session
-            </button>
-          </form>
-        ) : (
-          <div className="space-y-2.5 pt-1 border-t border-white/[0.07]">
-            {/* Shareable Invite Link & Room Code */}
-            <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2 items-center">
-              <div className="flex items-center gap-1.5 min-w-0 hw-well h-8 px-2.5 rounded-[5px] border border-white/[0.08]">
-                <span className="text-[9.5px] uppercase font-semibold text-[#7D8494] shrink-0">
-                  Invite URL
+              <label className="studio-preferences-toggle">
+                <span className="flex items-center gap-2 text-[12px] font-medium text-studio-ink">
+                  <Eye size={14} className="text-[var(--mono-accent)]" />
+                  <span>Multiplayer View (show live remote cursors &amp; presence dock)</span>
                 </span>
-                <input
-                  type="text"
-                  readOnly
-                  data-testid="collab-invite-link"
-                  aria-label="Session Invite Link"
-                  value={collabInviteUrl ?? ''}
-                  onFocus={(e) => e.currentTarget.select()}
-                  className="flex-1 min-w-0 bg-transparent font-mono text-[10.5px] text-[#8EE2EE] outline-none"
-                />
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  data-testid="copy-invite-link-btn"
-                  onClick={() => collabInviteUrl && void handleCopyValue(collabInviteUrl, 'link')}
-                  className="h-8 px-2.5 rounded-[5px] bg-[#E59A3C] hover:bg-[#EEAA54] text-[#08090E] text-[10.5px] font-bold flex items-center gap-1.5 transition-colors"
-                >
-                  {copiedTarget === 'link' ? <Check size={12} /> : <Copy size={12} />}
-                  <span>{copiedTarget === 'link' ? 'Copied Link' : 'Copy Invite Link'}</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="collab-room-code"
-                  title="Copy Session Code"
-                  onClick={() => collabRoomCode && void handleCopyValue(collabRoomCode, 'code')}
-                  className="h-8 px-2.5 rounded-[5px] hw-keycap border border-white/[0.09] font-mono text-[10.5px] text-[#DCE0EA] hover:text-white flex items-center gap-1 transition-colors"
-                >
-                  <span>{collabRoomCode}</span>
-                  {copiedTarget === 'code' ? (
-                    <Check size={11} className="text-[#45C486]" />
-                  ) : (
-                    <Copy size={11} className="text-studio-muted" />
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {/* Multiplayer View Toggle + Live Collaborator Roster */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex items-center gap-2 text-[11px] text-[#DCE0EA] cursor-pointer">
                 <input
                   type="checkbox"
                   data-testid="multiplayer-view-toggle"
                   checked={collabMultiplayerView}
                   onChange={(e) => setCollabMultiplayerView(e.target.checked)}
-                  className="accent-[#38B2C4]"
+                  className="studio-preferences-check"
                 />
-                <Eye size={13} className="text-[#38B2C4]" />
-                <span>Multiplayer View (show live remote cursors &amp; presence dock)</span>
               </label>
 
-              <div className="flex items-center gap-1 text-[10px] text-studio-muted">
-                <Users size={11} />
-                <span>
-                  {collabPeers.length} {collabPeers.length === 1 ? 'member' : 'members'}
+              <div className="flex items-center justify-between text-[11.5px] text-studio-muted pt-1">
+                <span className="inline-flex items-center gap-1.5">
+                  <Users size={13} />
+                  <span>
+                    {collabPeers.length} {collabPeers.length === 1 ? 'member online' : 'members online'}
+                  </span>
                 </span>
               </div>
-            </div>
 
-            <div className="flex flex-wrap gap-1.5">
-              {collabPeers.map((peer) => (
-                <div
-                  key={peer.id}
-                  className="px-2 py-1 rounded-[5px] bg-[#161922] border border-white/[0.08] flex items-center gap-1.5 text-[10.5px] text-[#E4E8F0]"
-                >
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: peer.color }}
-                  />
-                  <span className="font-medium">{peer.name}</span>
-                  {peer.id === collabSelfPeerId && (
-                    <span className="text-[9px] font-mono text-[#69CDDC]">(You)</span>
-                  )}
-                  {peer.isHost && (
-                    <span className="text-[8.5px] font-mono uppercase px-1 rounded bg-[#E59A3C]/20 text-[#F2B15B]">
-                      Host
-                    </span>
-                  )}
-                </div>
-              ))}
+              <div className="flex flex-wrap gap-2">
+                {collabPeers.map((peer) => (
+                  <div
+                    key={peer.id}
+                    className="px-2.5 py-1.5 rounded-[8px] bg-studio-base border border-studio-line flex items-center gap-2 text-[11.5px] text-studio-ink"
+                  >
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: peer.color }}
+                    />
+                    <span className="font-medium">{peer.name}</span>
+                    {peer.id === collabSelfPeerId && (
+                      <span className="text-[10px] font-mono text-[var(--mono-accent)]">(You)</span>
+                    )}
+                    {peer.isHost && (
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-studio-raised text-studio-muted">
+                        Host
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
-        )}
-      </div>}
+          )}
+        </div>
+      </>}
 
       </section>
     </StudioModalShell>

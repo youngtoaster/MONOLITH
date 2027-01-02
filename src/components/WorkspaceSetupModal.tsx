@@ -393,13 +393,13 @@ export const WorkspaceSetupModal: React.FC = () => {
     ?? lastPath?.split(/[\\/]/).filter(Boolean).pop()?.replace(/\.mono$/i, '') ?? '';
 
   const setupActions = (
-    <div className="setup-actions flex items-center justify-between pt-1">
+    <div className="setup-actions flex items-center justify-between pt-2">
       {workspace?.projects_root ? (
         <button
           type="button"
           disabled={busy}
           onClick={() => setOpen(true, 'hub')}
-          className="h-9 px-4 rounded-[7px] hw-keycap border border-white/[0.08] text-[12px] font-medium text-[#D5DCE6] hover:text-white"
+          className="h-9 px-4 rounded-[8px] bg-studio-surface border border-studio-line text-[12px] font-medium text-studio-ink hover:bg-studio-raised transition-colors"
         >
           Back to Projects Hub
         </button>
@@ -410,9 +410,9 @@ export const WorkspaceSetupModal: React.FC = () => {
         type="button"
         onClick={handleInitFolder}
         disabled={busy}
-        className="h-10 px-5 rounded-[7px] bg-[#E59A3C] hover:bg-[#EEAC54] text-[#08090E] text-[12.5px] font-bold flex items-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] disabled:opacity-50 transition-colors"
+        className="h-10 px-5 rounded-[8px] bg-[var(--mono-accent)] hover:bg-[var(--mono-accent-hover)] text-[#091115] text-[12.5px] font-semibold flex items-center gap-2 disabled:opacity-50 transition-colors"
       >
-        <span>{busy ? 'Initializing Vault...' : 'Initialize Projects Folder'}</span>
+        <span>{busy ? 'Initializing Vault…' : 'Initialize Projects Folder'}</span>
         <ArrowRight size={15} />
       </button>
     </div>
@@ -439,9 +439,9 @@ export const WorkspaceSetupModal: React.FC = () => {
       title={
         <span className="flex items-center gap-2.5">
           <img src={brandWordmark} alt="MONOLITH" className="h-3 w-auto object-contain" />
-          <span className="h-3.5 w-px bg-white/[0.12]" />
-          <span className="text-[#D4DAE4] tracking-[0.06em]">
-            {isSetupView ? 'Projects folder' : 'Studio home'}
+          <span className="h-3.5 w-px bg-studio-line" />
+          <span className="text-studio-muted font-medium">
+            {isSetupView ? 'Projects Folder Setup' : 'Studio Home'}
           </span>
         </span>
       }
@@ -453,16 +453,25 @@ export const WorkspaceSetupModal: React.FC = () => {
       footer={isSetupView && phoneStudio ? setupActions : undefined}
       headerRight={
         !isSetupView ? (
-          <div className="flex gap-2 library-file-actions"><button type="button" disabled={busy || !isTauriRuntime()} onClick={() => void handleBrowseAnyBundle(true)} className="hw-well rounded-md px-2 text-xs">Open folder…</button>
-          <button
-            type="button"
-            onClick={() => void handleBrowseAnyBundle()}
-            disabled={!isTauriRuntime() || busy}
-            className="h-8 px-3 rounded-[6px] hw-well border border-white/[0.08] hover:border-[#38B2C4]/50 text-[11px] font-medium text-[#D5DCE6] hover:text-white flex items-center gap-1.5 transition-colors disabled:opacity-40"
-          >
-            <FolderOpen size={13} className="text-[#38B2C4]" />
-            <span>Open file…</span>
-          </button></div>
+          <div className="flex gap-2 library-file-actions">
+            <button
+              type="button"
+              disabled={busy || !isTauriRuntime()}
+              onClick={() => void handleBrowseAnyBundle(true)}
+              className="h-8 px-3 rounded-[8px] bg-studio-base border border-studio-line hover:border-[var(--mono-accent)]/55 text-[11.5px] font-medium text-studio-ink transition-colors disabled:opacity-40"
+            >
+              Open folder…
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleBrowseAnyBundle()}
+              disabled={!isTauriRuntime() || busy}
+              className="h-8 px-3 rounded-[8px] bg-studio-base border border-studio-line hover:border-[var(--mono-accent)]/55 text-[11.5px] font-medium text-studio-ink flex items-center gap-1.5 transition-colors disabled:opacity-40"
+            >
+              <FolderOpen size={13} className="text-[var(--mono-accent)]" />
+              <span>Open file…</span>
+            </button>
+          </div>
         ) : !workspace?.projects_root ? (
           <button
             type="button"
@@ -471,7 +480,7 @@ export const WorkspaceSetupModal: React.FC = () => {
               setOpen(false);
               showToast('Working in scratch session — set Projects Folder anytime via Projects');
             }}
-            className="h-8 px-3 rounded-[6px] hw-well border border-white/[0.08] text-[11px] font-medium text-studio-muted hover:text-white transition-colors"
+            className="h-8 px-3 rounded-[8px] bg-studio-base border border-studio-line text-[11.5px] font-medium text-studio-muted hover:text-studio-ink transition-colors"
           >
             Skip Setup
           </button>
@@ -493,25 +502,25 @@ export const WorkspaceSetupModal: React.FC = () => {
       )}
 
       {isSetupView ? (
-        <div className="setup-stack space-y-5">
+        <div className="setup-stack space-y-4">
           {restartAction}
           {/* Welcome Hero Console */}
-          <div className="setup-hero p-5 rounded-[10px] hw-well border border-white/[0.08] flex flex-col sm:flex-row items-center gap-5">
+          <div className="setup-hero p-5 rounded-[12px] bg-studio-surface border border-studio-line flex flex-col sm:flex-row items-center gap-5">
             <img
               src={brandLockup}
               alt="MONOLITH Studio"
-              className="setup-hero-mark h-24 w-auto rounded-[8px] object-contain shrink-0"
+              className="setup-hero-mark h-24 w-auto rounded-[10px] object-contain shrink-0"
             />
             <div className="min-w-0 text-center sm:text-left">
-              <div className="text-[10px] font-mono uppercase tracking-[0.14em] text-[#E59A3C] mb-1">
+              <div className="text-[11px] font-mono font-medium text-[var(--mono-accent)] mb-1">
                 Offline-First Production Vault
               </div>
               <h2 className="text-[16px] font-semibold text-studio-ink leading-snug">
                 Choose where MONOLITH stores your projects, templates, and audio stems
               </h2>
-              <p className="setup-hero-copy mt-1.5 text-[12px] text-[#A2AAB8] leading-relaxed">
+              <p className="setup-hero-copy mt-1.5 text-[12px] text-studio-muted leading-relaxed">
                 Every session lives inside its own portable{' '}
-                <code className="font-mono text-[#E59A3C] bg-[#E59A3C]/10 px-1.5 py-0.5 rounded">
+                <code className="font-mono text-[var(--mono-accent)] bg-studio-base border border-studio-line px-1.5 py-0.5 rounded-[5px]">
                   .mono
                 </code>{' '}
                 bundle directory containing 24-bit WAV takes, peak caches, MIDI scenes, and snapshots.
@@ -520,13 +529,13 @@ export const WorkspaceSetupModal: React.FC = () => {
           </div>
 
           {/* Root Picker & Directory Breakdown */}
-          <div className="p-4 rounded-[10px] bg-[#0D0F13] border border-white/[0.08] space-y-3">
-            <label className="block text-[10.5px] font-bold uppercase tracking-[0.09em] text-[#9BA3B5]">
+          <div className="p-4 sm:p-5 rounded-[12px] bg-studio-surface border border-studio-line space-y-3">
+            <label className="block text-[12px] font-semibold text-studio-ink">
               Projects Root Directory
             </label>
             <div className="setup-path-row flex items-center gap-2.5">
-              <div className="flex-1 h-10 px-3.5 rounded-[7px] hw-well border border-white/[0.09] focus-within:border-[#E59A3C] flex items-center gap-2.5">
-                <HardDrive size={14} className="text-[#E59A3C] shrink-0" />
+              <div className="flex-1 h-10 px-3.5 rounded-[8px] bg-studio-base border border-studio-line focus-within:border-[var(--mono-accent)] flex items-center gap-2.5 transition-colors">
+                <HardDrive size={14} className="text-[var(--mono-accent)] shrink-0" />
                 <input
                   type="text"
                   value={folderInput}
@@ -539,10 +548,10 @@ export const WorkspaceSetupModal: React.FC = () => {
                 type="button"
                 onClick={handleBrowseFolder}
                 disabled={busy || !isTauriRuntime()}
-                className="h-10 px-4 rounded-[7px] hw-keycap border border-white/[0.09] text-[12px] font-semibold text-studio-ink flex items-center gap-2 disabled:opacity-40 shrink-0"
+                className="h-10 px-4 rounded-[8px] bg-studio-raised border border-studio-line hover:border-[var(--mono-accent)]/55 text-[12px] font-semibold text-studio-ink flex items-center gap-2 disabled:opacity-40 shrink-0 transition-colors"
               >
-                <FolderOpen size={14} className="text-[#E59A3C]" />
-                <span>Browse...</span>
+                <FolderOpen size={14} className="text-[var(--mono-accent)]" />
+                <span>Browse…</span>
               </button>
             </div>
 
@@ -551,35 +560,35 @@ export const WorkspaceSetupModal: React.FC = () => {
                 { dir: 'Projects/', desc: 'Saved .mono sessions', color: 'text-[#E59A3C]' },
                 { dir: 'Templates/', desc: 'Starter racks & chains', color: 'text-[#38B2C4]' },
                 { dir: 'Bounces/', desc: 'WAV / FLAC / MP3', color: 'text-[#45C486]' },
-                { dir: 'Library/', desc: 'Local sample vault', color: 'text-[#B5C0D4]' },
+                { dir: 'Library/', desc: 'Local sample vault', color: 'text-studio-ink' },
               ].map((cell) => (
                 <div
                   key={cell.dir}
-                  className="px-3 py-2 rounded-[7px] hw-well border border-white/[0.06]"
+                  className="px-3 py-2.5 rounded-[8px] bg-studio-base border border-studio-line"
                 >
                   <div className={`font-semibold ${cell.color}`}>{cell.dir}</div>
-                  <div className="text-[10px] text-[#8E96A8] mt-0.5">{cell.desc}</div>
+                  <div className="text-[10.5px] font-sans text-studio-muted mt-0.5">{cell.desc}</div>
                 </div>
               ))}
             </div>
           </div>
 
-          <label className="setup-templates flex items-start gap-3 p-4 rounded-[10px] bg-[#14171E] border border-white/[0.08] cursor-pointer hover:border-[#E59A3C]/40 transition-colors">
-            <input
-              type="checkbox"
-              checked={installTemplates}
-              onChange={(e) => setInstallTemplates(e.target.checked)}
-              className="mt-1 accent-[#E59A3C] w-4 h-4 shrink-0"
-            />
+          <label className="setup-templates flex items-start justify-between gap-4 p-4 sm:p-5 rounded-[12px] bg-studio-surface border border-studio-line cursor-pointer hover:border-[var(--mono-accent)]/55 transition-colors">
             <div>
-              <div className="text-[12.5px] font-semibold text-studio-ink">
-                Install 4 Offline Starter Templates (Recommended)
+              <div className="text-[13px] font-semibold text-studio-ink">
+                Install 4 Offline Starter Templates
               </div>
-              <div className="setup-templates-copy text-[11.5px] text-[#9BA3B5] mt-1 leading-relaxed">
+              <div className="setup-templates-copy text-[12px] text-studio-muted mt-1 leading-relaxed">
                 Provisions Empty Studio, Vocal + Beat Trap (with synthesized 142 BPM 24-bit WAV beat),
                 Beat &amp; 808 Lab (MIDI instruments), and Mastering Suite ready for immediate offline use.
               </div>
             </div>
+            <input
+              type="checkbox"
+              checked={installTemplates}
+              onChange={(e) => setInstallTemplates(e.target.checked)}
+              className="studio-preferences-check mt-0.5"
+            />
           </label>
 
           {!phoneStudio && setupActions}

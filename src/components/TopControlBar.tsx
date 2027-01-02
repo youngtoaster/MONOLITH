@@ -384,16 +384,18 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
                 }}
                 className="studio-menu-surface studio-file-menu w-[360px] max-w-[calc(100vw-16px)] overflow-y-auto z-[9990]"
               >
-                <div className="studio-menu-title mx-2 mb-1.5 flex items-center justify-between gap-2 text-[11px] font-mono">
-                  <span className="truncate font-semibold text-[#E8ECF4]">{projectTitle}.mono</span>
+                <div className="studio-menu-title mx-2 mb-1.5 flex items-center justify-between gap-2 text-[11.5px] font-mono">
+                  <span className="truncate font-semibold text-studio-ink">{projectTitle}.mono</span>
                   {savingProject ? (
-                    <span className="text-[9.5px] text-studio-muted shrink-0">Saving…</span>
+                    <span className="text-[10.5px] text-studio-muted shrink-0">Saving…</span>
                   ) : hasUnsavedChanges ? (
-                    <span className="px-1.5 py-0.5 rounded bg-[#E59A3C]/20 text-[#F2B15B] text-[9px] uppercase shrink-0">
-                      Modified
+                    <span className="px-2 py-0.5 rounded-full bg-[#E59A3C]/18 text-[#F2B15B] text-[10px] font-medium shrink-0">
+                      Unsaved
                     </span>
                   ) : (
-                    <span className="text-[9.5px] text-[#45C486] shrink-0">Saved</span>
+                    <span className="px-2 py-0.5 rounded-full bg-[#45C486]/15 text-[#45C486] text-[10px] font-medium shrink-0">
+                      Saved
+                    </span>
                   )}
                 </div>
 
