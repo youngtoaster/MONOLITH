@@ -70,6 +70,7 @@ import type {
   TimelineRegion,
   Track,
   TrackKind,
+  TrackSend,
   WorkspaceBundleSummary,
   WorkspaceStatus,
   YouTubeTaskProgress,
@@ -407,6 +408,7 @@ interface DawState {
   selectRegion: (regionId: string | null, opts?: { toggle?: boolean }) => void;
   setSelectedRegions: (regionIds: string[]) => void;
   moveSelectedRegions: (moves: RegionMove[]) => void;
+  copySelectedRegionsToMoves: (moves: RegionMove[]) => void;
   duplicateSelectedRegions: () => void;
   deleteSelectedRegions: () => void;
   nudgeSelectedRegions: (direction: -1 | 1) => void;
@@ -489,6 +491,19 @@ interface DawState {
   setPluginParam: (trackId: string, pluginId: string, key: string, value: number | string | boolean) => void;
   updateEqBand: (trackId: string, pluginId: string, bandId: number, patch: Partial<EqBand>) => void;
   reorderPlugins: (trackId: string, fromIndex: number, toIndex: number) => void;
+  transferPlugin: (
+    sourceTrackId: string,
+    pluginId: string,
+    targetTrackId: string,
+    targetIndex?: number,
+    copy?: boolean,
+  ) => void;
+  transferSend: (
+    sourceTrackId: string,
+    sendId: string,
+    targetTrackId: string,
+    copy?: boolean,
+  ) => void;
   openPluginWindow: (trackId: string, pluginId: string) => void;
   closePluginWindow: (pluginId: string) => void;
   toggleExternalPluginSandbox: (pluginId: string) => void;
@@ -509,6 +524,7 @@ interface DawState {
   swipeCompRange: (regionId: string, takeId: string, startBeat: number, endBeat: number) => void;
   toggleTakeFolderExpanded: (regionId: string) => void;
   addMidiNote: (regionId: string, note: Omit<MidiNote, 'id'>) => void;
+  copyMidiNotesBatch: (regionId: string, notes: Array<Omit<MidiNote, 'id'>>) => void;
   deleteMidiNote: (regionId: string, noteIds: string | ReadonlySet<string>) => boolean;
   updateMidiNote: (regionId: string, noteId: string, patch: Partial<MidiNote>, gesture?: string) => void;
   updateMidiNotesBatch: (
@@ -4559,6 +4575,140 @@ export const useDawStore = create<DawState>((set, get) => {
     });
   },
 
+  transferPlugin: (sourceTrackId, pluginId, targetTrackId, targetIndex, copy = false) => {
+    const state = get();
+    const srcTrack = state.tracks.find((t) => t.id === sourceTrackId);
+    const dstTrack = state.tracks.find((t) => t.id === targetTrackId);
+    const srcIndex = srcTrack?.inserts.findIndex((p) => p.id === pluginId) ?? -1;
+    if (!srcTrack || !dstTrack || srcIndex < 0 || dstTrack.kind === 'vca') return;
+
+    const source = srcTrack.inserts[srcIndex];
+    if (source.logicRecall === 'unmatched' || source.logicRecall === 'skipped') {
+      state.showToast('Choose a replacement in File → Review imported plug-in assignments.');
+      return;
+    }
+
+    const sameTrack = sourceTrackId === targetTrackId;
+    if (!copy && sameTrack) {
+      const destSlot = clamp(targetIndex ?? srcTrack.inserts.length - 1, 0, Math.max(0, srcTrack.inserts.length - 1));
+      if (destSlot !== srcIndex) {
+        get().reorderPlugins(sourceTrackId, srcIndex, destSlot);
+      }
+      return;
+    }
+
+    const blockedSc = supportsExternalSidechain(source)
+      ? auxSidechainFeedbackSources(state.tracks, targetTrackId)
+      : new Set<string>();
+    const safeSidechain =
+      source.sidechainSourceId && !blockedSc.has(source.sidechainSourceId) ? source.sidechainSourceId : null;
+
+    if (copy) {
+      const prefix = source.kind === 'external' ? 'ext' : 'plg';
+      const cloned = clonePluginForInsert(
+        { ...source, sidechainSourceId: safeSidechain },
+        `${prefix}_${crypto.randomUUID()}`,
+      );
+      const insertAt = clamp(targetIndex ?? dstTrack.inserts.length, 0, dstTrack.inserts.length);
+      withHistory(`Copy ${source.name} to ${dstTrack.name}`, () => {
+        set((s) => ({
+          tracks: s.tracks.map((t) => {
+            if (t.id !== targetTrackId) return t;
+            const next = [...t.inserts];
+            next.splice(insertAt, 0, cloned);
+            return { ...t, inserts: next };
+          }),
+        }));
+      });
+      if (source.kind === 'external' && isTauriRuntime()) {
+        void engineBridge.getExternalPluginState(source.id).then((chunk) => {
+          if (!chunk) return;
+          set((s) => ({
+            tracks: s.tracks.map((t) =>
+              t.id === targetTrackId
+                ? {
+                    ...t,
+                    inserts: t.inserts.map((p) => (p.id === cloned.id ? { ...p, stateChunkB64: chunk } : p)),
+                  }
+                : t,
+            ),
+          }));
+        }).catch(() => {});
+      }
+      get().showToast(`Copied ${source.name} to ${dstTrack.name}`);
+      return;
+    }
+
+    const movedPlugin: PluginInstance = {
+      ...source,
+      params: { ...source.params },
+      eqBands: source.eqBands ? source.eqBands.map((b) => ({ ...b })) : undefined,
+      externalParams: source.externalParams ? { ...source.externalParams } : undefined,
+      sidechainSourceId: safeSidechain,
+    };
+    const insertAt = clamp(targetIndex ?? dstTrack.inserts.length, 0, dstTrack.inserts.length);
+    withHistory(`Move ${source.name} to ${dstTrack.name}`, () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) => {
+          if (t.id === sourceTrackId) {
+            return { ...t, inserts: t.inserts.filter((p) => p.id !== pluginId) };
+          }
+          if (t.id === targetTrackId) {
+            const next = [...t.inserts];
+            next.splice(insertAt, 0, movedPlugin);
+            return { ...t, inserts: next };
+          }
+          return t;
+        }),
+        openPluginWindows: s.openPluginWindows.map((w) =>
+          w.pluginId === pluginId ? { ...w, trackId: targetTrackId } : w,
+        ),
+      }));
+    });
+    get().showToast(`Moved ${source.name} to ${dstTrack.name}`);
+  },
+
+  transferSend: (sourceTrackId, sendId, targetTrackId, copy = false) => {
+    if (sourceTrackId === targetTrackId) return;
+    const state = get();
+    const srcTrack = state.tracks.find((t) => t.id === sourceTrackId);
+    const dstTrack = state.tracks.find((t) => t.id === targetTrackId);
+    const send = srcTrack?.sends.find((s) => s.id === sendId);
+    if (!srcTrack || !dstTrack || !send || dstTrack.kind === 'vca' || dstTrack.kind === 'master') return;
+    if (blockedAuxDestinations(state.tracks, [targetTrackId]).has(send.targetBusId)) {
+      state.showToast('That send would create feedback. Choose a different track.');
+      return;
+    }
+    const busName = state.tracks.find((t) => t.id === send.targetBusId)?.name ?? 'Bus';
+    const nextSend: TrackSend = copy
+      ? { ...send, id: `snd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` }
+      : { ...send };
+
+    withHistory(`${copy ? 'Copy' : 'Move'} Send (${busName}) to ${dstTrack.name}`, () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) => {
+          if (!copy && t.id === sourceTrackId) {
+            return { ...t, sends: t.sends.filter((item) => item.id !== sendId) };
+          }
+          if (t.id === targetTrackId) {
+            const existingIdx = t.sends.findIndex((item) => item.targetBusId === send.targetBusId);
+            const sends =
+              existingIdx >= 0
+                ? t.sends.map((item, i) =>
+                    i === existingIdx
+                      ? { ...item, levelDb: send.levelDb, preFader: send.preFader, enabled: send.enabled }
+                      : item,
+                  )
+                : [...t.sends, nextSend];
+            return { ...t, sends };
+          }
+          return t;
+        }),
+      }));
+    });
+    get().showToast(`${copy ? 'Copied' : 'Moved'} ${busName} send to ${dstTrack.name}`);
+  },
+
   openPluginWindow: (trackId, pluginId) => {
     const track = get().tracks.find(t => t.id === trackId);
     const plugin = track?.inserts.find(p => p.id === pluginId);
@@ -4777,6 +4927,53 @@ export const useDawStore = create<DawState>((set, get) => {
         }
       },
     );
+  },
+
+  copySelectedRegionsToMoves: (moves) => {
+    if (!moves.length) return;
+    const state = get();
+    const clones: TimelineRegion[] = [];
+    let neededBars = state.totalBars;
+    const occupied = [...state.regions];
+
+    for (let i = 0; i < moves.length; i++) {
+      const m = moves[i];
+      const src = state.regions.find((r) => r.id === m.regionId);
+      if (!src) continue;
+      const destTrackId = m.trackId ?? src.trackId;
+      const dstTrack = state.tracks.find((t) => t.id === destTrackId);
+      if (!dstTrack || dstTrack.kind !== src.kind) continue;
+
+      const siblings = occupied.filter((r) => r.trackId === destTrackId);
+      const cleanStart = findNonOverlappingStartBeat(siblings, src.durationBeats, Math.max(0, m.startBeat));
+      const copyId = `${src.id}_copy_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`;
+      const cloned: TimelineRegion = {
+        ...structuredClone(src),
+        ...copyMidiContent(src),
+        id: copyId,
+        trackId: destTrackId,
+        startBeat: cleanStart,
+        name: src.name.endsWith(' Copy') ? src.name : `${src.name} Copy`,
+      };
+      clones.push(cloned);
+      occupied.push(cloned);
+      neededBars = Math.max(neededBars, Math.ceil((cleanStart + src.durationBeats + 2) / state.timeSigNum));
+    }
+
+    if (!clones.length) return;
+    withHistory(
+      clones.length > 1 ? `Copy ${clones.length} Clips` : `Copy "${clones[0].name}"`,
+      () => {
+        set({
+          regions: [...state.regions, ...clones],
+          totalBars: neededBars,
+          selectedRegionId: clones[0].id,
+          selectedRegionIds: clones.map((c) => c.id),
+          hasUnsavedChanges: true,
+        });
+      },
+    );
+    state.showToast(`Copied ${clones.length} clip${clones.length === 1 ? '' : 's'}`);
   },
 
   trimRegionEdge: (regionId, edge, desiredBeat) => {
@@ -5228,6 +5425,25 @@ export const useDawStore = create<DawState>((set, get) => {
         regions: s.regions.map((r) =>
           r.id === regionId && r.kind === 'midi'
             ? { ...r, midiNotes: [...(r.midiNotes ?? []), newNote] }
+            : r,
+        ),
+      }));
+    });
+  },
+
+  copyMidiNotesBatch: (regionId, notes) => {
+    if (!notes.length) return;
+    const region = get().regions.find((r) => r.id === regionId && r.kind === 'midi');
+    if (!region) return;
+    const added: MidiNote[] = notes.map((n, i) => ({
+      ...n,
+      id: `mn_copy_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+    }));
+    withHistory(`Copy ${added.length} MIDI Note${added.length === 1 ? '' : 's'}`, () => {
+      set((s) => ({
+        regions: s.regions.map((r) =>
+          r.id === regionId && r.kind === 'midi'
+            ? { ...r, midiNotes: [...(r.midiNotes ?? []), ...added] }
             : r,
         ),
       }));

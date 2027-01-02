@@ -4,6 +4,7 @@ import { engineBridge } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import { STREAMING_LUFS_PRESETS, clamp, formatDb } from '../utils/dawMath';
 import { pluginAccentColor } from '../utils/pluginMetadata';
+import { getActivePluginDrag, PLUGIN_DRAG_MIME, setActivePluginDrag } from '../utils/dragTransfer';
 import { LedMeterCanvas } from './HardwareControls';
 import { PluginPickerMenu } from './PluginPickerMenu';
 
@@ -31,10 +32,12 @@ export const MasterRackView: React.FC = () => {
   const copyFxChain = useDawStore((s) => s.copyFxChain);
   const pasteFxChain = useDawStore((s) => s.pasteFxChain);
   const copiedFxChain = useDawStore((s) => s.copiedFxChain);
+  const transferPlugin = useDawStore((s) => s.transferPlugin);
   const captureExternalPluginState = useDawStore((s) => s.captureExternalPluginState);
   const setPluginParam = useDawStore((s) => s.setPluginParam);
   const showToast = useDawStore((s) => s.showToast);
   const [masterPickerAnchor, setMasterPickerAnchor] = useState<{ left: number; top: number; bottom: number } | null>(null);
+  const [masterDropIdx, setMasterDropIdx] = useState<number | 'append' | null>(null);
 
   const masterTrack = tracks.find((t) => t.kind === 'master')!;
   const limiter = masterTrack.inserts.find((p) => p.kind === 'clamp-limiter');
@@ -282,14 +285,74 @@ export const MasterRackView: React.FC = () => {
             )}
             <button className="hw-keycap rounded px-2 h-6 text-[10px]" onClick={() => useDawStore.getState().setExportModalOpen(true)}>Export mix…</button>
           </div>
-          <div className="hw-well rounded-[4px] p-1 flex flex-col gap-1">
+          <div
+            onDragOver={(e) => {
+              const drag = getActivePluginDrag();
+              if (!drag) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = drag.shiftOrigin || e.shiftKey ? 'copy' : 'move';
+              setMasterDropIdx('append');
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setMasterDropIdx(null);
+            }}
+            onDrop={(e) => {
+              const drag = getActivePluginDrag();
+              if (!drag) return;
+              e.preventDefault();
+              transferPlugin(drag.sourceTrackId, drag.pluginId, masterTrack.id, undefined, drag.shiftOrigin || e.shiftKey);
+              setActivePluginDrag(null);
+              setMasterDropIdx(null);
+            }}
+            className={`hw-well rounded-[4px] p-1 flex flex-col gap-1 transition-colors ${
+              masterDropIdx !== null ? 'ring-1 ring-[#38B2C4]' : ''
+            }`}
+          >
             {masterTrack.inserts.map((plg, idx) => {
               const isBypassed = plg.bypass || (live !== null && !live.has(plg.id));
               const accent = pluginAccentColor(plg);
               return (
               <div
                 key={plg.id}
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.effectAllowed = 'copyMove';
+                  e.dataTransfer.setData(
+                    PLUGIN_DRAG_MIME,
+                    JSON.stringify({ sourceTrackId: masterTrack.id, pluginId: plg.id, sourceIndex: idx }),
+                  );
+                  setActivePluginDrag({
+                    sourceTrackId: masterTrack.id,
+                    pluginId: plg.id,
+                    pluginName: plg.name,
+                    sourceIndex: idx,
+                    shiftOrigin: e.shiftKey,
+                  });
+                }}
+                onDragEnd={() => {
+                  setActivePluginDrag(null);
+                  setMasterDropIdx(null);
+                }}
+                onDragOver={(e) => {
+                  const drag = getActivePluginDrag();
+                  if (!drag) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.dataTransfer.dropEffect = drag.shiftOrigin || e.shiftKey ? 'copy' : 'move';
+                  setMasterDropIdx(idx);
+                }}
+                onDrop={(e) => {
+                  const drag = getActivePluginDrag();
+                  if (!drag) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  transferPlugin(drag.sourceTrackId, drag.pluginId, masterTrack.id, idx, drag.shiftOrigin || e.shiftKey);
+                  setActivePluginDrag(null);
+                  setMasterDropIdx(null);
+                }}
                 className={`group flex items-center h-[24px] pr-1.5 rounded-[3px] text-[10.5px] gap-1.5 overflow-hidden border transition-colors ${
+                  masterDropIdx === idx ? 'ring-1 ring-[#F2B15B]' : ''
+                } ${
                   isBypassed
                     ? 'bg-studio-base border-white/[0.04] text-[#5C616E]'
                     : 'bg-studio-raised border-white/[0.06] text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'

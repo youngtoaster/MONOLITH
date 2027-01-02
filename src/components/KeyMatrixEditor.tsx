@@ -41,6 +41,7 @@ export const KeyMatrixEditor: React.FC = () => {
   const deleteMidiNote = useDawStore((s) => s.deleteMidiNote);
   const updateMidiNote = useDawStore((s) => s.updateMidiNote);
   const updateMidiNotesBatch = useDawStore((s) => s.updateMidiNotesBatch);
+  const copyMidiNotesBatch = useDawStore((s) => s.copyMidiNotesBatch);
   const applyMidiVelocityCurvePreset = useDawStore((s) => s.applyMidiVelocityCurvePreset);
   const quantizeRegionMidi = useDawStore((s) => s.quantizeRegionMidi);
   const humanizeRegionMidi = useDawStore((s) => s.humanizeRegionMidi);
@@ -1019,19 +1020,17 @@ export const KeyMatrixEditor: React.FC = () => {
                     if (e.button !== 0) return;
                     const gestureWindow = e.currentTarget.ownerDocument.defaultView ?? window;
                     e.stopPropagation();
-                    const toggle = e.shiftKey || e.ctrlKey || e.metaKey;
-                    if (toggle) {
+                    if (e.ctrlKey || e.metaKey) {
                       const next = selectedNoteSet.has(note.id)
                         ? selectedNoteIds.filter((id) => id !== note.id)
                         : [...selectedNoteIds, note.id];
                       setSelectedNoteIds(next);
-                      // The note's click handler stops propagation; there is
-                      // no grid click to suppress for a selection toggle.
                       return;
                     }
 
+                    const shiftOrigin = e.shiftKey;
                     const dragAllSelected = selectedNoteSet.has(note.id) && selectedNoteIds.length > 1;
-                    if (!dragAllSelected) {
+                    if (!dragAllSelected && !shiftOrigin) {
                       setSelectedNoteIds([note.id]);
                     }
                     const movingNotes = dragAllSelected ? notes.filter(n => selectedNoteSet.has(n.id)) : [note];
@@ -1039,35 +1038,62 @@ export const KeyMatrixEditor: React.FC = () => {
                     const startX = e.clientX;
                     const startY = e.clientY;
                     let moved = false;
+                    let copyMode = shiftOrigin;
+                    let lastDelta = { beats: 0, semitones: 0 };
 
                     const onMove = (ev: MouseEvent) => {
                       const dx = ev.clientX - startX;
                       const dy = ev.clientY - startY;
                       if (!moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
                       moved = true;
+                      if (!copyMode && ev.shiftKey) {
+                        copyMode = true;
+                        updateMidiNotesBatch(region.id, movingNotes, 'move', gesture);
+                      }
                       suppressGridClickRef.current = true;
                       const deltaBeats = dx / pxPerBeat;
                       const step = ev.altKey ? 0.0625 : gridBeats;
                       const snappedDeltaBeats = Math.round(deltaBeats / step) * step;
                       const deltaRows = Math.round(dy / rowHeight);
                       const delta = noteMovement(movingNotes, snappedDeltaBeats, -deltaRows, totalBeats);
+                      lastDelta = delta;
 
-                      updateMidiNotesBatch(
-                        region.id,
-                        movingNotes.map(orig => ({
-                          ...orig,
-                          startBeat: orig.startBeat + delta.beats,
-                          pitch: orig.pitch + delta.semitones,
-                        })),
-                        'move', gesture,
-                      );
+                      if (!copyMode) {
+                        updateMidiNotesBatch(
+                          region.id,
+                          movingNotes.map(orig => ({
+                            ...orig,
+                            startBeat: orig.startBeat + delta.beats,
+                            pitch: orig.pitch + delta.semitones,
+                          })),
+                          'move', gesture,
+                        );
+                      }
                     };
 
-                    const onUp = () => {
+                    const onUp = (ev: MouseEvent) => {
                       gestureWindow.removeEventListener('mousemove', onMove);
                       gestureWindow.removeEventListener('mouseup', onUp);
+                      if (!moved && shiftOrigin) {
+                        const next = selectedNoteSet.has(note.id)
+                          ? selectedNoteIds.filter((id) => id !== note.id)
+                          : [...selectedNoteIds, note.id];
+                        setSelectedNoteIds(next);
+                        return;
+                      }
                       if (!moved && dragAllSelected) {
                         setSelectedNoteIds([note.id]);
+                      }
+                      if (moved && (copyMode || ev.shiftKey) && (lastDelta.beats !== 0 || lastDelta.semitones !== 0)) {
+                        copyMidiNotesBatch(
+                          region.id,
+                          movingNotes.map((orig) => ({
+                            pitch: orig.pitch + lastDelta.semitones,
+                            startBeat: orig.startBeat + lastDelta.beats,
+                            durationBeats: orig.durationBeats,
+                            velocity: orig.velocity,
+                          })),
+                        );
                       }
                       if (moved) {
                         setTimeout(() => {

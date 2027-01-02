@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.5.1
+
+- Added cross-track plug-in **Move** (plain drag) and **Copy with all settings** (**Shift + Drag**) across the Mixer, Track Inspector, Master Bus Chain, and Timeline Track Headers, with live `MOVE` / `COPY` destination highlighting and full Undo/Redo support.
+- Extended the same **Drag = Move, Shift + Drag = Copy** workflow across the entire studio:
+  - **Aux Sends** across Mixer Channel Strips, Track Inspector, and Timeline Track Headers (`transferSend`).
+  - **Audio & MIDI Clips** on the Arrange Timeline (`Shift + Drag` creates a duplicate clip at any valid destination lane/beat, while `Shift + Click` continues toggling multi-selection).
+  - **Track Headers** (`Shift + Drag` duplicates a track with all clips, plug-ins, and mix settings).
+  - **KeyMatrix MIDI Notes** (`Shift + Drag` copies selected notes to a new beat/pitch while leaving originals intact).
+
 ## 3.5.0
 
 - Overhauled the plug-in picker across Track Inspector, Mixer Strips, Master Bus Chain, and the full Plug-in Library modal with a unified searchable browser featuring category filter pills and a persistent **Recently used (Last 6)** section (covering both Monolith DSP and scanned 3rd-party VST3/CLAP plug-ins) followed by **All plug-ins**.

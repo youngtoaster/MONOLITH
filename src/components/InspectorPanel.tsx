@@ -8,6 +8,14 @@ import { useDawStore } from '../store/useDawStore';
 import type { SynthPatch, Track } from '../types/daw';
 import { formatDb, formatPan } from '../utils/dawMath';
 import { pluginAccentColor } from '../utils/pluginMetadata';
+import {
+  getActivePluginDrag,
+  getActiveSendDrag,
+  PLUGIN_DRAG_MIME,
+  SEND_DRAG_MIME,
+  setActivePluginDrag,
+  setActiveSendDrag,
+} from '../utils/dragTransfer';
 import { ChannelFader, LedMeterCanvas, RotaryKnob } from './HardwareControls';
 import { PluginPickerMenu } from './PluginPickerMenu';
 import { usePhoneViewport } from './usePhoneLayout';
@@ -39,14 +47,15 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
   const updateSend = useDawStore((s) => s.updateSend);
   const removeSend = useDawStore((s) => s.removeSend);
   const setPluginSidechain = useDawStore((s) => s.setPluginSidechain);
-  const reorderPlugins = useDawStore((s) => s.reorderPlugins);
+  const transferPlugin = useDawStore((s) => s.transferPlugin);
+  const transferSend = useDawStore((s) => s.transferSend);
   const { layout: phoneLayout, height: viewportHeight, width: viewportWidth } = usePhoneViewport();
   const phoneStudio = phoneLayout !== 'desktop';
   const phoneFaderHeight = phoneStudio
     ? (viewportHeight <= 520 || viewportWidth <= 360 ? 44 : viewportHeight <= 860 ? 56 : 72)
     : 88;
   const [pickerAnchor, setPickerAnchor] = useState<{ left: number; top: number; bottom: number } | null>(null);
-  const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [dropSlotIdx, setDropSlotIdx] = useState<number | 'append' | 'send' | null>(null);
 
   const auxTracks = tracks.filter((t) => t.kind === 'aux');
   const selected = useDawStore(s => s.selectedTrackIds);
@@ -190,10 +199,34 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
           )}
         </div>
 
-        <div className="hw-well rounded-[4px] p-1 flex flex-col gap-1 min-h-[54px]">
+        <div
+          onDragOver={(e) => {
+            if (track.kind === 'vca') return;
+            const drag = getActivePluginDrag();
+            if (!drag) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = drag.shiftOrigin || e.shiftKey ? 'copy' : 'move';
+            setDropSlotIdx('append');
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropSlotIdx(null);
+          }}
+          onDrop={(e) => {
+            if (track.kind === 'vca') return;
+            const drag = getActivePluginDrag();
+            if (!drag) return;
+            e.preventDefault();
+            transferPlugin(drag.sourceTrackId, drag.pluginId, track.id, undefined, drag.shiftOrigin || e.shiftKey);
+            setActivePluginDrag(null);
+            setDropSlotIdx(null);
+          }}
+          className={`hw-well rounded-[4px] p-1 flex flex-col gap-1 min-h-[54px] transition-colors ${
+            dropSlotIdx !== null && dropSlotIdx !== 'send' ? 'ring-1 ring-[#38B2C4]' : ''
+          }`}
+        >
           {track.inserts.length === 0 ? (
             <div className="text-[9px] text-[#555A66] py-2.5 text-center">
-              {track.kind === 'vca' ? 'VCA Fader' : 'Empty · Click + to add'}
+              {track.kind === 'vca' ? 'VCA Fader' : 'Empty · Click + or Drop FX'}
             </div>
           ) : (
             track.inserts.map((plg, idx) => {
@@ -203,15 +236,44 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                 <div
                   key={plg.id}
                   draggable
-                  onDragStart={() => setDragIdx(idx)}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={() => {
-                    if (dragIdx !== null && dragIdx !== idx) {
-                      reorderPlugins(track.id, dragIdx, idx);
-                    }
-                    setDragIdx(null);
+                  onDragStart={(e) => {
+                    e.dataTransfer.effectAllowed = 'copyMove';
+                    e.dataTransfer.setData(
+                      PLUGIN_DRAG_MIME,
+                      JSON.stringify({ sourceTrackId: track.id, pluginId: plg.id, sourceIndex: idx }),
+                    );
+                    setActivePluginDrag({
+                      sourceTrackId: track.id,
+                      pluginId: plg.id,
+                      pluginName: plg.name,
+                      sourceIndex: idx,
+                      shiftOrigin: e.shiftKey,
+                    });
+                  }}
+                  onDragEnd={() => {
+                    setActivePluginDrag(null);
+                    setDropSlotIdx(null);
+                  }}
+                  onDragOver={(e) => {
+                    const drag = getActivePluginDrag();
+                    if (!drag) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.dataTransfer.dropEffect = drag.shiftOrigin || e.shiftKey ? 'copy' : 'move';
+                    setDropSlotIdx(idx);
+                  }}
+                  onDrop={(e) => {
+                    const drag = getActivePluginDrag();
+                    if (!drag) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    transferPlugin(drag.sourceTrackId, drag.pluginId, track.id, idx, drag.shiftOrigin || e.shiftKey);
+                    setActivePluginDrag(null);
+                    setDropSlotIdx(null);
                   }}
                   className={`group flex items-center h-[22px] rounded-[3px] text-[9.5px] overflow-hidden border transition-colors ${
+                    dropSlotIdx === idx ? 'ring-1 ring-[#F2B15B]' : ''
+                  } ${
                     isBypassed
                       ? 'bg-[#111317] border-white/[0.04] text-[#636874]'
                       : 'bg-studio-raised border-white/[0.06] text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
@@ -235,7 +297,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
                   <button
                     type="button"
                     onClick={() => openPluginWindow(track.id, plg.id)}
-                    title={`${track.name} · Insert ${idx + 1} · ${plg.name}`}
+                    title={`${track.name} · Insert ${idx + 1} · ${plg.name} (Drag to move · Shift+Drag to copy)`}
                     className="flex-1 min-w-0 text-left truncate px-0.5 hover:text-[#F2B15B] font-medium transition-colors"
                   >
                     {plg.name}
@@ -304,7 +366,29 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
       {/* Imported returns can already have sends. Keep them editable even when
           the project contains a feedback loop the engine cannot play. */}
       {(track.kind === 'audio' || track.kind === 'midi' || (track.kind === 'aux' && track.sends.length > 0)) && (
-        <div className="px-1.5 py-2 border-b border-white/[0.05] flex flex-col gap-1.5">
+        <div
+          onDragOver={(e) => {
+            const sendDrag = getActiveSendDrag();
+            if (!sendDrag || sendDrag.sourceTrackId === track.id) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = sendDrag.shiftOrigin || e.shiftKey ? 'copy' : 'move';
+            setDropSlotIdx('send');
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropSlotIdx(null);
+          }}
+          onDrop={(e) => {
+            const sendDrag = getActiveSendDrag();
+            if (!sendDrag || sendDrag.sourceTrackId === track.id) return;
+            e.preventDefault();
+            transferSend(sendDrag.sourceTrackId, sendDrag.sendId, track.id, sendDrag.shiftOrigin || e.shiftKey);
+            setActiveSendDrag(null);
+            setDropSlotIdx(null);
+          }}
+          className={`px-1.5 py-2 border-b border-white/[0.05] flex flex-col gap-1.5 transition-colors ${
+            dropSlotIdx === 'send' ? 'bg-[#38B2C4]/10' : ''
+          }`}
+        >
           <div className="flex items-center justify-between px-0.5">
             <span className="text-[9px] text-studio-muted font-medium">Sends</span>
             {track.kind !== 'aux' && auxTracks.length > 0 && (
@@ -321,7 +405,26 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
           {track.sends.map((snd) => {
             const bus = tracks.find((t) => t.id === snd.targetBusId);
             return (
-              <div key={snd.id} className="hw-well rounded-[4px] p-1.5">
+              <div
+                key={snd.id}
+                draggable
+                title="Drag to move send · Shift+Drag to copy send to another track"
+                onDragStart={(e) => {
+                  e.dataTransfer.effectAllowed = 'copyMove';
+                  e.dataTransfer.setData(SEND_DRAG_MIME, JSON.stringify({ sourceTrackId: track.id, sendId: snd.id }));
+                  setActiveSendDrag({
+                    sourceTrackId: track.id,
+                    sendId: snd.id,
+                    busName: bus?.name ?? 'Aux',
+                    shiftOrigin: e.shiftKey,
+                  });
+                }}
+                onDragEnd={() => {
+                  setActiveSendDrag(null);
+                  setDropSlotIdx(null);
+                }}
+                className="hw-well rounded-[4px] p-1.5 cursor-grab active:cursor-grabbing"
+              >
                 <div className="flex items-center justify-between text-[8.5px] mb-1">
                   {track.kind === 'aux' && (
                     <button

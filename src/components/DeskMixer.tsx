@@ -4,6 +4,14 @@ import { useDawStore } from '../store/useDawStore';
 import type { Track } from '../types/daw';
 import { formatDb, formatPan } from '../utils/dawMath';
 import { pluginAccentColor } from '../utils/pluginMetadata';
+import {
+  getActivePluginDrag,
+  getActiveSendDrag,
+  PLUGIN_DRAG_MIME,
+  SEND_DRAG_MIME,
+  setActivePluginDrag,
+  setActiveSendDrag,
+} from '../utils/dragTransfer';
 import { ChannelFader, LedMeterCanvas, RotaryKnob } from './HardwareControls';
 import { PluginPickerMenu } from './PluginPickerMenu';
 import { usePhoneViewport } from './usePhoneLayout';
@@ -29,7 +37,8 @@ export const DeskMixer: React.FC = () => {
   const toggleTrackSolo = useDawStore((s) => s.toggleTrackSolo);
   const togglePluginBypass = useDawStore((s) => s.togglePluginBypass);
   const removePlugin = useDawStore((s) => s.removePlugin);
-  const reorderPlugins = useDawStore((s) => s.reorderPlugins);
+  const transferPlugin = useDawStore((s) => s.transferPlugin);
+  const transferSend = useDawStore((s) => s.transferSend);
   const openPluginWindow = useDawStore((s) => s.openPluginWindow);
   const updateSend = useDawStore((s) => s.updateSend);
   const addTrack = useDawStore((s) => s.addTrack);
@@ -40,7 +49,13 @@ export const DeskMixer: React.FC = () => {
     trackId: string;
     rect: { left: number; top: number; bottom: number };
   } | null>(null);
-  const [dragState, setDragState] = useState<{ trackId: string; index: number } | null>(null);
+  const [dropHint, setDropHint] = useState<{
+    trackId: string;
+    slotIndex?: number;
+    kind: 'plugin' | 'send';
+    label: string;
+    copy: boolean;
+  } | null>(null);
   const stripResizeRef = useRef<{ startX: number; startW: number } | null>(null);
 
   const masterTrack = tracks.find((t) => t.kind === 'master');
@@ -57,12 +72,61 @@ export const DeskMixer: React.FC = () => {
     const isPrimary = track.id === selectedTrackId;
     const isSelected = selectedTrackIds.includes(track.id);
     const isVca = track.kind === 'vca';
+    const activeDrop = dropHint?.trackId === track.id ? dropHint : null;
+
+    const handleStripDragOver = (e: React.DragEvent, slotIndex?: number) => {
+      if (isVca) return;
+      const pluginDrag = getActivePluginDrag();
+      const sendDrag = getActiveSendDrag();
+      if (pluginDrag) {
+        e.preventDefault();
+        e.stopPropagation();
+        const copy = pluginDrag.shiftOrigin || e.shiftKey;
+        e.dataTransfer.dropEffect = copy ? 'copy' : 'move';
+        setDropHint({ trackId: track.id, slotIndex, kind: 'plugin', label: pluginDrag.pluginName, copy });
+      } else if (sendDrag && track.kind !== 'master' && sendDrag.sourceTrackId !== track.id) {
+        e.preventDefault();
+        e.stopPropagation();
+        const copy = sendDrag.shiftOrigin || e.shiftKey;
+        e.dataTransfer.dropEffect = copy ? 'copy' : 'move';
+        setDropHint({ trackId: track.id, kind: 'send', label: sendDrag.busName, copy });
+      }
+    };
+
+    const handleStripDrop = (e: React.DragEvent, slotIndex?: number) => {
+      if (isVca) return;
+      const pluginDrag = getActivePluginDrag();
+      const sendDrag = getActiveSendDrag();
+      setDropHint(null);
+      if (pluginDrag) {
+        e.preventDefault();
+        e.stopPropagation();
+        const copy = pluginDrag.shiftOrigin || e.shiftKey;
+        transferPlugin(pluginDrag.sourceTrackId, pluginDrag.pluginId, track.id, slotIndex, copy);
+        setActivePluginDrag(null);
+        return;
+      }
+      if (sendDrag && track.kind !== 'master') {
+        e.preventDefault();
+        e.stopPropagation();
+        const copy = sendDrag.shiftOrigin || e.shiftKey;
+        transferSend(sendDrag.sourceTrackId, sendDrag.sendId, track.id, copy);
+        setActiveSendDrag(null);
+      }
+    };
 
     return (
       <div
         key={track.id}
         data-selected={isSelected || isPrimary}
         data-master={pinnedMaster}
+        onDragOver={(e) => handleStripDragOver(e)}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setDropHint((cur) => (cur?.trackId === track.id ? null : cur));
+          }
+        }}
+        onDrop={(e) => handleStripDrop(e)}
         onClick={(e) =>
           selectTrack(track.id, {
             toggle: e.ctrlKey || e.metaKey,
@@ -73,6 +137,12 @@ export const DeskMixer: React.FC = () => {
           width: pinnedMaster ? Math.max(126, mixerStripWidthPx + 14) : mixerStripWidthPx,
         }}
         className={`studio-mixer-strip h-full flex flex-col shrink-0 border-r border-white/[0.06] select-none transition-colors overflow-hidden ${
+          activeDrop
+            ? activeDrop.copy
+              ? 'ring-2 ring-inset ring-[#F2B15B]'
+              : 'ring-2 ring-inset ring-[#38B2C4]'
+            : ''
+        } ${
           pinnedMaster
             ? 'sticky right-0 z-10 ml-auto bg-studio-surface border-l border-white/[0.11] border-r-0 shadow-[-8px_0_20px_rgba(0,0,0,0.35)]'
             : 'relative'
@@ -154,7 +224,22 @@ export const DeskMixer: React.FC = () => {
         )}
 
         <div className="relative shrink-0">
-          <div className="channel-inserts px-1.5 py-1 border-b border-white/[0.05] flex flex-col gap-0.5 h-[64px] shrink-0 overflow-y-auto">
+          {activeDrop && (
+            <div
+              className={`pointer-events-none px-1.5 py-0.5 text-[7.5px] font-mono font-semibold text-center truncate ${
+                activeDrop.copy
+                  ? 'bg-[#E59A3C]/24 text-[#F2B15B]'
+                  : 'bg-[#38B2C4]/24 text-[#7ADCE9]'
+              }`}
+            >
+              {activeDrop.copy ? 'COPY' : 'MOVE'} · {activeDrop.label}
+            </div>
+          )}
+          <div
+            onDragOver={(e) => handleStripDragOver(e)}
+            onDrop={(e) => handleStripDrop(e)}
+            className="channel-inserts px-1.5 py-1 border-b border-white/[0.05] flex flex-col gap-0.5 h-[64px] shrink-0 overflow-y-auto"
+          >
             <div className="flex items-center justify-between px-0.5 mb-0.5">
               <span className="text-[8px] text-studio-muted">FX ({track.inserts.length})</span>
               {!isVca && (
@@ -182,21 +267,40 @@ export const DeskMixer: React.FC = () => {
             {track.inserts.map((plg, idx) => {
               const isBypassed = plg.bypass || (live !== null && !live.has(plg.id));
               const accent = pluginAccentColor(plg);
+              const isSlotTarget = activeDrop?.kind === 'plugin' && activeDrop.slotIndex === idx;
               return (
               <div
                 key={plg.id}
                 data-bypassed={isBypassed}
                 draggable
-                onDragStart={() => setDragState({ trackId: track.id, index: idx })}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
+                onDragStart={(e) => {
                   e.stopPropagation();
-                  if (dragState && dragState.trackId === track.id && dragState.index !== idx) {
-                    reorderPlugins(track.id, dragState.index, idx);
-                  }
-                  setDragState(null);
+                  e.dataTransfer.effectAllowed = 'copyMove';
+                  e.dataTransfer.setData(
+                    PLUGIN_DRAG_MIME,
+                    JSON.stringify({ sourceTrackId: track.id, pluginId: plg.id, sourceIndex: idx }),
+                  );
+                  setActivePluginDrag({
+                    sourceTrackId: track.id,
+                    pluginId: plg.id,
+                    pluginName: plg.name,
+                    sourceIndex: idx,
+                    shiftOrigin: e.shiftKey,
+                  });
                 }}
+                onDragEnd={() => {
+                  setActivePluginDrag(null);
+                  setDropHint(null);
+                }}
+                onDragOver={(e) => handleStripDragOver(e, idx)}
+                onDrop={(e) => handleStripDrop(e, idx)}
                 className={`group flex items-center h-[17px] rounded-[3px] text-[8.5px] shrink-0 overflow-hidden transition-colors ${
+                  isSlotTarget
+                    ? activeDrop?.copy
+                      ? 'ring-1 ring-[#F2B15B]'
+                      : 'ring-1 ring-[#38B2C4]'
+                    : ''
+                } ${
                   isBypassed
                     ? 'bg-[#0C0D10] text-[#555A66]'
                     : plg.kind === 'external'
@@ -220,7 +324,7 @@ export const DeskMixer: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  title={`${track.name} · Insert ${idx + 1} · ${plg.name}`}
+                  title={`${track.name} · Insert ${idx + 1} · ${plg.name} (Drag to move · Shift+Drag to copy)`}
                   onClick={(e) => {
                     e.stopPropagation();
                     openPluginWindow(track.id, plg.id);
@@ -247,7 +351,24 @@ export const DeskMixer: React.FC = () => {
         </div>
 
         {/* Sends mini slot */}
-        <div className="channel-send px-2 py-0.5 border-b border-white/[0.05] h-[21px] shrink-0 flex items-center justify-between text-[8px]">
+        <div
+          className="channel-send px-2 py-0.5 border-b border-white/[0.05] h-[21px] shrink-0 flex items-center justify-between text-[8px]"
+          draggable={!!track.sends[0]}
+          title={track.sends[0] ? 'Drag to move send · Shift+Drag to copy send to another track' : undefined}
+          onDragStart={(e) => {
+            const snd = track.sends[0];
+            if (!snd) return;
+            const busName = auxTracks.find((a) => a.id === snd.targetBusId)?.name ?? 'Bus';
+            e.stopPropagation();
+            e.dataTransfer.effectAllowed = 'copyMove';
+            e.dataTransfer.setData(SEND_DRAG_MIME, JSON.stringify({ sourceTrackId: track.id, sendId: snd.id }));
+            setActiveSendDrag({ sourceTrackId: track.id, sendId: snd.id, busName, shiftOrigin: e.shiftKey });
+          }}
+          onDragEnd={() => {
+            setActiveSendDrag(null);
+            setDropHint(null);
+          }}
+        >
           {track.sends[0] ? (
             <>
               <span className="text-studio-muted truncate">

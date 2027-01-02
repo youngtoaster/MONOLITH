@@ -30,6 +30,12 @@ import { usePhoneLayout } from './usePhoneLayout';
 import { useTrackReorder } from './useTrackReorder';
 import type { SnapResolution, TimelineRegion, Track } from '../types/daw';
 import { clamp, formatDb, normalizeMarqueeBox, rectsIntersect, snapBeat } from '../utils/dawMath';
+import {
+  getActivePluginDrag,
+  getActiveSendDrag,
+  setActivePluginDrag,
+  setActiveSendDrag,
+} from '../utils/dragTransfer';
 import { resolveRegionMoves } from '../utils/timelineLayout';
 import {
   clampHorizontalZoom,
@@ -527,13 +533,15 @@ export const ArrangeTimeline: React.FC = () => {
   interface RegionDrag {
     mode: 'move' | 'trim-right' | 'trim-left' | 'fade-in' | 'fade-out';
     pointerId: number;
-    pointer?: { clientX: number; clientY: number; altKey: boolean };
+    pointer?: { clientX: number; clientY: number; altKey: boolean; shiftKey: boolean };
     scrollFrame?: number;
     regionId: string;
     startX: number;
     startY: number;
     startScrollLeft: number;
     moved: boolean;
+    copy: boolean;
+    toggleOnClick: boolean;
     seekEligible: boolean;
     removeFade?: 'in' | 'out';
     origStart: number;
@@ -543,7 +551,8 @@ export const ArrangeTimeline: React.FC = () => {
     origins: TimelineRegion[];
   }
   const dragStateRef = useRef<RegionDrag | null>(null);
-  const [regionPreview, setRegionPreview] = useState<ReturnType<typeof resolveRegionMoves> | null>(null);
+  const [regionPreview, setRegionPreview] = useState<Array<ReturnType<typeof resolveRegionMoves>[number] & { copy?: boolean }> | null>(null);
+  const [trackPluginDrop, setTrackPluginDrop] = useState<{ trackId: string; label: string; copy: boolean } | null>(null);
   const cancelRegionDrag = () => {
     const frame = dragStateRef.current?.scrollFrame;
     if (frame !== undefined) cancelAnimationFrame(frame);
@@ -784,21 +793,22 @@ export const ArrangeTimeline: React.FC = () => {
         mode = side === 'in' ? 'fade-in' : 'fade-out';
       }
     }
-    if (mode === 'move' && (e.shiftKey || e.ctrlKey || e.metaKey)) {
+    if (mode === 'move' && (e.ctrlKey || e.metaKey)) {
       selectRegion(region.id, { toggle: true });
       return;
     }
 
+    const shiftOrigin = mode === 'move' && e.shiftKey;
     const inMultiGroup =
       mode === 'move' && selectedRegionIds.length > 1 && selectedRegionIds.includes(region.id);
-    if (!inMultiGroup) {
+    if (!inMultiGroup && !shiftOrigin) {
       selectRegion(region.id);
     }
 
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const relY = e.clientY - rect.top;
     // Clicking waveform body below the 19px clip title bar (or Alt+Click) seeks playhead cleanly on release if not dragged
-    const seekEligible = mode === 'move' && (relY >= 19 || e.altKey);
+    const seekEligible = mode === 'move' && (relY >= 19 || e.altKey) && !shiftOrigin;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     dragStateRef.current = {
       mode,
@@ -808,13 +818,17 @@ export const ArrangeTimeline: React.FC = () => {
       startY: e.clientY,
       startScrollLeft: scrollContainerRef.current?.scrollLeft ?? 0,
       moved: false,
+      copy: shiftOrigin,
+      toggleOnClick: shiftOrigin,
       seekEligible,
       removeFade,
       origStart: region.startBeat,
       origDur: region.durationBeats,
       draw,
       origFade: mode === 'fade-in' ? region.fadeInBeats : region.fadeOutBeats,
-      origins: inMultiGroup ? regions.filter(r => selectedRegionIds.includes(r.id)) : [region],
+      origins: (inMultiGroup || (shiftOrigin && selectedRegionIds.length > 1 && selectedRegionIds.includes(region.id)))
+        ? regions.filter(r => selectedRegionIds.includes(r.id))
+        : [region],
     };
   };
 
@@ -857,6 +871,7 @@ export const ArrangeTimeline: React.FC = () => {
     const free = e.altKey || snap === 'Off';
     const desired = Math.abs(dx) < 4 && !free ? d.origStart : free ? raw : snapBeat(raw, snap, timeSigNum);
     const delta = Math.max(desired - d.origStart, -Math.min(...d.origins.map(r => r.startBeat)));
+    const copyMode = d.copy || e.shiftKey;
     const moves = [];
     for (const r of d.origins) {
       const row = arrangeTracks.findIndex(t => t.id === r.trackId);
@@ -864,7 +879,15 @@ export const ArrangeTimeline: React.FC = () => {
       if (row < 0 || !dest) return [];
       moves.push({ regionId: r.id, startBeat: r.startBeat + delta, trackId: dest.id });
     }
-    return resolveRegionMoves(regions, arrangeTracks, moves);
+    const pool = copyMode
+      ? regions.filter((r) => !d.origins.some((o) => o.id === r.id))
+      : regions;
+    const resolved = resolveRegionMoves(
+      copyMode ? regions : pool,
+      arrangeTracks,
+      moves,
+    );
+    return resolved.map((item) => ({ ...item, copy: copyMode }));
   };
 
   // Re-test on scroll as well as pointer movement. A stationary finger at
@@ -892,9 +915,14 @@ export const ArrangeTimeline: React.FC = () => {
 
   const updateSnapBypass = (e: React.KeyboardEvent) => {
     const pointer = dragStateRef.current?.pointer;
-    if (e.key !== 'Alt' || !pointer) return;
-    pointer.altKey = e.altKey;
-    previewRegionMove();
+    if (!pointer) return;
+    if (e.key === 'Alt') {
+      pointer.altKey = e.altKey;
+      previewRegionMove();
+    } else if (e.key === 'Shift') {
+      pointer.shiftKey = e.shiftKey;
+      previewRegionMove();
+    }
   };
 
   const handleRegionPointerMove = (e: React.PointerEvent) => {
@@ -920,7 +948,7 @@ export const ArrangeTimeline: React.FC = () => {
       return;
     }
     if (d.mode === 'move') {
-      d.pointer = { clientX: e.clientX, clientY: e.clientY, altKey: e.altKey };
+      d.pointer = { clientX: e.clientX, clientY: e.clientY, altKey: e.altKey, shiftKey: e.shiftKey };
       previewRegionMove();
     } else if (d.mode === 'trim-right') {
       const nextEnd = snapBeat(Math.max(d.origStart + 0.5, d.origStart + d.origDur + deltaBeats), snap, timeSigNum);
@@ -947,10 +975,16 @@ export const ArrangeTimeline: React.FC = () => {
     e.stopPropagation();
     cancelRegionDrag();
     if (d.mode === 'move' && (d.moved || Math.hypot(e.clientX - d.startX, e.clientY - d.startY) >= 4)) {
+      const copyMode = d.copy || e.shiftKey;
       // Read release coordinates directly. There may be no final pointermove.
-      const drop = regionDrop(d, e);
+      const drop = regionDrop(d, { clientX: e.clientX, clientY: e.clientY, altKey: e.altKey, shiftKey: copyMode });
       if (drop.length > 0) {
-        moveSelectedRegions(drop.map(({ region, startBeat, trackId }) => ({ regionId: region.id, startBeat, trackId })));
+        const payload = drop.map(({ region, startBeat, trackId }) => ({ regionId: region.id, startBeat, trackId }));
+        if (copyMode) {
+          useDawStore.getState().copySelectedRegionsToMoves(payload);
+        } else {
+          moveSelectedRegions(payload);
+        }
       } else {
         const destTrackId = findTrackIdAtPoint(e.clientX, e.clientY);
         const destTrack = destTrackId ? arrangeTracks.find((t) => t.id === destTrackId) : undefined;
@@ -974,6 +1008,10 @@ export const ArrangeTimeline: React.FC = () => {
       }
     }
     if (d.moved) return;
+    if (d.toggleOnClick) {
+      selectRegion(region.id, { toggle: true });
+      return;
+    }
     if (d.removeFade) {
       updateRegion(region.id, d.removeFade === 'in' ? {fadeInBeats:0} : {fadeOutBeats:0,crossfadeOutBeats:0});
       return;
@@ -1941,6 +1979,55 @@ export const ArrangeTimeline: React.FC = () => {
                   <div
                     data-testid={`track-header-${track.id}`}
                     {...trackDragHandlers(track.id)}
+                    onDragOver={(e) => {
+                      const pluginDrag = getActivePluginDrag();
+                      const sendDrag = getActiveSendDrag();
+                      if (pluginDrag) {
+                        e.preventDefault();
+                        const copy = pluginDrag.shiftOrigin || e.shiftKey;
+                        e.dataTransfer.dropEffect = copy ? 'copy' : 'move';
+                        setTrackPluginDrop({ trackId: track.id, label: pluginDrag.pluginName, copy });
+                      } else if (sendDrag && sendDrag.sourceTrackId !== track.id) {
+                        e.preventDefault();
+                        const copy = sendDrag.shiftOrigin || e.shiftKey;
+                        e.dataTransfer.dropEffect = copy ? 'copy' : 'move';
+                        setTrackPluginDrop({ trackId: track.id, label: sendDrag.busName, copy });
+                      }
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setTrackPluginDrop((cur) => (cur?.trackId === track.id ? null : cur));
+                      }
+                    }}
+                    onDrop={(e) => {
+                      const pluginDrag = getActivePluginDrag();
+                      const sendDrag = getActiveSendDrag();
+                      setTrackPluginDrop(null);
+                      if (pluginDrag) {
+                        e.preventDefault();
+                        const copy = pluginDrag.shiftOrigin || e.shiftKey;
+                        useDawStore.getState().transferPlugin(
+                          pluginDrag.sourceTrackId,
+                          pluginDrag.pluginId,
+                          track.id,
+                          undefined,
+                          copy,
+                        );
+                        setActivePluginDrag(null);
+                        return;
+                      }
+                      if (sendDrag) {
+                        e.preventDefault();
+                        const copy = sendDrag.shiftOrigin || e.shiftKey;
+                        useDawStore.getState().transferSend(
+                          sendDrag.sourceTrackId,
+                          sendDrag.sendId,
+                          track.id,
+                          copy,
+                        );
+                        setActiveSendDrag(null);
+                      }
+                    }}
                     onContextMenu={e=>{e.preventDefault();openTrackMenu(track.id,e.clientX,e.clientY);}}
                     data-selected={isSelected ? 'true' : 'false'}
                     onClick={(e) =>
@@ -1949,9 +2036,15 @@ export const ArrangeTimeline: React.FC = () => {
                         range: e.shiftKey,
                       })
                     }
-                    title="Drag to reorder · Click to select · Ctrl+Click to multi-select · Shift+Click for range"
+                    title="Drag to reorder · Shift+Drag to duplicate · Drop FX here · Double-click name to rename"
                     style={{ width: trackHeaderWidthPx }}
                     className={`track-label sticky left-0 z-20 shrink-0 border-b border-r border-white/[0.07] flex flex-col cursor-pointer transition-colors relative ${
+                      trackPluginDrop?.trackId === track.id
+                        ? trackPluginDrop.copy
+                          ? 'ring-2 ring-inset ring-[#F2B15B]'
+                          : 'ring-2 ring-inset ring-[#38B2C4]'
+                        : ''
+                    } ${
                       isPrimary
                         ? 'bg-studio-raised shadow-[inset_2px_0_0_#E59A3C,inset_0_1px_0_rgba(255,255,255,0.05)]'
                         : isSelected
@@ -2599,16 +2692,18 @@ export const ArrangeTimeline: React.FC = () => {
                         );
                       })}
                       {/* The captured clip stays mounted until release, even across tracks. */}
-                      {regionPreview?.filter(p => p.trackId === track.id).map(({ region, startBeat }) => {
+                      {regionPreview?.filter(p => p.trackId === track.id).map(({ region, startBeat, copy }) => {
                         const width = Math.max(22, region.durationBeats * zoomPxPerBeat);
                         return (
                           <div key={region.id} data-region-preview={region.id} data-start-beat={startBeat}
                             aria-hidden="true" data-keep-dark="true"
-                            className="pointer-events-none absolute z-10 flex flex-col overflow-hidden rounded-[5px] border border-white bg-[#10151C]/90 shadow-lg"
+                            className={`pointer-events-none absolute z-10 flex flex-col overflow-hidden rounded-[5px] border bg-[#10151C]/90 shadow-lg ${
+                              copy ? 'border-[#F2B15B]' : 'border-white'
+                            }`}
                             style={{ left: startBeat * zoomPxPerBeat, width, top: 4, height: effectiveHeight - 8 }}>
                             <div className="h-[19px] shrink-0 truncate px-2 text-[10px] font-semibold leading-[19px] text-white"
                               style={{ backgroundColor: region.color + 'C0' }}>
-                              {track.name} · Beat {Number(startBeat.toFixed(3))} · {region.name}
+                              {copy ? 'COPY · ' : ''}{track.name} · Beat {Number(startBeat.toFixed(3))} · {region.name}
                             </div>
                             <div className="relative min-h-0 flex-1">
                               <RegionWaveformCanvas region={region} widthPx={width - 2} heightPx={effectiveHeight - 29}

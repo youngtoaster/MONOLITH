@@ -10,6 +10,7 @@ type Gesture = {
   x: number;
   y: number;
   moved: boolean;
+  copy: boolean;
   frame?: number;
 };
 
@@ -99,7 +100,7 @@ export function useTrackReorder(
       const grip = target.closest<HTMLElement>('[data-track-grip]');
       if (!grip && (e.pointerType === 'touch' || target.closest('button, label, input, select, [role="separator"]'))) return;
       const row = e.currentTarget.closest<HTMLElement>('[data-reorder-track]')!;
-      active.current = { id, row, pointer: e.pointerId, startY: e.clientY, x: e.clientX, y: e.clientY, moved: false };
+      active.current = { id, row, pointer: e.pointerId, startY: e.clientY, x: e.clientX, y: e.clientY, moved: false, copy: e.shiftKey };
       // Preserve normal clicks on the name (rename) and grip (menu).
       (grip ?? e.currentTarget).setPointerCapture(e.pointerId);
     },
@@ -112,6 +113,7 @@ export function useTrackReorder(
       }
       drag.x = e.clientX;
       drag.y = e.clientY;
+      drag.copy = drag.copy || e.shiftKey;
       if (drag.frame !== undefined) cancelAnimationFrame(drag.frame);
       preview(drag);
     },
@@ -120,9 +122,13 @@ export function useTrackReorder(
       if (!drag || drag.pointer !== e.pointerId) return;
       drag.x = e.clientX;
       drag.y = e.clientY;
+      const copyMode = drag.copy || e.shiftKey;
       const target = drag.moved && targetAt(drag);
       clear();
-      if (target) useDawStore.getState().moveTimelineTrack(id, target.id, target.after);
+      if (target) {
+        if (copyMode) void useDawStore.getState().duplicateTrack(id, true);
+        else useDawStore.getState().moveTimelineTrack(id, target.id, target.after);
+      }
     },
     onClickCapture: (e: MouseEvent<HTMLElement>) => {
       // Pointer capture sends a click back to the source after reordering.
