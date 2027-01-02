@@ -118,6 +118,7 @@ const RegionWaveformCanvas: React.FC<RegionCanvasProps> = ({
         baseColor: region.color,
         fallbackPeaks: region.peaks,
         selected,
+        reversed: region.reversed,
         showDbGrid: wfMetrics.showDbGuides,
         highContrastClip: true,
         verticalScale: wfMetrics.amplitudeScale,
@@ -1220,6 +1221,8 @@ export const ArrangeTimeline: React.FC = () => {
     { label: 'Nudge earlier', key: 'Alt+ArrowLeft', enabled: hasClips, run: () => state().nudgeSelectedRegions(-1) },
     { label: 'Nudge later', key: 'Alt+ArrowRight', enabled: hasClips, run: () => state().nudgeSelectedRegions(1) },
     { label: 'Mute / unmute clips', key: 'M', enabled: hasClips, run: () => state().toggleMuteSelectedRegions() },
+    { label: activeClip?.reversed ? 'Restore forward audio' : 'Reverse audio', key: 'Shift+R', enabled: activeClip?.kind === 'audio', run: () => activeClip && state().toggleReverseRegion(activeClip.id) },
+    { label: 'Normalize clip (-1 dBFS)', key: 'Shift+N', enabled: activeClip?.kind === 'audio', run: () => activeClip && state().normalizeRegion(activeClip.id) },
     { label: 'Edit clip fades…', key: 'F', enabled: activeClip?.kind === 'audio', run: ()=>{setFadeSide(undefined);if(activeClip)setFadeIds([activeClip.id]);} },
     { label: 'Crossfade two stems…', key: 'Alt+F', enabled: selected.length === 2 && selected.every(r=>r.kind === 'audio'), run: ()=>setFadeIds([...selected].sort((a,b)=>a.startBeat-b.startBeat).map(r=>r.id)) },
 
@@ -1240,7 +1243,7 @@ export const ArrangeTimeline: React.FC = () => {
     } },
     { label: 'Open clip editor', key: 'Shift+Enter', enabled: !!activeClip, run: () => activeClip && setActiveEditorTab(activeClip.kind === 'midi' ? 'keymatrix' : 'waveform') },
     { label: 'Find BPM and key', key: 'Shift+B', enabled: activeClip?.kind === 'audio', run: () => activeClip && void openFindBpmForRegion(activeClip.id) },
-    { label: targetTrack?.kind === 'midi' ? 'New MIDI clip' : 'Import audio clip', key: 'Shift+N', enabled: !!targetTrack, run: () => createRegionOnTrack(trackId, beat()) },
+    { label: targetTrack?.kind === 'midi' ? 'New MIDI clip' : 'Import audio clip', key: 'Mod+Shift+N', enabled: !!targetTrack, run: () => createRegionOnTrack(trackId, beat()) },
     { label: 'Play from clip start', key: 'Shift+Space', enabled: !!activeClip, run: () => {
       if (activeClip) { seekToBeat(activeClip.startBeat); if (!isPlaying) togglePlay(); }
     } },
@@ -2229,22 +2232,35 @@ export const ArrangeTimeline: React.FC = () => {
                         <span className="text-[9.5px] font-medium text-[#5CC5D6] whitespace-nowrap">
                           Vol Auto
                         </span>
-                        <select
-                          aria-label={`Automation mode for ${track.name}`}
-                          value={track.automationMode}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) =>
-                            updateTrack(track.id, {
-                              automationMode: e.target.value as Track['automationMode'],
-                            })
-                          }
-                          className="hw-well border border-white/[0.07] rounded-[4px] text-[9px] text-[#F2B15B] px-1.5 h-5"
-                        >
-                          <option value="Off">Off</option>
-                          <option value="Read">Read</option>
-                          <option value="Touch">Touch</option>
-                          <option value="Latch">Latch</option>
-                        </select>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            title="Reset volume automation lane to current fader level"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              useDawStore.getState().clearTrackAutomation(track.id);
+                            }}
+                            className="hw-well h-5 px-1.5 rounded-[4px] border border-white/[0.06] text-[8.5px] text-studio-muted hover:text-white transition-colors"
+                          >
+                            Reset
+                          </button>
+                          <select
+                            aria-label={`Automation mode for ${track.name}`}
+                            value={track.automationMode}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) =>
+                              updateTrack(track.id, {
+                                automationMode: e.target.value as Track['automationMode'],
+                              })
+                            }
+                            className="hw-well border border-white/[0.07] rounded-[4px] text-[9px] text-[#F2B15B] px-1.5 h-5"
+                          >
+                            <option value="Off">Off</option>
+                            <option value="Read">Read</option>
+                            <option value="Touch">Touch</option>
+                            <option value="Latch">Latch</option>
+                          </select>
+                        </div>
                       </div>
                     )}
                   </div>

@@ -59,6 +59,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
   const isRecording = useDawStore((s) => s.isRecording);
   const loopEnabled = useDawStore((s) => s.loopEnabled);
   const metronomeEnabled = useDawStore((s) => s.metronomeEnabled);
+  const metronomeVolume = useDawStore((s) => s.metronomeVolume);
   const lowLatencyMode = useDawStore((s) => s.lowLatencyMode);
   const monoCheck = useDawStore((s) => s.monoCheck);
   const refActiveB = useDawStore((s) => s.referenceTrack.activeB);
@@ -90,6 +91,7 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
   const toggleRecord = useDawStore((s) => s.toggleRecord);
   const toggleLoop = useDawStore((s) => s.toggleLoop);
   const toggleMetronome = useDawStore((s) => s.toggleMetronome);
+  const setMetronomeVolume = useDawStore((s) => s.setMetronomeVolume);
   const recordTarget = useDawStore(recordDestination);
   const toggleLowLatency = useDawStore((s) => s.toggleLowLatency);
   const toggleMonoCheck = useDawStore((s) => s.toggleMonoCheck);
@@ -780,20 +782,33 @@ export const TopControlBar: React.FC<{ riff?: React.ReactNode }> = ({ riff }) =>
             <Repeat className="w-3.5 h-3.5" />
           </button>
           <RecordingControls />
-          <button
-            type="button"
-            aria-label="Metronome Click"
-            aria-pressed={metronomeEnabled}
-            title="Toggle Metronome Click (K)"
-            onClick={toggleMetronome}
-            className={`h-7 px-2 text-[10px] font-medium rounded-[4px] transition-colors duration-150 whitespace-nowrap shrink-0 ${
-              metronomeEnabled
-                ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)]'
-                : 'text-studio-muted hover:text-[#D5D8E0]'
-            }`}
-          >
-            Click
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              aria-label="Metronome Click"
+              aria-pressed={metronomeEnabled}
+              title="Toggle Metronome Click (K)"
+              onClick={toggleMetronome}
+              className={`h-7 px-2 text-[10px] font-medium rounded-[4px] transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                metronomeEnabled
+                  ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)]'
+                  : 'text-studio-muted hover:text-[#D5D8E0]'
+              }`}
+            >
+              Click
+            </button>
+            <input
+              type="range"
+              aria-label="Metronome click level"
+              title={`Metronome click level: ${Math.round(metronomeVolume * 100)}%`}
+              min={0}
+              max={1.5}
+              step={0.05}
+              value={metronomeVolume}
+              onChange={(e) => setMetronomeVolume(parseFloat(e.target.value))}
+              className="mono-slider w-11 shrink-0"
+            />
+          </div>
         </div>
         {riff}
       </div>

@@ -151,6 +151,7 @@ fn transport_command(state: State<'_, AppState>, action: String, value: Option<f
         "seek" => state.engine.send(EngineCommand::SeekBeats(value.unwrap_or(0.0))),
         "bpm" => state.engine.send(EngineCommand::SetBpm(value.unwrap_or(120.0))),
         "metronome" => state.engine.send(EngineCommand::SetMetronome(value.unwrap_or(0.0) > 0.5)),
+        "metronome_gain" => state.engine.send(EngineCommand::SetMetronomeGain(value.unwrap_or(1.0) as f32)),
         "low_latency" => state.engine.send(EngineCommand::SetLowLatency(value.unwrap_or(0.0) > 0.5)),
         "mono_check" => state.engine.send(EngineCommand::SetMonoCheck(value.unwrap_or(0.0) > 0.5)),
         _ => {}

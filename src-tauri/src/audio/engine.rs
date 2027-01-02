@@ -195,6 +195,8 @@ pub struct EngineRegionSpec {
     pub fade_in_beats: f64,
     pub fade_out_beats: f64,
     pub muted: bool,
+    #[serde(default)]
+    pub reversed: bool,
     pub wav_path: Option<String>,
     pub active_gates: Vec<(f64, f64)>,
     pub take_segments: Vec<EngineCompSegment>,
@@ -295,6 +297,7 @@ pub struct PreparedRegion {
     pub fade_in_beats: f64,
     pub fade_out_beats: f64,
     pub muted: bool,
+    pub reversed: bool,
     pub audio: Option<Arc<DecodedAudio>>,
     pub active_gates: Vec<(f64, f64)>,
     pub take_segments: Vec<PreparedTakeSegment>,
@@ -392,6 +395,7 @@ pub enum EngineCommand {
         end_beat: f64,
     },
     SetMetronome(bool),
+    SetMetronomeGain(f32),
     SetLowLatency(bool),
     SetMonoCheck(bool),
     SetReferenceMode {
@@ -499,15 +503,25 @@ impl PreparedRegion {
         {
             return None;
         }
+        let seg_beat = if self.reversed {
+            (self.duration_beats - beat).clamp(0.0, self.duration_beats)
+        } else {
+            beat
+        };
         let (buf, lead) = self.take_segments.iter()
-            .find(|seg| beat >= seg.start_beat && beat < seg.end_beat)
+            .find(|seg| seg_beat >= seg.start_beat && seg_beat < seg.end_beat)
             .and_then(|seg| seg.audio.as_ref().map(|audio| (audio, seg.source_lead_beats)))
             .or_else(|| self.audio.as_ref().map(|audio| (audio, 0.0)))?;
         let shape = self.fade_shape;
         let (source, fade) = shape.sample(beat, self.duration_beats, self.fade_in_beats, self.fade_out_beats);
+        let source_beat = if self.reversed {
+            (self.duration_beats - source).clamp(0.0, self.duration_beats)
+        } else {
+            source
+        };
         let spb = buf.sample_rate as f64 * 60.0 / bpm;
         let origin = (self.offset_beats + lead) * spb;
-        let pos = origin + source * spb;
+        let pos = origin + source_beat * spb;
         let weight = |distance: f64, length: f64| if length > distance && length > 0.0 {
             1.0 - distance / length
         } else { 0.0 };
@@ -624,6 +638,7 @@ pub struct RtProcessor {
     loop_start: f64,
     loop_end: f64,
     metronome: bool,
+    metronome_gain: f32,
     low_latency: bool,
     mono_check: bool,
     ref_b: bool,
@@ -740,6 +755,7 @@ impl RtProcessor {
             loop_start: 0.0,
             loop_end: 32.0,
             metronome: false,
+            metronome_gain: 1.0,
             low_latency: false,
             mono_check: false,
             ref_b: false,
@@ -931,6 +947,7 @@ impl RtProcessor {
                 self.loop_end = end_beat.max(self.loop_start + 0.0625);
             }
             EngineCommand::SetMetronome(m) => self.metronome = m,
+            EngineCommand::SetMetronomeGain(g) => self.metronome_gain = g.clamp(0.0, 1.5),
             EngineCommand::SetLowLatency(ll) => {
                 self.low_latency = ll;
                 for rack in &mut self.racks {
@@ -1456,7 +1473,8 @@ impl RtProcessor {
                     let env = (-click_t * 145.0).exp();
                     let click = (click_t * freq * std::f32::consts::TAU).sin()
                         * env
-                        * if is_downbeat { 0.44 } else { 0.30 };
+                        * if is_downbeat { 0.44 } else { 0.30 }
+                        * self.metronome_gain;
                     self.master_l[i] += click;
                     self.master_r[i] += click;
                 }
@@ -2479,6 +2497,7 @@ impl AudioEngineHandle {
                     fade_in_beats: r.fade_in_beats.max(0.0),
                     fade_out_beats: r.fade_out_beats.max(0.0),
                     muted: r.muted,
+                    reversed: r.reversed,
                     audio: primary_audio,
                     active_gates: r.active_gates.clone(),
                     take_segments,
@@ -3133,6 +3152,7 @@ mod tests {
                     fade_in_beats: 0.0,
                     fade_out_beats: 0.0,
                     muted: false,
+                    reversed: false,
                     audio: Some(Arc::clone(&decoded)),
                     active_gates: Vec::new(),
                     take_segments: Vec::new(),
@@ -3150,6 +3170,7 @@ mod tests {
                     fade_in_beats: 0.0,
                     fade_out_beats: 0.0,
                     muted: false,
+                    reversed: false,
                     audio: Some(decoded),
                     active_gates: Vec::new(),
                     take_segments: Vec::new(),
@@ -3317,6 +3338,7 @@ mod tests {
                     fade_in_beats: 0.0,
                     fade_out_beats: 0.0,
                     muted: false,
+                    reversed: false,
                     audio: Some(decoded),
                     active_gates: Vec::new(),
                     take_segments: Vec::new(),
@@ -3334,6 +3356,7 @@ mod tests {
                     fade_in_beats: 0.0,
                     fade_out_beats: 0.0,
                     muted: false,
+                    reversed: false,
                     audio: None,
                     active_gates: Vec::new(),
                     take_segments: Vec::new(),
@@ -3446,6 +3469,51 @@ mod clip_fade_tests {
         assert!((shape.sample(dt,4.0,1.0,1.0).0/dt-2.0).abs()<0.001);
         assert!(((4.0-shape.sample(4.0-dt,4.0,1.0,1.0).0)/dt-0.5).abs()<0.001);
         assert_eq!(shape.sample(2.0,4.0,1.0,1.0),(2.0,1.0));
+    }
+
+    #[test]
+    fn reversed_prepared_region_reads_audio_backwards_with_forward_fades() {
+        use std::sync::Arc;
+        use super::{DecodedAudio, PreparedRegion};
+
+        // 2 beats at 120 BPM @ 100 Hz -> 100 frames (ramp 0.0..0.99)
+        let frames = 100;
+        let samples: Vec<f32> = (0..frames).map(|i| i as f32 / frames as f32).collect();
+        let audio = Arc::new(DecodedAudio {
+            sample_rate: 100,
+            left: samples.clone(),
+            right: samples,
+            duration_seconds: 1.0,
+        });
+        let fwd = PreparedRegion {
+            id: "r_fwd".to_string(),
+            track_index: 0,
+            is_midi: false,
+            start_beat: 0.0,
+            duration_beats: 2.0,
+            offset_beats: 0.0,
+            clip_gain_lin: 1.0,
+            fade_shape: FadeShape::default(),
+            fade_in_beats: 0.0,
+            fade_out_beats: 0.0,
+            muted: false,
+            reversed: false,
+            audio: Some(Arc::clone(&audio)),
+            active_gates: Vec::new(),
+            take_segments: Vec::new(),
+            midi_notes: Vec::new(),
+        };
+        let rev = PreparedRegion {
+            id: "r_rev".to_string(),
+            reversed: true,
+            ..fwd.clone()
+        };
+        let a = fwd.audio_sample(0.5, 120.0).unwrap().0;
+        let b = rev.audio_sample(1.5, 120.0).unwrap().0;
+        assert!((a - b).abs() < 1e-4, "expected mirrored level at 0.5 vs 1.5, got {a} vs {b}");
+        let start_rev = rev.audio_sample(0.1, 120.0).unwrap().0;
+        let end_rev = rev.audio_sample(1.9, 120.0).unwrap().0;
+        assert!(start_rev > end_rev, "expected reversed ramp to descend from start ({start_rev}) to end ({end_rev})");
     }
 }
 

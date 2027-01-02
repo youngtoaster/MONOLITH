@@ -1,5 +1,7 @@
 import React, { useEffect, useRef } from 'react';
-import { FolderOpen, Power, SlidersHorizontal, X } from 'lucide-react';
+import { FolderOpen, Power, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { STOCK_PLUGIN_CATALOG } from '../data/defaultSession';
+import type { StockPluginKind } from '../types/daw';
 import { engineBridge } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import { STREAMING_LUFS_PRESETS, clamp, formatDb } from '../utils/dawMath';
@@ -23,6 +25,8 @@ export const MasterRackView: React.FC = () => {
   const pickAndLoadReferenceTrack = useDawStore((s) => s.pickAndLoadReferenceTrack);
   const togglePluginBypass = useDawStore((s) => s.togglePluginBypass);
   const openPluginWindow = useDawStore((s) => s.openPluginWindow);
+  const addStockPlugin = useDawStore((s) => s.addStockPlugin);
+  const removePlugin = useDawStore((s) => s.removePlugin);
   const setPluginParam = useDawStore((s) => s.setPluginParam);
   const showToast = useDawStore((s) => s.showToast);
 
@@ -228,9 +232,25 @@ export const MasterRackView: React.FC = () => {
             <span className="text-[10.5px] font-semibold text-studio-ink">Master Bus Chain</span>
             <span className="font-mono text-[9px] text-studio-muted">32-bit Float Rust</span>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <button className="hw-keycap rounded px-2 py-1 text-xs" onClick={() => useDawStore.getState().setPluginManagerModalOpen(true, masterTrack.id)}>Add plug-in</button>
-            <button className="hw-keycap rounded px-2 py-1 text-xs" onClick={() => useDawStore.getState().setExportModalOpen(true)}>Export mix…</button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <select
+              aria-label="Add stock plug-in to Master Bus"
+              value=""
+              onChange={(e) => {
+                const kind = e.target.value as StockPluginKind;
+                if (kind) addStockPlugin(masterTrack.id, kind);
+              }}
+              className="hw-well border border-white/[0.08] rounded px-1.5 h-6 text-[10px] text-[#E59A3C] max-w-[130px]"
+            >
+              <option value="" disabled>+ Stock FX…</option>
+              {STOCK_PLUGIN_CATALOG.map((entry) => (
+                <option key={entry.kind} value={entry.kind}>
+                  {entry.name} ({entry.category})
+                </option>
+              ))}
+            </select>
+            <button className="hw-keycap rounded px-2 h-6 text-[10px]" onClick={() => useDawStore.getState().setPluginManagerModalOpen(true, masterTrack.id)}>3rd-Party…</button>
+            <button className="hw-keycap rounded px-2 h-6 text-[10px]" onClick={() => useDawStore.getState().setExportModalOpen(true)}>Export mix…</button>
           </div>
           <div className="hw-well rounded-[4px] p-1 flex flex-col gap-1">
             {masterTrack.inserts.map((plg) => (
@@ -262,6 +282,15 @@ export const MasterRackView: React.FC = () => {
                   {plg.mode === 'MidSide' ? 'M/S' : plg.mode === 'DualMono' ? 'D/M' : 'ST'}
                 </span>
                 <SlidersHorizontal className="w-2.5 h-2.5 text-[#696E7B] shrink-0" />
+                <button
+                  type="button"
+                  aria-label={`Remove master ${plg.name}`}
+                  title={`Remove ${plg.name}`}
+                  onClick={() => removePlugin(masterTrack.id, plg.id)}
+                  className="text-[#696E7B] hover:text-[#F06C76] transition-colors shrink-0"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
               </div>
             ))}
           </div>

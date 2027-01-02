@@ -182,6 +182,7 @@ export interface MixSessionSyncPayload {
     fade_in_beats: number;
     fade_out_beats: number;
     muted: boolean;
+    reversed?: boolean;
     wav_path: string | null;
     active_gates: Array<[number, number]>;
     take_segments: Array<{
@@ -364,6 +365,7 @@ export function buildSyncPayload(
         fade_in_beats: r.fadeInBeats,
         fade_out_beats: r.fadeOutBeats,
         muted: r.muted || !!(r.trimmedAudio?.activeGates?.length && !r.activeGates?.length),
+        reversed: !!r.reversed,
         wav_path: r.wavPath ?? null,
         active_gates: r.activeGates ?? [],
         take_segments: takeSegments,

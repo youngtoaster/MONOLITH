@@ -178,6 +178,7 @@ export interface TimelineRegion {
   crossfadeOutBeats: number;
   color: string;
   muted: boolean;
+  reversed?: boolean;
   wavPath?: string;
   peakCachePath?: string;
   bwfOriginSample?: number;

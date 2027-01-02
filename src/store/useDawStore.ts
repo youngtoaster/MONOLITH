@@ -73,6 +73,7 @@ import {
   calculateTapTempo,
   clamp,
   computeStripSilenceSegments,
+  dbToFaderNorm,
   generateDeterministicPeaks,
   parseMonoProjectBundle,
   snapToStepBeats,
@@ -179,6 +180,7 @@ interface DawState {
   recallMix: (id: string) => void;
   removeNotebookItem: (kind: 'sections' | 'mixes', id: string) => void;
   metronomeEnabled: boolean;
+  metronomeVolume: number;
   countInEnabled: boolean;
   countInBars: number;
   midiInputTiming: MidiInputTiming;
@@ -326,6 +328,7 @@ interface DawState {
   toggleLoop: () => void;
   setLoopRange: (startBeat: number, endBeat: number) => void;
   toggleMetronome: () => void;
+  setMetronomeVolume: (gain: number) => void;
   toggleCountIn: () => void;
   toggleLowLatency: () => void;
   toggleMonoCheck: () => void;
@@ -447,6 +450,7 @@ interface DawState {
   toggleTrackAutomationVisible: (trackId: string) => void;
   upsertAutomationPoint: (trackId: string, beat: number, value: number) => void;
   removeAutomationPoint: (trackId: string, pointId: string) => void;
+  clearTrackAutomation: (trackId: string) => void;
   addSend: (trackId: string, targetBusId: string) => void;
   updateSend: (trackId: string, sendId: string, patch: { levelDb?: number; preFader?: boolean; enabled?: boolean }) => void;
   removeSend: (trackId: string, sendId: string) => void;
@@ -478,6 +482,8 @@ interface DawState {
   duplicateRegion: (regionId: string) => void;
   deleteRegion: (regionId: string) => void;
   applyStripSilence: (regionId: string, thresholdDb: number) => void;
+  toggleReverseRegion: (regionId: string) => void;
+  normalizeRegion: (regionId: string) => void;
   setCompSegmentTake: (regionId: string, segmentId: string, takeId: string) => void;
   swipeCompRange: (regionId: string, takeId: string, startBeat: number, endBeat: number) => void;
   toggleTakeFolderExpanded: (regionId: string) => void;
@@ -700,6 +706,7 @@ export const useDawStore = create<DawState>((set, get) => {
   // not safe to snapshot until the native recorder has drained and decoded it.
   let finalizingTake: Promise<boolean> | null = null;
   let pendingStop: { bundleDir: string; wavRel: string; trackId: string; bpm: number } | null = null;
+  let midiCountInTimer: number | null = null;
   const recordingBlocker = () => {
     if (get().recordingFailure) return 'Review the recording error before continuing.';
     if (get().isRecording || recordingBusy()) return 'Stop recording and let the take finish before continuing.';
@@ -1220,6 +1227,7 @@ export const useDawStore = create<DawState>((set, get) => {
     }
   },
   metronomeEnabled: false,
+  metronomeVolume: 1,
   countInEnabled: true,
   countInBars: 1,
   midiInputTiming: loadMidiInputTiming(),
@@ -2687,6 +2695,12 @@ export const useDawStore = create<DawState>((set, get) => {
 
   stop: () => {
     if (finalizingTake) return;
+    if (midiCountInTimer !== null && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+      window.clearTimeout(midiCountInTimer);
+      midiCountInTimer = null;
+      engineBridge.sendTransport('metronome', get().metronomeEnabled ? 1 : 0);
+      set({ recordingTransition: false });
+    }
     // Release the piano's own gates before sending transport Stop. Even a
     // dropped transport command cannot leave an old preview alive.
     set(s => ({ pianoAuditionStopRevision: s.pianoAuditionStopRevision + 1 }));
@@ -2947,6 +2961,48 @@ export const useDawStore = create<DawState>((set, get) => {
         get().showToast(`Arm ${target.name} or route MIDI to ${armedMidi.name} before recording.`);
         return;
       }
+      if (
+        isTauriRuntime() &&
+        state.countInEnabled &&
+        typeof window !== 'undefined' &&
+        typeof window.setTimeout === 'function' &&
+        typeof window.clearTimeout === 'function'
+      ) {
+        const preRollBeats = Math.max(1, state.timeSigNum * state.countInBars);
+        const preRollStart = Math.max(0, startBeat - preRollBeats);
+        const preRollMs = Math.max(120, (preRollBeats * 60_000) / Math.max(30, state.bpm));
+        if (midiCountInTimer !== null) {
+          window.clearTimeout(midiCountInTimer);
+          midiCountInTimer = null;
+        }
+        set({ recordingTransition: true, isPlaying: true });
+        engineBridge.setPlayheadBeats(preRollStart);
+        engineBridge.sendTransport('metronome', 1);
+        engineBridge.sendTransport('play');
+        get().showToast(`Pre-roll (${preRollBeats} beats) → Recording MIDI on ${target.name}`);
+        midiCountInTimer = window.setTimeout(() => {
+          midiCountInTimer = null;
+          const liveState = get();
+          engineBridge.sendTransport('metronome', liveState.metronomeEnabled ? 1 : 0);
+          if (!liveState.isPlaying || !liveState.recordingTransition) {
+            set({ recordingTransition: false });
+            return;
+          }
+          engineBridge.setPlayheadBeats(startBeat);
+          liveState.updateMidiRouting({ activeTrackId: target.id });
+          set({
+            ...recordMidiAtBeat(liveState, target, startBeat, midiTake),
+            tracks: armOnly(liveState.tracks, target.id),
+            isPlaying: true,
+            isRecording: true,
+            recordingTransition: false,
+            activeRecordTrackId: target.id,
+          });
+          scheduleEngineSync(true);
+          get().showToast(`Recording live MIDI on ${target.name}`);
+        }, preRollMs);
+        return;
+      }
       // Route this take without changing the user's MIDI input settings.
       get().updateMidiRouting({ activeTrackId: target.id });
       set({
@@ -3079,6 +3135,12 @@ export const useDawStore = create<DawState>((set, get) => {
     const next = !get().metronomeEnabled;
     set({ metronomeEnabled: next });
     engineBridge.sendTransport('metronome', next ? 1 : 0);
+  },
+
+  setMetronomeVolume: (gain) => {
+    const clean = clamp(Math.round(gain * 100) / 100, 0, 1.5);
+    set({ metronomeVolume: clean });
+    engineBridge.sendTransport('metronome_gain', clean);
   },
 
   setMidiInputTiming: timing => {
@@ -3796,13 +3858,35 @@ export const useDawStore = create<DawState>((set, get) => {
       state.selectedTrackIds.length > 1 && state.selectedTrackIds.includes(trackId)
         ? new Set(state.selectedTrackIds)
         : null;
+    const writeAuto = state.isPlaying;
+    const maxBeats = Math.max(state.totalBars * state.timeSigNum, 256);
+    const liveBeat = Math.round(clamp(engineBridge.getLatestFrame().playheadBeats, 0, maxBeats) * 4) / 4;
+    const writeTrackAuto = (t: Track, nextDb: number) => {
+      if (!writeAuto || (t.automationMode !== 'Touch' && t.automationMode !== 'Latch')) {
+        return { automationLanes: t.automationLanes, showAutomation: t.showAutomation };
+      }
+      const autoVal = clamp(Math.round(dbToFaderNorm(nextDb) * 100) / 100, 0, 1);
+      const lane = t.automationLanes[0] ?? { param: 'volume' as const, visible: true, points: [] };
+      const existingIdx = lane.points.findIndex((p) => Math.abs(p.beat - liveBeat) < 0.2);
+      const nextPoints =
+        existingIdx >= 0
+          ? lane.points.map((p, i) => (i === existingIdx ? { ...p, value: autoVal } : p))
+          : [...lane.points, { id: `ap_${Date.now()}_${Math.random()}`, beat: liveBeat, value: autoVal }].sort(
+              (a, b) => a.beat - b.beat,
+            );
+      return {
+        automationLanes: [{ ...lane, visible: true, points: nextPoints }, ...t.automationLanes.slice(1)],
+        showAutomation: true,
+      };
+    };
     withHistory(
       `Adjust Fader (${target.name})`,
       () => {
         set((s) => ({
           tracks: s.tracks.map((t) => {
             if (t.id === trackId) {
-              const updated = { ...t, faderDb: clean };
+              const autoPatch = writeTrackAuto(t, clean);
+              const updated = { ...t, faderDb: clean, ...autoPatch };
               engineBridge.sendTrackChannel(updated);
               return updated;
             }
@@ -3810,9 +3894,12 @@ export const useDawStore = create<DawState>((set, get) => {
               (multiBatch && multiBatch.has(t.id) && t.kind !== 'master') ||
               (target.groupId && t.groupId === target.groupId && t.kind === target.kind)
             ) {
+              const nextDb = clamp(Math.round((t.faderDb + delta) * 10) / 10, -72, 6);
+              const autoPatch = writeTrackAuto(t, nextDb);
               const updated = {
                 ...t,
-                faderDb: clamp(Math.round((t.faderDb + delta) * 10) / 10, -72, 6),
+                faderDb: nextDb,
+                ...autoPatch,
               };
               engineBridge.sendTrackChannel(updated);
               return updated;
@@ -3885,7 +3972,8 @@ export const useDawStore = create<DawState>((set, get) => {
   },
 
   upsertAutomationPoint: (trackId, beat, value) => {
-    const cleanBeat = Math.round(clamp(beat, 0, 64) * 4) / 4;
+    const maxBeats = Math.max(get().totalBars * get().timeSigNum, 256);
+    const cleanBeat = Math.round(clamp(beat, 0, maxBeats) * 4) / 4;
     const cleanVal = clamp(Math.round(value * 100) / 100, 0, 1);
     withHistory(
       'Edit Automation Curve',
@@ -3929,6 +4017,36 @@ export const useDawStore = create<DawState>((set, get) => {
         }),
       }));
     });
+  },
+
+  clearTrackAutomation: (trackId) => {
+    const track = get().tracks.find((item) => item.id === trackId);
+    if (!track) return;
+    const maxBeats = Math.max(get().totalBars * get().timeSigNum, 256);
+    const baseVal = clamp(Math.round(dbToFaderNorm(track.faderDb) * 100) / 100, 0, 1);
+    withHistory(`Clear Automation (${track.name})`, () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) => {
+          if (t.id !== trackId) return t;
+          const lane = t.automationLanes[0] ?? { param: 'volume' as const, visible: true, points: [] };
+          return {
+            ...t,
+            automationLanes: [
+              {
+                ...lane,
+                points: [
+                  { id: `ap_reset_start_${Date.now()}`, beat: 0, value: baseVal },
+                  { id: `ap_reset_end_${Date.now() + 1}`, beat: maxBeats, value: baseVal },
+                ],
+              },
+              ...t.automationLanes.slice(1),
+            ],
+          };
+        }),
+      }));
+    });
+    scheduleEngineSync();
+    get().showToast(`Reset volume automation on ${track.name}`);
   },
 
   addSend: (trackId, targetBusId) => {
@@ -4873,6 +4991,41 @@ export const useDawStore = create<DawState>((set, get) => {
     });
     scheduleEngineSync(true);
     get().showToast(`Strip Silence isolated ${phrases.length} vocal phrases (${thresholdDb} dB gate)`);
+  },
+
+  toggleReverseRegion: (regionId) => {
+    const r = get().regions.find((item) => item.id === regionId && item.kind === 'audio');
+    if (!r) return;
+    const nextReversed = !r.reversed;
+    withHistory(nextReversed ? `Reverse "${r.name}"` : `Restore "${r.name}"`, () => {
+      set((s) => ({
+        regions: s.regions.map((item) => (item.id === regionId ? { ...item, reversed: nextReversed } : item)),
+        hasUnsavedChanges: true,
+      }));
+    });
+    scheduleEngineSync(true);
+    get().showToast(nextReversed ? `Reversed "${r.name}"` : `Restored forward playback on "${r.name}"`);
+  },
+
+  normalizeRegion: (regionId) => {
+    const r = get().regions.find((item) => item.id === regionId && item.kind === 'audio');
+    if (!r || !r.peaks || r.peaks.length === 0) return;
+    const maxPeak = r.peaks.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+    if (maxPeak < 0.0001) {
+      get().showToast('Clip is silent — cannot normalize');
+      return;
+    }
+    const targetLin = Math.pow(10, -1 / 20);
+    const rawGainDb = 20 * Math.log10(targetLin / maxPeak);
+    const nextGainDb = clamp(Math.round(rawGainDb * 10) / 10, -18, 18);
+    withHistory(`Normalize "${r.name}" (-1.0 dBFS)`, () => {
+      set((s) => ({
+        regions: s.regions.map((item) => (item.id === regionId ? { ...item, clipGainDb: nextGainDb } : item)),
+        hasUnsavedChanges: true,
+      }));
+    });
+    scheduleEngineSync(true);
+    get().showToast(`Normalized "${r.name}" (${nextGainDb >= 0 ? '+' : ''}${nextGainDb.toFixed(1)} dB to -1.0 dBFS)`);
   },
 
   setCompSegmentTake: (regionId, segmentId, takeId) =>

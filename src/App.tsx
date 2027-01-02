@@ -236,12 +236,32 @@ export function App() {
         }
         e.preventDefault();
         if (!e.repeat) st.rewind();
-      } else if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      } else if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
         if (!e.repeat) st.toggleLoop();
-      } else if (e.key.toLowerCase() === 'k' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      } else if (e.key.toLowerCase() === 'k' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
         if (!e.repeat) st.toggleMetronome();
-      } else if (e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      } else if (e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
         if (!e.repeat) st.toggleRecord();
+      } else if (e.key.toLowerCase() === 'm' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        if (!e.repeat && st.selectedTrackId) {
+          e.preventDefault();
+          st.toggleTrackMuteLinked(st.selectedTrackId);
+        }
+      } else if (e.key.toLowerCase() === 's' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        if (!e.repeat && st.selectedTrackId) {
+          e.preventDefault();
+          st.toggleTrackSolo(st.selectedTrackId);
+        }
+      } else if ((e.key === ',' || e.key === '.') && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        const delta = (e.key === '.' ? 1 : -1) * Math.max(1, st.timeSigNum);
+        const cur = engineBridge.getLatestFrame().playheadBeats;
+        st.seekToBeat(Math.max(0, Math.min(st.totalBars * st.timeSigNum, cur + delta)));
+      } else if ((e.key === 'd' || e.key === 'D') && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+        if (st.selectedRegionIds.length > 0 || st.selectedRegionId) {
+          e.preventDefault();
+          if (!e.repeat) st.duplicateSelectedRegions();
+        }
       } else if ((e.key === 't' || e.key === 'T') && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         const st = useDawStore.getState();

@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.4.3
+
+- Removed the 64-beat automation ceiling so volume automation scales cleanly across the entire arrangement, added live **Touch / Latch** fader automation recording during playback, and added a **Reset** control in the track automation header.
+- Added non-destructive **Reverse Audio** (`Shift+R` / Waveform Editor & clip menu) and one-click peak **Normalize (-1.0 dBFS)** (`Shift+N` / Waveform Editor & clip menu) with mirrored waveform display and matching Rust live playback and offline mix export.
+- Added a direct **+ Stock FX…** insert selector and per-slot **Remove** controls inside the **Master Bus Chain** (`MasterRackView`).
+- Added a real-time **Metronome Click Level** (`0–150%`) slider beside `Click` wired directly to the Rust audio engine, plus **Pre-roll Count-In** support when starting MIDI recording on desktop.
+- Added global DAW shortcuts for selected track **Mute (`M`)**, **Solo (`S`)**, bar-by-bar **Step Back/Forward (`,` / `.`)**, and **Duplicate Clip (`Ctrl/Cmd+D`)**.
+
 ## 3.4.2
 
 - Made cross-track clip drag-and-drop hit full track rows cleanly (even over expanded automation lanes or row borders), added live destination lane highlighting, and surfaced a clear notice when dropping onto an incompatible track kind.

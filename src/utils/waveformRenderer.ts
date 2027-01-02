@@ -19,6 +19,7 @@ export interface WaveformDrawOptions {
   viewStartRatio?: number;
   viewEndRatio?: number;
   selected?: boolean;
+  reversed?: boolean;
   showDbGrid?: boolean;
   highContrastClip?: boolean;
   verticalScale?: number;
@@ -138,11 +139,11 @@ export function drawWaveformEnvelope(opts: WaveformDrawOptions): void {
 
   for (let i = 0; i < targetCount; i++) {
     const normX = targetCount === 1 ? 0 : i / (targetCount - 1);
-    const clipRatio = hasDetail
-      ? vStart + normX * (vEnd - vStart) // detail may already cover the visible view slice if extracted for vStart..vEnd
-      : vStart + normX * (vEnd - vStart);
+    const clipRatio = vStart + normX * (vEnd - vStart);
     const beatPos = clipRatio * beats;
     const fade = computeFadeGain(beatPos, beats, fadeInBeats, fadeOutBeats, opts.fadeInCurve, opts.fadeOutCurve,opts.fadeInMode,opts.fadeOutMode);
+    const sampleNormX = opts.reversed ? 1 - normX : normX;
+    const sampleRatio = opts.reversed ? 1 - clipRatio : clipRatio;
 
     let maxV: number;
     let minV: number;
@@ -151,7 +152,7 @@ export function drawWaveformEnvelope(opts: WaveformDrawOptions): void {
     if (hasDetail) {
       // Sample detail arrays linearly across [0..detail.length - 1]
       const arrLen = detail.maxPeaks.length;
-      const pos = normX * (arrLen - 1);
+      const pos = sampleNormX * (arrLen - 1);
       const i0 = Math.floor(pos);
       const i1 = Math.min(arrLen - 1, i0 + 1);
       const frac = pos - i0;
@@ -160,7 +161,7 @@ export function drawWaveformEnvelope(opts: WaveformDrawOptions): void {
       rmsV = detail.rmsPeaks[i0] * (1 - frac) + detail.rmsPeaks[i1] * frac;
     } else {
       const src = fallbackPeaks!;
-      const pos = clipRatio * (src.length - 1);
+      const pos = sampleRatio * (src.length - 1);
       const i0 = Math.floor(pos);
       const i1 = Math.min(src.length - 1, i0 + 1);
       const frac = pos - i0;

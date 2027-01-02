@@ -1,7 +1,7 @@
 import { visibleTransients } from '../engine/importedAudioWindow';
 import { drawFadeEdges } from '../utils/waveformRenderer';
 import React, { useEffect, useRef, useState } from 'react';
-import { Activity, RotateCcw, Scissors, SlidersHorizontal, ZoomIn, ZoomOut } from 'lucide-react';
+import { Activity, ArrowLeftRight, Gauge, RotateCcw, Scissors, SlidersHorizontal, ZoomIn, ZoomOut } from 'lucide-react';
 import { VocalCompLanes } from './VocalCompLanes';
 import { engineBridge } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
@@ -17,6 +17,8 @@ export const WaveformEditor: React.FC = () => {
   const selectRegion = useDawStore((s) => s.selectRegion);
   const updateRegion = useDawStore((s) => s.updateRegion);
   const applyStripSilence = useDawStore((s) => s.applyStripSilence);
+  const toggleReverseRegion = useDawStore((s) => s.toggleReverseRegion);
+  const normalizeRegion = useDawStore((s) => s.normalizeRegion);
   const openFindBpmForRegion = useDawStore((s) => s.openFindBpmForRegion);
 
   const audioRegions = regions.filter((r) => r.kind === 'audio');
@@ -72,9 +74,11 @@ export const WaveformEditor: React.FC = () => {
     }
     let cancelled = false;
     setWaveDetail(null);
+    const detailStart = region.reversed ? 1 - viewEnd : viewStart;
+    const detailEnd = region.reversed ? 1 - viewStart : viewEnd;
     const timer = window.setTimeout(() => {
       void engineBridge
-        .getRegionWaveform(region, bpm, currentBundleDir, 1800, viewStart, viewEnd)
+        .getRegionWaveform(region, bpm, currentBundleDir, 1800, detailStart, detailEnd)
         .then((detail) => {
           if (!cancelled) setWaveDetail(detail);
         })
@@ -185,6 +189,7 @@ export const WaveformEditor: React.FC = () => {
       viewStartRatio: viewStart,
       viewEndRatio: viewEnd,
       selected: true,
+      reversed: region.reversed,
       showDbGrid: true,
       segmentColorAtBeat: region.takeFolder
         ? (beatPos) => {
@@ -294,6 +299,31 @@ export const WaveformEditor: React.FC = () => {
           >
             <Activity className="w-3 h-3" />
             <span>Find BPM &amp; Key</span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={!!region.reversed}
+            title="Toggle non-destructive reverse audio playback"
+            onClick={() => toggleReverseRegion(region.id)}
+            className={`h-6 px-2 flex items-center gap-1 text-[10px] font-medium rounded-[4px] transition-colors whitespace-nowrap ${
+              region.reversed
+                ? 'bg-[#38B2C4]/18 text-[#69CDDC] shadow-[inset_0_0_0_1px_rgba(56,178,196,0.35)]'
+                : 'hw-well text-studio-muted hover:text-white'
+            }`}
+          >
+            <ArrowLeftRight className="w-3 h-3" />
+            <span>Reverse</span>
+          </button>
+
+          <button
+            type="button"
+            title="Normalize clip peak gain to -1.0 dBFS"
+            onClick={() => normalizeRegion(region.id)}
+            className="hw-well h-6 px-2 flex items-center gap-1 text-[10px] font-medium rounded-[4px] text-studio-muted hover:text-white transition-colors whitespace-nowrap"
+          >
+            <Gauge className="w-3 h-3 text-[#38B2C4]" />
+            <span>Normalize</span>
           </button>
         </div>
 

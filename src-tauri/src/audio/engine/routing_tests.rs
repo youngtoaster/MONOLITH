@@ -69,7 +69,7 @@ fn session(dir: &Path, reversed: bool, via_send: bool) -> MixSessionSyncPayload 
             id: "voice".into(), kind: "audio".into(), track_index: 0, start_beat: 0.0,
             duration_beats: 0.5, offset_beats: 0.0, clip_gain_db: 0.0,
             fade_shape: FadeShape::default(), fade_in_beats: 0.0, fade_out_beats: 0.0,
-            muted: false, wav_path: Some("voice.wav".into()),
+            muted: false, reversed: false, wav_path: Some("voice.wav".into()),
             active_gates: vec![], take_segments: vec![], midi_notes: vec![],
         }],
     }
