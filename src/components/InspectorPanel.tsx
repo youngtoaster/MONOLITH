@@ -1,14 +1,15 @@
 import {TrackPresetLibrary} from './TrackPresetLibrary';
-import { createPortal } from 'react-dom';
-import React, { useEffect, useRef, useState } from 'react';
-import { Activity, Copy, ExternalLink, Plus, Power, Trash2 } from 'lucide-react';
-import { STOCK_PLUGIN_CATALOG, SYNTH_PATCH_CATALOG } from '../data/defaultSession';
+import React, { useEffect, useState } from 'react';
+import { Activity, ArrowDown, ArrowUp, ClipboardPaste, Copy, CopyPlus, ExternalLink, Plus, Power, Save, Trash2 } from 'lucide-react';
+import { SYNTH_PATCH_CATALOG } from '../data/defaultSession';
 import { AUX_SIDECHAIN_LOOP, auxSidechainFeedbackSources, blockedAuxDestinations, supportsExternalSidechain } from '../engine/auxRouting';
 import { engineBridge } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import type { SynthPatch, Track } from '../types/daw';
 import { formatDb, formatPan } from '../utils/dawMath';
+import { pluginAccentColor } from '../utils/pluginMetadata';
 import { ChannelFader, LedMeterCanvas, RotaryKnob } from './HardwareControls';
+import { PluginPickerMenu } from './PluginPickerMenu';
 import { usePhoneViewport } from './usePhoneLayout';
 
 interface MiniStripProps {
@@ -23,12 +24,14 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
   const setTrackFaderLinked = useDawStore((s) => s.setTrackFaderLinked);
   const toggleTrackMuteLinked = useDawStore((s) => s.toggleTrackMuteLinked);
   const toggleTrackSolo = useDawStore((s) => s.toggleTrackSolo);
-  const addStockPlugin = useDawStore((s) => s.addStockPlugin);
-  const addExternalPlugin = useDawStore((s) => s.addExternalPlugin);
-  const externalPlugins = useDawStore((s) => s.externalPlugins);
-  const setPluginManagerModalOpen = useDawStore((s) => s.setPluginManagerModalOpen);
+  const copiedFxChain = useDawStore((s) => s.copiedFxChain);
   const togglePluginBypass = useDawStore((s) => s.togglePluginBypass);
   const removePlugin = useDawStore((s) => s.removePlugin);
+  const duplicatePlugin = useDawStore((s) => s.duplicatePlugin);
+  const movePluginStep = useDawStore((s) => s.movePluginStep);
+  const copyFxChain = useDawStore((s) => s.copyFxChain);
+  const pasteFxChain = useDawStore((s) => s.pasteFxChain);
+  const captureExternalPluginState = useDawStore((s) => s.captureExternalPluginState);
   const openPluginWindow = useDawStore((s) => s.openPluginWindow);
   const addSend = useDawStore((s) => s.addSend);
   const setTrackSynthPatch = useDawStore((s) => s.setTrackSynthPatch);
@@ -42,26 +45,7 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
   const phoneFaderHeight = phoneStudio
     ? (viewportHeight <= 520 || viewportWidth <= 360 ? 44 : viewportHeight <= 860 ? 56 : 72)
     : 88;
-  const [showAddMenu, setShowAddMenu] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-  const [position, setPosition] = useState({ left: 0, top: 0 });
-  useEffect(() => {
-    if (!showAddMenu) return;
-    const dismiss = (event: PointerEvent) => {
-      if (!menu.current?.contains(event.target as Node) && !trigger.current?.contains(event.target as Node)) setShowAddMenu(false);
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { setShowAddMenu(false); trigger.current?.focus(); }
-    };
-    document.addEventListener('pointerdown', dismiss);
-    document.addEventListener('keydown', escape);
-    return () => {
-      document.removeEventListener('pointerdown', dismiss);
-      document.removeEventListener('keydown', escape);
-    };
-  }, [showAddMenu]);
-  const [pluginFilter, setPluginFilter] = useState('');
+  const [pickerAnchor, setPickerAnchor] = useState<{ left: number; top: number; bottom: number } | null>(null);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
 
   const auxTracks = tracks.filter((t) => t.kind === 'aux');
@@ -155,107 +139,53 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
 
       {/* Inserts (Audio FX / Mastering Chain) */}
       <div className="px-1.5 py-2 border-b border-white/[0.05] flex flex-col gap-1.5">
-        <div className="flex items-center justify-between px-0.5">
-          <span className="text-[9px] text-studio-muted font-medium">Inserts</span>
+        <div className="flex items-center justify-between px-0.5 gap-1">
+          <span className="text-[9px] text-studio-muted font-medium">Inserts ({track.inserts.length})</span>
           {track.kind !== 'vca' && (
-            <div className="relative">
+            <div className="flex items-center gap-1">
+              {track.inserts.length > 0 && (
+                <button
+                  type="button"
+                  title="Copy track FX chain"
+                  aria-label={`Copy FX chain from ${track.name}`}
+                  onClick={() => copyFxChain(track.id)}
+                  className="w-4 h-4 flex items-center justify-center rounded-[3px] bg-white/[0.05] hover:bg-white/[0.12] text-studio-muted hover:text-white transition-colors"
+                >
+                  <Copy className="w-2.5 h-2.5" />
+                </button>
+              )}
+              {copiedFxChain && copiedFxChain.length > 0 && (
+                <button
+                  type="button"
+                  title={`Paste ${copiedFxChain.length} copied insert(s)`}
+                  aria-label={`Paste FX chain onto ${track.name}`}
+                  onClick={() => pasteFxChain(track.id)}
+                  className="w-4 h-4 flex items-center justify-center rounded-[3px] bg-[#38B2C4]/15 hover:bg-[#38B2C4]/25 text-[#7ADCE9] transition-colors"
+                >
+                  <ClipboardPaste className="w-2.5 h-2.5" />
+                </button>
+              )}
               <button
                 type="button"
                 aria-label={`Add insert plugin to ${track.name}`}
-                ref={trigger}
-                aria-expanded={showAddMenu}
+                aria-expanded={!!pickerAnchor}
                 onClick={(event) => {
+                  if (pickerAnchor) {
+                    setPickerAnchor(null);
+                    return;
+                  }
                   const rect = event.currentTarget.getBoundingClientRect();
-                  setPosition({ left: Math.max(4, Math.min(rect.left, window.innerWidth - 340)), top: Math.max(4, Math.min(rect.bottom + 4, window.innerHeight - 292)) });
-                  setShowAddMenu((v) => !v);
+                  setPickerAnchor({ left: rect.left, top: rect.top, bottom: rect.bottom });
                 }}
-                className="inspector-add-insert w-4 h-4 flex items-center justify-center rounded-[3px] bg-white/[0.06] hover:bg-white/[0.12] text-[#C8CCD6] transition-colors"
+                className="inspector-add-insert w-4 h-4 flex items-center justify-center rounded-[3px] bg-white/[0.08] hover:bg-[#38B2C4]/25 text-[#C8CCD6] hover:text-white transition-colors"
               >
                 <Plus className="w-2.5 h-2.5" />
               </button>
-              {showAddMenu && createPortal(
-                <div ref={menu} style={position} className="fixed w-[336px] max-w-[96vw] max-h-72 overflow-y-auto bg-studio-surface/95 backdrop-blur-md border border-white/[0.12] rounded-[6px] py-1 shadow-[0_14px_36px_rgba(0,0,0,0.75)] z-50">
-                  <div className="px-2 py-1 border-b border-white/[0.06]">
-                    <input
-                      type="text"
-                      value={pluginFilter}
-                      onChange={(e) => setPluginFilter(e.target.value)}
-                      placeholder="Filter stock or Waves/VST3..."
-                      className="hw-well w-full h-6 px-2 rounded-[4px] border border-white/[0.08] text-[9.5px] text-studio-ink placeholder:text-[#5E6472] outline-none"
-                    />
-                  </div>
-                  <div className="px-2.5 pt-1.5 pb-0.5 text-[8.5px] uppercase tracking-wider text-[#6F7585]">
-                    Monolith Stock DSP
-                  </div>
-                  {STOCK_PLUGIN_CATALOG.filter(
-                    (i) => !pluginFilter.trim() || i.name.toLowerCase().includes(pluginFilter.toLowerCase()),
-                  ).map((item) => (
-                    <button
-                      key={item.kind}
-                      type="button"
-                      onClick={() => {
-                        addStockPlugin(track.id, item.kind);
-                        setShowAddMenu(false);
-                        setPluginFilter('');
-                      }}
-                      className="w-full px-2.5 py-1 text-left text-[10.5px] text-studio-ink hover:bg-white/[0.07] flex items-center justify-between transition-colors"
-                    >
-                      <span className="truncate">{item.name}</span>
-                      <span className="text-[8.5px] text-[#6E7380] ml-1 shrink-0">{item.category}</span>
-                    </button>
-                  ))}
-                  <div className="px-2.5 pt-2 pb-0.5 border-t border-white/[0.06] flex items-center justify-between">
-                    <span className="text-[8.5px] uppercase tracking-wider text-[#E59A3C]">
-                      3rd-Party VST3 / CLAP
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowAddMenu(false);
-                        setPluginManagerModalOpen(true, track.id);
-                      }}
-                      className="text-[8.5px] text-[#7ADCE9] hover:underline"
-                    >
-                      Manager
-                    </button>
-                  </div>
-                  {externalPlugins.length === 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowAddMenu(false);
-                        setPluginManagerModalOpen(true, track.id);
-                      }}
-                      className="w-full px-2.5 py-1.5 text-left text-[10px] text-[#7ADCE9] hover:bg-white/[0.07]"
-                    >
-                      Scan Waves / VST3 / CLAP...
-                    </button>
-                  ) : (
-                    externalPlugins
-                      .filter(
-                        (p) =>
-                          !pluginFilter.trim() ||
-                          p.name.toLowerCase().includes(pluginFilter.toLowerCase()) ||
-                          p.vendor.toLowerCase().includes(pluginFilter.toLowerCase()),
-                      )
-                      .map((pl) => (
-                        <button
-                          key={pl.id}
-                          type="button"
-                          onClick={() => {
-                            addExternalPlugin(track.id, pl);
-                            setShowAddMenu(false);
-                            setPluginFilter('');
-                          }}
-                          className="w-full px-2.5 py-1 text-left text-[10.5px] text-studio-ink hover:bg-white/[0.07] flex items-center justify-between transition-colors"
-                        >
-                          <span className="truncate">{pl.name}</span>
-                          <span className="text-[8.5px] text-[#E59A3C] ml-1 shrink-0">{pl.vendor}</span>
-                        </button>
-                      ))
-                  )}
-                </div>, document.body
-              )}
+              <PluginPickerMenu
+                trackId={track.id}
+                anchorRect={pickerAnchor}
+                onClose={() => setPickerAnchor(null)}
+              />
             </div>
           )}
         </div>
@@ -263,56 +193,110 @@ const InspectorStrip: React.FC<MiniStripProps> = ({ track, isDestination = false
         <div className="hw-well rounded-[4px] p-1 flex flex-col gap-1 min-h-[54px]">
           {track.inserts.length === 0 ? (
             <div className="text-[9px] text-[#555A66] py-2.5 text-center">
-              {track.kind === 'vca' ? 'VCA Fader' : 'Empty'}
+              {track.kind === 'vca' ? 'VCA Fader' : 'Empty · Click + to add'}
             </div>
           ) : (
-            track.inserts.map((plg, idx) => (
-              <div
-                key={plg.id}
-                draggable
-                onDragStart={() => setDragIdx(idx)}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={() => {
-                  if (dragIdx !== null && dragIdx !== idx) {
-                    reorderPlugins(track.id, dragIdx, idx);
-                  }
-                  setDragIdx(null);
-                }}
-                className={`group flex items-center h-[20px] rounded-[3px] text-[9.5px] overflow-hidden transition-colors ${
-                  (plg.bypass || (live !== null && !live.has(plg.id)))
-                    ? 'bg-[#121317] text-[#636874]'
-                    : 'bg-studio-raised hover:bg-studio-raised text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
-                }`}
-              >
-                <button
-                  type="button"
-                  aria-label={`Bypass ${plg.name}`}
-                  aria-pressed={(plg.bypass || (live !== null && !live.has(plg.id)))}
-                  onClick={() => togglePluginBypass(track.id, plg.id)}
-                  className={`w-4 h-full flex items-center justify-center shrink-0 transition-colors ${
-                    (plg.bypass || (live !== null && !live.has(plg.id))) ? 'text-[#4E5360]' : 'text-[#38B2C4]'
+            track.inserts.map((plg, idx) => {
+              const isBypassed = plg.bypass || (live !== null && !live.has(plg.id));
+              const accent = pluginAccentColor(plg);
+              return (
+                <div
+                  key={plg.id}
+                  draggable
+                  onDragStart={() => setDragIdx(idx)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => {
+                    if (dragIdx !== null && dragIdx !== idx) {
+                      reorderPlugins(track.id, dragIdx, idx);
+                    }
+                    setDragIdx(null);
+                  }}
+                  className={`group flex items-center h-[22px] rounded-[3px] text-[9.5px] overflow-hidden border transition-colors ${
+                    isBypassed
+                      ? 'bg-[#111317] border-white/[0.04] text-[#636874]'
+                      : 'bg-studio-raised border-white/[0.06] text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
                   }`}
                 >
-                  <Power className="w-2.5 h-2.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openPluginWindow(track.id, plg.id)}
-                  title={`${track.name} · Insert ${idx + 1} · ${plg.name}`}
-                  className="flex-1 min-w-0 text-left truncate px-0.5 hover:text-[#F2B15B] transition-colors"
-                >
-                  {plg.name}
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Remove ${plg.name}`}
-                  onClick={() => removePlugin(track.id, plg.id)}
-                  className="w-3.5 h-full hidden group-hover:flex items-center justify-center text-studio-muted hover:text-[#F06C76] shrink-0"
-                >
-                  <Trash2 className="w-2.5 h-2.5" />
-                </button>
-              </div>
-            ))
+                  <span
+                    className="w-1 h-full shrink-0"
+                    style={{ backgroundColor: isBypassed ? '#3D424D' : accent }}
+                  />
+                  <button
+                    type="button"
+                    aria-label={`Bypass ${plg.name}`}
+                    aria-pressed={isBypassed}
+                    onClick={() => togglePluginBypass(track.id, plg.id)}
+                    className={`w-4 h-full flex items-center justify-center shrink-0 transition-colors ${
+                      isBypassed ? 'text-[#4E5360]' : 'text-[#38B2C4]'
+                    }`}
+                  >
+                    <Power className="w-2.5 h-2.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openPluginWindow(track.id, plg.id)}
+                    title={`${track.name} · Insert ${idx + 1} · ${plg.name}`}
+                    className="flex-1 min-w-0 text-left truncate px-0.5 hover:text-[#F2B15B] font-medium transition-colors"
+                  >
+                    {plg.name}
+                  </button>
+                  {plg.kind === 'external' && (
+                    <span className="font-mono text-[7.5px] px-1 text-[#F2B15B] shrink-0">
+                      {plg.externalFormat ?? 'VST'}
+                    </span>
+                  )}
+                  <div className="hidden group-hover:flex items-center pr-0.5 shrink-0">
+                    <button
+                      type="button"
+                      aria-label={`Move ${plg.name} up`}
+                      disabled={idx === 0}
+                      onClick={() => movePluginStep(track.id, plg.id, -1)}
+                      className="w-3.5 h-4 flex items-center justify-center text-studio-muted hover:text-white disabled:opacity-25"
+                    >
+                      <ArrowUp className="w-2.5 h-2.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Move ${plg.name} down`}
+                      disabled={idx === track.inserts.length - 1}
+                      onClick={() => movePluginStep(track.id, plg.id, 1)}
+                      className="w-3.5 h-4 flex items-center justify-center text-studio-muted hover:text-white disabled:opacity-25"
+                    >
+                      <ArrowDown className="w-2.5 h-2.5" />
+                    </button>
+                    {plg.kind === 'external' ? (
+                      <button
+                        type="button"
+                        aria-label={`Save preset state for ${plg.name}`}
+                        title="Snapshot 3rd-party preset state into project"
+                        onClick={() => void captureExternalPluginState(track.id, plg.id)}
+                        className="w-3.5 h-4 flex items-center justify-center text-studio-muted hover:text-[#7ADCE9]"
+                      >
+                        <Save className="w-2.5 h-2.5" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`Duplicate ${plg.name}`}
+                        title="Duplicate insert"
+                        onClick={() => duplicatePlugin(track.id, plg.id)}
+                        className="w-3.5 h-4 flex items-center justify-center text-studio-muted hover:text-[#7ADCE9]"
+                      >
+                        <CopyPlus className="w-2.5 h-2.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`Remove ${plg.name}`}
+                      onClick={() => removePlugin(track.id, plg.id)}
+                      className="w-3.5 h-4 flex items-center justify-center text-studio-muted hover:text-[#F06C76]"
+                    >
+                      <Trash2 className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })
           )}
         </div>
       </div>

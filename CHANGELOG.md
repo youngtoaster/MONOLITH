@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.5.0
+
+- Overhauled the plug-in picker across Track Inspector, Mixer Strips, Master Bus Chain, and the full Plug-in Library modal with a unified searchable browser featuring category filter pills and a persistent **Recently used (Last 6)** section (covering both Monolith DSP and scanned 3rd-party VST3/CLAP plug-ins) followed by **All plug-ins**.
+- Upgraded insert workflow ergonomics: added one-click **Duplicate Insert**, **Move Up / Down** slot controls, **Reset to Factory Defaults**, **Save 3rd-Party State Snapshot**, and track **Copy / Paste FX Chain** actions across Inspector, Mixer, and Master Bus.
+- Upgraded floating hardware plug-in windows with an **A / B Compare** switcher + **Copy A/B**, chain slot stepper (`‹ Slot X/Y ›`), inline **Duplicate / Reorder / Remove** actions, expanded factory presets, and live **Gain Reduction (`GR`)** telemetry metering alongside `L/R` output peaks.
+
 ## 3.4.3
 
 - Removed the 64-beat automation ceiling so volume automation scales cleanly across the entire arrangement, added live **Touch / Latch** fader automation recording during playback, and added a **Reset** control in the track automation header.

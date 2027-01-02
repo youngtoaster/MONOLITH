@@ -1,3 +1,10 @@
+import { clonePluginForInsert } from '../utils/pluginMetadata';
+import {
+  loadRecentPlugins,
+  recordRecentPlugin,
+  saveRecentPlugins,
+  type RecentPluginEntry,
+} from '../utils/recentPlugins';
 import { armOnly, canRecord, recordDestination } from '../engine/recordDestination';
 import { loadRiffPreference, saveRiffPreference } from '../utils/riffPreference';
 import { manifestUsesMedia, readProjectManifest, sameBundlePath } from '../engine/manifestImport';
@@ -23,6 +30,7 @@ import {
   DEFAULT_EXTERNAL_PLUGINS,
   DEFAULT_REFERENCE_TRACK,
   DEFAULT_SOURCE_BEATS,
+  STOCK_PLUGIN_CATALOG,
   SYNTH_PATCH_CATALOG,
   TRACK_COLOR_PALETTE,
   createEmptyStudioTracks,
@@ -246,6 +254,8 @@ interface DawState {
   midiRouting: MidiRoutingState;
   pianoAuditionStopRevision: number;
   externalPlugins: DiscoveredExternalPlugin[];
+  recentPlugins: RecentPluginEntry[];
+  copiedFxChain: PluginInstance[] | null;
   scanningPlugins: boolean;
   skippedPluginModules: string[];
   pluginTargetId: string | null;
@@ -459,6 +469,17 @@ interface DawState {
   addStockPlugin: (trackId: string, kind: StockPluginKind) => void;
   addStockPluginChain: (trackId: string, kinds: StockPluginKind[]) => void;
   addExternalPlugin: (trackId: string, plugin: DiscoveredExternalPlugin) => void;
+  clearRecentPlugins: () => void;
+  duplicatePlugin: (trackId: string, pluginId: string) => void;
+  resetPluginDefaults: (trackId: string, pluginId: string) => void;
+  movePluginStep: (trackId: string, pluginId: string, delta: -1 | 1) => void;
+  applyPluginSnapshot: (
+    trackId: string,
+    pluginId: string,
+    patch: { params?: PluginInstance['params']; eqBands?: EqBand[]; mode?: ProcessingMode; sidechainSourceId?: string | null },
+  ) => void;
+  copyFxChain: (trackId: string) => void;
+  pasteFxChain: (trackId: string) => void;
   setExternalPluginParamValue: (trackId: string, pluginId: string, paramId: number, valueNormalized: number) => void;
   captureExternalPluginState: (trackId: string, pluginId: string) => Promise<void>;
   removePlugin: (trackId: string, pluginId: string) => void;
@@ -1299,6 +1320,8 @@ export const useDawStore = create<DawState>((set, get) => {
     lastEvent: null,
   },
   externalPlugins: DEFAULT_EXTERNAL_PLUGINS,
+  recentPlugins: loadRecentPlugins(),
+  copiedFxChain: null,
   scanningPlugins: false,
   skippedPluginModules: [],
   pluginTargetId: null,
@@ -4109,8 +4132,17 @@ export const useDawStore = create<DawState>((set, get) => {
 
   addStockPlugin: (trackId, kind) => {
     const inst = createStockPlugin(kind);
+    const meta = STOCK_PLUGIN_CATALOG.find((item) => item.kind === kind);
+    const nextRecent = recordRecentPlugin(get().recentPlugins, {
+      type: 'stock',
+      kind,
+      name: inst.name,
+      category: meta?.category ?? 'DSP',
+    });
+    saveRecentPlugins(nextRecent);
     withHistory(`Insert ${inst.name}`, () => {
       set((s) => ({
+        recentPlugins: nextRecent,
         tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, inserts: [...t.inserts, inst] } : t)),
       }));
     });
@@ -4120,8 +4152,21 @@ export const useDawStore = create<DawState>((set, get) => {
   addStockPluginChain: (trackId, kinds) => {
     if (!kinds.length || !get().tracks.some(track => track.id === trackId)) return;
     const inserts = kinds.map(kind => createStockPlugin(kind));
+    let nextRecent = get().recentPlugins;
+    for (const inst of inserts) {
+      if (inst.kind === 'external') continue;
+      const meta = STOCK_PLUGIN_CATALOG.find((item) => item.kind === inst.kind);
+      nextRecent = recordRecentPlugin(nextRecent, {
+        type: 'stock',
+        kind: inst.kind,
+        name: inst.name,
+        category: meta?.category ?? 'DSP',
+      });
+    }
+    saveRecentPlugins(nextRecent);
     withHistory(`Add ${inserts.map(insert => insert.name).join(', ')}`, () => {
       set((s) => ({
+        recentPlugins: nextRecent,
         tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, inserts: [...t.inserts, ...inserts] } : t)),
       }));
     });
@@ -4147,13 +4192,145 @@ export const useDawStore = create<DawState>((set, get) => {
       sidechainSourceId: null,
       params: { mixPct: 100, outputDb: 0 },
     };
+    const nextRecent = recordRecentPlugin(get().recentPlugins, {
+      type: 'external',
+      name: plugin.name,
+      vendor: plugin.vendor,
+      format: plugin.format,
+      uid: plugin.uid,
+      path: plugin.path,
+      category: plugin.category,
+    });
+    saveRecentPlugins(nextRecent);
     withHistory(`Insert ${plugin.name}`, () => {
       set((s) => ({
+        recentPlugins: nextRecent,
         tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, inserts: [...t.inserts, inst] } : t)),
       }));
     });
     get().openPluginWindow(trackId, inst.id);
     get().showToast(`Inserted ${plugin.vendor} · ${plugin.name} (${plugin.format})`);
+  },
+
+  clearRecentPlugins: () => {
+    saveRecentPlugins([]);
+    set({ recentPlugins: [] });
+  },
+
+  duplicatePlugin: (trackId, pluginId) => {
+    const track = get().tracks.find((t) => t.id === trackId);
+    const idx = track?.inserts.findIndex((p) => p.id === pluginId) ?? -1;
+    if (!track || idx < 0) return;
+    const source = track.inserts[idx];
+    const prefix = source.kind === 'external' ? 'ext' : 'plg';
+    const cloned = clonePluginForInsert(source, `${prefix}_${crypto.randomUUID()}`);
+    withHistory(`Duplicate ${source.name}`, () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) => {
+          if (t.id !== trackId) return t;
+          const next = [...t.inserts];
+          next.splice(idx + 1, 0, cloned);
+          return { ...t, inserts: next };
+        }),
+      }));
+    });
+    get().openPluginWindow(trackId, cloned.id);
+    get().showToast(`Duplicated ${source.name} into Insert ${idx + 2}`);
+  },
+
+  resetPluginDefaults: (trackId, pluginId) => {
+    const track = get().tracks.find((t) => t.id === trackId);
+    const insert = track?.inserts.find((p) => p.id === pluginId);
+    if (!track || !insert || insert.kind === 'external') return;
+    const template = createStockPlugin(insert.kind, insert.id);
+    monitorInsert(trackId, pluginId);
+    withHistory(`Reset ${insert.name} to defaults`, () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) =>
+          t.id === trackId
+            ? {
+                ...t,
+                inserts: t.inserts.map((p) =>
+                  p.id === pluginId
+                    ? {
+                        ...p,
+                        params: { ...template.params },
+                        eqBands: template.eqBands ? template.eqBands.map((b) => ({ ...b })) : undefined,
+                      }
+                    : p,
+                ),
+              }
+            : t,
+        ),
+      }));
+    });
+    get().showToast(`Reset ${insert.name} to factory defaults`);
+  },
+
+  movePluginStep: (trackId, pluginId, delta) => {
+    const track = get().tracks.find((t) => t.id === trackId);
+    const idx = track?.inserts.findIndex((p) => p.id === pluginId) ?? -1;
+    if (!track || idx < 0) return;
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= track.inserts.length) return;
+    get().reorderPlugins(trackId, idx, nextIdx);
+  },
+
+  applyPluginSnapshot: (trackId, pluginId, patch) => {
+    const insert = get().tracks.find((t) => t.id === trackId)?.inserts.find((p) => p.id === pluginId);
+    if (!insert) return;
+    monitorInsert(trackId, pluginId);
+    withHistory(`Switch ${insert.name} A/B state`, () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) =>
+          t.id === trackId
+            ? {
+                ...t,
+                inserts: t.inserts.map((p) =>
+                  p.id === pluginId
+                    ? {
+                        ...p,
+                        ...(patch.params ? { params: { ...patch.params } } : {}),
+                        ...(patch.eqBands ? { eqBands: patch.eqBands.map((b) => ({ ...b })) } : {}),
+                        ...(patch.mode ? { mode: patch.mode } : {}),
+                        ...(patch.sidechainSourceId !== undefined ? { sidechainSourceId: patch.sidechainSourceId } : {}),
+                      }
+                    : p,
+                ),
+              }
+            : t,
+        ),
+      }));
+    });
+  },
+
+  copyFxChain: (trackId) => {
+    const track = get().tracks.find((t) => t.id === trackId);
+    if (!track || track.inserts.length === 0) {
+      get().showToast('Track has no insert plug-ins to copy');
+      return;
+    }
+    const copied = track.inserts.map((ins, i) => clonePluginForInsert(ins, `copy_${i}_${ins.id}`));
+    set({ copiedFxChain: copied });
+    get().showToast(`Copied ${copied.length} FX insert${copied.length === 1 ? '' : 's'} from ${track.name}`);
+  },
+
+  pasteFxChain: (trackId) => {
+    const chain = get().copiedFxChain;
+    const track = get().tracks.find((t) => t.id === trackId);
+    if (!track || !chain || chain.length === 0) return;
+    const appended = chain.map((ins) => {
+      const prefix = ins.kind === 'external' ? 'ext' : 'plg';
+      return clonePluginForInsert(ins, `${prefix}_${crypto.randomUUID()}`);
+    });
+    withHistory(`Paste FX Chain (${track.name})`, () => {
+      set((s) => ({
+        tracks: s.tracks.map((t) =>
+          t.id === trackId ? { ...t, inserts: [...t.inserts, ...appended] } : t,
+        ),
+      }));
+    });
+    get().showToast(`Pasted ${appended.length} insert${appended.length === 1 ? '' : 's'} onto ${track.name}`);
   },
 
   setExternalPluginParamValue: (trackId, pluginId, paramId, valueNormalized) => {

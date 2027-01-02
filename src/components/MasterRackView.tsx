@@ -1,11 +1,11 @@
-import React, { useEffect, useRef } from 'react';
-import { FolderOpen, Power, SlidersHorizontal, Trash2, X } from 'lucide-react';
-import { STOCK_PLUGIN_CATALOG } from '../data/defaultSession';
-import type { StockPluginKind } from '../types/daw';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, ClipboardPaste, Copy, CopyPlus, FolderOpen, Plus, Power, Save, Trash2, X } from 'lucide-react';
 import { engineBridge } from '../engine/tauriBridge';
 import { useDawStore } from '../store/useDawStore';
 import { STREAMING_LUFS_PRESETS, clamp, formatDb } from '../utils/dawMath';
+import { pluginAccentColor } from '../utils/pluginMetadata';
 import { LedMeterCanvas } from './HardwareControls';
+import { PluginPickerMenu } from './PluginPickerMenu';
 
 function meterLevel(value: number, floor = -70) {
   if (value <= floor) return '-∞';
@@ -25,10 +25,16 @@ export const MasterRackView: React.FC = () => {
   const pickAndLoadReferenceTrack = useDawStore((s) => s.pickAndLoadReferenceTrack);
   const togglePluginBypass = useDawStore((s) => s.togglePluginBypass);
   const openPluginWindow = useDawStore((s) => s.openPluginWindow);
-  const addStockPlugin = useDawStore((s) => s.addStockPlugin);
+  const duplicatePlugin = useDawStore((s) => s.duplicatePlugin);
+  const movePluginStep = useDawStore((s) => s.movePluginStep);
   const removePlugin = useDawStore((s) => s.removePlugin);
+  const copyFxChain = useDawStore((s) => s.copyFxChain);
+  const pasteFxChain = useDawStore((s) => s.pasteFxChain);
+  const copiedFxChain = useDawStore((s) => s.copiedFxChain);
+  const captureExternalPluginState = useDawStore((s) => s.captureExternalPluginState);
   const setPluginParam = useDawStore((s) => s.setPluginParam);
   const showToast = useDawStore((s) => s.showToast);
+  const [masterPickerAnchor, setMasterPickerAnchor] = useState<{ left: number; top: number; bottom: number } | null>(null);
 
   const masterTrack = tracks.find((t) => t.kind === 'master')!;
   const limiter = masterTrack.inserts.find((p) => p.kind === 'clamp-limiter');
@@ -233,41 +239,69 @@ export const MasterRackView: React.FC = () => {
             <span className="font-mono text-[9px] text-studio-muted">32-bit Float Rust</span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <select
-              aria-label="Add stock plug-in to Master Bus"
-              value=""
-              onChange={(e) => {
-                const kind = e.target.value as StockPluginKind;
-                if (kind) addStockPlugin(masterTrack.id, kind);
+            <button
+              type="button"
+              aria-label="Add plug-in to Master Bus"
+              onClick={(e) => {
+                if (masterPickerAnchor) {
+                  setMasterPickerAnchor(null);
+                  return;
+                }
+                const rect = e.currentTarget.getBoundingClientRect();
+                setMasterPickerAnchor({ left: rect.left, top: rect.top, bottom: rect.bottom });
               }}
-              className="hw-well border border-white/[0.08] rounded px-1.5 h-6 text-[10px] text-[#E59A3C] max-w-[130px]"
+              className="hw-keycap inline-flex items-center gap-1 rounded px-2 h-6 text-[10px] text-[#7ADCE9]"
             >
-              <option value="" disabled>+ Stock FX…</option>
-              {STOCK_PLUGIN_CATALOG.map((entry) => (
-                <option key={entry.kind} value={entry.kind}>
-                  {entry.name} ({entry.category})
-                </option>
-              ))}
-            </select>
-            <button className="hw-keycap rounded px-2 h-6 text-[10px]" onClick={() => useDawStore.getState().setPluginManagerModalOpen(true, masterTrack.id)}>3rd-Party…</button>
+              <Plus className="w-3 h-3" />
+              <span>Add FX…</span>
+            </button>
+            <PluginPickerMenu
+              trackId={masterTrack.id}
+              anchorRect={masterPickerAnchor}
+              onClose={() => setMasterPickerAnchor(null)}
+            />
+            <button
+              type="button"
+              title="Copy Master Bus FX chain"
+              onClick={() => copyFxChain(masterTrack.id)}
+              className="hw-keycap inline-flex items-center gap-1 rounded px-2 h-6 text-[10px]"
+            >
+              <Copy className="w-3 h-3" />
+              <span>Copy</span>
+            </button>
+            {copiedFxChain && copiedFxChain.length > 0 && (
+              <button
+                type="button"
+                title={`Paste ${copiedFxChain.length} copied insert(s) onto Master Bus`}
+                onClick={() => pasteFxChain(masterTrack.id)}
+                className="hw-keycap inline-flex items-center gap-1 rounded px-2 h-6 text-[10px] text-[#7ADCE9]"
+              >
+                <ClipboardPaste className="w-3 h-3" />
+                <span>Paste</span>
+              </button>
+            )}
             <button className="hw-keycap rounded px-2 h-6 text-[10px]" onClick={() => useDawStore.getState().setExportModalOpen(true)}>Export mix…</button>
           </div>
           <div className="hw-well rounded-[4px] p-1 flex flex-col gap-1">
-            {masterTrack.inserts.map((plg) => (
+            {masterTrack.inserts.map((plg, idx) => {
+              const isBypassed = plg.bypass || (live !== null && !live.has(plg.id));
+              const accent = pluginAccentColor(plg);
+              return (
               <div
                 key={plg.id}
-                className={`flex items-center h-[23px] px-2 rounded-[3px] text-[10.5px] gap-1.5 transition-colors ${
-                  (plg.bypass || (live !== null && !live.has(plg.id)))
-                    ? 'bg-studio-base text-[#5C616E]'
-                    : 'bg-studio-raised hover:bg-studio-raised text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
+                className={`group flex items-center h-[24px] pr-1.5 rounded-[3px] text-[10.5px] gap-1.5 overflow-hidden border transition-colors ${
+                  isBypassed
+                    ? 'bg-studio-base border-white/[0.04] text-[#5C616E]'
+                    : 'bg-studio-raised border-white/[0.06] text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
                 }`}
               >
+                <span className="w-1 h-full shrink-0" style={{ backgroundColor: isBypassed ? '#3D424D' : accent }} />
                 <button
                   type="button"
                   aria-label={`Bypass master ${plg.name}`}
-                  aria-pressed={(plg.bypass || (live !== null && !live.has(plg.id)))}
+                  aria-pressed={isBypassed}
                   onClick={() => togglePluginBypass(masterTrack.id, plg.id)}
-                  className={(plg.bypass || (live !== null && !live.has(plg.id))) ? 'text-[#4B505C]' : 'text-[#E59A3C]'}
+                  className={isBypassed ? 'text-[#4B505C]' : 'text-[#E59A3C]'}
                 >
                   <Power className="w-3 h-3" />
                 </button>
@@ -279,9 +313,53 @@ export const MasterRackView: React.FC = () => {
                   {plg.name}
                 </button>
                 <span className="font-mono text-[8.5px] text-[#5CC5D6] shrink-0">
-                  {plg.mode === 'MidSide' ? 'M/S' : plg.mode === 'DualMono' ? 'D/M' : 'ST'}
+                  {plg.kind === 'external'
+                    ? plg.externalFormat ?? 'VST3'
+                    : plg.mode === 'MidSide'
+                      ? 'M/S'
+                      : plg.mode === 'DualMono'
+                        ? 'D/M'
+                        : 'ST'}
                 </span>
-                <SlidersHorizontal className="w-2.5 h-2.5 text-[#696E7B] shrink-0" />
+                <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    aria-label={`Move master ${plg.name} up`}
+                    disabled={idx === 0}
+                    onClick={() => movePluginStep(masterTrack.id, plg.id, -1)}
+                    className="text-[#696E7B] hover:text-white disabled:opacity-25 transition-colors"
+                  >
+                    <ArrowUp className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Move master ${plg.name} down`}
+                    disabled={idx === masterTrack.inserts.length - 1}
+                    onClick={() => movePluginStep(masterTrack.id, plg.id, 1)}
+                    className="text-[#696E7B] hover:text-white disabled:opacity-25 transition-colors"
+                  >
+                    <ArrowDown className="w-3 h-3" />
+                  </button>
+                  {plg.kind === 'external' ? (
+                    <button
+                      type="button"
+                      aria-label={`Snapshot master ${plg.name}`}
+                      onClick={() => void captureExternalPluginState(masterTrack.id, plg.id)}
+                      className="text-[#696E7B] hover:text-[#7ADCE9] transition-colors"
+                    >
+                      <Save className="w-3 h-3" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label={`Duplicate master ${plg.name}`}
+                      onClick={() => duplicatePlugin(masterTrack.id, plg.id)}
+                      className="text-[#696E7B] hover:text-[#7ADCE9] transition-colors"
+                    >
+                      <CopyPlus className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
                   aria-label={`Remove master ${plg.name}`}
@@ -292,7 +370,8 @@ export const MasterRackView: React.FC = () => {
                   <Trash2 className="w-3 h-3" />
                 </button>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 

@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   CopyPlus,
   Download,
@@ -26,6 +27,10 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
+import { STOCK_PLUGIN_CATALOG } from '../data/defaultSession';
+import { pluginAccentColor } from '../utils/pluginMetadata';
+import { resolveRecentPlugins } from '../utils/recentPlugins';
+import { FACTORY_PANELS } from './FactoryPanel';
 import { setDiscordDawPresence, useDiscordDawPresence } from '../engine/discordDawPresence';
 import { UpdatesPage } from './UpdatesPage';
 import { auxFeedbackTrack } from '../engine/auxRouting';
@@ -1134,41 +1139,68 @@ export const PluginManagerModal: React.FC = () => {
   const open = useDawStore((s) => s.pluginManagerModalOpen);
   const setOpen = useDawStore((s) => s.setPluginManagerModalOpen);
   const plugins = useDawStore((s) => s.externalPlugins);
+  const recentEntries = useDawStore((s) => s.recentPlugins);
   const lastScan = useDawStore((s) => s.lastPluginScanAt);
   const selectedTrackId = useDawStore((s) => s.selectedTrackId);
   const tracks = useDawStore((s) => s.tracks);
   const scanPlugins = useDawStore((s) => s.scanExternalPlugins);
+  const addStockPlugin = useDawStore((s) => s.addStockPlugin);
   const addExternalPlugin = useDawStore((s) => s.addExternalPlugin);
+  const clearRecentPlugins = useDawStore((s) => s.clearRecentPlugins);
 
+  const [sourceScope, setSourceScope] = useState<'ALL' | 'STOCK' | 'EXTERNAL'>('ALL');
   const [formatFilter, setFormatFilter] = useState<'ALL' | 'VST3' | 'CLAP'>('ALL');
   const [vendorFilter, setVendorFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [overrideTargetTrackId, setOverrideTargetTrackId] = useState<string | null>(null);
   const scanning = useDawStore((s) => s.scanningPlugins);
   const skipped = useDawStore((s) => s.skippedPluginModules);
   const folderPaths = useDawStore((s) => s.workspace?.custom_plugin_paths);
   const targetId = useDawStore((s) => s.pluginTargetId);
 
+  useEffect(() => {
+    if (open) setOverrideTargetTrackId(null);
+  }, [open, targetId]);
 
   if (!open) return null;
 
-  const vendors = Array.from(new Set(plugins.map((p) => p.vendor).filter(Boolean))).sort();
-  const filtered = plugins.filter((p) => {
-    if (formatFilter !== 'ALL' && p.format !== formatFilter) return false;
-    if (vendorFilter !== 'ALL' && p.vendor !== vendorFilter) return false;
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.vendor.toLowerCase().includes(q) ||
-        p.category.toLowerCase().includes(q)
-      );
-    }
-    return true;
-  });
+  const insertableTracks = tracks.filter((t) => t.kind !== 'vca');
   const targetTrack =
-    tracks.find((t) => t.id === (targetId ?? selectedTrackId) && t.kind !== 'vca') ??
-    tracks.find((t) => t.kind === 'master') ??
-    tracks[0];
+    insertableTracks.find((t) => t.id === (overrideTargetTrackId ?? targetId ?? selectedTrackId)) ??
+    insertableTracks.find((t) => t.kind === 'master') ??
+    insertableTracks[0];
+
+  const vendors = Array.from(new Set(plugins.map((p) => p.vendor).filter(Boolean))).sort();
+  const q = searchQuery.trim().toLowerCase();
+  const recentResolved = resolveRecentPlugins(recentEntries, plugins);
+
+  const filteredStock =
+    sourceScope === 'EXTERNAL'
+      ? []
+      : STOCK_PLUGIN_CATALOG.filter((item) => {
+          if (!q) return true;
+          return (
+            item.name.toLowerCase().includes(q) ||
+            item.category.toLowerCase().includes(q) ||
+            item.summary.toLowerCase().includes(q)
+          );
+        });
+
+  const filteredExternal =
+    sourceScope === 'STOCK'
+      ? []
+      : plugins.filter((p) => {
+          if (formatFilter !== 'ALL' && p.format !== formatFilter) return false;
+          if (vendorFilter !== 'ALL' && p.vendor !== vendorFilter) return false;
+          if (q) {
+            return (
+              p.name.toLowerCase().includes(q) ||
+              p.vendor.toLowerCase().includes(q) ||
+              p.category.toLowerCase().includes(q)
+            );
+          }
+          return true;
+        });
 
   const handleBrowsePluginFolder = async () => {
     const folder = await engineBridge.pickFolder('Select Custom VST3 / CLAP Folder');
@@ -1179,33 +1211,73 @@ export const PluginManagerModal: React.FC = () => {
     <StudioModalShell
       open={open}
       onClose={() => setOpen(false)}
-      maxWidthClass="max-w-[920px]"
-      heightClass="max-h-[88vh]"
-      ariaLabel="System VST3 / CLAP Plugin Scanner"
+      maxWidthClass="max-w-[960px]"
+      heightClass="max-h-[90vh]"
+      ariaLabel="System VST3 / CLAP & Stock Plugin Library"
       bodyClassName="studio-tools-body"
       accent="cyan"
       icon={<Plug size={15} className="text-[#E59A3C]" />}
       title="Plug-in library"
-      subtitle="Installed effects and instruments · All projects"
+      subtitle={`Monolith DSP + VST3 / CLAP · Target: ${targetTrack?.name ?? 'Track'}`}
     >
           <section className="studio-tools-card" aria-labelledby="plugin-discovery-heading">
-            <h3 id="plugin-discovery-heading" className="studio-tools-heading">Find and scan plug-ins</h3>
             <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 id="plugin-discovery-heading" className="studio-tools-heading">Browse &amp; scan plug-ins</h3>
+              {insertableTracks.length > 0 && targetTrack && (
+                <label className="flex items-center gap-1.5 text-[11px] text-studio-muted">
+                  <span>Insert onto:</span>
+                  <select
+                    aria-label="Target track for plug-in insertion"
+                    value={targetTrack.id}
+                    onChange={(e) => setOverrideTargetTrackId(e.target.value)}
+                    className="studio-tools-input"
+                  >
+                    {insertableTracks.map((trk) => (
+                      <option key={trk.id} value={trk.id}>
+                        {trk.index + 1}. {trk.name} ({trk.inserts.length} FX)
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 mt-2">
             <div className="flex items-center gap-1.5 flex-wrap">
-              <div role="group" aria-label="Plug-in format" className="studio-tools-segment">
-                {(['ALL', 'VST3', 'CLAP'] as const).map((f) => (
+              <div role="group" aria-label="Plug-in source" className="studio-tools-segment">
+                {(
+                  [
+                    ['ALL', 'All Plug-ins'],
+                    ['STOCK', 'Monolith DSP'],
+                    ['EXTERNAL', 'VST3 / CLAP'],
+                  ] as const
+                ).map(([val, lbl]) => (
                   <button
-                    key={f}
-                    onClick={() => setFormatFilter(f)}
+                    key={val}
+                    onClick={() => setSourceScope(val)}
                     type="button"
-                    aria-pressed={formatFilter === f}
+                    aria-pressed={sourceScope === val}
                     className="studio-tools-button"
                   >
-                    {f}
+                    {lbl}
                   </button>
                 ))}
               </div>
-              {vendors.length > 0 && (
+              {sourceScope !== 'STOCK' && (
+                <div role="group" aria-label="Plug-in format" className="studio-tools-segment">
+                  {(['ALL', 'VST3', 'CLAP'] as const).map((f) => (
+                    <button
+                      key={f}
+                      onClick={() => setFormatFilter(f)}
+                      type="button"
+                      aria-pressed={formatFilter === f}
+                      className="studio-tools-button"
+                    >
+                      {f}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {sourceScope !== 'STOCK' && vendors.length > 0 && (
                 <select
                   aria-label="Filter plugins by vendor"
                   value={vendorFilter}
@@ -1226,7 +1298,7 @@ export const PluginManagerModal: React.FC = () => {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search Waves, EQ, Reverb..."
-                className="studio-tools-input w-44"
+                className="studio-tools-input w-48"
               />
             </div>
             <div className="flex items-center gap-2">
@@ -1244,49 +1316,170 @@ export const PluginManagerModal: React.FC = () => {
             </div>
           </section>
 
+          {recentResolved.length > 0 && (
+            <section className="studio-tools-card" aria-labelledby="plugin-recent-heading">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <h3 id="plugin-recent-heading" className="studio-tools-heading flex items-center gap-1.5 text-[#F2B15B]">
+                  <Clock size={13} />
+                  <span>Recently used (Last {recentResolved.length})</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={clearRecentPlugins}
+                  className="text-[11px] text-studio-muted hover:text-white transition-colors"
+                >
+                  Clear history
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                {recentResolved.slice(0, 6).map((item) =>
+                  item.type === 'stock' ? (
+                    <button
+                      key={item.key}
+                      type="button"
+                      disabled={!targetTrack}
+                      onClick={() => {
+                        if (!targetTrack) return;
+                        addStockPlugin(targetTrack.id, item.stock.kind);
+                        setOpen(false);
+                      }}
+                      className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-[6px] bg-studio-base hover:bg-studio-raised border border-white/[0.08] text-left transition-colors"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-2 h-5 rounded-full shrink-0"
+                          style={{ backgroundColor: pluginAccentColor(item.stock.kind) }}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-[11.5px] font-semibold text-studio-ink truncate">
+                            {item.stock.name}
+                          </div>
+                          <div className="text-[10px] text-studio-muted truncate">
+                            Monolith · {item.stock.category}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="text-[10px] font-mono text-[#7ADCE9] shrink-0">+ Add</span>
+                    </button>
+                  ) : (
+                    <button
+                      key={item.key}
+                      type="button"
+                      disabled={!targetTrack}
+                      onClick={() => {
+                        if (!targetTrack) return;
+                        addExternalPlugin(targetTrack.id, item.external);
+                        setOpen(false);
+                      }}
+                      className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-[6px] bg-[#1A1721] hover:bg-[#231F2D] border border-[#E59A3C]/25 text-left transition-colors"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Plug size={13} className="text-[#E59A3C] shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-[11.5px] font-semibold text-studio-ink truncate">
+                            {item.external.name}
+                          </div>
+                          <div className="text-[10px] text-[#F2B15B] truncate">
+                            {item.external.format} · {item.external.vendor}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="text-[10px] font-mono text-[#F2B15B] shrink-0">+ Add</span>
+                    </button>
+                  ),
+                )}
+              </div>
+            </section>
+          )}
+
           <section className="studio-tools-card" aria-labelledby="plugin-catalog-heading">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 id="plugin-catalog-heading" className="studio-tools-heading">Plug-in catalog</h3>
-              <span className="text-studio-muted" aria-live="polite">{scanning ? 'Scanning plug-in folders…' : `${filtered.length} of ${plugins.length} plug-ins`}</span>
+              <h3 id="plugin-catalog-heading" className="studio-tools-heading">All plug-ins</h3>
+              <span className="text-studio-muted" aria-live="polite">
+                {scanning
+                  ? 'Scanning plug-in folders…'
+                  : `${filteredStock.length} Monolith DSP · ${filteredExternal.length} VST3 / CLAP`}
+              </span>
             </div>
             <div className="studio-tools-list">
-            {filtered.length === 0 ? (
+            {filteredStock.length === 0 && filteredExternal.length === 0 ? (
               <div className="px-3 py-8 text-center text-studio-muted">
-                No {formatFilter === 'ALL' ? 'VST3 / CLAP' : formatFilter} plugins match your filter.
+                No {formatFilter === 'ALL' ? 'stock or VST3 / CLAP' : formatFilter} plugins match your filter.
               </div>
             ) : (
-              filtered.map((pl) => (
-                <div
-                  key={pl.id}
-                  className="studio-tools-list-row"
-                >
-                  <div className="min-w-0">
-                    <div className="text-[12px] font-semibold text-studio-ink flex flex-wrap items-baseline gap-x-2 gap-y-1 break-words">
-                      <span className="min-w-0 break-words">{pl.name}</span>
-                      <span className="px-1.5 py-0.5 rounded bg-studio-raised font-mono text-[9.5px] text-[#E59A3C]">
-                        {pl.format}
-                      </span>
-                      <span className="text-[11px] font-normal text-studio-muted">
-                        {pl.vendor} · {pl.category}
-                      </span>
+              <>
+                {filteredStock.map((item) => {
+                  const accent = pluginAccentColor(item.kind);
+                  const model = FACTORY_PANELS[item.kind]?.[0] ?? 'DSP';
+                  return (
+                    <div key={item.kind} className="studio-tools-list-row">
+                      <div className="min-w-0 flex items-center gap-2.5">
+                        <span
+                          className="w-1.5 h-6 rounded-full shrink-0"
+                          style={{ backgroundColor: accent }}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-[12px] font-semibold text-studio-ink flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                            <span>{item.name}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-studio-raised font-mono text-[9.5px] text-[#7ADCE9]">
+                              {model}
+                            </span>
+                            <span className="text-[11px] font-normal text-studio-muted">
+                              Monolith DSP · {item.category}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-studio-muted truncate">
+                            {item.summary}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => {
+                          if (!targetTrack) return;
+                          addStockPlugin(targetTrack.id, item.kind);
+                          setOpen(false);
+                        }}
+                        disabled={!targetTrack}
+                        className="studio-tools-button studio-tools-emphasis shrink-0"
+                      >
+                        + Insert
+                      </button>
                     </div>
-                    <div className="text-[11px] font-mono text-studio-muted truncate">
-                      {pl.path}
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => {
-                      if (!targetTrack) return;
-                      addExternalPlugin(targetTrack.id, pl);
-                      setOpen(false);
-                    }}
-                    disabled={!targetTrack}
-                    className="studio-tools-button studio-tools-emphasis shrink-0"
+                  );
+                })}
+                {filteredExternal.map((pl) => (
+                  <div
+                    key={pl.id}
+                    className="studio-tools-list-row"
                   >
-                    + Insert
-                  </button>
-                </div>
-              ))
+                    <div className="min-w-0">
+                      <div className="text-[12px] font-semibold text-studio-ink flex flex-wrap items-baseline gap-x-2 gap-y-1 break-words">
+                        <span className="min-w-0 break-words">{pl.name}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-studio-raised font-mono text-[9.5px] text-[#E59A3C]">
+                          {pl.format}
+                        </span>
+                        <span className="text-[11px] font-normal text-studio-muted">
+                          {pl.vendor} · {pl.category}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono text-studio-muted truncate">
+                        {pl.path}
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => {
+                        if (!targetTrack) return;
+                        addExternalPlugin(targetTrack.id, pl);
+                        setOpen(false);
+                      }}
+                      disabled={!targetTrack}
+                      className="studio-tools-button studio-tools-emphasis shrink-0"
+                    >
+                      + Insert
+                    </button>
+                  </div>
+                ))}
+              </>
             )}
             </div>
           </section>

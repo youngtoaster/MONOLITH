@@ -106,35 +106,50 @@ export function SettingBar({ label, value, fill }: {label: string; value: string
   </div>;
 }
 
-/** Engine telemetry is post-rack track output, not a meter for the insert. */
+/** Engine telemetry is post-rack track output plus gain-reduction meter. */
 export function FactoryPeaks({ trackId }: {trackId: string}) {
   const index = useDawStore(s => s.tracks.findIndex(track => track.id === trackId));
+  const isMaster = useDawStore(s => s.tracks.find(track => track.id === trackId)?.kind === 'master');
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const elem = ref.current;
     if (!elem) return;
     const channels = [...elem.querySelectorAll<HTMLElement>('[data-peak-channel]')];
-    const update = (levels: number[]) => channels.forEach((channel, i) => {
-      const db = levels[i];
-      const value = Number.isFinite(db) ? Math.max(0, Math.min(1, (db + 60) / 60)) : 0;
-      channel.style.setProperty('--fill', value * 100 + '%');
-      const out = channel.querySelector('output');
-      if (out) out.textContent = db > -90 ? factoryValue(db, 'dBFS') : '—';
-    });
-    update([-Infinity, -Infinity]);
+    const grEl = elem.querySelector<HTMLElement>('[data-gr-channel]');
+    const update = (levels: number[], grDb: number) => {
+      channels.forEach((channel, i) => {
+        const db = levels[i];
+        const value = Number.isFinite(db) ? Math.max(0, Math.min(1, (db + 60) / 60)) : 0;
+        channel.style.setProperty('--fill', value * 100 + '%');
+        const out = channel.querySelector('output');
+        if (out) out.textContent = db > -90 ? factoryValue(db, 'dBFS') : '—';
+      });
+      if (grEl) {
+        const absGr = Number.isFinite(grDb) ? Math.max(0, Math.abs(grDb)) : 0;
+        const pct = Math.max(0, Math.min(100, (absGr / 18) * 100));
+        grEl.style.setProperty('--fill', pct + '%');
+        const out = grEl.querySelector('output');
+        if (out) out.textContent = absGr > 0.05 ? `-${absGr.toFixed(1)} dB` : '0.0 dB';
+      }
+    };
+    update([-Infinity, -Infinity], 0);
     let last = 0;
     return engineBridge.subscribe(frame => {
       const now = performance.now();
-      if (now - last < 85) return;
+      if (now - last < 75) return;
       last = now;
       const track = frame.tracks[index];
-      update(track ? [track.peakL, track.peakR] : [-Infinity, -Infinity]);
+      const gr = isMaster ? frame.masterGrDb : (track?.grDb ?? 0);
+      update(track ? [track.peakL, track.peakR] : [-Infinity, -Infinity], gr);
     });
-  }, [index]);
-  return <div ref={ref} className="factory-peaks" aria-label="Track output peaks">
-    <span>Track out</span>
+  }, [index, isMaster]);
+  return <div ref={ref} className="factory-peaks" aria-label="Track output peaks and gain reduction">
+    <span>I/O Meter</span>
     {['L', 'R'].map(channel => <div key={channel} data-peak-channel={channel}>
       <span>{channel}</span><i aria-hidden="true"/><output aria-label={channel + ' track peak'} aria-live="off">—</output>
     </div>)}
+    <div data-gr-channel="GR">
+      <span style={{ color: '#F2B15B' }}>GR</span><i className="factory-gr-bar" aria-hidden="true"/><output aria-label="Gain reduction" aria-live="off">0.0 dB</output>
+    </div>
   </div>;
 }

@@ -1,10 +1,11 @@
 import React, { useRef, useState } from 'react';
 import { GripVertical, Plus, Power, Shield, Trash2 } from 'lucide-react';
-import { STOCK_PLUGIN_CATALOG } from '../data/defaultSession';
 import { useDawStore } from '../store/useDawStore';
 import type { Track } from '../types/daw';
 import { formatDb, formatPan } from '../utils/dawMath';
+import { pluginAccentColor } from '../utils/pluginMetadata';
 import { ChannelFader, LedMeterCanvas, RotaryKnob } from './HardwareControls';
+import { PluginPickerMenu } from './PluginPickerMenu';
 import { usePhoneViewport } from './usePhoneLayout';
 
 type DeskFilter = 'all' | 'tracks' | 'aux' | 'vca';
@@ -26,10 +27,6 @@ export const DeskMixer: React.FC = () => {
   const setTrackFaderLinked = useDawStore((s) => s.setTrackFaderLinked);
   const toggleTrackMuteLinked = useDawStore((s) => s.toggleTrackMuteLinked);
   const toggleTrackSolo = useDawStore((s) => s.toggleTrackSolo);
-  const addStockPlugin = useDawStore((s) => s.addStockPlugin);
-  const addExternalPlugin = useDawStore((s) => s.addExternalPlugin);
-  const externalPlugins = useDawStore((s) => s.externalPlugins);
-  const setPluginManagerModalOpen = useDawStore((s) => s.setPluginManagerModalOpen);
   const togglePluginBypass = useDawStore((s) => s.togglePluginBypass);
   const removePlugin = useDawStore((s) => s.removePlugin);
   const reorderPlugins = useDawStore((s) => s.reorderPlugins);
@@ -39,8 +36,10 @@ export const DeskMixer: React.FC = () => {
 
   const [channelQuery, setChannelQuery] = useState('');
   const [filter, setFilter] = useState<DeskFilter>('all');
-  const [addMenuTrackId, setAddMenuTrackId] = useState<string | null>(null);
-  const [menuQuery, setMenuQuery] = useState('');
+  const [pickerTarget, setPickerTarget] = useState<{
+    trackId: string;
+    rect: { left: number; top: number; bottom: number };
+  } | null>(null);
   const [dragState, setDragState] = useState<{ trackId: string; index: number } | null>(null);
   const stripResizeRef = useRef<{ startX: number; startW: number } | null>(null);
 
@@ -164,19 +163,29 @@ export const DeskMixer: React.FC = () => {
                   aria-label={`Insert plugin into ${track.name}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setMenuQuery('');
-                    setAddMenuTrackId(addMenuTrackId === track.id ? null : track.id);
+                    if (pickerTarget?.trackId === track.id) {
+                      setPickerTarget(null);
+                      return;
+                    }
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setPickerTarget({
+                      trackId: track.id,
+                      rect: { left: rect.left, top: rect.top, bottom: rect.bottom },
+                    });
                   }}
-                  className="w-3.5 h-3.5 flex items-center justify-center bg-white/[0.06] hover:bg-white/[0.13] rounded-[3px] text-[#C8CCD6] transition-colors"
+                  className="w-3.5 h-3.5 flex items-center justify-center bg-white/[0.06] hover:bg-[#38B2C4]/25 rounded-[3px] text-[#C8CCD6] hover:text-white transition-colors"
                 >
                   <Plus className="w-2.5 h-2.5" />
                 </button>
               )}
             </div>
-            {track.inserts.map((plg, idx) => (
+            {track.inserts.map((plg, idx) => {
+              const isBypassed = plg.bypass || (live !== null && !live.has(plg.id));
+              const accent = pluginAccentColor(plg);
+              return (
               <div
                 key={plg.id}
-                data-bypassed={(plg.bypass || (live !== null && !live.has(plg.id)))}
+                data-bypassed={isBypassed}
                 draggable
                 onDragStart={() => setDragState({ trackId: track.id, index: idx })}
                 onDragOver={(e) => e.preventDefault()}
@@ -187,24 +196,25 @@ export const DeskMixer: React.FC = () => {
                   }
                   setDragState(null);
                 }}
-                className={`group flex items-center h-[17px] rounded-[3px] text-[8.5px] shrink-0 transition-colors ${
-                  (plg.bypass || (live !== null && !live.has(plg.id)))
+                className={`group flex items-center h-[17px] rounded-[3px] text-[8.5px] shrink-0 overflow-hidden transition-colors ${
+                  isBypassed
                     ? 'bg-[#0C0D10] text-[#555A66]'
                     : plg.kind === 'external'
                       ? 'bg-[#221F2D] text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
                       : 'bg-studio-raised hover:bg-studio-raised text-studio-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
                 }`}
               >
+                <span className="w-0.5 h-full shrink-0" style={{ backgroundColor: isBypassed ? '#3D424D' : accent }} />
                 <GripVertical className="w-2.5 h-2.5 text-[#505562] cursor-grab shrink-0" />
                 <button
                   type="button"
                   aria-label={`Toggle bypass ${plg.name}`}
-                  aria-pressed={plg.bypass || (live !== null && !live.has(plg.id))}
+                  aria-pressed={isBypassed}
                   onClick={(e) => {
                     e.stopPropagation();
                     togglePluginBypass(track.id, plg.id);
                   }}
-                  className={`px-0.5 shrink-0 ${(plg.bypass || (live !== null && !live.has(plg.id))) ? 'text-[#4B505C]' : 'text-[#38B2C4]'}`}
+                  className={`px-0.5 shrink-0 ${isBypassed ? 'text-[#4B505C]' : 'text-[#38B2C4]'}`}
                 >
                   <Power className="w-2 h-2" />
                 </button>
@@ -231,86 +241,9 @@ export const DeskMixer: React.FC = () => {
                   <Trash2 className="w-2 h-2" />
                 </button>
               </div>
-            ))}
+              );
+            })}
           </div>
-          {addMenuTrackId === track.id && (
-            <div
-              onClick={(e) => e.stopPropagation()}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  e.stopPropagation();
-                  setAddMenuTrackId(null);
-                  setMenuQuery('');
-                }
-              }}
-              className="absolute inset-x-1 top-5 bg-studio-surface/95 backdrop-blur-md border border-white/[0.12] rounded-[5px] py-1 z-30 shadow-[0_12px_28px_rgba(0,0,0,0.75)] max-h-[180px] overflow-y-auto"
-            >
-              <div className="px-1.5 pb-1">
-                <input
-                  type="text"
-                  value={menuQuery}
-                  onChange={(e) => setMenuQuery(e.target.value)}
-                  autoFocus
-                  aria-label="Filter insert plug-ins"
-                  placeholder="Filter..."
-                  className="hw-well w-full h-5 px-1.5 rounded-[3px] border border-white/[0.08] text-[8.5px] text-studio-ink placeholder:text-[#5E6472] outline-none"
-                />
-              </div>
-              {STOCK_PLUGIN_CATALOG.filter(
-                (i) => !menuQuery.trim() || i.name.toLowerCase().includes(menuQuery.toLowerCase()),
-              ).map((item) => (
-                <button
-                  key={item.kind}
-                  type="button"
-                  onClick={() => {
-                    addStockPlugin(track.id, item.kind);
-                    setAddMenuTrackId(null);
-                    setMenuQuery('');
-                  }}
-                  className="w-full px-2 py-1 text-left text-[8.5px] text-studio-ink hover:bg-white/[0.08] truncate transition-colors"
-                >
-                  {item.name}
-                </button>
-              ))}
-              <div className="px-2 pt-1 mt-0.5 border-t border-white/[0.08] text-[7.5px] uppercase tracking-wider text-[#E59A3C]">
-                <button type="button" onClick={() => { setAddMenuTrackId(null); setPluginManagerModalOpen(true, track.id); }} className="text-[#7ADCE9] hover:underline">Browse plug-in library…</button>
-              </div>
-              {externalPlugins.length === 0 ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAddMenuTrackId(null);
-                    setPluginManagerModalOpen(true, track.id);
-                  }}
-                  className="w-full px-2 py-1 text-left text-[8.5px] text-[#7ADCE9] hover:bg-white/[0.08]"
-                >
-                  Scan VST3 / Waves...
-                </button>
-              ) : (
-                externalPlugins
-                  .filter(
-                    (p) =>
-                      !menuQuery.trim() ||
-                      p.name.toLowerCase().includes(menuQuery.toLowerCase()) ||
-                      p.vendor.toLowerCase().includes(menuQuery.toLowerCase()),
-                  )
-                  .map((pl) => (
-                    <button
-                      key={pl.id}
-                      type="button"
-                      onClick={() => {
-                        addExternalPlugin(track.id, pl);
-                        setAddMenuTrackId(null);
-                        setMenuQuery('');
-                      }}
-                      className="w-full px-2 py-1 text-left text-[8.5px] text-[#F2B15B] hover:bg-white/[0.08] truncate transition-colors"
-                    >
-                      {pl.name}
-                    </button>
-                  ))
-              )}
-            </div>
-          )}
         </div>
 
         {/* Sends mini slot */}
@@ -565,6 +498,13 @@ export const DeskMixer: React.FC = () => {
           {masterTrack && renderStrip(masterTrack, true)}
         </div>
       </div>
+      {pickerTarget && (
+        <PluginPickerMenu
+          trackId={pickerTarget.trackId}
+          anchorRect={pickerTarget.rect}
+          onClose={() => setPickerTarget(null)}
+        />
+      )}
     </div>
   );
 };

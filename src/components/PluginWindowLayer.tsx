@@ -6,7 +6,7 @@ import '../factory-editors.css';
 import { isStudioEffect } from '../data/studioEffects';
 import { EffectLibrary } from './EffectLibrary';
 import React, { useEffect, useRef, useState } from 'react';
-import { Power, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Copy, CopyPlus, Power, Trash2, X } from 'lucide-react';
 import { engineBridge } from '../engine/tauriBridge';
 import { AUX_SIDECHAIN_LOOP, auxSidechainFeedbackSources, supportsExternalSidechain } from '../engine/auxRouting';
 import { useDawStore } from '../store/useDawStore';
@@ -283,8 +283,60 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
 
   const track = tracks.find((t) => t.id === trackId);
   const panel = plugin.kind === 'external' ? null : FACTORY_PANELS[plugin.kind];
-  const slotNumber = (track?.inserts.findIndex(p => p.id === plugin.id) ?? -1) + 1;
+  const slotIndex = track?.inserts.findIndex(p => p.id === plugin.id) ?? -1;
+  const slotNumber = slotIndex + 1;
+  const totalSlots = track?.inserts.length ?? 0;
   const clean = useDawStore(s => s.cleanLogicPlayback);
+  const openPluginWindow = useDawStore((s) => s.openPluginWindow);
+  const duplicatePlugin = useDawStore((s) => s.duplicatePlugin);
+  const movePluginStep = useDawStore((s) => s.movePluginStep);
+  const removePlugin = useDawStore((s) => s.removePlugin);
+  const applyPluginSnapshot = useDawStore((s) => s.applyPluginSnapshot);
+
+  // Live A/B compare bank per open editor instance
+  type BankSnapshot = {
+    params: PluginInstance['params'];
+    eqBands?: EqBand[];
+    mode: ProcessingMode;
+    sidechainSourceId: string | null;
+  };
+  const [abSlot, setAbSlot] = useState<'A' | 'B'>('A');
+  const [abCache, setAbCache] = useState<{ A?: BankSnapshot; B?: BankSnapshot }>({});
+  const [abPluginId, setAbPluginId] = useState(plugin.id);
+  if (abPluginId !== plugin.id) {
+    setAbPluginId(plugin.id);
+    setAbSlot('A');
+    setAbCache({});
+  }
+  const captureCurrentBank = (): BankSnapshot => ({
+    params: { ...plugin.params },
+    eqBands: plugin.eqBands ? plugin.eqBands.map((b) => ({ ...b })) : undefined,
+    mode: plugin.mode,
+    sidechainSourceId: plugin.sidechainSourceId,
+  });
+  const switchAbBank = (target: 'A' | 'B') => {
+    if (target === abSlot) return;
+    const currentSnap = captureCurrentBank();
+    const nextCache = { ...abCache, [abSlot]: currentSnap };
+    const storedTarget = nextCache[target];
+    setAbCache(nextCache);
+    setAbSlot(target);
+    if (storedTarget) {
+      applyPluginSnapshot(trackId, plugin.id, storedTarget);
+    }
+  };
+  const copyToOtherBank = () => {
+    const target = abSlot === 'A' ? 'B' : 'A';
+    setAbCache((prev) => ({ ...prev, [abSlot]: captureCurrentBank(), [target]: captureCurrentBank() }));
+    useDawStore.getState().showToast(`Copied ${abSlot} → ${target} for ${plugin.name}`);
+  };
+  const stepToSiblingInsert = (delta: -1 | 1) => {
+    if (!track) return;
+    const target = track.inserts[slotIndex + delta];
+    if (!target) return;
+    closePluginWindow(plugin.id);
+    openPluginWindow(trackId, target.id);
+  };
   const scSources = tracks.filter((t) => t.id !== trackId && (t.kind === 'audio' || t.kind === 'midi' || t.kind === 'aux'));
   const feedbackKeys = React.useMemo(() => supportsExternalSidechain(plugin)
     ? auxSidechainFeedbackSources(tracks, trackId)
@@ -970,6 +1022,60 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
         </div>
 
         <div className="factory-title-controls">
+          {totalSlots > 1 && (
+            <div className="hw-well flex items-center p-0.5 rounded-[5px] gap-0.5" title="Step between inserts on this track">
+              <button
+                type="button"
+                aria-label="Previous insert in chain"
+                disabled={slotIndex <= 0}
+                onClick={() => stepToSiblingInsert(-1)}
+                className="w-5 h-5 flex items-center justify-center rounded-[3px] text-studio-muted hover:text-white disabled:opacity-30 transition-colors"
+              >
+                <ChevronLeft className="w-3 h-3" />
+              </button>
+              <span className="font-mono text-[9px] text-[#B8C4CE] px-1 tabular-nums">
+                {slotNumber}/{totalSlots}
+              </span>
+              <button
+                type="button"
+                aria-label="Next insert in chain"
+                disabled={slotIndex < 0 || slotIndex >= totalSlots - 1}
+                onClick={() => stepToSiblingInsert(1)}
+                className="w-5 h-5 flex items-center justify-center rounded-[3px] text-studio-muted hover:text-white disabled:opacity-30 transition-colors"
+              >
+                <ChevronRight className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
+          {/* A / B Instant Audition Compare */}
+          <div className="hw-well flex items-center p-0.5 rounded-[5px] gap-0.5" role="group" aria-label="A/B compare states">
+            {(['A', 'B'] as const).map((slot) => (
+              <button
+                key={slot}
+                type="button"
+                aria-pressed={abSlot === slot}
+                onClick={() => switchAbBank(slot)}
+                title={`Switch to compare state ${slot}`}
+                className={`px-1.5 py-0.5 font-mono text-[8.5px] rounded-[3px] transition-colors ${
+                  abSlot === slot
+                    ? 'bg-[#38B2C4]/24 text-[#8CE6F2] font-semibold'
+                    : 'text-studio-muted hover:text-studio-ink'
+                }`}
+              >
+                {slot}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={copyToOtherBank}
+              title={`Copy current settings to ${abSlot === 'A' ? 'B' : 'A'}`}
+              className="px-1 py-0.5 font-mono text-[8px] text-studio-muted hover:text-[#F3B96A] transition-colors"
+            >
+              <Copy className="w-2.5 h-2.5" />
+            </button>
+          </div>
+
           {/* Stereo / Dual-Mono / M/S Mode Switcher */}
           <div className="hw-well flex p-0.5 rounded-[5px]">
             {(
@@ -1024,10 +1130,52 @@ const SinglePluginWindow: React.FC<SinglePluginWindowProps> = ({
       </div>
 
       <div className="insert-owner" aria-label="Insert location">
-        <i style={{background: track?.color}} />
-        <strong title={track?.name}>{track?.name}</strong>
-        <span>Insert {slotNumber}</span>
-        <span data-bypassed={plugin.bypass}>{plugin.bypass ? 'Bypassed' : clean ? 'On · Clean playback' : 'On'}</span>
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <i style={{background: track?.color}} />
+          <strong title={track?.name}>{track?.name}</strong>
+          <span>Insert {slotNumber}</span>
+          <span data-bypassed={plugin.bypass}>{plugin.bypass ? 'Bypassed' : clean ? 'On · Clean playback' : 'On'}</span>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            aria-label="Move insert earlier in chain"
+            disabled={slotIndex <= 0}
+            onClick={() => movePluginStep(trackId, plugin.id, -1)}
+            className="factory-mini-btn"
+            title="Move up in signal chain"
+          >
+            <ArrowUp className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            aria-label="Move insert later in chain"
+            disabled={slotIndex < 0 || slotIndex >= totalSlots - 1}
+            onClick={() => movePluginStep(trackId, plugin.id, 1)}
+            className="factory-mini-btn"
+            title="Move down in signal chain"
+          >
+            <ArrowDown className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            aria-label={`Duplicate ${plugin.name}`}
+            onClick={() => duplicatePlugin(trackId, plugin.id)}
+            className="factory-mini-btn"
+            title="Duplicate insert below"
+          >
+            <CopyPlus className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            aria-label={`Remove ${plugin.name} from track`}
+            onClick={() => removePlugin(trackId, plugin.id)}
+            className="factory-mini-btn hover:text-[#F06C76]"
+            title="Remove insert"
+          >
+            <Trash2 className="w-3 h-3" />
+          </button>
+        </div>
       </div>
 
       <div className="factory-scroll">
